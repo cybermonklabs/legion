@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>] [--fixture-capacity <stream>=<bytes>]... [--fixture-msg-size <stream>=<bytes>]...
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>] [--fixture-capacity <stream>=<bytes>]...
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
-       envoy-infra topology deny-check --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--fixture-capacity <stream>=<bytes>]... [--fixture-msg-size <stream>=<bytes>]...
+       envoy-infra topology deny-check --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--fixture-capacity <stream>=<bytes>]...
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, and updates toward the declared
     settings without deleting anything or lowering a limit. While every failure of a run is a
@@ -51,11 +51,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     makes or updates carries the table's version and the digest of its inputs in its metadata.
     The one input is the session bucket's age, which each reads from ENVOY_SESSION_MAX_AGE, a
     positive Go duration, or the table's own 2h0m0s where it is unset or blank.
-  A store whose byte limit or max_msg_size waits for inputs its owners owe is unresolved: apply
-    makes none of it and prints a line that names it and what it waits for, check prints a missing
-    one, the owed max_msg_size of one the hub holds, whose value apply keeps, and a setting only
-    the held streams update makes, as owed, and neither exits 1 for it alone. apply prints a line
-    for each such owed setting too, and for a keyed lane a stream lacks.
+  A store whose byte limit waits for inputs its owners owe is unresolved: apply makes none of it
+    and prints a line that names it and what it waits for, check prints a missing one, and a
+    setting only the held streams update makes, as owed, and neither exits 1 for it alone. apply
+    prints a line for each such owed setting too, and for a keyed lane a stream lacks.
   A bucket a listener copies is never made: apply updates one the hub holds, names a missing one
     with its repair, applies every other store and exits 1.
   apply and deny-check read their pod input from the environment, and a malformed value exits 2:
@@ -100,7 +99,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
     the stores that have one, with a tenth more for Raft; a store without a byte limit adds
     nothing), and each store's name, kind, owner, byte and message limits, age, copies and
-    durables, and an owed max_msg_size with its floor and the issues that owe it.
+    durables.
   --servers is the hub's NATS URLs, comma-separated. A command connects to one of them, once: when
     that connection ends, it exits 1.
   --token-file holds the topology service's token for the auth service. --seed-file instead
@@ -114,10 +113,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
   --help prints this help.
-  --fixture-capacity gives a stream whose byte limit is owed a byte limit, and --fixture-msg-size a
-    stream whose max_msg_size is owed a max_msg_size, for a fixture hub, never for production;
-    apply and deny-check take them, each once for each such stream, and refuse each for a stream
-    the table does not declare or whose byte limit, or max_msg_size, it states.
+  --fixture-capacity gives a stream whose byte limit is owed a byte limit, for a fixture hub, never
+    for production; apply and deny-check take it, once for each such stream, and refuse it for a
+    stream the table does not declare or whose byte limit it states.
   Exit codes: 0 applied, or no difference but owed ones, or under the hold refusals alone, or no
     family deny-check refuses; 1 a difference, a refusal outside the hold, a missing copied
     bucket, a family deny-check refuses, a failed request or record write, or a run that exits
@@ -167,11 +165,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
-	capacities := &fixtureValues{flag: "--fixture-capacity", bits: 64, values: map[string]int64{}}
-	msgSizes := &fixtureValues{flag: "--fixture-msg-size", bits: 32, values: map[string]int64{}}
+	capacities := fixtureCapacities{}
 	if word != "check" {
 		flags.Var(capacities, "fixture-capacity", "a byte limit for a stream whose byte limit is owed, on a fixture hub, <stream>=<bytes>")
-		flags.Var(msgSizes, "fixture-msg-size", "a max_msg_size for a stream whose max_msg_size is owed, on a fixture hub, <stream>=<bytes>")
 	}
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
@@ -214,7 +210,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	if err != nil {
 		return usage(err.Error())
 	}
-	stores, err := withFixtures(topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge}), capacities.values, msgSizes.values)
+	stores, err := withFixtureCapacities(topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge}), capacities)
 	if err != nil {
 		return usage(err.Error())
 	}
@@ -292,54 +288,35 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	return 0
 }
 
-type fixtureValues struct {
-	flag   string
-	bits   int
-	values map[string]int64
-}
+type fixtureCapacities map[string]int64
 
-func (f *fixtureValues) String() string { return fmt.Sprint(f.values) }
+func (f fixtureCapacities) String() string { return fmt.Sprint(map[string]int64(f)) }
 
-func (f *fixtureValues) Set(value string) error {
+func (f fixtureCapacities) Set(value string) error {
 	stream, raw, ok := strings.Cut(value, "=")
-	limit, err := strconv.ParseInt(raw, 10, f.bits)
+	limit, err := strconv.ParseInt(raw, 10, 64)
 	if !ok || stream == "" || err != nil || limit <= 0 {
-		return fmt.Errorf("%s %q is no <stream>=<bytes> with a positive byte count", f.flag, value)
+		return fmt.Errorf("--fixture-capacity %q is no <stream>=<bytes> with a positive byte count", value)
 	}
-	if _, held := f.values[stream]; held {
-		return fmt.Errorf("%s names %s twice", f.flag, stream)
+	if _, held := f[stream]; held {
+		return fmt.Errorf("--fixture-capacity names %s twice", stream)
 	}
-	f.values[stream] = limit
+	f[stream] = limit
 	return nil
 }
 
-func withFixtures(stores []topology.Store, capacities, msgSizes map[string]int64) ([]topology.Store, error) {
-	row := func(stream string) int {
-		return slices.IndexFunc(stores, func(store topology.Store) bool { return store.Name() == stream })
-	}
+func withFixtureCapacities(stores []topology.Store, capacities fixtureCapacities) ([]topology.Store, error) {
 	for stream, limit := range capacities {
-		i := row(stream)
+		i := slices.IndexFunc(stores, func(store topology.Store) bool { return store.Name() == stream })
 		switch {
 		case i < 0:
 			return nil, fmt.Errorf("--fixture-capacity names %s, which the table does not declare", stream)
-		case stores[i].Stream == nil || stores[i].Config().MaxBytes > 0:
+		case stores[i].Stream == nil || !stores[i].Unresolved():
 			return nil, fmt.Errorf("--fixture-capacity names %s, whose byte limit the table states", stream)
 		}
 		config := *stores[i].Stream
 		config.MaxBytes = limit
 		stores[i].Stream = &config
-	}
-	for stream, size := range msgSizes {
-		i := row(stream)
-		switch {
-		case i < 0:
-			return nil, fmt.Errorf("--fixture-msg-size names %s, which the table does not declare", stream)
-		case stores[i].MaxMsgSizeOwed == nil:
-			return nil, fmt.Errorf("--fixture-msg-size names %s, whose max_msg_size the table states", stream)
-		}
-		config := *stores[i].Stream
-		config.MaxMsgSize = int32(size)
-		stores[i].Stream, stores[i].MaxMsgSizeOwed = &config, nil
 	}
 	return stores, nil
 }

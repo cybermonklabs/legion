@@ -40,7 +40,7 @@ type familyTable struct {
 }
 
 func releasedFamilies() familyTable {
-	return familyTable{families: staticcensus.ReleasedFamilies(), builders: natsgrant.Builders()}
+	return familyTable{families: natsgrant.ProtectedFamilies(), builders: natsgrant.Builders()}
 }
 
 type familyVerdict struct {

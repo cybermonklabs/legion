@@ -43,18 +43,6 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-const fixtureMsgSize = 1 << 20
-
-func atFixtureMsgSize(row topology.Store) topology.Store {
-	if row.MaxMsgSizeOwed == nil {
-		return row
-	}
-	stream := *row.Stream
-	stream.MaxMsgSize = fixtureMsgSize
-	row.Stream, row.MaxMsgSizeOwed = &stream, nil
-	return row
-}
-
 type hub struct {
 	cluster *testnats.Cluster
 	js      nats.JetStreamContext
@@ -287,7 +275,7 @@ func (h *hub) seedReserved(t *testing.T, stores []topology.Store) []reconcile.Ch
 		if _, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
 			continue
 		}
-		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{atFixtureMsgSize(store)}, reconcile.Options{Hold: true, BeforeCut: true})
+		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{store}, reconcile.Options{Hold: true, BeforeCut: true})
 		if err != nil {
 			t.Fatalf("make the reserved stream %s by its first creation: %v", store.Name(), err)
 		}
@@ -318,7 +306,7 @@ func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Differenc
 func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
-		if atFixtureMsgSize(store).Unresolved() {
+		if store.Unresolved() {
 			continue
 		}
 		config := store.Config()
@@ -518,8 +506,7 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 
 	onDeclaredHubs(t, 1, []declaredRow{
 		{name: "each key the hub holds is as its rule says", run: func(t *testing.T, h *hub) {
-			for _, row := range topology.Declared() {
-				store := atFixtureMsgSize(row)
+			for _, store := range topology.Declared() {
 				if store.Unresolved() {
 					continue
 				}

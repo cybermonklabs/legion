@@ -66,7 +66,7 @@ const (
 
 const (
 	fanoutContextCap       = 8
-	fanoutContextCapSource = "the context cap, which INFRA-7055's architect set at 8 on 2026-12-20 (dispatch://INFRA-8632/comment/ff4d780d-48de-4c81-bc68-4781875f506f; dispatch://INFRA-8633/comment/60cc5c05-877b-4bd6-b77c-b252623614c2) and INFRA-7052's storage table holds, from which ENVOY_MAILBOXES' max_msg_size follows"
+	fanoutContextCapSource = "the context cap, which INFRA-7055's architect set at 8 on 2026-12-20 (dispatch://INFRA-8632/comment/ff4d780d-48de-4c81-bc68-4781875f506f; dispatch://INFRA-8633/comment/60cc5c05-877b-4bd6-b77c-b252623614c2) and INFRA-7052's storage table holds"
 )
 
 const (

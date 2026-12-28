@@ -139,9 +139,9 @@ func sameVerdicts(got, want map[string][]string) bool {
 // The deny read finds a fault in a protected family that a run's captures add unless a row of the
 // family table covers it and neither a builder nor a static user that the row does not name a
 // writer can publish on the family, through an import of its account included; a writer may, and
-// denies that cover the family, one alone or several together, take it out of an allow. A capture
-// of no protected family is judged by nothing. Each case's break is the rule it names dropped from
-// the read.
+// denies that cover the family, one alone or several together, take it out of an allow. An
+// auth.conf that the census refuses is a fault of each family. A capture of no protected family is
+// judged by nothing. Each case's break is the rule it names dropped from the read.
 func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 	t.Parallel()
 	barrier := []string{"notifications.envoy.hold.barrier"}
@@ -184,9 +184,9 @@ func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 		{name: "a static user an import of its account carries onto the family", captures: barrier, env: passingEnv(nil),
 			maps: configMapsInMemory{"envoy/envoy-nats-config": {"auth.conf": authConfOf(namedUser("edge-a", userA, `"notifications.agent.>"`)) +
 				"accounts {\n  CLIENTS {\n" +
-				`    imports: [{service: {account: JETSTREAM, subject: "notifications.envoy.hold.barrier"}, to: "harmless.barrier"}]` + "\n" +
+				`    imports: [{"service": {"account": "JETSTREAM", "subject": "notifications.envoy.hold.barrier"}, "to": "harmless.barrier"}]` + "\n" +
 				"    users: [\n" + namedUser("edge-c", userD, `"harmless.>"`) + "\n    ]\n  }\n  JETSTREAM {\n" +
-				`    exports: [{service: "notifications.envoy.hold.barrier"}]` + "\n  }\n}\n"}},
+				`    exports: [{"service": "notifications.envoy.hold.barrier"}]` + "\n  }\n}\n"}},
 			want: map[string][]string{"notifications.envoy.hold.barrier": {"the static user edge-c, no writer of notifications.envoy.hold.barrier, can publish on it"}}},
 		{name: "a family no row covers", captures: []string{"notifications.envoy.agentinput.cut"}, env: passingEnv(nil), maps: harmlessUsers(),
 			table: &familyTable{builders: natsgrant.Builders()},
@@ -195,6 +195,10 @@ func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 			want: map[string][]string{"notifications.envoy.hold.barrier": {"ENVOY_TOPOLOGY_AUTH_CONF is unset, so the hub's static users are not read"}}},
 		{name: "a failed auth.conf read", captures: barrier, env: passingEnv(map[string]string{"ENVOY_TOPOLOGY_AUTH_CONF": "envoy/missing"}), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.hold.barrier": {"read the hub's static users: read the ConfigMap envoy/missing: status 404"}}},
+		{name: "an auth.conf with an account key the census does not know", captures: barrier, env: passingEnv(nil),
+			maps: configMapsInMemory{"envoy/envoy-nats-config": {"auth.conf": authConfOf(namedUser("edge-a", userA, `"notifications.agent.>"`)) +
+				"accounts {\n  CLIENTS {\n    mappings: {\"harmless.>\": \"notifications.envoy.hold.barrier\"}\n  }\n}\n"}},
+			want: map[string][]string{"notifications.envoy.hold.barrier": {"read the key auth.conf of the ConfigMap envoy/envoy-nats-config: accounts.CLIENTS holds the key mappings, which the census does not know"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

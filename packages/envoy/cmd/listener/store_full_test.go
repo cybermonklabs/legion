@@ -41,9 +41,6 @@ func provisionedNotifications(t *testing.T, uri string, maxBytes int64) {
 	}
 	stream := *row.Stream
 	stream.Replicas, stream.MaxBytes = 1, maxBytes
-	if row.MaxMsgSizeOwed != nil {
-		stream.MaxMsgSize, row.MaxMsgSizeOwed = 1<<20, nil
-	}
 	row.Stream = &stream
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()

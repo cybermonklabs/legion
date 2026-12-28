@@ -1,7 +1,6 @@
 package topology
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,87 +208,52 @@ func mailboxSizing() *Sizing {
 	}
 }
 
-const messageSizesSource = `dispatch://INFRA-7052/spec, Design, "Server-enforced message sizes"`
-
-const notificationSourceFloor = 87_791
-
-const fanoutCopyGrowth = 4_803 + 65*fanoutContextCap
-
-func notificationMaxMsgSize() *OwedLimit {
-	return &OwedLimit{
-		Floor: notificationSourceFloor + int32(FastBatchRequestInfoHeaderMaxBytes),
-		Owed: []string{"INFRA-7052: the largest retained source in ENVOY_NOTIFICATIONS as released clients produce it, each message's delivered header block plus its Nats-Msg-Size, " +
-			"which the prepare-phase operator's headers-only read measures in production before the held lowering (" + messageSizesSource + ")"},
-		Source: "the source limit, at least the measured ceiling and the context-head floor of 87,791 B, a context head body of at most 83,183 B and its 4,608-byte sourced header bound " +
-			"from dispatch://INFRA-8632/spec@v45 (INFRA-7052's architect, Envoy 2026-12-24: 8c3adc94 and 78fab55a), plus the header an import adds to a fast batch's message (FastBatchRequestInfoHeaderMaxBytes), " +
-			"which a three-copy stream counts before it removes it (" + messageSizesSource + ")",
-	}
-}
-
-func mailboxMaxMsgSize(notifications Store) (declared int32, owed *OwedLimit) {
-	const beyondSource = fanoutCopyGrowth + int32(RequestInfoHeaderMaxBytes) - int32(FastBatchRequestInfoHeaderMaxBytes)
-	source := notifications.MaxMsgSizeOwed
-	if source == nil {
-		return notifications.Config().MaxMsgSize + beyondSource, nil
-	}
-	return 0, &OwedLimit{
-		Floor: source.Floor + beyondSource,
-		Owed:  slices.Clone(source.Owed),
-		Source: fmt.Sprintf("ENVOY_NOTIFICATIONS' source limit plus the growth of fan-out's copy, its rebuilt header with `Nats-TTL: 72h`, 4,803 + 65 × %d = %d B at %s, "+
-			"and the header the copy's import adds (RequestInfoHeaderMaxBytes), which a three-copy stream counts before it removes it (INFRA-7052's architect, Envoy 2026-12-24: 78fab55a; %s)", fanoutContextCap, fanoutCopyGrowth, fanoutContextCapSource, messageSizesSource),
-	}
-}
-
 func rowsINFRA7052() []Store {
-	notifications := Store{
-		Stream: &nats.StreamConfig{
-			Name:              Stream,
-			Subjects:          notificationSubjects(),
-			Retention:         nats.LimitsPolicy,
-			MaxConsumers:      notificationMaxConsumers,
-			MaxBytes:          notificationMaxBytes,
-			MaxMsgsPerSubject: -1,
-			Discard:           nats.DiscardNew,
-			MaxAge:            notificationRetention,
-			Storage:           nats.FileStorage,
-			Replicas:          Replicas,
-			Duplicates:        notificationRetention,
-		},
-		Consumers: []Consumer{{
-			Config: nats.ConsumerConfig{
-				Durable:        ClickHouseNotificationsDurable,
-				FilterSubjects: clickHouseNotificationFilters(),
-				AckPolicy:      nats.AckExplicitPolicy,
-				DeliverPolicy:  nats.DeliverAllPolicy,
-				ReplayPolicy:   nats.ReplayInstantPolicy,
-				MaxDeliver:     -1,
-				MaxAckPending:  10_000,
-				AckWait:        60 * time.Second,
-			},
-			Owner:  "LINUX-2194",
-			Source: "dispatch://INFRA-7052/spec#b-storage-provisioning (R4): ClickHouse's clickhouse-notifications with the configuration internal/bus.ClickHouseDurableConfig gives it, every filter of internal/bus.ClickHouseFilters, at the stream's copies",
-		}},
-		AllowBatched:   true,
-		HeldSubjects:   heldNotificationSubjects(),
-		Reserved:       true,
-		Owner:          "INFRA-7052",
-		Writer:         "Envoy's publishers through internal/bus: the listener's publish route, Dispatch's outbox and the Legion daemon",
-		WriteRule:      "one message per Nats-Msg-Id inside the 72-hour duplicate window; a message leaves only by age, and a full stream refuses a new one (discard new)",
-		BackedUp:       true,
-		Measured:       &MeasuredStore{Bytes: 5_497_365_664, Subjects: 149_620, EvaluatedAt: measuredAt},
-		Sizing:         notificationSizing(),
-		MaxMsgSizeOwed: notificationMaxMsgSize(),
-		Source:         "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.5⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update; max_msg_size owed to production's measurement of the largest retained source (MaxMsgSizeOwed)",
-	}
-	mailboxMsgSize, mailboxMsgSizeOwed := mailboxMaxMsgSize(notifications)
 	return []Store{
-		notifications,
+		{
+			Stream: &nats.StreamConfig{
+				Name:              Stream,
+				Subjects:          notificationSubjects(),
+				Retention:         nats.LimitsPolicy,
+				MaxConsumers:      notificationMaxConsumers,
+				MaxBytes:          notificationMaxBytes,
+				MaxMsgsPerSubject: -1,
+				Discard:           nats.DiscardNew,
+				MaxAge:            notificationRetention,
+				Storage:           nats.FileStorage,
+				Replicas:          Replicas,
+				Duplicates:        notificationRetention,
+			},
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:        ClickHouseNotificationsDurable,
+					FilterSubjects: clickHouseNotificationFilters(),
+					AckPolicy:      nats.AckExplicitPolicy,
+					DeliverPolicy:  nats.DeliverAllPolicy,
+					ReplayPolicy:   nats.ReplayInstantPolicy,
+					MaxDeliver:     -1,
+					MaxAckPending:  10_000,
+					AckWait:        60 * time.Second,
+				},
+				Owner:  "LINUX-2194",
+				Source: "dispatch://INFRA-7052/spec#b-storage-provisioning (R4): ClickHouse's clickhouse-notifications with the configuration internal/bus.ClickHouseDurableConfig gives it, every filter of internal/bus.ClickHouseFilters, at the stream's copies",
+			}},
+			AllowBatched: true,
+			HeldSubjects: heldNotificationSubjects(),
+			Reserved:     true,
+			Owner:        "INFRA-7052",
+			Writer:       "Envoy's publishers through internal/bus: the listener's publish route, Dispatch's outbox and the Legion daemon",
+			WriteRule:    "one message per Nats-Msg-Id inside the 72-hour duplicate window; a message leaves only by age, and a full stream refuses a new one (discard new)",
+			BackedUp:     true,
+			Measured:     &MeasuredStore{Bytes: 5_497_365_664, Subjects: 149_620, EvaluatedAt: measuredAt},
+			Sizing:       notificationSizing(),
+			Source:       "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.5⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update",
+		},
 		{
 			Stream: &nats.StreamConfig{
 				Name:        MailboxStream,
 				Subjects:    []string{"notifications.envoy.mailbox.>"},
 				Retention:   nats.LimitsPolicy,
-				MaxMsgSize:  mailboxMsgSize,
 				Discard:     nats.DiscardNew,
 				Storage:     nats.FileStorage,
 				Replicas:    Replicas,
@@ -301,14 +265,13 @@ func rowsINFRA7052() []Store {
 					Destination: "envoy.live.session.>",
 				},
 			},
-			Reserved:       true,
-			Owner:          "INFRA-7052",
-			Writer:         "native fan-out and role-mail services",
-			WriteRule:      "session and role mailbox copies and writer fences; Nats-TTL controls expiry, the role service deletes settled or compacted role copies and old writer-fence versions, and fan-out deletes older mailbox-fence versions",
-			BackedUp:       true,
-			Sizing:         mailboxSizing(),
-			MaxMsgSizeOwed: mailboxMsgSizeOwed,
-			Source:         "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": ENVOY_MAILBOXES' duplicate window of exactly 72 hours and the republish of notifications.envoy.mailbox.session.> to envoy.live.session.>; dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery, Role mail); direct reads off, purge denied and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; max_msg_size the source limit plus the growth of fan-out's copy",
+			Reserved:  true,
+			Owner:     "INFRA-7052",
+			Writer:    "native fan-out and role-mail services",
+			WriteRule: "session and role mailbox copies and writer fences; Nats-TTL controls expiry, the role service deletes settled or compacted role copies and old writer-fence versions, and fan-out deletes older mailbox-fence versions",
+			BackedUp:  true,
+			Sizing:    mailboxSizing(),
+			Source:    "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": ENVOY_MAILBOXES' duplicate window of exactly 72 hours and the republish of notifications.envoy.mailbox.session.> to envoy.live.session.>; dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery, Role mail); direct reads off, purge denied and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8",
 		},
 		{
 			Stream: &nats.StreamConfig{

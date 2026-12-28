@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,7 +48,6 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 		{"each identified store is made with a fresh stream id", applyMakesEachIdentifiedStoreWithAFreshStreamID},
 		{"the stream id, the recovery records and the generation are kept and other metadata removed", applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata},
 		{"an unresolved store is left unmade, then made at a fixture capacity", applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity},
-		{"an owed max_msg_size is left as the hub holds it", applyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt},
 		{"ClickHouse's notifications durable is made with every filter", applyMakesClickHouseNotificationsWithEveryFilter},
 		{"the keyed lanes and fast batches are left to the held update, and a listener's stream owes the protected captures alone", applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate},
 		{"a consumer is made only once its stream's replicas are assigned and current", applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent},
@@ -228,55 +226,6 @@ func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing
 	}
 }
 
-// ENVOY_NOTIFICATIONS' row, whose max_msg_size waits for production's measurement, is unresolved:
-// under the hold before the cut, Apply leaves its absent stream unmade as unresolved, asks Withheld
-// nothing and makes none of its consumers, and Check reports the stream and its consumer missing
-// and owed. On a stream the hub holds, made at a fixture max_msg_size, Check owes the max_msg_size
-// as unresolved, and Apply, held or not, sends nothing, keeps the hub's max_msg_size and returns it
-// owed as unresolved. The breaks it catches are a stream made, or a max_msg_size written or
-// reported as a plain difference, while its max_msg_size is owed.
-func applyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt(t *testing.T, h *hub) {
-	row := rowNamed(t, topology.Stream)
-	var asked withholding
-	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
-	unmade := []reconcile.Change{{Stream: row.Name(), Owed: "its max_msg_size waits for INFRA-7052's input, so no apply makes it", Owing: reconcile.OwedUnresolved}}
-	if err != nil || !slices.Equal(changes, unmade) || len(asked.asked) != 0 {
-		t.Fatalf("apply returned %v (%v), asking Withheld about %v; want %v and Withheld asked nothing", changes, err, asked.asked, unmade)
-	}
-	if _, err := h.admin.StreamInfo(row.Name()); !errors.Is(err, nats.ErrStreamNotFound) {
-		t.Fatalf("after the apply %s reads %v, want no stream", row.Name(), err)
-	}
-	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
-	if err != nil || len(differences) != 2 || differences[0].Field != "" || differences[0].Owing != reconcile.OwedUnresolved || differences[1].Owing != reconcile.OwedUnresolved {
-		t.Fatalf("Check returned %v (%v), want %s and its consumer missing and owed as unresolved", differences, err, row.Name())
-	}
-
-	fixture := atFixtureMsgSize(row)
-	if _, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{fixture}, reconcile.Options{Hold: true, BeforeCut: true}); err != nil {
-		t.Fatalf("make %s at a fixture max_msg_size: %v", row.Name(), err)
-	}
-	h.settle(t, []topology.Store{fixture})
-	const owed = "its max_msg_size waits for INFRA-7052's input, so apply keeps the hub's"
-	atLeast := fmt.Sprintf("at least %d", row.MaxMsgSizeOwed.Floor)
-	owedSize := reconcile.Difference{Stream: row.Name(), Field: "max_msg_size", Declared: atLeast, Deployed: "1048576", Owed: owed, Owing: reconcile.OwedUnresolved}
-	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
-	if err != nil || !slices.Contains(differences, owedSize) || slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
-		t.Fatalf("Check returned %v (%v), want owed differences alone, the max_msg_size among them as %+v", differences, err, owedSize)
-	}
-	keptSize := reconcile.Change{Stream: row.Name(), Field: "max_msg_size", From: "1048576", To: atLeast, Owed: owed, Owing: reconcile.OwedUnresolved}
-	for _, options := range []reconcile.Options{{Hold: true}, {}} {
-		watch := h.watchWrites(t)
-		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, options)
-		watch.requireNone(t, "an apply of the row whose max_msg_size is owed")
-		if err != nil || !slices.Contains(changes, keptSize) {
-			t.Fatalf("apply under %+v returned %v (%v), want the max_msg_size owed as %+v", options, changes, err, keptSize)
-		}
-		if size := h.stream(t, row.Name()).MaxMsgSize; size != fixtureMsgSize {
-			t.Fatalf("after the apply under %+v %s holds a max_msg_size of %d, want the hub's %d kept", options, row.Name(), size, fixtureMsgSize)
-		}
-	}
-}
-
 func applyMakesClickHouseNotificationsWithEveryFilter(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.Stream)
 	h.applied(t, []topology.Store{row})
@@ -289,15 +238,15 @@ func applyMakesClickHouseNotificationsWithEveryFilter(t *testing.T, h *hub) {
 	}
 }
 
-// Apply makes ENVOY_NOTIFICATIONS, at a fixture max_msg_size, with every capture but its two keyed
-// lanes and with no fast batches, so that Check owes the lanes and the fast batches to the held
-// streams update and finds nothing else. On a stream with the captures a listener makes it with, as
-// production's is, Check asks about the protected captures the row adds and about no other, and
-// finds nothing that is not owed. Once the held update adds the lanes and the fast batches, Apply and
-// Check find nothing. The breaks it catches are a keyed lane made or refused, and a capture in the
-// row that is neither production's nor one of those families.
+// Apply makes ENVOY_NOTIFICATIONS with every capture but its two keyed lanes and with no fast
+// batches, so that Check owes the lanes and the fast batches to the held streams update and finds
+// nothing else. On a stream with the captures a listener makes it with, as production's is, Check
+// asks about the protected captures the row adds and about no other, and finds nothing that is not
+// owed. Once the held update adds the lanes and the fast batches, Apply and Check find nothing. The
+// breaks it catches are a keyed lane made or refused, and a capture in the row that is neither
+// production's nor one of those families.
 func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate(t *testing.T, h *hub) {
-	row := atFixtureMsgSize(rowNamed(t, topology.Stream))
+	row := rowNamed(t, topology.Stream)
 	h.applied(t, []topology.Store{row})
 	modern, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
 	if err != nil {

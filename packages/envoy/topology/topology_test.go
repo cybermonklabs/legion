@@ -365,8 +365,8 @@ func TestEveryStoreHasAByteLimitOrNamesTheInputsItWaitsFor(t *testing.T) {
 			unresolved = append(unresolved, store.Name())
 		}
 	}
-	if !slices.Equal(unresolved, []string{topology.Stream, topology.MailboxStream, topology.ControlStream}) {
-		t.Errorf("the unresolved rows are %v, want ENVOY_NOTIFICATIONS', ENVOY_MAILBOXES' and ENVOY_CONTROL's", unresolved)
+	if !slices.Equal(unresolved, []string{topology.MailboxStream, topology.ControlStream}) {
+		t.Errorf("the unresolved rows are %v, want ENVOY_MAILBOXES' and ENVOY_CONTROL's", unresolved)
 	}
 	faulted := topology.Declared()
 	i := rowIndex(t, faulted, "KV_"+topology.InterestBucket)
@@ -376,53 +376,15 @@ func TestEveryStoreHasAByteLimitOrNamesTheInputsItWaitsFor(t *testing.T) {
 	}
 }
 
-// ENVOY_NOTIFICATIONS' max_msg_size waits for production's measurement of its largest retained
-// source, at least the 87,791-byte context-head floor, and holds the header an import adds to a
-// fast batch's message beside it. ENVOY_MAILBOXES' follows from the source limit alone: that limit
-// plus fan-out's rebuilt copy header at the context cap of 8, 4,803 + 65 × 8 = 5,323 B, and the
-// header the copy's import adds. A raised source limit raises the mailbox limit by as much. Neither
-// row declares a max_msg_size while the source limit is owed, and both are unresolved; once it is
-// measured, the mailbox row declares its own and owes nothing. The breaks it catches are a mailbox
-// limit that does not follow the source limit or counts the source's own import header, a guessed
-// max_msg_size in an owed one's place, an owed limit that names no owner, and a limit still owed,
-// to nobody, once its one input is there.
-func TestTheMailboxMessageSizeFollowsTheSourceLimit(t *testing.T) {
+// The hub's max_payload is the one bound on the size of a message of ENVOY_NOTIFICATIONS and
+// ENVOY_MAILBOXES. The break it catches is a max_msg_size on either row, which the hub would
+// enforce on every publish.
+func TestTheMessageStreamsDeclareNoMaxMsgSize(t *testing.T) {
 	t.Parallel()
-	notifications, mailboxes := rowNamed(t, topology.Stream), rowNamed(t, topology.MailboxStream)
-	for _, row := range []struct {
-		store  topology.Store
-		floor  int32
-		owedBy []string
-	}{
-		{notifications, 87_791 + int32(topology.FastBatchRequestInfoHeaderMaxBytes), []string{"INFRA-7052"}},
-		{mailboxes, 93_114 + int32(topology.RequestInfoHeaderMaxBytes), []string{"INFRA-7052"}},
-	} {
-		name, owed := row.store.Name(), row.store.MaxMsgSizeOwed
-		if owed == nil {
-			t.Fatalf("%s states its max_msg_size, want it owed", name)
+	for _, name := range []string{topology.Stream, topology.MailboxStream} {
+		if size := rowNamed(t, name).Config().MaxMsgSize; size > 0 {
+			t.Errorf("%s declares a max_msg_size of %d B, want none", name, size)
 		}
-		if owed.Floor != row.floor || !slices.Equal(owed.OwedBy(), row.owedBy) || owed.Source == "" {
-			t.Errorf("%s owes a max_msg_size of at least %d B to %v, sourced %q; want at least %d B owed to %v, with its source",
-				name, owed.Floor, owed.OwedBy(), owed.Source, row.floor, row.owedBy)
-		}
-		if size := row.store.Config().MaxMsgSize; size != 0 {
-			t.Errorf("%s renders a max_msg_size of %d while it is owed", name, size)
-		}
-		if !row.store.Unresolved() {
-			t.Errorf("%s reads resolved while its max_msg_size is owed", name)
-		}
-	}
-	raised := notifications
-	raised.MaxMsgSizeOwed = &topology.OwedLimit{Floor: 100_000 + int32(topology.FastBatchRequestInfoHeaderMaxBytes), Owed: notifications.MaxMsgSizeOwed.Owed}
-	if size, got := topology.MailboxMaxMsgSize(raised); size != 0 || got == nil || got.Floor != 105_323+int32(topology.RequestInfoHeaderMaxBytes) || !slices.Equal(got.OwedBy(), []string{"INFRA-7052"}) {
-		t.Errorf("at a source floor of 100,000 B the mailbox declares %d B and owes %+v, want none declared, and 105,323 B and the import's header owed to INFRA-7052", size, got)
-	}
-	measured := notifications
-	stream := *notifications.Stream
-	stream.MaxMsgSize = 120_000 + int32(topology.FastBatchRequestInfoHeaderMaxBytes)
-	measured.Stream, measured.MaxMsgSizeOwed = &stream, nil
-	if size, got := topology.MailboxMaxMsgSize(measured); size != 125_323+int32(topology.RequestInfoHeaderMaxBytes) || got != nil {
-		t.Errorf("at a measured source limit of 120,000 B the mailbox declares %d B and owes %+v, want 125,323 B and the import's header declared and nothing owed", size, got)
 	}
 }
 

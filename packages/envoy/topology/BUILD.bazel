@@ -42,7 +42,6 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
-        "export_test.go",
         "fixed_infra-7053_test.go",
         "fixed_infra-9512_live_test.go",
         "fixed_infra-9512_test.go",
@@ -56,15 +55,14 @@ go_test(
         "topology_test.go",
     ],
     data = glob(["testdata/*.json"]),  # keep
-    embed = [":topology"],
     deps = [
+        ":topology",
         "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

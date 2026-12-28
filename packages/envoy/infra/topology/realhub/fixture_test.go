@@ -49,8 +49,7 @@ var (
 
 // TestMain runs every test, and each envoy-infra it starts, under the pod input of a stack with no
 // callout before its cut, under the hold, the production default: apply expects the pre-cut grant
-// and withholds ENVOY_NOTIFICATIONS, given a fixture max_msg_size (fixtureMsgSizeArgs), for its
-// protected captures.
+// and withholds ENVOY_NOTIFICATIONS for its protected captures.
 func TestMain(m *testing.M) {
 	for _, setting := range [][2]string{{"ENVOY_TOPOLOGY_CUT_STATE", "unset"}, {"ENVOY_TOPOLOGY_HOLD", "reserved"}} {
 		if err := os.Setenv(setting[0], setting[1]); err != nil {
@@ -822,11 +821,6 @@ var notificationFamilies = []string{
 	"notifications.envoy.catchup.visibility",
 	"notifications.envoy.catchup.witness",
 	"notifications.envoy.hold.barrier",
-}
-
-// So that ENVOY_NOTIFICATIONS' row is resolved, and only its protected captures withhold it.
-func fixtureMsgSizeArgs() []string {
-	return []string{"--fixture-msg-size", topology.Stream + "=" + strconv.Itoa(1<<20)}
 }
 
 // ENVOY_NOTIFICATIONS' row is the table's first, so its owed lines come before the others.

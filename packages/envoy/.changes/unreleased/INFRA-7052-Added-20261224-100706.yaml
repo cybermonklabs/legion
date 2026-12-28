@@ -14,12 +14,7 @@ body: |-
   `--servers`, and so do `check` and `deny-check`.
   With `ENVOY_TOPOLOGY_REPORT` set it records its run, digest, result, refused
   and owed differences and `job-hold` in that ConfigMap. A create of `ENVOY_NOTIFICATIONS` carries
-  every capture but its two keyed lanes, which are owed. `ENVOY_NOTIFICATIONS` and
-  `ENVOY_MAILBOXES` state their `max_msg_size` as owed, to production's measurement of the largest
-  retained source and to that source limit plus the growth of fan-out's copy, so `apply` makes
-  neither and keeps a held stream's value, `check`, `apply` and the record report it owed as
-  `unresolved`, `list --json` names it under `maxMsgSizeOwed`, and `--fixture-msg-size` gives such
-  a stream a value on a fixture hub.
+  every capture but its two keyed lanes, which are owed.
 time: 2026-12-24T10:07:06Z
 custom:
   Issue: INFRA-7052

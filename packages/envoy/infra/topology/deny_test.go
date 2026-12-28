@@ -96,7 +96,7 @@ func applyWithholdsProtectedCaptures(t *testing.T, h *commandHub) {
 				unsetenv(t, row.unset)
 			}
 			var stdout, stderr bytes.Buffer
-			code := row.fixture.Command(testwait.Context(t), h.args("apply", fixtureMsgSizeArgs()...), &stdout, &stderr)
+			code := row.fixture.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr)
 			require.Equal(t, 0, code, stderr.String())
 			require.Empty(t, stderr.String())
 			_, there := h.streamOf(t, topology.Stream)
@@ -119,13 +119,12 @@ func applyWithholdsProtectedCaptures(t *testing.T, h *commandHub) {
 // family it covers, without a write: it names each family with none as not judged, waiting for the
 // auth service, and exits 0; a static user that can publish on one family refuses that family alone
 // and exits 1; a hub's listener that lacks the families' denies is refused by name on each family
-// its grant reaches, and on none with them; and an unset layout input refuses. Given the fixture
-// max_msg_size, it names the families an apply given the same fixture withholds. A stream the hub
-// holds without one of its captures adds that capture under off, and nothing under the hold,
-// whatever the input. A pod input under which apply exits without acting adds nothing. The breaks
-// it catches are a fault that exits 0, a wait that exits 1, a read of what the run adds that misses
-// an update's capture, a deny-check that reads the rows other than its apply, and one that judges
-// by none of the release's rows.
+// its grant reaches, and on none with them; and an unset layout input refuses. It names the
+// families an apply withholds. A stream the hub holds without one of its captures adds that capture
+// under off, and nothing under the hold, whatever the input. A pod input under which apply exits
+// without acting adds nothing. The breaks it catches are a fault that exits 0, a wait that exits 1,
+// a read of what the run adds that misses an update's capture, a deny-check that reads the rows
+// other than its apply, and one that judges by none of the release's rows.
 func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	denyInput(t, "reserved")
@@ -133,7 +132,7 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 	check := func(t *testing.T, fixture command.Fixture) (int, []string, []string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := fixture.Command(testwait.Context(t), h.args("deny-check", fixtureMsgSizeArgs()...), &stdout, &stderr)
+		code := fixture.Command(testwait.Context(t), h.args("deny-check"), &stdout, &stderr)
 		return code, lines(stdout.String()), lines(stderr.String())
 	}
 	waiting := familyLines("family <family> of stream ENVOY_NOTIFICATIONS: not judged: "+waitingFor("<family>"), notificationFamilies)
@@ -180,9 +179,9 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 	})
 	require.Empty(t, watch.take(t), "deny-check sent a write")
 
-	t.Run("the families a fixture apply withholds", func(t *testing.T) {
+	t.Run("the families an apply withholds", func(t *testing.T) {
 		var applied, stderr bytes.Buffer
-		require.Equal(t, 0, denyFixture().Command(testwait.Context(t), h.args("apply", fixtureMsgSizeArgs()...), &applied, &stderr), stderr.String())
+		require.Equal(t, 0, denyFixture().Command(testwait.Context(t), h.args("apply"), &applied, &stderr), stderr.String())
 		var withheld []string
 		for _, line := range lines(applied.String()) {
 			if families, ok := strings.CutPrefix(line, "left stream ENVOY_NOTIFICATIONS unmade: "+waitingFor("")); ok {
@@ -197,7 +196,7 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 			family, _, _ := strings.Cut(strings.TrimPrefix(line, "family "), " of stream ENVOY_NOTIFICATIONS: not judged")
 			judged = append(judged, family)
 		}
-		require.Equal(t, withheld, judged, "deny-check given the fixture names the families the fixture apply withholds")
+		require.Equal(t, withheld, judged, "deny-check names the families the apply withholds")
 	})
 
 	h.makeReserved(t, rowOf(t, topology.Stream))

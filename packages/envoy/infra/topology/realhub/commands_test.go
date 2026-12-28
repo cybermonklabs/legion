@@ -81,9 +81,9 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			}
 			passed := t.Run(fmt.Sprintf("forcing_%d", forcing), func(t *testing.T) {
 				h := newHub(t, bin, false)
-				// apply holds ENVOY_NOTIFICATIONS only once the stack's operator made it, and leaves
-				// it unmade while its max_msg_size is owed; and with a member stopped, apply's make of
-				// the held stream's consumer fails waiting for that member's copy.
+				// apply holds ENVOY_NOTIFICATIONS only once the stack's operator made it, and withholds
+				// it until then; and with a member stopped, apply's make of the held stream's consumer
+				// fails waiting for that member's copy.
 				h.makeReserved(t)
 				h.makeReservedConsumers(t)
 				i := h.follower(t)
@@ -522,7 +522,7 @@ func (h *hub) initialApply(t *testing.T) {
 // applies.
 func (h *hub) initialApplyAs(t *testing.T, id identity) {
 	t.Helper()
-	h.topology(t, "apply", id, fixtureMsgSizeArgs()...).wantWithheld(t, madeLines()...)
+	h.topology(t, "apply", id).wantWithheld(t, madeLines()...)
 	h.makeReserved(t)
 	h.topology(t, "apply", id).wantBesideOwed(t, 0, append(heldLines(),
 		"made consumer "+topology.ClickHouseNotificationsDurable+" on stream "+topology.Stream)...)

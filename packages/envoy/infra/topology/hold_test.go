@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -78,17 +77,15 @@ func readRecordOf(t *testing.T, record *command.FakeRecord) readRecord {
 }
 
 // Under ENVOY_TOPOLOGY_HOLD unset or reserved, on a stack that has not cut, apply makes a reserved
-// row's missing stream only where its create captures no protected family: given the fixture
-// max_msg_size of ENVOY_NOTIFICATIONS, it makes nothing of that stream, prints it and its declared
-// consumer owed, refuses neither, makes every other row, and exits 0, its record reading passed with
-// the owed reasons waiting for the auth service and topology job.
-// Once the operator has made the stream, as production holds it with no max_msg_size, the held
-// apply makes the declared consumer it lacks, sends nothing for the stream, owes its keyed lanes,
-// fast batches and max_msg_size, the last unresolved in its record, and refuses a raise it would
-// make without the hold, exiting 0. Under off it makes the raise. The breaks it catches are a
-// reserved stream made with its protected captures or changed under the hold, a missing declared
-// consumer left unmade, an owed max_msg_size left out of the record, and a non-zero exit for the
-// hold's skip.
+// row's missing stream only where its create captures no protected family: it makes nothing of
+// ENVOY_NOTIFICATIONS, prints it and its declared consumer owed, refuses neither, makes every other
+// row, and exits 0, its record reading passed with the owed reasons waiting for the auth service
+// and topology job.
+// Once the operator has made the stream, the held apply makes the declared consumer it lacks, sends
+// nothing for the stream, owes its keyed lanes and fast batches, and refuses a raise it would make
+// without the hold, exiting 0. Under off it makes the raise. The breaks it catches are a reserved
+// stream made with its protected captures or changed under the hold, a missing declared consumer
+// left unmade, and a non-zero exit for the hold's skip.
 func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")
@@ -96,7 +93,7 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	row := rowOf(t, topology.Stream)
 	record := &command.FakeRecord{}
 	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply", fixtureMsgSizeArgs()...), &stdout, &stderr, record), stderr.String())
+	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
 	require.False(t, heldLine(stdout.String(), topology.Stream), stdout.String())
 	_, there := h.streamOf(t, topology.Stream)
 	require.False(t, there, "the held apply made the reserved stream with its protected captures")
@@ -132,11 +129,8 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 		`ENVOY_NOTIFICATIONS allow_batched true`,
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.brokerwake.>"`,
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.notice.>"`,
-		fmt.Sprintf("ENVOY_NOTIFICATIONS max_msg_size at least %d", 87_791+topology.FastBatchRequestInfoHeaderMaxBytes),
 	}, owedFields(stdout.String()))
-	read = readRecordOf(t, record)
-	require.Equal(t, "passed", read.result)
-	require.Contains(t, read.owed, map[string]string{"store": "ENVOY_NOTIFICATIONS", "field": "max_msg_size", "reason": "unresolved"})
+	require.Equal(t, "passed", readRecordOf(t, record).result)
 
 	h.update(t, topology.Stream, func(config *nats.StreamConfig) { config.MaxBytes = 64 << 20 })
 	watch.take(t)
@@ -263,15 +257,14 @@ func recordInput(t *testing.T, hold string) {
 // apply records its run in the ConfigMap ENVOY_TOPOLOGY_REPORT names. Its first write replaces the
 // shared fields, a fresh run id, the digest of the listing that list --json prints, no result,
 // refused, owed or failure, with job-hold, and keeps every other key; its end write sets the
-// result: passed, ENVOY_CONTROL and ENVOY_NOTIFICATIONS' max_msg_size left owed as unresolved;
-// refused, naming the difference; failed, naming the error. Outside the stand-up input, on a stack
-// with a callout, generations that are empty or missing write no job-hold and fail the run, naming
-// the input; under the stand-up input and on a stack with no callout the run writes no job-hold,
-// no failure for it, and passes. A run whose id another run's replaced writes no result, and so
-// does an end write that meets another write: under another run's id it exits by its other rules,
-// under its own it exits 1. A first write that another run's write meets ends the run, which leaves
-// that run's record and the hub as they are. A run with the variable unset reads and writes no
-// record.
+// result: passed, ENVOY_CONTROL left owed as unresolved; refused, naming the difference; failed,
+// naming the error. Outside the stand-up input, on a stack with a callout, generations that are
+// empty or missing write no job-hold and fail the run, naming the input; under the stand-up input
+// and on a stack with no callout the run writes no job-hold, no failure for it, and passes. A run
+// whose id another run's replaced writes no result, and so does an end write that meets another
+// write: under another run's id it exits by its other rules, under its own it exits 1. A first
+// write that another run's write meets ends the run, which leaves that run's record and the hub as
+// they are. A run with the variable unset reads and writes no record.
 func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	digest := listingDigest(t)
 	other := strings.Repeat("e", 32)
@@ -296,7 +289,6 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.Equal(t, "passed", read.result)
 		require.False(t, read.hasRefused)
 		require.Contains(t, read.owed, map[string]string{"store": "ENVOY_CONTROL", "reason": "unresolved"})
-		require.Contains(t, read.owed, map[string]string{"store": "ENVOY_NOTIFICATIONS", "field": "max_msg_size", "reason": "unresolved"})
 		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID, Generations: map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}}, read.jobHold)
 		require.Equal(t, "a key of another writer", record.Data["kept"])
 		require.True(t, liftable(read, digest))
@@ -584,16 +576,15 @@ func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
 }
 
 // prepare makes the hub as startHub's prepare leaves it, whatever the row before left: it deletes
-// each stream the table does not declare and each declared one that differs from its row, at the
-// fixture max_msg_size, in anything its owners do not owe, makes each copied bucket and reserved
-// stream the hub then lacks as startHub does, applies the table and waits for every copy.
+// each stream the table does not declare and each declared one that differs from its row in
+// anything its owners do not owe, makes each copied bucket and reserved stream the hub then lacks
+// as startHub does, applies the table and waits for every copy.
 func (h *commandHub) prepare(t *testing.T) {
 	t.Helper()
+	rows := topology.Declared()
 	declared := map[string]bool{}
-	var rows []topology.Store
-	for _, store := range topology.Declared() {
+	for _, store := range rows {
 		declared[store.Name()] = true
-		rows = append(rows, atFixtureMsgSize(store))
 	}
 	differences, err := reconcile.Check(testwait.Context(t), h.adminConn, rows, nil)
 	require.NoError(t, err)

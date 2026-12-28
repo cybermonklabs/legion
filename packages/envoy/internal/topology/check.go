@@ -186,26 +186,11 @@ func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes 
 }
 
 func unresolvedReason(store topology.Store) string {
-	var waits []string
-	if store.Config().MaxBytes <= 0 {
-		waits = append(waits, "its byte limit waits for "+owing(store.OwedBy(), "capacity bound"))
+	bounds := make([]string, 0, len(store.OwedBy()))
+	for _, owner := range store.OwedBy() {
+		bounds = append(bounds, owner+"'s capacity bound")
 	}
-	if owed := store.MaxMsgSizeOwed; owed != nil {
-		waits = append(waits, maxMsgSizeWaits(owed))
-	}
-	return strings.Join(waits, ", and ") + ", so no apply makes it"
-}
-
-func maxMsgSizeWaits(owed *topology.OwedLimit) string {
-	return "its max_msg_size waits for " + owing(owed.OwedBy(), "input")
-}
-
-func owing(owners []string, what string) string {
-	each := make([]string, 0, len(owners))
-	for _, owner := range owners {
-		each = append(each, owner+"'s "+what)
-	}
-	return strings.Join(each, " and ")
+	return "its byte limit waits for " + strings.Join(bounds, " and ") + ", so no apply makes it"
 }
 
 type shown string
@@ -231,11 +216,6 @@ func compareStream(store topology.Store, held rawConfig, withheld Withholding) (
 	}
 	for _, subject := range lanes {
 		owed = append(owed, heldSubjectDifference(store.Name(), subject))
-	}
-	if size := store.MaxMsgSizeOwed; size != nil {
-		declared.MaxMsgSize = deployed.MaxMsgSize
-		owed = append(owed, Difference{Stream: store.Name(), Field: "max_msg_size", Declared: fmt.Sprintf("at least %d", size.Floor), Deployed: show(deployed.MaxMsgSize),
-			Owed: maxMsgSizeWaits(size) + ", so apply keeps the hub's", Owing: OwedUnresolved})
 	}
 	rules := streamRules
 	if store.AllowAtomic || store.AllowBatched {

@@ -34,8 +34,7 @@ type Change struct {
 type Owing int
 
 const (
-	// OwedUnresolved is a store whose byte limit or max_msg_size waits for an input its owners owe,
-	// or the max_msg_size of such a store the hub holds.
+	// OwedUnresolved is a store whose byte limit waits for an input its owners owe.
 	OwedUnresolved Owing = iota + 1
 	// OwedLane is a keyed lane, which only the held streams update adds.
 	OwedLane
@@ -207,12 +206,11 @@ func unansweredWrite(err error, changes ...Change) error {
 // A store that carries a stream identity (topology.Store.CarriesStreamID) is made with a fresh one,
 // and an existing such store that holds none, such as a KV_envoy_presence another table made, is
 // given a fresh one in its update, once, in place, its other settings and its stored keys kept, and
-// before its declared consumers are made. A store whose byte limit or max_msg_size is unresolved
+// before its declared consumers are made. A store whose byte limit is unresolved
 // (topology.Store.Unresolved) is never made: Apply returns a change that names it and its owed
 // inputs (Change.Owed), and makes none of its consumers; such a store the hub holds keeps its byte
-// limit, and its max_msg_size, which Apply returns as an owed change. A bucket a listener copies
-// (topology.Store.Copied) is never made either: Apply returns a MissingBucket for one the hub
-// lacks and goes on to the next store, and updates one the hub holds
+// limit. A bucket a listener copies (topology.Store.Copied) is never made either: Apply returns a
+// MissingBucket for one the hub lacks and goes on to the next store, and updates one the hub holds
 // as any other store. A stream is made without its keyed lanes, the subjects only the held streams
 // update adds (topology.Store.HeldSubjects), and an existing one keeps each it holds; for each the
 // stream lacks, and for its fast batches (topology.Store.AllowBatched), which Apply neither sets

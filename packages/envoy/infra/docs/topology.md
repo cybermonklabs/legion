@@ -38,15 +38,7 @@ that INFRA-7049 and INFRA-8633 owe, so the row is unresolved: `apply` makes no s
 the hold too, and prints it as `left stream ENVOY_MAILBOXES unmade: ...`; `check` prints it missing
 as owed.
 
-The `max_msg_size` of `ENVOY_NOTIFICATIONS`, owed to production's measurement of its largest
-retained source and at least 87,791 B plus the header an import adds to a fast batch's message
-(`topology.FastBatchRequestInfoHeaderMaxBytes`), and of `ENVOY_MAILBOXES`, that source limit plus
-the growth of fan-out's copy and the header its own import adds
-(`topology.RequestInfoHeaderMaxBytes`), makes both rows unresolved until it is measured:
-`apply` makes neither, keeps the `max_msg_size` of one the hub holds and prints it owed, as
-`check` does, `list --json` names it under `maxMsgSizeOwed` with its floor and the issues that owe
-it, the record owes it as `unresolved`, and on a fixture hub `apply` and `deny-check` take
-`--fixture-msg-size <stream>=<bytes>` for such a stream, as they take `--fixture-capacity`.
+Neither `ENVOY_NOTIFICATIONS` nor `ENVOY_MAILBOXES` declares a `max_msg_size`: the hub's `max_payload` is the one bound on the size of a message.
 
 Each store `apply` makes or updates carries the table's version in `envoy.topology.version` and
 the digest of its inputs in `envoy.topology.inputs`. The one input is the session bucket's age,
@@ -226,15 +218,7 @@ failed; and where the layout gate refuses.
 An identity can publish on a family where a subject of the family lies in its publish allow and
 outside each of its denies (`natsgrant.PassesFamily`), so several denies can cover a family that
 none covers alone.
-A static user can publish on a subject where its publish allow minus deny reaches it, or reaches
-the local subject of an import that carries the publish onto it: a service import of the user's
-account, onto its subject in the exporting account and onto each subject that account's mappings
-map it to; a stream import another account takes from the user's account, onto its local subject
-there; and every chain of those.
-A mapping of the user's own account adds nothing, since nats-server checks the allow against the
-subject the mapping gives, and a token holding a placeholder (`$1`, `{{...}}`) widens its subject to
-every subject from that token on.
-A static user whose name `auth.conf` does not give is a writer of no row.
+It judges the static users by the rule of `StaticUserCensus` above, so an `auth.conf` that the census refuses is a fault of every protected family.
 
 `deny-check`, run before `apply` with the same pod input and credentials, reads the declared
 stores without a write, as `apply` would find them, and runs the deny read over each protected
@@ -244,19 +228,6 @@ It prints `family <family> of stream <stream> refused: <reasons>` on stderr for 
 fault, and `family <family> of stream <stream>: not judged: waiting for the auth service: ...` on
 stdout for any other, and exits 1 where it refused any family.
 A run that adds no such capture, or whose pod input makes `apply` exit without acting, exits 0.
-
-`StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus`, a package of the Envoy module that
-imports nothing of this one, so a caller needs no Pulumi, judges the static users of one
-stack's rendered `auth.conf` by the same rule, over each row of a family table its caller gives
-whose capture overlaps a subject the stack's streams capture, which the caller also gives, matched
-as the deny read matches a capture with a family, so a wider capture such as `notifications.envoy.>`
-judges a `notifications.envoy.mailbox.>` row.
-It returns each judged row's capture with each static user that can publish on it, as
-`static:<name>`, or `nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each
-one the row does not name a writer; where no row is captured, it returns no row and no error.
-It refuses an empty table, no captured subject and an `auth.conf` it cannot read.
-`ReleasedFamilies` of the same package returns the rows of the release's own family table, the one
-the deny read judges with, to pass it as that table.
 
 `apply` and `deny-check` read their pod input from the environment, and a malformed value is a
 usage error:
@@ -300,8 +271,8 @@ bucket missing, or left a reserved stream absent that is not withheld; or
 `room` for an update or a create the hub had no room for, whose `row` is `declared` for a create, and `{"missingBucket":"<bucket>"}` for each missing
 copied bucket.
 `owed` lists `{"store","consumer","field","reason"}` with the reason `unresolved` (a store whose
-byte limit or `max_msg_size` waits), `lane key`, `held update`, `waiting for the auth service` (a
-withheld row's stream or field), or `topology job` (a declared consumer of a withheld absent stream).
+byte limit waits), `lane key`, `held update`, `waiting for the auth service` (a withheld row's
+stream or field), or `topology job` (a declared consumer of a withheld absent stream).
 `failure` holds the error, with `failed` alone.
 The end write is an update on the version the run read with its own run id; where another run's
 id stands, the run writes nothing, and where the record changed under its own id, it writes nothing
@@ -333,6 +304,6 @@ With no bound, a member that stays down, or a hub that stays without a leader, h
 `check` refuses the flag.
 
 If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
-Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit or `max_msg_size` is owed or whose row is withheld, or, under the hold, refusing differences; or check found no difference but owed ones; or deny-check refused no family.
+Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit is owed or whose row is withheld, or, under the hold, refusing differences; or check found no difference but owed ones; or deny-check refused no family.
 Exit `1` means drift, a refused change outside the hold, a missing copied bucket, a family deny-check refuses, a failed request, record write or admission, or a run that exits without acting.
 Exit `2` means a usage error, including both credential flags or neither credential flag, and a malformed pod input.
