@@ -145,6 +145,7 @@ type Runtime struct {
 	mu                       sync.Mutex
 	changed                  chan struct{}
 	watch                    map[claim.Token]runtime.Locator
+	lostExits                map[claim.Token]lostExit
 	observer                 *observer
 	sessions                 map[claim.Token]launchedSession
 	dispatchTokenClaims      map[claim.Token]string
@@ -407,7 +408,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
-	r.launchers.reported = r.launcherReported
+	r.launchers.reported, r.launchers.lost = r.launcherReported, r.launcherLost
 	r.podShapes = podShapes(r)
 	return r, nil
 }

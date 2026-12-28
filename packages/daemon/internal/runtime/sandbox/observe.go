@@ -221,21 +221,28 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if pod.Status.Phase != corev1.PodRunning {
 		return observe(runtime.Alive, "pod %s (uid %s) %s", name, pod.UID, phaseOf(pod))
 	}
+	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
 	status, statusNote := containerStatus(pod, container), ""
 	if status == nil {
-		if len(podMoved) == 0 {
+		if len(podMoved) == 0 && !r.exitReported(loc, state, connected) {
 			return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
 		}
-		// A pod holding a moved address is decided by its launcher's report, which needs no
-		// container status: an empty one reads as a container running, never restarted.
+		// The launcher's report decides a pod holding a moved address, and a generation's reported
+		// exit, without a container status: an empty one reads as a container running, never
+		// restarted.
 		status, statusNote = &corev1.ContainerStatus{Name: container}, "; Running, it has no status for container "+container
 	}
-	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
 	if connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
 		moved, carried, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
 		moved = append(slices.Clip(podMoved), moved...)
 		var obs observation
 		switch {
+		case err != nil && len(podMoved) > 0:
+			// The pod's move already waits for the turn; the unreadable record is decided when the
+			// turn ends, as it is alone.
+			obs = observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, whose addresses cannot be compared: %v; the pod holds addresses a pod launched now is not handed: %s",
+				name, pod.UID, role, state.Child.Generation, err, describeMoved(podMoved))
+			obs.AfterTurn = true
 		case err != nil:
 			obs = observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, whose addresses cannot be compared: %v",
 				name, pod.UID, role, state.Child.Generation, err)
@@ -258,7 +265,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if !connected {
 		// Loss of contact proves no exit, but an exit the launcher reported before it lost contact
 		// still ends the generation.
-		if exit, ok := r.launchers.lostExit(loc.Claim, loc.Sandbox.PodUID); ok && exit.Generation == loc.Sandbox.Generation {
+		if exit, ok := r.lostExit(loc.Claim, loc.Sandbox.PodUID); ok && exit.Generation == loc.Sandbox.Generation {
 			return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s), then its launcher lost contact with this daemon",
 				name, pod.UID, role, exit.Generation, exit.Code, exit.Signal)
 		}
@@ -266,12 +273,15 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 			return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
 		}
 		// The pod's move waits for the turn, unless the record of the generation the claim runs
-		// holds a move the turn does not wait for, or cannot be read.
+		// holds a move the turn does not wait for. A record that cannot be read waits with it and is
+		// decided when the turn ends.
 		moved, _, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
 		switch moved = append(slices.Clip(podMoved), moved...); {
 		case err != nil:
-			return observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s; the addresses of role %s's generation %d cannot be compared: %v",
-				name, pod.UID, describeMoved(podMoved), role, loc.Sandbox.Generation, err)
+			held := observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s; the addresses of role %s's generation %d cannot be compared: %v; role %s's launcher has not reached this daemon%s%s",
+				name, pod.UID, describeMoved(podMoved), role, loc.Sandbox.Generation, err, role, statusNote, containerRestarts(status))
+			held.AfterTurn = true
+			return held
 		case !waitsForTurn(moved):
 			return observe(runtime.StaleAddress, "pod %s (uid %s) role %s's generation %d holds addresses a generation started now is not handed: %s",
 				name, pod.UID, role, loc.Sandbox.Generation, describeMoved(moved))
@@ -299,6 +309,16 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		gone.markOutOfMemory(pod, outOfMemory(container, status.LastTerminationState.Terminated))
 		return gone
 	}
+}
+
+// exitReported says whether the recorded generation's launcher reported its exit: in the state of
+// a connected launcher running no child, or before a launcher lost contact.
+func (r *Runtime) exitReported(loc runtime.Locator, state shimwire.LauncherState, connected bool) bool {
+	if connected {
+		return state.Child == nil && state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation
+	}
+	exit, ok := r.lostExit(loc.Claim, loc.Sandbox.PodUID)
+	return ok && exit.Generation == loc.Sandbox.Generation
 }
 
 func containerRestarts(status *corev1.ContainerStatus) string {

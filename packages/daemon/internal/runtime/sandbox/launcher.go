@@ -46,16 +46,10 @@ type launchers struct {
 	memoryKills      memoryKillQueues
 	volume           runtime.VolumeReported
 	reported         func(token claim.Token)
-	log              *slog.Logger
-
-	// lostExits holds, by claim, the last generation exit a launcher reported before its stream
-	// closed: the report stays evidence of that exit after the route that carried it is gone.
-	lostExits map[claim.Token]lostExit
-}
-
-type lostExit struct {
-	podUID string
-	exit   shimwire.LauncherExit
+	// lost is told the generation exit a session reported when its stream closes: the report
+	// stays evidence of that exit after the route that carried it is gone.
+	lost func(token claim.Token, podUID string, exit shimwire.LauncherExit)
+	log  *slog.Logger
 }
 
 type launcherSession struct {
@@ -187,49 +181,21 @@ func (s *launcherSession) deliver(id string, frame shimwire.Frame) {
 	}
 }
 
-// remove drops the session from the claim's live sessions, and keeps the generation exit it
-// reported, the claim's newest, whether or not a later hello replaced the session first: a hello
-// is no report, and the evidence goes only with the claim (forgetExit).
+// remove drops the session from the claim's live sessions, and hands on the generation exit it
+// reported, whether or not a later hello replaced the session first: a hello is no report.
 func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	session.mu.Lock()
 	exit := session.state.LastExit
 	session.mu.Unlock()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.sessions[token] == session {
 		delete(d.sessions, token)
 	}
-	if exit == nil {
-		return
+	lost := d.lost
+	d.mu.Unlock()
+	if exit != nil && lost != nil {
+		lost(token, session.podUID, *exit)
 	}
-	if kept, ok := d.lostExits[token]; ok && kept.exit.Generation > exit.Generation {
-		return
-	}
-	if d.lostExits == nil {
-		d.lostExits = map[claim.Token]lostExit{}
-	}
-	d.lostExits[token] = lostExit{podUID: session.podUID, exit: *exit}
-}
-
-// lostExit returns the newest generation exit a launcher of the claim in pod podUID reported
-// before its stream closed.
-func (d *launchers) lostExit(token claim.Token, podUID string) (shimwire.LauncherExit, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	lost, ok := d.lostExits[token]
-	if !ok || lost.podUID != podUID {
-		return shimwire.LauncherExit{}, false
-	}
-	return lost.exit, true
-}
-
-func (d *launchers) forgetExit(token claim.Token) {
-	if d == nil {
-		return
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	delete(d.lostExits, token)
 }
 
 func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {

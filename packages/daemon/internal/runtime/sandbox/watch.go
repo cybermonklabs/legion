@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type observer struct {
@@ -41,6 +42,41 @@ func (r *Runtime) launcherReported(token claim.Token) {
 	}
 }
 
+// lostExit is the newest generation exit a launcher of a watched claim reported before its stream
+// closed. It goes with the claim's watch, so a claim forgotten, or ended under the watch, keeps
+// none, and a close after that keeps none either.
+type lostExit struct {
+	podUID string
+	exit   shimwire.LauncherExit
+}
+
+func (r *Runtime) launcherLost(token claim.Token, podUID string, exit shimwire.LauncherExit) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, watched := r.watch[token]; !watched {
+		return
+	}
+	if kept, ok := r.lostExits[token]; ok && kept.exit.Generation > exit.Generation {
+		return
+	}
+	if r.lostExits == nil {
+		r.lostExits = map[claim.Token]lostExit{}
+	}
+	r.lostExits[token] = lostExit{podUID: podUID, exit: exit}
+}
+
+// lostExit returns the newest generation exit a launcher of the watched claim in pod podUID
+// reported before its stream closed.
+func (r *Runtime) lostExit(token claim.Token, podUID string) (shimwire.LauncherExit, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lost, ok := r.lostExits[token]
+	if !ok || lost.podUID != podUID {
+		return shimwire.LauncherExit{}, false
+	}
+	return lost.exit, true
+}
+
 func (r *Runtime) adopt(locs []runtime.Locator, whole bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -65,11 +101,11 @@ func (r *Runtime) adopt(locs []runtime.Locator, whole bool) {
 func (r *Runtime) forget(token claim.Token) {
 	r.mu.Lock()
 	delete(r.watch, token)
+	delete(r.lostExits, token)
 	delete(r.sessions, token)
 	delete(r.dispatchTokenUnread, token)
 	live, moved := r.keepDispatchToken(token, "", false)
 	r.mu.Unlock()
-	r.launchers.forgetExit(token)
 	r.logLiveDispatchTokens(live, moved)
 }
 
@@ -77,6 +113,7 @@ func (r *Runtime) forgetIf(loc runtime.Locator) {
 	r.mu.Lock()
 	if current, ok := r.watch[loc.Claim]; ok && current.Incarnation == loc.Incarnation {
 		delete(r.watch, loc.Claim)
+		delete(r.lostExits, loc.Claim)
 	}
 	if named, ok := r.sessions[loc.Claim]; ok && named.incarnation == loc.Incarnation {
 		delete(r.sessions, loc.Claim)
