@@ -1723,7 +1723,6 @@ At the containment step the verifier judges `natslayout/reviewed`'s cut writer s
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
 `envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
-No rollback of a stack that has applied a step goes below this release.
 
 ### The held render
 
