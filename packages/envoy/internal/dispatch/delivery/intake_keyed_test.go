@@ -797,8 +797,27 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 			t.Errorf("the stop logged %q (%v)", message, record["error"])
 		}
 	}
+	waitFor(t, func() bool { return !holdLive(t, pool, intake.holder) }, func() string {
+		return "the stopped intake still holds the durable's hold"
+	})
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	tries := newHoldTries()
+	replacement := newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	tries.on(replacement)
+	t.Cleanup(func() {
+		finalized := make(chan struct{})
+		go func() {
+			defer close(finalized)
+			replacement.waitFinalizers()
+		}()
+		moveTicks(t, tries.clock, intakeFlushWait, func() bool { return closedChannel(finalized) }, func() string {
+			return fmt.Sprintf("the replacement's finalizer has not returned; its hold clock stands at %s, with %v armed", tries.clock.Now(), tries.clock.Armed())
+		})
+	})
+	runIntake(t, replacement)
+	if !tries.first(t, "the replacement's first try") {
+		tries.untilDelivering(t, "the replacement to take the durable over")
+	}
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("2"), []string{"start 2", "end 2"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 2's events = %q, want %q: the next process handles the message published during the stop", events, want)
