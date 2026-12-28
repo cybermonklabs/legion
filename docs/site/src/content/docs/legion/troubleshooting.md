@@ -1187,11 +1187,9 @@ read, are refused `CLAIM_UNSETTLED` instead, each left exactly as the request fo
 nobody read whether a turn of it runs. A claim stored working that no process stands behind is
 refused
 `CLAIM_NOT_RUNNING`, naming `--fresh-session` as what starts it again, because this command has
-no agent to ask; for the project's own controller claim, which `--fresh-session` refuses and
-whose keeper ends its turn only once that turn has stayed open longer than
-`controller_turn_bound_minutes` (90 by default, `0` off), it names
-`legion claims stop --claim <token>`, which waits for no bound, after which the keeper retries
-the stopped controller.
+no agent to ask; for the project's own controller claim, which `--fresh-session` refuses, it
+names `legion claims stop --claim <token>`, after which the keeper launches the queued
+controller.
 A handoff Oh My Pi refused — one asked for in a turn, a session with nothing to hand off — or
 answered with no document, or with a result that is not an object (`Oh My Pi gave a handoff
 result that is not an object. The daemon cannot say if the session changed.`), is printed with
@@ -2015,14 +2013,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   delivery, and its task is held for that turn's end rather than sent again at every sweep and
   hello. When the turn's start arrives, **`supervise: the turn the agent reported has begun`**
   records the delivery it confirms, if any. The daemon logs no second start.
-  When no start or end arrives, the next sweep asks the agent.
-  **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
-  **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
-- **`supervise: the agent is in no prompt; a turn that held an unread phase task is over`** at Info,
-  with the `delivery` and `phase`, means the sweep found the worker idle without reading the end of
-  its turn. The daemon ends the turn so the phase task can be sent under the same delivery ID.
-  If the worker is still streaming or does not answer, the claim stays working and the next sweep
-  asks again while the task is still eligible.
+  The turn ends at its end on the agent's stream or at the end of the process.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the

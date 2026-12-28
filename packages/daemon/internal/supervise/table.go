@@ -166,24 +166,11 @@ type ReportSettled struct {
 	Retired bool
 }
 
-type StallBackstop struct {
-	Claim    claim.Token
-	Bound    time.Duration
-	Deadline time.Time
-	Step     StepRecord
-}
-
 type ReviewHeadMoved struct {
 	Claim      claim.Token
 	Generation uint64
 	Head       string
 	Turn       bool
-}
-
-type TurnPastBound struct {
-	Claim     claim.Token
-	Bound     time.Duration
-	TurnStart time.Time
 }
 
 type PodUpdateOpen struct {
@@ -437,9 +424,7 @@ func (Timer) isEvent()                 {}
 func (StalePlugin) isEvent()           {}
 func (RecordedDeath) isEvent()         {}
 func (ReportSettled) isEvent()         {}
-func (StallBackstop) isEvent()         {}
 func (ReviewHeadMoved) isEvent()       {}
-func (TurnPastBound) isEvent()         {}
 func (PodUpdateOpen) isEvent()         {}
 func (PodUpdateEnded) isEvent()        {}
 func (RoundHoldReleased) isEvent()     {}
@@ -518,9 +503,7 @@ const (
 	onStalePlugin   eventKind = "stale_plugin"
 	onRecordedDeath eventKind = "recorded_death"
 	onReportSettled eventKind = "report_settled"
-	onStallBackstop eventKind = "stall_backstop"
 	onReviewHead    eventKind = "review_head_moved"
-	onTurnPastBound eventKind = "turn_past_bound"
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
 	onPodUpdateEnded     eventKind = "pod_update_ended"
@@ -572,12 +555,8 @@ func kindOf(ev Event) eventKind {
 		return onRecordedDeath
 	case ReportSettled:
 		return onReportSettled
-	case StallBackstop:
-		return onStallBackstop
 	case ReviewHeadMoved:
 		return onReviewHead
-	case TurnPastBound:
-		return onTurnPastBound
 	case PodUpdateOpen:
 		return onPodUpdateOpen
 	case PodUpdateEnded:
@@ -738,7 +717,7 @@ var table map[key]rule
 func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn of the working row is over; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
+	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn of the working row is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
@@ -867,23 +846,11 @@ func fillTable(t *builder) {
 	t.row(onReportSettled, "a report settled: reconsider the launch that waited for it", relaunchAfterReport,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, slices.Concat(live, processless)...)
 
-	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
-	t.ignore(onStallBackstop, "the claim is in no turn, so its record names no turn to end",
-		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
-	t.ignore(onStallBackstop, noProcess, gone...)
-
 	t.row(onReviewHead, "the reviewer's process reads another head than its record's: start it again at the record's head", relaunchAtReviewHead,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, prompted...)
 	t.ignore(onReviewHead, "the claim is in a turn; the end of that turn asks again", StateWorking)
 	t.ignore(onReviewHead, "a launch is under way or none is made, and the launch that starts its process reads the record's head itself", unready...)
 	t.ignore(onReviewHead, noProcess, gone...)
-
-	t.row(onTurnPastBound, "the turn stayed open past its bound: end the launch, keep the task owed, and bring the session back", turnPastBound,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
-	t.ignore(onTurnPastBound, "the claim is in no turn, so no turn of it is open past the bound",
-		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
-	t.ignore(onTurnPastBound, noProcess, gone...)
 
 	inRound := []ClaimState{StateQueued, StateLaunching, StateShimConnected,
 		StateRegistered, StateReady, StateWorking, StateIdle}
@@ -1035,11 +1002,8 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 		m.tellAnsweredFailures(ctx)
-		if m.claim.State == StateWorking {
-			if m.restoredTurn && m.unnumberedShim {
-				return m.askRestoredTurn(ctx, ev)
-			}
-			return m.askTurnOver(ctx, ev)
+		if m.restoredTurn && m.unnumberedShim && m.claim.State == StateWorking {
+			return m.askRestoredTurn(ctx, ev)
 		}
 		return m.sendPending(ctx)
 	}, TimerProbe, m.deps.Timeouts.Probe)
@@ -1122,64 +1086,6 @@ func reconnected(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	return m.sendPending(ctx)
-}
-
-const unansweredAsksWarn = 3
-
-func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
-	reconcile := !m.askFirst && !m.busyTurn
-	if reconcile {
-		p := m.claim.Pending
-		if p == nil || p.Phase == "" || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() ||
-			m.compacting != nil || m.awaitsResult() {
-			return nil
-		}
-		if _, open := m.claim.OpenTurn(); !m.turnStartRead && !open {
-			return nil
-		}
-	}
-	conn, ok := m.deps.Conns.Conn(m.claim.Token)
-	if !ok {
-		return nil
-	}
-	streaming, answered := m.streaming(ctx, conn)
-	if !answered {
-		if m.askFirst || m.busyTurn {
-			m.unansweredAsks++
-			level := slog.LevelInfo
-			if m.unansweredAsks >= unansweredAsksWarn {
-				level = slog.LevelWarn
-			}
-			unanswered := "supervise: the agent did not say whether the turn an earlier daemon saw start is over; the claim stays working and the next sweep asks again"
-			if m.busyTurn {
-				unanswered = "supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again"
-			}
-			m.log.Log(ctx, level, unanswered, "unanswered", m.unansweredAsks)
-		}
-		return nil
-	}
-	m.unansweredAsks = 0
-	if streaming {
-		m.askFirst = false
-		return nil
-	}
-	if reconcile {
-		p := m.claim.Pending
-		m.log.Info("supervise: the agent is in no prompt; a turn that held an unread phase task is over",
-			"delivery", p.ID, "phase", string(p.Phase))
-	} else {
-		over := "supervise: the turn an earlier daemon saw start is over"
-		if m.busyTurn {
-			over = "supervise: the agent is in no prompt; the turn it reported is over"
-		}
-		if m.awaitsResult() {
-			m.log.Info(over, "outstanding", m.outstanding)
-		} else {
-			m.log.Info(over)
-		}
-	}
-	m.forgetOutstanding()
-	return turnEnded(m, ctx, ev)
 }
 
 func closed(m *Machine, ctx context.Context, _ Event) error {

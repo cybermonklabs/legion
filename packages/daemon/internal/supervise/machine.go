@@ -214,6 +214,13 @@ type StepRecord struct {
 	EndedAt       time.Time
 }
 
+func (s StepRecord) LastStep() time.Time {
+	if s.At.Before(s.TurnStartedAt) {
+		return s.TurnStartedAt
+	}
+	return s.At
+}
+
 const (
 	PodRoundPrefix    = "pod:"
 	PluginRoundPrefix = "plugin:"
@@ -440,7 +447,6 @@ type Deps struct {
 	SessionStoreFault       func(c Claim, detail string)
 	SessionGone             func(session string)
 	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
-	StallBackstopped        func(c Claim, stop StallBackstopStop)
 	ProviderErrorRunReached func(c Claim, reason string)
 	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
 	ClaimWriteRefused       func(WriteRefusal)
@@ -566,7 +572,6 @@ type Machine struct {
 	markedThrough         uint64
 	prompts               sentPrompts
 	openCalls             map[string]openCall
-	steppedAt             time.Time
 	answer                atomic.Pointer[sessionAnswer]
 	sessionFrom           uint64
 	lostCause             SessionLoss
@@ -593,7 +598,6 @@ type Machine struct {
 	turnOutcomeDecided    func()
 	sendAsked             func()
 	askFirst              bool
-	unansweredAsks        int
 	restoredTurn          bool
 	unnumberedShim        bool
 	unansweredTurnAsks    int
@@ -748,7 +752,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
+	m.askFirst, m.asked, m.askConfirmed, m.askRetired = false, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
@@ -4111,9 +4115,6 @@ func (m *Machine) registered(ctx context.Context) {
 }
 
 func (m *Machine) putStep(ctx context.Context, step StepRecord) error {
-	if stepped := step.LastStep(); stepped.After(m.steppedAt) {
-		m.steppedAt = stepped
-	}
 	known, err := m.deps.Store.PutClaimStep(ctx, m.claim.Token, step)
 	if err != nil {
 		return err
@@ -4279,11 +4280,7 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case ReportSettled:
 		return ev.Claim
-	case StallBackstop:
-		return ev.Claim
 	case ReviewHeadMoved:
-		return ev.Claim
-	case TurnPastBound:
 		return ev.Claim
 	case PodUpdateOpen:
 		return ev.Claim

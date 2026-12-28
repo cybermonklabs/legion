@@ -2613,61 +2613,6 @@ func TestDroppingATaskAsksWhetherTheAgentIsStillInATurn(t *testing.T) {
 	}
 }
 
-func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
-	t.Parallel()
-	restored := fixture(StateWorking)
-	h := newHarnessOf(t, restored)
-	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-		t.Fatalf("seed the restored delivery: %v", err)
-	}
-	h.conns.Register(testToken, h.conn)
-	h.conn.FailGetState(context.DeadlineExceeded)
-	h.start(restored)
-
-	h.must(StreamHello{Claim: testToken, Generation: restored.Generation})
-	h.wantState(StateWorking)
-	if p := h.claim().Pending; p == nil || p.ID != restored.Pending.ID || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the failed ask pending = %+v, want the turn's confirmed task kept", p)
-	}
-	h.observe(runtime.Alive)
-	h.wantState(StateWorking)
-	if warned := h.logs.lines("level=WARN", "unanswered"); len(warned) != 0 {
-		t.Fatalf("warned after two unanswered asks: %q", warned)
-	}
-	h.observe(runtime.Alive)
-	h.wantState(StateWorking)
-	if warned := h.logs.lines("level=WARN", "unanswered", string(testToken)); len(warned) != 1 {
-		t.Fatalf("after three unanswered asks warned %q, want one warning naming the claim", warned)
-	}
-	h.wantPrompts(0)
-
-	h.conn.FailGetState(nil)
-	h.conn.SetStreaming(false)
-	h.observe(runtime.Alive)
-	h.wantState(StateIdle)
-	if p := h.claim().Pending; p == nil || p.ID != restored.Pending.ID || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the answered ask pending = %+v, want the turn's task held for its own result", p)
-	}
-}
-
-func TestASweepBeforeTheHelloLeavesTheRestartsQuestionForIt(t *testing.T) {
-	t.Parallel()
-	restored := fixture(StateWorking)
-	h := newHarnessOf(t, restored)
-	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-		t.Fatalf("seed the restored delivery: %v", err)
-	}
-	h.start(restored)
-
-	h.observe(runtime.Alive)
-	h.wantState(StateWorking)
-
-	h.conns.Register(testToken, h.conn)
-	h.conn.SetStreaming(false)
-	h.must(StreamHello{Claim: testToken, Generation: restored.Generation})
-	h.wantState(StateIdle)
-}
-
 func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
