@@ -1053,7 +1053,8 @@ case_clean() {
     check "the candidate's RollbackTargetVersions(RollbackTo6ca8f1c4) holds exactly the versions the old daemon's own migrations recorded on a fresh store, each once" \
       target_versions_are "$target" "$versions"
   else
-    case_note "the old commit is not $rollback_tag or no --candidate-tree was given, so RollbackTargetVersions was not read against the store"
+    record_check unknown "the candidate's RollbackTargetVersions(RollbackTo6ca8f1c4) holds exactly the versions the old daemon's own migrations recorded on a fresh store" \
+      "not compared: the old commit is not $rollback_tag, or no --candidate-tree was given"
   fi
   state_before=$(readback "schema_version before the candidate's boot" "$db" "$q_schema_state")
   daemon_start cand candidate PROOF "$db"
