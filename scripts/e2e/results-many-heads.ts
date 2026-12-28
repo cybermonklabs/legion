@@ -2,7 +2,9 @@ import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
-import { connect, type NatsConnection } from "nats";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
   awaitDeliveryIntake,
@@ -1715,7 +1717,7 @@ async function postHistoryEnvelope(
   const delivery = `results-many-heads-${action}-${pull.number}-${randomBytes(4).toString("hex")}`;
   await postToListener(stack, "pull_request", delivery, historyWebhookOf(pull, labeled));
   const effects = labeled ? ["pull_request_head"] : ["pull_request", "pull_request_head"];
-  const manager = await nats.jetstreamManager();
+  const manager = await jetstreamManager(nats);
   const problems: string[] = [];
   let claimed = "";
   await awaitFact(
