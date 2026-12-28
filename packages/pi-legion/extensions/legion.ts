@@ -711,6 +711,12 @@ export default function legionExtension(pi: PiApi): void {
       issueKey = await lineage?.issueOf(sessionID);
     }
     const current = context.models?.current();
+    let tools: readonly string[] | undefined;
+    try {
+      tools = pi.getActiveTools();
+    } catch {
+      // tools stays undefined when omp cannot say
+    }
     return {
       subagent,
       issueKey,
@@ -718,7 +724,9 @@ export default function legionExtension(pi: PiApi): void {
         provider: current.provider,
         id: current.id,
         ...(current.api ? { api: current.api } : {}),
+        ...(typeof current.maxTokens === "number" ? { maxTokens: current.maxTokens } : {}),
       },
+      ...(tools ? { tools } : {}),
     };
   };
   const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
