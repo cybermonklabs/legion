@@ -151,6 +151,7 @@ func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, n, runn
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
+	t.Cleanup(func() { stopClusterInCleanup(t, cluster.Servers) })
 	return cluster
 }
 
