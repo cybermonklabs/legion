@@ -16,7 +16,7 @@ It needs no agent, live GitHub App, deployed Dispatch, archived builds or instal
 
 The fixtures place issues through Dispatch's board moves and read their rank, creation time and key back before checking the consumers.
 The admission cases use a fake claim runtime, not a fake Dispatch or rank answer.
-The client case takes `dist/envoy-channel.js` and `dist/dispatch.js` from `//packages/claude-envoy:built` and the session command from `//packages/envoy-client:dispatch_cli_bundle`.
+The client case takes `dist/envoy-channel.js` and `dist/dispatch.js` from `//packages/claude-envoy:built` and the session command from `//plugins/pi-dispatch:dispatch_cli_bundle`.
 The two clients have separate homes and state directories.
 The Codex tool tests run separately in `//packages/claude-envoy:bun_test_codex`.
 
@@ -31,7 +31,7 @@ DELIVERY_RANK_STEPS=c-one-order-admission,c-dependencies-other-project \
   LEGION_TEST_PG_DSN='<loopback PostgreSQL DSN>' bash scripts/e2e/delivery-rank.sh
 ```
 
-To run `c-clients` outside Bazel, put Bun on `PATH` and provide absolute paths in `DELIVERY_RANK_CLIENT_DRIVER` and `DELIVERY_RANK_CLI` to the JavaScript outputs of `//packages/claude-envoy:delivery_rank_clients_bundle` and `//packages/envoy-client:dispatch_cli_bundle`.
+To run `c-clients` outside Bazel, put Bun on `PATH` and provide absolute paths in `DELIVERY_RANK_CLIENT_DRIVER` and `DELIVERY_RANK_CLI` to the JavaScript outputs of `//packages/claude-envoy:delivery_rank_clients_bundle` and `//plugins/pi-dispatch:dispatch_cli_bundle`.
 Set `DELIVERY_RANK_CODEX_ROOT` to a directory with `dist/envoy-channel.js` and `dist/dispatch.js` extracted from `claude-envoy-built.tar` of `//packages/claude-envoy:built`.
 The test never builds or downloads the clients.
 If `DELIVERY_RANK_STEPS` is unset, the script runs all three live steps.

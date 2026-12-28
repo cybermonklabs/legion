@@ -6,7 +6,7 @@ Before checkout, its read-only job lists this workflow's main-push runs with `ac
 It ends without a plan only if a non-completed run is at a strict descendant of its source.
 A failed run-list or ancestry read fails without reserving anything.
 Every later production job requires `planned=true`; manual chosen-commit builds are independent of this admission and lock.
-Its read-only job allocates the six automatic-version families together from one checkout.
+Its read-only job allocates the seven automatic-version families together from one checkout.
 It freezes their versions, public previous releases, notes and embedded plugin versions before any production build.
 The next job reserves each planned tag at the run's exact source commit with its own GitHub token, without dependency setup or a deploy key.
 Production builds start after that workflow finishes and run outside the shared lock.
@@ -48,7 +48,7 @@ For a test image, [run the release workflow from `main` and pass the source comm
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
-the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
+the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the three Oh My Pi plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `plugins/pi-dispatch/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`, with `scripts/plugin-skills.ts`, which reads which plugins ship each skill);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
 the context's `.dockerignore`; and the release workflow.
 The Dockerfile probes the image before the final browser payload scan.
