@@ -20,6 +20,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/natsstream"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -583,7 +584,7 @@ func (h *HandshakeHold) join(client net.Conn) {
 		}
 		_, _ = io.Copy(client, answers)
 	}()
-	var stream protocolStream
+	var stream natsstream.Stream
 	buffer := make([]byte, 32<<10)
 	for {
 		read, err := client.Read(buffer)
@@ -591,9 +592,9 @@ func (h *HandshakeHold) join(client net.Conn) {
 			if _, err := server.Write(buffer[:read]); err != nil {
 				return
 			}
-			if release != nil && !stream.connected {
-				stream.wrote(buffer[:read])
-				if stream.connected {
+			if release != nil && !stream.Connected {
+				stream.Wrote(buffer[:read])
+				if stream.Connected {
 					h.attempts.Add(1)
 					heldOnce.Do(func() { close(held) })
 					endHeld = func() { heldEndedOnce.Do(func() { close(heldEnded) }) }
