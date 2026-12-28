@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestARootReadyAfterFailedStartsIsToldOfThemInTheFirstTaskItIsSent(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	h.must(RequestDeliver{Claim: rootToken, Task: "plan the tree"})
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("the pod was never scheduled")}, fake.SpawnResult{Err: errors.New("the image pull failed")})
+	_ = h.handle(RequestSpawn{Claim: rootToken})
+	h.wantCalls("Spawn", 3)
+	h.wantState(StateLaunching)
+	h.reach(StateReady)
+
+	task := h.wantPrompts(1)[0].Message
+	if !strings.Contains(task, "2 starts of you failed") || !strings.Contains(task, "the image pull failed") || !strings.HasSuffix(task, "plan the tree") {
+		t.Fatalf("the root architect's first task after two failed starts reads %q, want it to name the count and the last cause before the task: "+
+			"v-engine-derived-architect, the recovered root architect receives its predecessor's failure facts", task)
+	}
+	h.must(StreamTurnStart{Claim: rootToken})
+	if again := h.claim().EndedWork; again.Tells() {
+		t.Fatalf("after its turn took the task the claim still tells %+v, want the failed starts told once", again)
+	}
+}
 
 func TestTheRegistrationDeadlineRetiresARootThroughSuspendNeverRelease(t *testing.T) {
 	t.Parallel()
@@ -131,7 +153,7 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 	}
 }
 
-func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *testing.T) {
+func TestARootsRefusedResumesAfterAFailedExitWaitOutTheExitedProcess(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
@@ -144,10 +166,8 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 	if err := h.handle(RequestSpawn{Claim: rootToken, Exempt: true}); !errors.Is(err, still) {
 		t.Fatalf("resume returned %v, want the runtime's refusal", err)
 	}
-	h.wantState(StateFailed)
+	h.wantState(StateLaunching)
 	h.advance(time.Hour)
-
-	h.must(RequestRetry{Claim: rootToken})
 
 	resumes := h.wantCalls("Resume", 4)
 	for i, resume := range resumes {

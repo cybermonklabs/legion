@@ -689,10 +689,10 @@ func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
 func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
-	d.runtime.ScriptSpawn(refused, refused, refused)
-	if code, _, _ := d.claims(d.spawnArgs()...); code != 1 {
-		t.Fatalf("spawn whose every launch the runtime refused exited %d, want 1", code)
+	d.succeed(d.spawnArgs()...)
+	architect, _ := d.claimSupervisor.Machine(architectClaim)
+	if err := architect.Handle(context.Background(), supervise.SessionConflict{Claim: architectClaim, Reason: "session name not its own: session ses_taken"}); err != nil {
+		t.Fatalf("fail the architect over a session name not its own: %v", err)
 	}
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
 		"--role", "implementer")
@@ -708,7 +708,7 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	if want := []string{"GET /legion/v1/operator/claims", "POST /legion/v1/operator/claims/" + string(architectClaim) + "/retry"}; !slices.Equal(asked, want) {
 		t.Fatalf("retry --failed asked %q, want %q", asked, want)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 4 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 2 0 - - - -\n"; out != want {
 		t.Fatalf("retry --failed stdout = %q, want %q", out, want)
 	}
 

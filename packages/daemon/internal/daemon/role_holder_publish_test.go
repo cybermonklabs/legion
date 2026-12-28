@@ -20,15 +20,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type roleHoldersPublished struct {
-	Issue   string
-	Holders []dispatch.RoleHolder
+	Issue    string
+	Holders  []dispatch.RoleHolder
+	Failures []dispatch.RoleFailure
 }
 
 type roleHoldersDispatch struct {
@@ -38,10 +42,14 @@ type roleHoldersDispatch struct {
 	answers []error
 }
 
-func (d *roleHoldersDispatch) PutRoleHolders(_ context.Context, key string, holders []dispatch.RoleHolder) error {
+func (d *roleHoldersDispatch) PutRoleHolders(_ context.Context, key string, holders []dispatch.RoleHolder, failures []dispatch.RoleFailure) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.sent = append(d.sent, roleHoldersPublished{Issue: key, Holders: append(make([]dispatch.RoleHolder, 0, len(holders)), holders...)})
+	sent := roleHoldersPublished{Issue: key, Holders: append(make([]dispatch.RoleHolder, 0, len(holders)), holders...)}
+	if len(failures) > 0 {
+		sent.Failures = slices.Clone(failures)
+	}
+	d.sent = append(d.sent, sent)
 	if len(d.answers) == 0 {
 		return nil
 	}
@@ -173,6 +181,177 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	want = []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{reviewer}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the tester failed, published %+v, want %+v", got, want)
+	}
+}
+
+func TestTheExecutorSendsEachFailureItsRowCarriesOnceCutToDispatchsBound(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	r := newRoleHoldersRig(t)
+	tester := r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateReady, time.Minute)
+	died := time.Date(2026, 12, 24, 11, 0, 0, 123456789, time.UTC)
+	failure := supervise.RoleFailure{Claim: tester, Role: claim.RoleTester, Kind: supervise.RoleDied, Cause: strings.Repeat("é", 1500), At: died, Session: "ses-1"}
+	for range 2 {
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, issue, r.clock(), failure)
+			return err
+		}); err != nil {
+			t.Fatalf("queue the publication with the tester's death: %v", err)
+		}
+	}
+	got := r.published()
+	if len(got) != 1 || len(got[0].Failures) != 1 {
+		t.Fatalf("the executor sent %+v, want one write carrying the death once", got)
+	}
+	if f := got[0].Failures[0]; f.ID != string(tester)+":death:2026-12-24T11:00:00.123456789Z" || f.Role != "tester" || f.Session != "ses-1" ||
+		f.Cause != strings.Repeat("é", 1000) || !f.At.Equal(died) {
+		t.Fatalf("the executor sent the death as %+v, want it named by its claim, kind and time, in ses-1, its cause cut to Dispatch's 2000 bytes", f)
+	}
+	r.enqueue(issue)
+	if again := r.published(); len(again) != 1 || len(again[0].Failures) != 0 {
+		t.Fatalf("a later publication sent %+v, want the holders alone: the row that carried the death is gone", again)
+	}
+}
+
+func TestEveryFailureTheClaimsWriteRecordsReachesDispatchPastARefusedSend(t *testing.T) {
+	t.Parallel()
+	refused := fmt.Errorf("publish the role holders of %s: %w", owedIssue, errors.New("Dispatch is down"))
+	lane := func(t *testing.T, rig *owedWriteRig, client *roleHoldersDispatch) func() []roleHoldersPublished {
+		ahead := time.Duration(0)
+		now := func() time.Time { return time.Now().UTC().Add(ahead) }
+		runner := &outbox{pool: rig.pool, records: record.NewStore(), dispatch: client, dispatchProject: gatePublishProject,
+			now: now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
+		return func() []roleHoldersPublished {
+			t.Helper()
+			ahead += time.Hour
+			if drained, _ := runner.drain(rig.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {
+				t.Fatal("the role-holders lane did not drain")
+			}
+			return client.taken()
+		}
+	}
+	sent := func(published []roleHoldersPublished) []dispatch.RoleFailure {
+		var failures []dispatch.RoleFailure
+		for _, p := range published {
+			for _, f := range p.Failures {
+				if !slices.ContainsFunc(failures, func(s dispatch.RoleFailure) bool { return s.ID == f.ID }) {
+					failures = append(failures, f)
+				}
+			}
+		}
+		return failures
+	}
+	roomy := func(t *testing.T) *owedWriteRig {
+		t.Helper()
+		rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleTester, supervise.StateIdle})
+		rig.extend = func(deps *supervise.Deps) { deps.Limits.LaunchFailures = 5 }
+		rig.sup.stop()
+		rig.boot()
+		rig.st.PublishRoleHolders(nil)
+		rig.sup.deps.Conns.(*fake.Conns).Register(rig.token(claim.RoleTester), fake.NewConn())
+		return rig
+	}
+	connect := func(t *testing.T, rig *owedWriteRig, session string, ready bool) {
+		t.Helper()
+		token := rig.token(claim.RoleTester)
+		generation := rig.machine(claim.RoleTester).Claim().Generation
+		events := []supervise.Event{
+			supervise.StreamHello{Claim: token, Generation: generation},
+			supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/sessions/" + session + ".jsonl"},
+		}
+		if ready {
+			events = append(events, supervise.RequestReady{Claim: token, Generation: generation, Session: session})
+		}
+		for _, ev := range events {
+			if err := rig.handle(claim.RoleTester, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+	}
+	t.Run("two deaths before a send Dispatch takes, the first in the session the claim then left", func(t *testing.T) {
+		rig := roomy(t)
+		client := &roleHoldersDispatch{answers: []error{refused}}
+		drain := lane(t, rig, client)
+		token := rig.token(claim.RoleTester)
+		gone := func() {
+			t.Helper()
+			_ = rig.handle(claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *rig.machine(claim.RoleTester).Claim().Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the process exited"}})
+		}
+		gone()
+		drain()
+		if err := rig.handle(claim.RoleTester, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+			t.Fatalf("a fresh session of the tester: %v", err)
+		}
+		connect(t, rig, "ses-2", false)
+		gone()
+		var deaths []dispatch.RoleFailure
+		for _, f := range sent(drain()) {
+			if strings.HasPrefix(f.ID, string(token)+":death:") {
+				deaths = append(deaths, f)
+			}
+		}
+		if len(deaths) != 2 || deaths[0].Session != "ses_tester" || deaths[1].Session != "ses-2" {
+			t.Fatalf("Dispatch took the deaths %+v, want both, the first in ses_tester and the second in ses-2: R50, Dispatch records failed or "+
+				"unproductive exits so the replacement sees prior failures", deaths)
+		}
+	})
+	t.Run("a failed start the claim's ready clears before a send Dispatch takes", func(t *testing.T) {
+		rig := roomy(t)
+		client := &roleHoldersDispatch{answers: []error{refused}}
+		drain := lane(t, rig, client)
+		token := rig.token(claim.RoleTester)
+		rig.sup.deps.Runtime.(*fake.Runtime).ScriptResume(fake.SpawnResult{Err: errors.New("the pod was never scheduled")})
+		_ = rig.handle(claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *rig.machine(claim.RoleTester).Claim().Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the process exited"}})
+		if c := rig.machine(claim.RoleTester).Claim(); c.State != supervise.StateLaunching || !strings.Contains(c.LastStartFailure, "never scheduled") {
+			t.Fatalf("premise: the tester is %s with start failure %q, want launching again after its refused start", c.State, c.LastStartFailure)
+		}
+		drain()
+		if err := rig.handle(claim.RoleTester, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+			t.Fatalf("a fresh session of the tester: %v", err)
+		}
+		connect(t, rig, "ses-3", true)
+		if c := rig.machine(claim.RoleTester).Claim(); (c.State != supervise.StateReady && c.State != supervise.StateIdle) || c.LastStartFailure != "" {
+			t.Fatalf("premise: the tester is %s with start failure %q, want ready with the start failure cleared", c.State, c.LastStartFailure)
+		}
+		started := slices.ContainsFunc(sent(drain()), func(f dispatch.RoleFailure) bool {
+			return strings.HasPrefix(f.ID, string(token)+":start:") && strings.Contains(f.Cause, "never scheduled")
+		})
+		if !started {
+			t.Fatal("Dispatch took no failed start of the tester, want the one its ready cleared before the send: R50, Dispatch records failed or unproductive exits")
+		}
+	})
+}
+
+func TestAnArchitectsExitLeavesARequestOpenWhileAnotherRolesStepRuns(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), log: quietLogger()}
+	const running, admitted = "CAPTURE-701", "CAPTURE-702"
+	seedSilentPhaseWorker(t, pool, running, time.Now().UTC())
+	putOutboxIssue(t, pool, w.records, record.Issue{Key: admitted, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "CAPTURE", Title: admitted, Tree: admitted, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "B"})
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		issue  string
+		awaits bool
+	}{
+		{running, true},
+		{admitted, false},
+	} {
+		token, err := claim.NewToken(project, tc.issue, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaits, err := w.exitAwaits(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tc.issue, Issue: tc.issue, Role: claim.RoleArchitect})
+		if err != nil || awaits != tc.awaits {
+			t.Fatalf("the exit of %s's architect leaves a request, ask or wait open: %t (%v), want %t: v-engine-derived-architect, "+
+				"an architect's exit is unproductive when it leaves no request, ask or wait", tc.issue, awaits, err, tc.awaits)
+		}
 	}
 }
 
@@ -723,7 +902,7 @@ type heldSendDispatch struct {
 	held     bool
 }
 
-func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders []dispatch.RoleHolder) error {
+func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders []dispatch.RoleHolder, _ []dispatch.RoleFailure) error {
 	arrival := roleHoldersArrival{holders: append(make([]dispatch.RoleHolder, 0, len(holders)), holders...), at: time.Now()}
 	select {
 	case d.arrived <- arrival:

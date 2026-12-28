@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -72,13 +73,15 @@ func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *test
 	}
 }
 
-func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t *testing.T) {
+func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsArchitectWaitsToLaunchAgain(t *testing.T) {
 	t.Parallel()
 	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
 	r.cfg.AdmissionCap = 1
 	rt := fake.NewRuntime()
 	rt.InPod = true
-	rt.OnSpawn = func(context.Context) error { return errors.New("the runtime refuses this launch") }
+	rt.OnSpawn = func(context.Context) error {
+		return &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}
+	}
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(t)
@@ -91,20 +94,19 @@ func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t
 
 	key := r.handOver(1, "", p0StartOwnP2)
 	type window struct {
-		row, attempts int64
-		queued        time.Time
+		failures int64
+		owed     time.Time
 	}
 	waiting := func() (window, bool) {
 		var w window
-		err := pool.QueryRow(context.Background(), `select o.id, o.attempts, o.created_at
-			from claims c join outbox o on o.id = c.last_start_row
-			where c.issue = $1 and c.role = 'architect' and c.state = 'failed' and o.lease_token = ''`, key).
-			Scan(&w.row, &w.attempts, &w.queued)
+		err := pool.QueryRow(context.Background(), `select launch_failures, start_owed_since from claims
+			where issue = $1 and role = 'architect' and state = 'launching' and last_start_failure <> '' and locator is null
+			and start_owed_since is not null`, key).Scan(&w.failures, &w.owed)
 		return w, err == nil
 	}
 	var state api.State
 	var start window
-	testwait.Eventually(t, key+"'s architect failed, with its start row waiting in the outbox to retry", func() bool {
+	testwait.Eventually(t, key+"'s architect refused and waiting to launch again", func() bool {
 		before, ok := waiting()
 		if !ok {
 			return false
@@ -114,20 +116,20 @@ func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t
 		start = before
 		return ok && after == before
 	})
-	r.note("%s's architect stands failed; its start row %d (queued %s, %d attempts) waits in the outbox to retry",
-		key, start.row, start.queued.UTC().Format(time.RFC3339Nano), start.attempts)
+	r.note("%s's architect stands launching after %d refused launches; its start has been owed since %s",
+		key, start.failures, start.owed.UTC().Format(time.RFC3339Nano))
 	slot := state.Issues[key].Slot
 	if slot == nil {
-		t.Fatalf("%s holds no slot while its architect's start waits to retry", key)
+		t.Fatalf("%s holds no slot while its architect waits to launch again", key)
 	}
 	r.note("%s's slot: state %q, since %v; %s", key, slot.State, slot.Since, state.Admission.Slots.Line)
 	if slot.State != "working" {
-		t.Fatalf("%s's slot state is %q while its architect's start row %d waits in the outbox to retry, want working: "+
-			"a start of one of its roles is on its way", key, slot.State, start.row)
+		t.Fatalf("%s's slot state is %q while its architect waits to launch again, want working: "+
+			"a start of one of its roles is on its way (R49: an architect's refused launch is tried again, not failed)", key, slot.State)
 	}
-	if slot.Since == nil || slot.Since.After(start.queued) {
-		t.Fatalf("%s's slot is working since %v, want a time at or before %s, when its start row was queued",
-			key, slot.Since, start.queued.UTC().Format(time.RFC3339Nano))
+	if slot.Since == nil || slot.Since.After(start.owed) {
+		t.Fatalf("%s's slot is working since %v, want a time at or before %s, when its architect's start became owed",
+			key, slot.Since, start.owed.UTC().Format(time.RFC3339Nano))
 	}
 	if reading := state.Admission.Slots; reading == nil || reading.Idle.Count != 0 || reading.Working.Count != 1 {
 		t.Fatalf("admission.slots = %+v, want its one holder working and none idle", reading)

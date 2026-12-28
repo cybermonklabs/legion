@@ -476,18 +476,21 @@ func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
 	}
 }
 
+func failBySessionConflict(t *testing.T, h *harness, token claim.Token) {
+	t.Helper()
+	m, _ := h.supervisor.Machine(token)
+	if err := m.Handle(h.ctx, supervise.SessionConflict{Claim: token, Reason: "session name not its own: session ses_taken"}); err != nil {
+		t.Fatalf("fail %s over a session name not its own: %v", token, err)
+	}
+}
+
 func failedRoot(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
 	}
 	h.ready(architectToken, "ses_architect", 1)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
-	h.runtime.ScriptResume(refused, refused)
-	m, _ := h.supervisor.Machine(architectToken)
-	if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone}}); err == nil {
-		t.Fatal("the relaunches the runtime refused answered no error")
-	}
+	failBySessionConflict(t, h, architectToken)
 	if got := h.stored(architectToken); got.State != supervise.StateFailed || got.Session != "ses_architect" {
 		t.Fatalf("the root is %s recording session %q, want it failed on ses_architect", got.State, got.Session)
 	}
@@ -751,8 +754,9 @@ func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 		if c.Token != token {
 			continue
 		}
-		if c.State != string(ClaimFailedToStart) || !strings.Contains(c.LastStartFailure, "the runtime refused the start") || c.Failure == nil {
-			t.Fatalf("the list shows %s with start failure %q and failure %+v, want it failed to start by the start's refusal", c.State, c.LastStartFailure, c.Failure)
+		if c.State != string(ClaimStarting) || !strings.Contains(c.LastStartFailure, "the runtime refused the start") || c.Failure != nil {
+			t.Fatalf("the list shows %s with start failure %q and failure %+v, want it starting again with the start's refusal recorded: "+
+				"R49, an architect's failed start is retried, not failed", c.State, c.LastStartFailure, c.Failure)
 		}
 		return
 	}

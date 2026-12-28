@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -836,13 +835,12 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 		t.Fatalf("finish the queued start of the child architect: %v", err)
 	}
 
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
-	h.runtime.ScriptResume(refused, refused, refused)
-	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token}); err == nil {
-		t.Fatal("the starts the runtime refused answered no error")
+	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token}); err != nil {
+		t.Fatalf("start the stopped child architect again: %v", err)
 	}
+	failBySessionConflict(t, h, childArchitect.token)
 	if state := h.stored(childArchitect.token).State; state != supervise.StateFailed {
-		t.Fatalf("the child architect whose every start was refused is %s, want failed: the case's own premise", state)
+		t.Fatalf("the child architect failed over a session name not its own is %s, want failed: the case's own premise; under R49 a session conflict is what still fails an architect", state)
 	}
 	if got, want := withoutWorkID(t, planner.owed(t)), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
 		t.Fatalf("the child's planner, its architect failed, is told %+v, want %+v", got, want)

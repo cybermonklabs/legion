@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -31,7 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
+func TestARunOutHoldReachesTheArchitectAloneAndARootArchitectsRefusedPromptIsLaunchedAgainWithNoNotice(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -41,7 +42,8 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	cfg.LaunchFailureLimit = 1
 	cfg.ControllerWakeInterval = time.Hour
 	rt := fake.NewRuntime()
-	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
+	refusal := &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}
+	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: refusal})
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = time.Hour
@@ -109,14 +111,6 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
 	}
-	rowsOf := func(issue string) int {
-		t.Helper()
-		var rows int
-		if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1", issue).Scan(&rows); err != nil {
-			t.Fatalf("count the outbox rows of %s: %v", issue, err)
-		}
-		return rows
-	}
 	noticeRowsOf := func(issue string) int {
 		t.Helper()
 		var rows int
@@ -163,7 +157,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			payload, payload.Failure, want, want.Failure)
 	}
 
-	failed := cfg.Project + "-2"
+	retried := cfg.Project + "-2"
 	owedAndPaid := func() (owed, paid uint64) {
 		passes.mu.Lock()
 		defer passes.mu.Unlock()
@@ -176,38 +170,24 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		paidBefore = paid
 		return quiet
 	})
-	runningTree(failed, treelifecycle.AuthorityOperator)
-	died := "worker-died on " + failed
-	listener.refuseFirstOf(controllerTopic, died, 2)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
-		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
+	runningTree(retried, treelifecycle.AuthorityOperator)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: retried, Issue: retried, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), refusal.Error()) {
+		t.Fatalf("spawn the architect = %d %s, want its launch refused for its prompt", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
-	})
-	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+failed {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died once however often the controller's topic refused", onArchitect)
+	var state string
+	if err := pool.QueryRow(context.Background(), "select state from claims where issue = $1 and role = $2", retried, string(claim.RoleArchitect)).Scan(&state); err != nil {
+		t.Fatalf("read the architect's claim: %v", err)
 	}
-	refused, taken := named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)[0]
-	if len(refused) != 2 {
-		t.Fatalf("the controller's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
+	if state != string(supervise.StateLaunching) {
+		t.Fatalf("the root architect whose prompt was refused at the launch-failure limit is %s, want launching, waiting out the hour: "+
+			"R49, failed wanted attempts retry with increasing delay to the existing cap, and architects do not exhaust while the issue runs", state)
 	}
-	for _, try := range refused {
-		if try.DedupeKey != taken.DedupeKey {
-			t.Fatalf("a refused try carried key %q and the taken one %q, want one key across the row's tries", try.DedupeKey, taken.DedupeKey)
-		}
+	died := "worker-died on " + retried
+	if rows := noticeRowsOf(retried); rows != 0 {
+		t.Fatalf("the root architect whose prompt was refused once queued %d notice rows, want none: it did not fail", rows)
 	}
-	if taken.Message != "worker-died on "+failed {
-		t.Fatalf("the controller took %+v, want worker-died on %s", taken, failed)
-	}
-	payload = record.Notice{}
-	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
-		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
-	}
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
-	if !reflect.DeepEqual(payload, wantController) {
-		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
-			payload, payload.Failure, wantController, wantController.Failure)
+	if told := append(named(listener.acceptedOn(controllerTopic), died), named(listener.acceptedOn(architectTopic(retried)), died)...); len(told) != 0 {
+		t.Fatalf("the controller's and the architect's role topics took %+v, want no worker-died: the architect was launched again", told)
 	}
 }
 

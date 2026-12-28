@@ -80,8 +80,14 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	_ = machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token})
 	testwait.Returns(r.t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
-	if c := machine.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
-		r.t.Fatalf("%s is %s counting the failed launches %v, want failed with its hour full", token, c.State, c.LaunchFailureTimes)
+	c := machine.Claim()
+	if len(c.LaunchFailureTimes) != 2 {
+		r.t.Fatalf("%s is %s counting the failed launches %v, want its hour full", token, c.State, c.LaunchFailureTimes)
+	}
+	if role == claim.RoleArchitect {
+		wantHeld(r.t, machine)
+	} else if c.State != supervise.StateFailed {
+		r.t.Fatalf("%s is %s with its hour full, want failed", token, c.State)
 	}
 	return token, machine
 }
@@ -277,12 +283,7 @@ func TestAReadmissionsStartAttemptedThreeTimesLaunchesItsClaimOnce(t *testing.T)
 func TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches(t *testing.T) {
 	t.Parallel()
 	r := newTodoMoveRig(t, heldRoot())
-	token, machine := r.failedWithinTheHour(r.root.Key, claim.RoleArchitect)
-	if err := machine.Handle(r.ctx, supervise.RequestRetry{Claim: token}); err != nil {
-		t.Fatalf("the workflow's retry of the failed architect: %v", err)
-	}
-	testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
-	wantHeld(t, machine)
+	_, machine := r.failedWithinTheHour(r.root.Key, claim.RoleArchitect)
 
 	r.readmitRoot()
 	r.run(r.startRow(r.root.Key, claim.RoleArchitect), 0, machine)
@@ -501,7 +502,7 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 	wantHeld(t, architect)
 }
 
-func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing(t *testing.T) {
+func TestAnArchitectRunningWhenItsChildWasMovedBackToTodoWaitsOutItsHourAcrossTheNextPhase(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
@@ -530,10 +531,11 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	_ = architect.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *running.Locator, Kind: runtime.Gone, At: time.Now()}})
 	testwait.Returns(t, "the child's architect's machine's decisions in flight to end", architect.Wait)
-	if c := architect.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
-		t.Fatalf("the child's architect after its death and the refused relaunch is %s counting the failed launches %v, want failed with its hour full",
+	if c := architect.Claim(); c.State == supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
+		t.Fatalf("the child's architect after its death and the refused relaunch is %s counting the failed launches %v, want it waiting out its full hour, not failed",
 			c.State, c.LaunchFailureTimes)
 	}
+	wantHeld(t, architect)
 	rig.drain()
 
 	called := len(rig.rt.Calls())
@@ -542,13 +544,10 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing || got.Generation != child.Generation {
 		t.Fatalf("the child after its planner's completion stands %s at generation %d, want implementing at generation %d", got.Phase, got.Generation, child.Generation)
 	}
-	if starts := rig.architectStarts(doorChild); starts != 1 {
-		t.Fatalf("the child's move into implementing queued %d starts of its failed architect, want the revive's one", starts)
-	}
 	rig.drain()
 
 	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
-		t.Fatalf("the revive launched the child's architect %+v, want nothing: the re-admission it names reset the hour once, before the failures that fill it", launches)
+		t.Fatalf("the child's next phase launched its architect %+v, want nothing: the re-admission reset the hour once, before the failures that fill it", launches)
 	}
 	wantHeld(t, architect)
 	if c := architect.Claim(); len(c.LaunchFailureTimes) != 2 || !c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {

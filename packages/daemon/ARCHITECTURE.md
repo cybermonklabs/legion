@@ -69,6 +69,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
+  An architect's claim does not exhaust its retry budgets while its issue runs; the hour of failed launches spaces its tries, and each failed start and death goes to Dispatch as a failure record on the issue.
 
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.

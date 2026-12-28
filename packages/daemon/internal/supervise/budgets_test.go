@@ -845,24 +845,46 @@ func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
 	}
 }
 
+func failBySessionConflict(h *harness) {
+	h.t.Helper()
+	h.must(SessionConflict{Claim: h.token, Reason: conflictReason})
+	h.wantState(StateFailed)
+}
+
+func failChargedBySessionConflict(h *harness) {
+	h.t.Helper()
+	h.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod was never scheduled")})
+	_ = h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
+	failBySessionConflict(h)
+}
+
+func dieThrice(h *harness) {
+	h.t.Helper()
+	for range 3 {
+		h.observe(runtime.Gone)
+	}
+	h.wantState(StateFailed)
+}
+
 func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		claim Claim
+		fail  func(*harness)
 		retry Event
 	}{
-		{"the architect's retry of a worker", queuedClaim(), RequestRetry{Claim: testToken}},
-		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: AskedByOperator}},
-		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
+		{"the architect's retry of a worker", queuedClaim(), dieThrice, RequestRetry{Claim: testToken}},
+		{"the operator's retry of an architect", rootClaim(), failChargedBySessionConflict, RequestAskedRetry{Claim: rootToken, By: AskedByOperator}},
+		{"the operator's retry of a phase worker", queuedClaim(), dieThrice, RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
 			h.reach(StateReady)
-			for range 3 {
-				h.observe(runtime.Gone)
+			tc.fail(h)
+			if spent := h.claim().Budgets; spent == (Budgets{}) {
+				t.Fatalf("the failed claim spent no budget, want some: the retry's fresh budgets would prove nothing")
 			}
-			h.wantState(StateFailed)
 			if _, workflow := tc.retry.(RequestRetry); workflow {
 				h.advance(time.Hour)
 			}
@@ -980,4 +1002,170 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		h.wantState(StateFailed)
 		wantRetryWaitsOut(t, h, last)
 	})
+}
+
+func TestAnArchitectOutlastsTheBudgetsAWorkerFailsAt(t *testing.T) {
+	t.Parallel()
+	limits := testLimits()
+	t.Run("deaths with work outstanding", func(t *testing.T) {
+		h := newHarnessOf(t, rootClaim())
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: h.token, Task: "the task"})
+		h.must(StreamTurnStart{Claim: h.token})
+		for death := 1; death < limits.LaunchFailures; death++ {
+			h.observe(runtime.Gone)
+			h.relaunched()
+			h.must(StreamTurnStart{Claim: h.token})
+			h.wantState(StateWorking)
+		}
+		resumed := len(h.calls("Resume"))
+
+		h.observe(runtime.Gone)
+		h.advance(time.Hour)
+
+		h.wantState(StateLaunching)
+		if deaths := h.budgets().Deaths; deaths != limits.LaunchFailures {
+			t.Fatalf("the architect counts %d deaths, want the %d it died", deaths, limits.LaunchFailures)
+		}
+		if stored := h.store.load(h.token); stored.State == StateFailed || stored.Pending == nil {
+			t.Fatalf("stored architect %s with pending %+v, want it launched again with its task kept", stored.State, stored.Pending)
+		}
+		if again := len(h.calls("Resume")); again <= resumed {
+			t.Fatalf("the architect was launched %d times after its last death, want it launched again", again-resumed)
+		}
+	})
+	t.Run("prompt retirements", func(t *testing.T) {
+		h := newHarnessOf(t, rootClaim())
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: h.token, Task: "the task"})
+		for retire := 1; retire <= limits.PromptRetires; retire++ {
+			if retire > 1 {
+				h.relaunched()
+			}
+			for prompt := 1; prompt < limits.PromptFailures; prompt++ {
+				h.advance(testRPC)
+				h.observe(runtime.Alive)
+			}
+			h.advance(testRPC)
+			h.wantState(StateLaunching)
+		}
+
+		h.wantBudgets(Budgets{PromptRetires: limits.PromptRetires})
+		h.wantCalls("Stop", limits.PromptRetires)
+		h.wantCalls("Resume", limits.PromptRetires)
+		if h.pending().Task != "the task" {
+			t.Errorf("pending %+v, want the task kept for the relaunched architect", h.pending())
+		}
+	})
+}
+
+func writtenFailures(h *harness) []RoleFailure {
+	h.t.Helper()
+	var written []RoleFailure
+	for _, c := range h.store.history() {
+		for _, f := range c.Failures {
+			if !slices.ContainsFunc(written, func(w RoleFailure) bool { return w.ID() == f.ID() }) {
+				written = append(written, f)
+			}
+		}
+	}
+	return written
+}
+
+func TestEachFailedOrUnproductiveEndReachesAClaimWriteWithTheSessionThatEnded(t *testing.T) {
+	t.Parallel()
+	t.Run("a failed start, then a death", func(t *testing.T) {
+		h := newHarness(t)
+		h.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("the pod was never scheduled")})
+		_ = h.handle(RequestSpawn{Claim: testToken})
+		h.reach(StateReady)
+		h.observe(runtime.Gone)
+		got := writtenFailures(h)
+		if len(got) != 2 || got[0].Kind != RoleFailedToStart || !strings.Contains(got[0].Cause, "never scheduled") ||
+			got[1].Kind != RoleDied || got[1].Session != session || got[1].Claim != testToken || got[1].Role != queuedClaim().Role {
+			t.Fatalf("the claim's writes carried failures %+v, want the failed start and then the death in session %s: "+
+				"R50, Dispatch records failed or unproductive exits", got, session)
+		}
+	})
+	for _, tc := range []struct {
+		name    string
+		c       Claim
+		awaits  bool
+		records bool
+	}{
+		{"an architect's exit with no request, ask or wait open", rootClaim(), false, true},
+		{"an architect's exit with a request, ask or wait open", rootClaim(), true, false},
+		{"a worker's own exit", queuedClaim(), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessOf(t, tc.c)
+			h.m.deps.ExitAwaits = func(context.Context, Claim) (bool, error) { return tc.awaits, nil }
+			h.reach(StateIdle)
+			h.must(RequestExit{Claim: tc.c.Token, Generation: h.generation(), Session: session, Reason: "the agent ended its session"})
+			got := writtenFailures(h)
+			recorded := len(got) == 1 && got[0].Kind == RoleExitedIdle && got[0].Session == session
+			if recorded != tc.records || (!tc.records && len(got) != 0) {
+				t.Fatalf("the exit's writes carried failures %+v, want a failure of kind exit: %t (v-engine-derived-architect: an unproductive "+
+					"exit records a failure; v-engine-session-machine: a voluntary end is no failed launch)", got, tc.records)
+			}
+		})
+	}
+	t.Run("a prompt retirement", func(t *testing.T) {
+		h := newHarnessOf(t, rootClaim())
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: h.token, Task: "the task"})
+		for prompt := 1; prompt < testLimits().PromptFailures; prompt++ {
+			h.advance(testRPC)
+			h.observe(runtime.Alive)
+		}
+		h.advance(testRPC)
+		h.wantState(StateLaunching)
+		if got := writtenFailures(h); len(got) != 1 || got[0].Kind != RoleRetired || got[0].Session != session {
+			t.Fatalf("the retirement's writes carried failures %+v, want one of kind retired in session %s: R50", got, session)
+		}
+	})
+	t.Run("a provider error that cannot clear", func(t *testing.T) {
+		h := workingClaim(t)
+		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+		h.wantState(StateFailed)
+		got := writtenFailures(h)
+		if len(got) != 1 || got[0].Kind != RoleProviderFailed || got[0].Session != session || !strings.Contains(got[0].Cause, "HTTP 400") {
+			t.Fatalf("the provider-error end's writes carried failures %+v, want one of kind provider_error in session %s naming HTTP 400: R50", got, session)
+		}
+	})
+}
+
+func TestAnArchitectThatReachesTheLimitAWorkerFailsAtIsHandedOnOncePerCrossing(t *testing.T) {
+	t.Parallel()
+	limit := testLimits().LaunchFailures
+	for _, tc := range []struct {
+		name string
+		c    Claim
+		want []string
+	}{
+		{"a child's architect", subArchitectClaim(), []string{fmt.Sprintf("%s after %d", CauseLaunchRefused, limit)}},
+		{"a worker", queuedClaim(), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessOf(t, tc.c)
+			var handed []string
+			h.m.deps.ArchitectRetrying = func(c Claim, cause FailureCause, detail string) {
+				handed = append(handed, fmt.Sprintf("%s after %d", cause, c.Budgets.LaunchFailures))
+				if !strings.Contains(detail, "launch failures reached") {
+					t.Errorf("the architect was handed on with %q, want the budget it reached named", detail)
+				}
+			}
+			failures := make([]fake.SpawnResult, limit+1)
+			for i := range failures {
+				failures[i] = fake.SpawnResult{Err: errBoom}
+			}
+			h.rt.ScriptSpawn(failures...)
+			_ = h.handle(RequestSpawn{Claim: tc.c.Token})
+			h.advance(time.Hour)
+			if !slices.Equal(handed, tc.want) {
+				t.Fatalf("after %d failed launches the claim was handed on %q, want %q: R62, repeated child architect failure goes to its "+
+					"current parent, once each time it reaches the limit, and a worker fails instead", limit+1, handed, tc.want)
+			}
+		})
+	}
 }

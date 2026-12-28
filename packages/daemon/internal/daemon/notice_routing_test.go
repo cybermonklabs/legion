@@ -567,6 +567,117 @@ func TestANoticeOfAChildWhoseArchitectExitedGoesToTheArchitectAbove(t *testing.T
 	}
 }
 
+func TestAWorkerDiedNoticeGoesToItsFixedArchitect(t *testing.T) {
+	t.Parallel()
+	root, child, grandchild, unrecorded := "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-77"
+	tree := map[string]record.Issue{
+		root:       {Key: root, Tree: root},
+		child:      {Key: child, Tree: root, Parent: &root},
+		grandchild: {Key: grandchild, Tree: root, Parent: &child},
+		"LEGION-4": {Key: "LEGION-4", Tree: root, Parent: &unrecorded},
+	}
+	sub := mustClaimToken(t, child, claim.RoleArchitect)
+	for _, tc := range []struct {
+		name, issue string
+		role        claim.Role
+		subRuns     bool
+		owner       string
+	}{
+		{name: "a worker's failure under its own architect whose session ended", issue: child, role: claim.RolePlanner, owner: child},
+		{name: "a worker's failure under its own running architect", issue: child, role: claim.RolePlanner, subRuns: true, owner: child},
+		{name: "a child architect's failure under a parent architect whose session ended", issue: grandchild, role: claim.RoleArchitect, owner: child},
+		{name: "a child architect's failure under the root", issue: child, role: claim.RoleArchitect, owner: root},
+		{name: "the root architect's own failure", issue: root, role: claim.RoleArchitect, owner: root},
+		{name: "a child architect whose parent is not recorded", issue: "LEGION-4", role: claim.RoleArchitect, owner: root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runs := func(token claim.Token) bool { return token != sub || tc.subRuns }
+			got, err := noticeArchitect("legion", tree, tree[tc.issue], record.Notice{Kind: "worker-died", Role: tc.role}, runs)
+			if want := mustClaimToken(t, tc.owner, claim.RoleArchitect); err != nil || got != want {
+				t.Fatalf("the worker-died of the %s of %s goes to %s (%v), want %s: R62, persistent worker failure goes to its architect "+
+					"and repeated child architect failure goes only to its current parent", tc.role, tc.issue, got, err, want)
+			}
+		})
+	}
+}
+
+func TestAChildArchitectsFailureReachesItsParentWhoseSessionEndedAndWakesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion",
+		Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, State: supervise.StateQueued, Session: "ses-p"}); err != nil {
+		t.Fatalf("create the parent's architect, its session ended: %v", err)
+	}
+	publisher := &holderPublisher{}
+	publisher.setAbsent(architectTopic(t, "LEGION-2"))
+	failed := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Testing, Reason: "LEGION-3's own architect keeps failing"}
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-3", failed, time.Now()))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+
+	err := runner.execute(ctx, row)
+
+	attempts, delivered := publisher.snapshot()
+	if !errors.Is(err, errNoticeWaits) || attempts != 1 || len(delivered) != 0 {
+		t.Fatalf("the child architect's failure ran to %v after %d publishes, delivered %+v; want it held for LEGION-2's architect after one "+
+			"publish to its topic, and nothing at the root: R62, repeated child architect failure goes only to its current parent", err, attempts, delivered)
+	}
+	if starts := architectStartsOf(t, pool, "LEGION-2"); len(starts) != 1 {
+		t.Fatalf("the held failure queued %d starts of LEGION-2's architect, want the one wake of its ended session", len(starts))
+	}
+	if starts := architectStartsOf(t, pool, "LEGION-1"); len(starts) != 0 {
+		t.Fatalf("the held failure queued %d starts of the root's architect, want none", len(starts))
+	}
+}
+
+func TestAChildArchitectsFailureIsSentOnlyWhileItNeedsAction(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		state supervise.ClaimState
+		ready time.Duration
+		sent  bool
+	}{
+		{name: "an architect still failing to start", state: supervise.StateLaunching, sent: true},
+		{name: "an architect that ran again since", state: supervise.StateReady, ready: time.Minute},
+		{name: "an architect stopped since", state: supervise.StateQueued},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+			child := supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-2",
+				Role: claim.RoleArchitect, State: tc.state, Session: "ses-child"}
+			if tc.ready != 0 {
+				child.LastReady = time.Now().Add(tc.ready)
+			}
+			if _, _, err := createPinnedForTest(t, sup, ctx, child); err != nil {
+				t.Fatalf("create the child's architect: %v", err)
+			}
+			publisher := &holderPublisher{}
+			failed := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Reason: "LEGION-2's own architect keeps failing"}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", failed, time.Now()))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+
+			err := runner.execute(ctx, row)
+
+			_, delivered := publisher.snapshot()
+			if sent := len(delivered) == 1 && delivered[0].topic == architectTopic(t, "LEGION-1"); err != nil || sent != tc.sent {
+				t.Fatalf("the failure ran to %v and delivered %+v, want it sent to the root's architect: %t (R62, repeated child architect "+
+					"failure goes to its current parent while the failure needs action; stops end retries)", err, delivered, tc.sent)
+			}
+		})
+	}
+}
+
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
 	childClosed := record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}
@@ -744,7 +855,7 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 			}
 			root := readIssue(t, pool, "LEGION-1")
 			tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: *root, issues: map[string]record.Issue{root.Key: *root}}}
-			if err := runner.wakeRootForNotice(context.Background(), tree, token); err != nil {
+			if err := runner.wakeForNotice(context.Background(), tree, token, "worker-died"); err != nil {
 				t.Fatalf("the notice's next attempt: %v", err)
 			}
 			if again := architectStartsOf(t, pool, "LEGION-1"); len(again) != 1 {
