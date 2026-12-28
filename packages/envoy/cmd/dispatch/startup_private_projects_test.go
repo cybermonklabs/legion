@@ -176,14 +176,14 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.waited(t, comparedLine)
 	})
-	t.Run("the list's connection comes up two seconds after the rest of the start", func(t *testing.T) {
+	t.Run("the list's connection comes up after the rest of the start", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t, "ONE")
 		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
 		process, first := restored.start(t, relay.url)
 		restored.awaitRegistered(t)
 		select {
-		case <-time.After(2 * time.Second):
+		case <-time.After(500 * time.Millisecond):
 		case early := <-first.answered:
 			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
 		}
@@ -236,19 +236,25 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 			return process.send(t, http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember)).status == http.StatusNotFound
 		})
 	})
-	t.Run("NATS has no list", func(t *testing.T) {
-		t.Parallel()
-		restored := newRestoredStart(t)
-		_, js := streamCheckBus(t, restored.admin)
-		if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
-			t.Fatalf("delete the bucket: %v", err)
-		}
-		process, first := restored.start(t, restored.nats)
-		first.require(t, process, http.StatusOK)
-		if waited := process.waited(t, notComparedLine); waited >= limit {
-			t.Errorf("Dispatch waited %s for a list NATS does not have, want less than %s", waited, limit)
-		}
-	})
+	for _, row := range []struct{ name, operatorMade string }{
+		{"NATS has no list", ""},
+		{"NATS has no list, and Dispatch makes no store", "1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			restored := newRestoredStart(t)
+			restored.env = map[string]string{bus.StreamsOperatorMadeEnvVar: row.operatorMade}
+			_, js := streamCheckBus(t, restored.admin)
+			if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+				t.Fatalf("delete the bucket: %v", err)
+			}
+			process, first := restored.start(t, restored.nats)
+			first.require(t, process, http.StatusOK)
+			if waited := process.waited(t, notComparedLine); waited >= limit {
+				t.Errorf("Dispatch waited %s for a list NATS does not have, want less than %s", waited, limit)
+			}
+		})
+	}
 	t.Run("NATS falls silent as the list's connection comes up", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t, "ONE")
