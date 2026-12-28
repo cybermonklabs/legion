@@ -53,7 +53,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   An issue whose retro or open production check keeps an agent is the exception, and its pod stays for that agent.
   Where the operator runs a tree under the root's key, the root leaves that tree alone and no pod goes (`leaveUnderOperator`);
 
-- **the project is released**: the release waits until no role of each issue pod is in a turn, or until its bound, then stops the pod's claims and deletes its Sandbox by the same suspension (`stopAndDelete`, `internal/daemon/projectrelease_pod.go`; [Releasing a project's pods](releasing-a-projects-pods.md)).
+- **the project is released**: the release waits until no role of each issue pod is in a turn or runs a subagent or background job, or until its bound, then stops the pod's claims and deletes its Sandbox by the same suspension (`stopAndDelete`, `internal/daemon/projectrelease_pod.go`; [Releasing a project's pods](releasing-a-projects-pods.md)).
   It leaves a pod standing, and says why, where it could not record the stop of a claim, settle a replacement of the pod or delete the Sandbox, and where the release finished or the daemon stopped as the delete began;
 
 - **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
