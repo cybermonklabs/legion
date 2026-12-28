@@ -60,7 +60,10 @@ var (
 	ArtifactPrimary      = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
 	// ArtifactProjectDocument refuses the removal of a project's document, which the removal of
 	// an untouched document never takes (removeArtifact).
-	ArtifactProjectDocument    = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
+	ArtifactProjectDocument = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
+	// ArtifactReferenceAmbiguous refuses a document reference of an issue or a project that is no
+	// slug and is the filename of several of its documents: the message lists them, to name one by
+	// its slug.
 	ArtifactReferenceAmbiguous = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
 	ArtifactRoleName           = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
 )
@@ -115,6 +118,8 @@ var (
 )
 
 var (
+	// DurationInput refuses the hold-persistence test hook's duration that is not a positive Go
+	// duration, such as "300ms".
 	DurationInput = both("DURATION_INPUT", http.StatusBadRequest)
 	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
 	// build and not the document-delete capability (webcaps), to a document whose count of deletes
@@ -209,8 +214,13 @@ var (
 )
 
 var (
-	PauseArmed           = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed        = both("PAUSE_NOT_ARMED", http.StatusNotFound)
+	// PauseArmed refuses a test hook's pause that is already armed: a live write's pause at that
+	// document and point, or a pause of the task progress worker.
+	PauseArmed = both("PAUSE_ARMED", http.StatusConflict)
+	// PauseNotArmed refuses a test hook's wait for, or release of, a pause nobody armed.
+	PauseNotArmed = both("PAUSE_NOT_ARMED", http.StatusNotFound)
+	// PausePointInput refuses a live write pause test hook's point other than after-first-append
+	// or after-commit.
 	PausePointInput      = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 )
@@ -260,8 +270,12 @@ var (
 	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound)
 	// TargetSpansBlocks refuses an edit quote whose every match crosses textblock boundaries.
 	TargetSpansBlocks = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest)
-	TestHookFailed    = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
-	TestHooksOff      = both("TEST_HOOKS_OFF", http.StatusNotFound)
+	// TestHookFailed is a test hook that failed: a document test hook's failure, or a call to
+	// every process of the server that one of them could not read or answer.
+	TestHookFailed = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
+	// TestHooksOff refuses a document test hook on a server whose document service runs without
+	// its test hooks.
+	TestHooksOff = both("TEST_HOOKS_OFF", http.StatusNotFound)
 )
 
 var (
@@ -270,7 +284,9 @@ var (
 	// which /api/v1 answers under the same name, and of the version a Define body names
 	// (definitions.go) in both.
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	// WaitInput refuses the live write pause test hook's wait that is not a positive Go duration,
+	// such as "10s".
+	WaitInput = both("WAIT_INPUT", http.StatusBadRequest)
 )
 
 var (

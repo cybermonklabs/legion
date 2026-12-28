@@ -29,6 +29,8 @@ var (
 )
 
 var (
+	// CommentIDInput refuses a comment's {id} in a path that is neither a whole uuid nor a unique
+	// prefix of one of 8 characters or more.
 	CommentIDInput  = both("COMMENT_ID_INPUT", http.StatusBadRequest)
 	CommentNotFound = both("COMMENT_NOT_FOUND", http.StatusNotFound)
 )
@@ -59,10 +61,17 @@ var (
 )
 
 var (
-	MentionInput         = both("MENTION_INPUT", http.StatusBadRequest)
-	MessageIDInput       = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
-	MessageInput         = both("MESSAGE_INPUT", http.StatusBadRequest)
-	MessageNotFound      = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
+	MentionInput = both("MENTION_INPUT", http.StatusBadRequest)
+	// MessageIDInput refuses a message's {id} in a path that is neither a whole uuid nor a unique
+	// prefix of one of 8 characters or more.
+	MessageIDInput  = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
+	MessageInput    = both("MESSAGE_INPUT", http.StatusBadRequest)
+	MessageNotFound = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
+	// MessageTargetChanged refuses a message's create or Retry whose target changed while its
+	// delivery was being recorded. No route answers it: no request sends its delivery, which the
+	// relay sends after the request has answered.
+	//
+	// It stays declared because /api/v1's record of its codes (testdata/v1-codes.txt) holds it.
 	MessageTargetChanged = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
 )
 

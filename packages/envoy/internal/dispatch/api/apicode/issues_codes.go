@@ -57,7 +57,9 @@ var (
 )
 
 var (
+	// InvalidClosedBefore refuses an issue list's closed_before that is no RFC 3339 time.
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
+	// InvalidClosedSince refuses an issue list's closed_since that is no RFC 3339 time.
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
 	InvalidClosedWindow = both("INVALID_CLOSED_WINDOW", http.StatusBadRequest)
 )
@@ -72,6 +74,8 @@ var (
 )
 
 var (
+	// InvalidRouteStatus refuses an issue list's route_status that is not live,
+	// holder_unresponsive, no_holder or unknown.
 	InvalidRouteStatus = both("INVALID_ROUTE_STATUS", http.StatusBadRequest)
 )
 
@@ -87,9 +91,6 @@ var (
 	IssueChanged = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed  = both("ISSUE_CLOSED", http.StatusConflict)
-)
-
-var (
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's
@@ -133,6 +134,7 @@ var (
 )
 
 var (
+	// NearCopyCheckIDInput refuses a near-copy check's {id} in a path that is no whole uuid.
 	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest)

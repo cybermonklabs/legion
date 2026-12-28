@@ -23,11 +23,17 @@ var (
 	AskNotOpen          = both("ASK_NOT_OPEN", http.StatusConflict)
 	AskResolved         = both("ASK_RESOLVED", http.StatusConflict)
 	AskRevisionRequired = both("ASK_REVISION_REQUIRED", http.StatusBadRequest)
-	AskStateInvalid     = both("ASK_STATE_INVALID", http.StatusInternalServerError)
+	// AskStateInvalid is a server fault: a transition of an ask whose stored state this build does
+	// not know.
+	AskStateInvalid = both("ASK_STATE_INVALID", http.StatusInternalServerError)
 )
 
 var (
+	// AuthorSessionOrProjectConflict refuses a list of open asks that names both author_session
+	// and project: it takes exactly one.
 	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
+	// AuthorSessionOrProjectRequired refuses a list of open asks that names neither
+	// author_session nor project: it takes exactly one.
 	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
 )
 
@@ -49,8 +55,10 @@ var (
 	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest)
 	// InvalidAskBlock refuses ask content that violates the document's ask-block rules, on
 	// a new document or a replacement, including a replacement that repairs [DocSchema].
-	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	InvalidAskBlock = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
+	// InvalidAskState refuses an ask list's state that is not all, open or answered.
+	InvalidAskState = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	// InvalidAskThread refuses an issue's ask list's thread that is neither 1 nor absent.
 	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
 )
 

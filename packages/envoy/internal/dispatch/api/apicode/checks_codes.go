@@ -5,12 +5,9 @@ import (
 )
 
 var (
-	CheckAmbiguous              = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended              = both("CHECK_CONTENDED", http.StatusConflict)
-	CarrySourceHasNoPass        = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict)
-	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict)
-	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict)
-	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	CheckAmbiguous  = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended  = both("CHECK_CONTENDED", http.StatusConflict)
+	CheckProvedByCI = both("CHECK_PROVED_BY_CI", http.StatusConflict)
 )
 
 var (
@@ -40,17 +37,6 @@ var (
 )
 
 var (
-	// IssueChecksNotPassing refuses a close while a merged issue has a check that does not pass.
-	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
-	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
-	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
-	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
-	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
-	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
-	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)
-)
-
-var (
 	// NegativeControlRequired is the 400 returned by a result write or dry run for a pass, of a
 	// check of any when, whose negative_control is absent, empty or whitespace alone.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
@@ -59,10 +45,11 @@ var (
 var (
 	ResultCommitUnknown = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
 	ResultContradicts   = both("RESULT_CONTRADICTS", http.StatusBadRequest)
-	ResultIDInput       = both("RESULT_ID_INPUT", http.StatusBadRequest)
-	ResultInput         = both("RESULT_INPUT", http.StatusBadRequest)
-	ResultNotFound      = both("RESULT_NOT_FOUND", http.StatusNotFound)
-	ResultRetracted     = both("RESULT_RETRACTED", http.StatusConflict)
+	// ResultIDInput refuses a result's {id} in a path that is no whole uuid.
+	ResultIDInput   = both("RESULT_ID_INPUT", http.StatusBadRequest)
+	ResultInput     = both("RESULT_INPUT", http.StatusBadRequest)
+	ResultNotFound  = both("RESULT_NOT_FOUND", http.StatusNotFound)
+	ResultRetracted = both("RESULT_RETRACTED", http.StatusConflict)
 )
 
 var (

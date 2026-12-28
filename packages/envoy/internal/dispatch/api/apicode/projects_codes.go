@@ -47,8 +47,6 @@ var (
 	// AccessAccountRequired refuses an access answer to a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
-	PrivacyStoreRequired  = both("PRIVACY_STORE_REQUIRED", http.StatusForbidden)
-	PrivacyRevisionStale  = both("PRIVACY_REVISION_STALE", http.StatusConflict)
 )
 
 var (

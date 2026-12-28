@@ -11,6 +11,7 @@ var (
 )
 
 var (
+	// InvalidKeywordsOnly refuses a search's keywords_only that is not one true or false.
 	InvalidKeywordsOnly = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest)
 )
 

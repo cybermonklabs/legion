@@ -1,5 +1,8 @@
 // Package apicode is the declared list of the codes Dispatch's API refuses a request with.
-// Each code that needs more than its name carries a doc comment that defines its meaning.
+// The docs site's page of problem types, whose entry the type of a /api/v2 refusal names, gives
+// each code /api/v2 answers its meaning (ProblemTypes): its doc comment, from the sentence that
+// begins with its Go identifier to the end of that paragraph, then the conditions the /api/v2 rows
+// declare for it. The api package's TestEachV2CodeHasAMeaning refuses a code with neither.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
 // literal does not convert to one: the API's error writers take a Code.
@@ -9,6 +12,24 @@
 // ORIGIN_REFUSED, QUERY_KEY_UNKNOWN and STATE_INVALID (TestV1CodesAreTheCodesOfC8a44f97 holds the
 // v1 pairs to the codes of c8a44f97, to those later merges on main added, and to the exceptions it
 // names, v1CodeExceptions). Most codes answer alike in both versions.
+//
+// Three kinds of code belong to no API version, so InV1 and InV2 are false for each. A server code
+// is answered off the API (the sign-in routes, the dashboard, the GitHub proxy, a test hook) under
+// one name and one status whatever the version (ServerName, ServerStatus). A frame code is the name
+// of a live-socket frame, which has no status (FrameName). A relayed code is the name and status
+// another system answered and Dispatch passes on (Relayed): it is made at the call that relays it,
+// from text this package never saw, so it is not in All, and a writer judges its shape
+// (IsValidCodeShape) before it writes it.
+//
+// To add a code, declare it in a file of its own named for its name in lower case, as
+// signin_failed_code.go declares SigninFailed, with its doc comment and each condition the change
+// adds for it. All sorts the codes and the BUILD file lists no file, so the code takes no line
+// beside another's. A code /api/v1 answers lists its pair in a file of the api package's
+// testdata/v1-codes/, or names it, with why, in one of testdata/v1-code-exceptions/ as
+// v1CodeExceptions does; TestV1CodesAreTheCodesOfC8a44f97 names the file. Each code an API version
+// answers keeps its rendered bytes in a file of testdata/code-renderings/, which
+// TestEachCodeKeepsItsRenderedBytes writes under -updateRefusalGoldens. Two changes that each add a
+// code then share no line.
 package apicode
 
 import (
@@ -42,13 +63,14 @@ var (
 	//carry:part issues_codes.go
 	//carry:part posts_codes.go
 	//carry:part issues_codes.go
+	// DatabaseUnavailable is a request to a server that runs without its database, which answers
+	// every route that needs it so.
 	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
 	//carry:part posts_codes.go
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
 	//carry:part delivery_codes.go
 	//carry:part deploys_codes.go
-	//carry:part identity_codes.go
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -66,9 +88,13 @@ var (
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
 	//carry:part documents_codes.go
-	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
-	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
-	// name followed by a method call as a host under the internal domain, and refuses the push.
+	// InternalError is a failure of the server's own, not of the request: a store, a service it
+	// calls or its own code failed, or it wrote a refusal its API version does not answer. Its
+	// message names no cause, which the server logs.
+	//
+	// It is not named after the code alone: the leak guard's private-host rule
+	// (.github/private-names.toml, private_host_rule) reads a selector of that name followed by a
+	// method call as a host under the internal domain, and refuses the push.
 	InternalError = both("INTERNAL", http.StatusInternalServerError)
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -117,10 +143,14 @@ var (
 	//carry:part legion_codes.go
 	//carry:part issues_codes.go
 	//carry:part agents_codes.go
+	// InvalidSince refuses a since that is not one RFC 3339 time on the list of open asks, or no
+	// event id on a read of references.
 	InvalidSince = both("INVALID_SINCE", http.StatusBadRequest)
 	InvalidState = both("INVALID_STATE", http.StatusBadRequest)
 	//carry:part issues_codes.go
 	//carry:part posts_codes.go
+	// InvalidUpdatedSince refuses an issue list's or a search's updated_since that is no RFC 3339
+	// time.
 	InvalidUpdatedSince = both("INVALID_UPDATED_SINCE", http.StatusBadRequest)
 	//carry:part issues_codes.go
 	// InvalidUTF8 refuses bytes PostgreSQL cannot store as text in a multipart upload's field,
@@ -130,8 +160,6 @@ var (
 	// field and its one-based UTF-16 position; it also names the invalid byte. Nothing is written.
 	InvalidUTF8 = both("INVALID_UTF8", http.StatusBadRequest)
 	//carry:part documents_codes.go
-	//carry:part issues_codes.go
-	//carry:part checks_codes.go
 	//carry:part issues_codes.go
 	JSONContentType = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	KeyNotReceiving = both("KEY_NOT_RECEIVING", http.StatusNotFound)
@@ -166,6 +194,8 @@ var (
 	// anchors match the normalized text.
 	NULCharacter = both("NUL_CHARACTER", http.StatusBadRequest)
 	//carry:part identity_codes.go
+	// OwnerInvalid refuses a read of comments, asks or anchors that does not name exactly one
+	// issue or one document as their owner.
 	OwnerInvalid = both("OWNER_INVALID", http.StatusBadRequest)
 	//carry:part issues_codes.go
 	//carry:part identity_codes.go
@@ -191,6 +221,7 @@ var (
 	//carry:part graph_codes.go
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
+	// RequestBodyUnreadable refuses a request whose body could not be read to its end.
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	//carry:part issues_codes.go
@@ -206,7 +237,11 @@ var (
 	//carry:part agents_codes.go
 	//carry:part posts_codes.go
 	//carry:part identity_codes.go
-	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
+	// ShuttingDown refuses a new subscription to Dispatch's event stream on a process that is
+	// shutting down.
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
+	// SlowWriteCutOff is a write the slow-write test hook delayed whose request ended before the
+	// delay did: the handler never ran, nothing is written, and the Idempotency-Key is released.
 	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
@@ -216,6 +251,7 @@ var (
 	//carry:part documents_codes.go
 	//carry:part github_codes.go
 	//carry:part posts_codes.go
+	// ThreadIDInput refuses a thread's {id} in a path that is no whole uuid.
 	ThreadIDInput = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	//carry:part identity_codes.go
 	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its
@@ -228,6 +264,8 @@ var (
 	//carry:part identity_codes.go
 	//carry:part checks_codes.go
 	//carry:part documents_codes.go
+	// WebBuildRequired refuses a signed-in page's upgrade to the live socket that names no build
+	// in web_build.
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
@@ -243,10 +281,17 @@ var (
 // The codes the contracts package names for its clients, whose names are those constants, so a
 // client's code and the server's cannot drift apart.
 var (
-	KeyReused    = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity)
-	KeyInFlight  = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
+	KeyReused = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity)
+	// KeyInFlight refuses a repeat under an Idempotency-Key whose first request is still running,
+	// ended while the repeat's body arrived, or was taken over by another attempt: this one was not
+	// run, and the client asks again under the same key.
+	KeyInFlight = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
+	// KeyCommitted refuses a repeat under an Idempotency-Key whose first request's write landed and
+	// whose answer was lost: Dispatch does not run it again and has no answer to replay.
 	KeyCommitted = both(contracts.IdempotencyKeyCommitted, http.StatusConflict)
-	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
+	// KeyInvalid refuses an Idempotency-Key sent more than once, or one that is not 1 to
+	// contracts.IdempotencyKeyMax letters, digits, '.', '_', ':' or '-', bare or in double quotes.
+	KeyInvalid = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
 	// IDAmbiguous means an ID prefix has several matches and no exact match wins (refs.ResolvePrefix).
 	// The caller can supply more of the ID. The response lists matches as refs.Candidate,
 	// with first_line omitted for direct messages the caller cannot read (refs.Viewer).
@@ -264,7 +309,7 @@ var (
 	// AnswerNotKept answers a repeat of a keyed write whose first answer could not be kept, with
 	// the status that first answer had (request_keys.go): its status is the call's, so
 	// writeErrorAt writes it.
-	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept)
+	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept")
 )
 
 //carry:part identity_codes.go
@@ -360,7 +405,6 @@ var (
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
-	//carry:part legion_codes.go
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).

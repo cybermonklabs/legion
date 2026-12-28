@@ -53,7 +53,9 @@ var (
 	// PointerAlreadyAsserted refuses a second lens kind or a move away from pre-mortem.
 	// graphstore.PointerAlreadyAssertedError reveals nothing beneath the lens.
 	PointerAlreadyAsserted = both("POINTER_ALREADY_ASSERTED", http.StatusConflict)
-	SupertagNotHeld        = both("SUPERTAG_NOT_HELD", http.StatusConflict)
+	// SupertagNotHeld refuses a node of a type the store holds no supertag row of: the message
+	// names each type, and nothing of the write is stored.
+	SupertagNotHeld = both("SUPERTAG_NOT_HELD", http.StatusConflict)
 	// VisibilityNotAdmitted refuses author-only visibility for a kind whose readers do not
 	// all bind the author predicate (graphstore.AdmitAuthorOnly and refs.nodeRegistry).
 	VisibilityNotAdmitted = both("VISIBILITY_NOT_ADMITTED", http.StatusBadRequest)
