@@ -1576,7 +1576,10 @@ var (
 	openConsumerReadRepeats  = make(chan struct{}, 2)
 )
 
-const consumerReadRepeatWait = 250 * time.Millisecond
+const (
+	consumerReadRepeatWait  = 250 * time.Millisecond
+	consumerDeleteReadAfter = 2 * time.Second
+)
 
 type consumerRead struct {
 	response consumerResponse
@@ -1651,16 +1654,12 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 
 func (c *Client) consumerDelete(ctx context.Context, name string, response any) (gone bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
-	var asked sync.WaitGroup
-	defer func() {
-		cancel()
-		asked.Wait()
-	}()
+	defer cancel()
 	answers := make(chan error, 1)
-	asked.Go(func() { answers <- c.consumerRequest(ctx, consumerAPI("DELETE", name), nil, response) })
+	go func() { answers <- c.consumerRequest(ctx, consumerAPI("DELETE", name), nil, response) }()
 	clk := c.ownClock()
 	began := clk.Now()
-	err, answered, placed := awaitRepeat(clk, began.Add(consumerReadRepeatsAfter[0]), answers)
+	err, answered, placed := awaitRepeat(clk, began.Add(consumerDeleteReadAfter), answers)
 	if answered {
 		return false, err
 	}
@@ -1668,14 +1667,14 @@ func (c *Client) consumerDelete(ctx context.Context, name string, response any) 
 		return false, <-answers
 	}
 	read := make(chan bool, 1)
-	asked.Go(func() {
+	go func() {
 		defer func() { <-openConsumerReadRepeats }()
 		var info consumerResponse
 		if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &info); err != nil {
 			return
 		}
 		read <- info.Error != nil && info.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound
-	})
+	}()
 	select {
 	case err := <-answers:
 		return false, err

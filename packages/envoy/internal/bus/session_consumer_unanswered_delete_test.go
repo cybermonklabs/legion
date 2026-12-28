@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,6 +105,12 @@ func TestAConsumerDeleteNoServerAnswersIsFollowedByOneRead(t *testing.T) {
 				} else {
 					awaitSent(t, readRelay, 1, "the read")
 				}
+				if row.stillHeld {
+					testwait.Until(t, "the line of the read that found the consumer", func() (string, bool) {
+						logged := logs.String()
+						return logged, strings.Contains(logged, "consumer delete not answered, so the consumer was read")
+					})
+				}
 				standJustBefore(t, fake, start.Add(5*time.Second), "the delete's budget")
 				if call.ended() {
 					t.Fatal("the delete ended before its budget, though nothing showed it carried out")
@@ -137,4 +145,38 @@ func TestAConsumerDeleteNoServerAnswersIsFollowedByOneRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerDeleteEndsWithItsBudgetWhileItsReadIsStuckAtItsPublish(t *testing.T) {
+	name := fixedName(t, "ses_delete_read_stuck")
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("DELETE", name))
+	relay.Arm(16)
+	fake := clocktest.New(time.Now())
+	client := relayedClient(t, relay, WithClock(fake), withLossAtOnce())
+	consumers := &SessionConsumers{client: client}
+	start := fake.Now()
+	ctx, cancel := clock.WithShownTimeout(fake, testwait.Context(t), 5*time.Second)
+	defer cancel()
+	call := runCall(func() (bool, error) { return consumers.delete(ctx, name) })
+	awaitSent(t, relay, 1, "the delete, which no server answers")
+	stuck, release := make(chan struct{}, 1), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	publish := func(context.Context) {
+		stuck <- struct{}{}
+		<-release
+	}
+	client.beforeConfirmedPublish.Store(&publish)
+	moveTo(t, fake, start.Add(2*time.Second), "the read")
+	testwait.Receive(t, "the read to be stuck at its publish", stuck)
+	moveTo(t, fake, start.Add(5*time.Second), "the budget's end")
+	if deleted, err := call.await(t, "the delete to end with its budget while its read is stuck"); deleted || !errors.Is(err, errDeleteUnanswered) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the delete = %t, %v; want it unanswered at its budget's end", deleted, err)
+	}
+	if open := len(openConsumerReadRepeats); open != 1 {
+		t.Errorf("%d reads are counted open while one is stuck, want 1", open)
+	}
+	free()
+	untilNoRepeatIsOpen(t)
 }

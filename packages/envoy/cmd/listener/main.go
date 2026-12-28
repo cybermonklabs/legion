@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/listenerconn"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -749,7 +750,7 @@ func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server {
 	return &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: storeRequestWaitOr(10 * time.Second),
+		ReadHeaderTimeout: storeRequestWaitOr(listenerconn.FirstRequestLimit),
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      max(storeRequestWaitOr(10*time.Second), sendRequestBound(10*time.Second)),
 		IdleTimeout:       listenerIdleTimeout,

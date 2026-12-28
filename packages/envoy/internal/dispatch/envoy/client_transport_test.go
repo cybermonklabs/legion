@@ -9,9 +9,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/listenerconn"
+	"github.com/sjawhar/envoy/internal/sockettest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -86,92 +86,12 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 }
 
-type pipeListener struct {
-	conns chan net.Conn
-	ended chan struct{}
-}
-
-func (l pipeListener) Accept() (net.Conn, error) {
-	select {
-	case conn := <-l.conns:
-		return conn, nil
-	case <-l.ended:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l pipeListener) Close() error   { close(l.ended); return nil }
-func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
-
-// A burst can leave the client a connection that has carried no request: its call went out on another
-// that came free while it was dialled. The listener closes such a connection at its header limit, and a
-// POST sent at that moment is lost, so the client must have closed it before.
 func TestTheListenerClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const headerLimit = 10 * time.Second
-		listener := pipeListener{conns: make(chan net.Conn), ended: make(chan struct{})}
-		var mu sync.Mutex
-		opened, closed := []net.Conn{}, map[net.Conn]time.Time{}
-		answer := make(chan struct{})
-		server := &http.Server{ReadHeaderTimeout: headerLimit, IdleTimeout: time.Hour,
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				<-answer
-				_, _ = w.Write([]byte(`[]`))
-			}),
-			ConnState: func(conn net.Conn, state http.ConnState) {
-				mu.Lock()
-				defer mu.Unlock()
-				switch state {
-				case http.StateNew:
-					opened = append(opened, conn)
-				case http.StateClosed:
-					closed[conn] = time.Now()
-				}
-			}}
-		go func() { _ = server.Serve(listener) }()
-		defer server.Close()
-
-		client := New("http://listener.example")
-		defer client.httpClient.CloseIdleConnections()
-		dialled := make(chan struct{})
-		var dials atomic.Int32
-		client.httpClient.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) {
-			if dials.Add(1) == 2 {
-				<-dialled
-			}
-			near, far := net.Pipe()
-			listener.conns <- far
-			return near, nil
-		}
-		answered := make(chan error, 2)
-		for range 2 {
-			go func() {
-				_, err := client.Sessions(t.Context())
-				answered <- err
-			}()
-			synctest.Wait()
-		}
-		close(answer)
-		for range 2 {
-			if err := <-answered; err != nil {
-				t.Fatalf("a read of the burst = %v, want the stand-in's empty list", err)
-			}
-		}
-		close(dialled)
-		synctest.Wait()
-		mu.Lock()
-		unused, since := opened[len(opened)-1], time.Now()
-		if len(opened) != 2 || !closed[unused].IsZero() {
-			t.Fatalf("the burst opened %d connections and the last is closed at %s, want 2 and an open one that has carried no request", len(opened), closed[unused])
-		}
-		mu.Unlock()
-
-		time.Sleep(2 * headerLimit)
-		synctest.Wait()
-		mu.Lock()
-		defer mu.Unlock()
-		if held := closed[unused].Sub(since); closed[unused].IsZero() || held >= headerLimit {
-			t.Fatalf("the unused connection was closed after %s, want by the client, before the listener's %s", held, headerLimit)
+	sockettest.RequireUnusedConnectionClosed(t, listenerconn.FirstRequestLimit, func(baseURL string) (*http.Client, func(context.Context) error) {
+		client := New(baseURL)
+		return client.httpClient, func(ctx context.Context) error {
+			_, err := client.Sessions(ctx)
+			return err
 		}
 	})
 }

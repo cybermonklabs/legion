@@ -89,12 +89,12 @@ func TestARegistrationBehindADeleteWhoseAnswerWasLostIsAccepted(t *testing.T) {
 	d.requireConsumer(t, d.sessionID)
 }
 
-// A delete that is only late holds the session's lock until the server answers it, so it can never
-// take the consumer of a later registration: a registration whose budget ends first is refused, and
+// A delete that is only late holds the session's lock until the server answers it or its 5 seconds
+// end. Here the answer comes inside them: a registration whose own budget ends first is refused, and
 // one that still waits when the delete is carried out makes a consumer that stays.
 //
 //nolint:paralleltest // every consumer read of the process shares the count of open repeats.
-func TestALateConsumerDeleteNeverTakesTheConsumerOfALaterRegistration(t *testing.T) {
+func TestALateConsumerDeleteHoldsTheSessionsLockUntilItIsAnswered(t *testing.T) {
 	release := make(chan struct{})
 	d := newUnansweredDelete(t, "ses_delete_late", func(relay *testnats.UnansweredRelay, _ *bus.Client, _ string) { relay.HoldNext(release) })
 	first := d.register(t, "epoch-2")

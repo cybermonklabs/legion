@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenerconn"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -411,11 +412,9 @@ func WithLogger(logger *slog.Logger) Option {
 
 // New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
 // HTTP client, it builds its own, on a transport of its own (listenerTransport) that keeps
-// listenerIdleConnections idle connections to the listener, each for listenerIdleLimit. That limit
-// is below the 10 seconds after which a listener closes a connection that has carried no request
-// (newHTTPServer in cmd/listener): Go sends no POST again whose connection the listener closed under
-// it, so the call would fail. That transport is built once every option has run, so its timeouts
-// read the final window, clock and call deadline.
+// listenerIdleConnections idle connections to the listener, each for listenerconn.ClientIdleLimit.
+// That transport is built once every option has run, so its timeouts read the final window, clock and
+// call deadline.
 func New(baseURL string, options ...Option) *Client {
 	client := &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
@@ -434,17 +433,14 @@ func New(baseURL string, options ...Option) *Client {
 	return client
 }
 
-const (
-	listenerIdleConnections = 32
-	listenerIdleLimit       = 5 * time.Second
-)
+const listenerIdleConnections = 32
 
 const defaultDialKeepAlive = 30 * time.Second
 
 func (c *Client) listenerTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = listenerIdleConnections
-	transport.IdleConnTimeout = listenerIdleLimit
+	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
 	if c.clock != clock.Real() || !c.callDeadline.IsZero() {
 		return transport
 	}
