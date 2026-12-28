@@ -1036,6 +1036,10 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
 	answeredB := syncInBackground(b)
 	testwait.Receive(t, "process B's sync to wait on A's claim of the source", waits)
+	var marks int64
+	if err := database.Pool.QueryRow(ctx, `select read_marks from architecture_sources where project_key = 'CORE'`).Scan(&marks); err != nil || marks != 2 {
+		t.Fatalf("while B waits on A's claim the source holds %d marks (err %v); want 2: B writes its mark before it waits", marks, err)
+	}
 	if got := locks.Load(); got != 1 {
 		t.Fatalf("%d projections reached the lock of the source rows while A held the source's claim; want 1, A's, with B waiting on the claim", got)
 	}

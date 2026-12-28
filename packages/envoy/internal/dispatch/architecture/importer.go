@@ -182,6 +182,8 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if err := i.owner.Err(); err != nil {
 		return model.ArchitectureSource{}, time.Time{}, err
 	}
+	ctx, cancel := clock.Real().WithTimeout(ctx, syncTimeout)
+	defer cancel()
 	key := syncKey(project, repo)
 	i.ended.enter(key)
 	defer i.ended.leave(key)
@@ -230,8 +232,8 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 			update architecture_sources
 			set last_sync_at = now(), last_commit = $5, succeeded_at = now(), `+answerColumns("$7")+`
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
-			  and read_claim = $6
-			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks))
+			  and read_claim = $6 and settings_saves = $8
+			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks, claim.saves))
 		if err != nil {
 			return err
 		}
@@ -305,8 +307,8 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *rea
 		err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, `
 				update architecture_sources set installation_id = $3
-				where project_key = $1 and id = $2 and read_claim = $4`,
-				source.Project, source.ID, installation.ID, claim.token)
+				where project_key = $1 and id = $2 and read_claim = $4 and settings_saves = $5`,
+				source.Project, source.ID, installation.ID, claim.token, claim.saves)
 			recorded = tag.RowsAffected() == 1
 			return err
 		})
@@ -340,9 +342,9 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, moved bool, err error) {
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
-		select repo, branch, last_commit, last_error, read_claim is distinct from $3
+		select repo, branch, last_commit, last_error, read_claim is distinct from $3 or settings_saves <> $4
 		from architecture_sources where project_key = $1 and id = $2 for update`,
-		source.Project, source.ID, claim.token).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.fenced); err != nil {
+		source.Project, source.ID, claim.token, claim.saves).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.fenced); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return lockedSource{}, true, nil
 		}
@@ -353,9 +355,9 @@ func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *r
 
 func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, repos map[int64]string, moved bool, err error) {
 	rows, err := tx.Query(ctx, `
-		select id, repo, branch, last_commit, last_error, read_claim is distinct from $2
+		select id, repo, branch, last_commit, last_error, read_claim is distinct from $2 or settings_saves <> $3
 		from architecture_sources where project_key = $1 order by id for update`,
-		source.Project, claim.token)
+		source.Project, claim.token, claim.saves)
 	if err != nil {
 		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
 	}
@@ -383,8 +385,8 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, cla
 }
 
 // lockedSource is a source's row as a store's transaction locked it. fenced says the read that
-// stores no longer holds the source: another read claimed it, or a save in Settings gave the claim
-// back, so the store writes nothing.
+// stores no longer holds the source: another read claimed it, or a save in Settings came after its
+// claim, so the store writes nothing.
 type lockedSource struct {
 	lastCommit *string
 	lastError  *string

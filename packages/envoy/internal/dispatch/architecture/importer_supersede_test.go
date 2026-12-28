@@ -49,9 +49,8 @@ const reSave = `
 		failed_tree_at = null,
 		read_owed_at = coalesce(architecture_sources.read_owed_at, now()),
 		read_marks = architecture_sources.read_marks + 1,
-		read_claim = null,
-		read_claim_until = null,
-		read_retry_at = null
+		read_retry_at = null,
+		settings_saves = architecture_sources.settings_saves + 1
 `
 
 var reSaveArgs = []any{"CORE", archRepo, "main", int64(11), `{"kind":"user","id":"alice"}`}
@@ -111,6 +110,36 @@ func TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead(t *testing.T) {
 	if slices.Contains(got[newer+1:], "architecture.synced "+commitOne) {
 		t.Errorf("events = %#v: architecture.synced for the older head %s was emitted after the newer head %s's",
 			got, commitOne, commitTwo)
+	}
+}
+
+// A save in Settings during a read leaves the read's claim in place, so no other process claims the
+// source beside it; the read, which read the settings the save replaced, stores nothing, and the read
+// the save owes stores the moved head once the first read ends. A save that gave the claim back
+// would let the other process's claim start a second read during the first.
+func TestASettingsSaveDuringAReadStartsNoReadBesideItAndTheReadStoresNothing(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	branch.holdBlobs(commitOne)
+	a, b, database := twoProcesses(t, branch)
+
+	held := syncInBackground(a)
+	branch.waitHeld(t)
+	reSaveSource(t, b)
+	if claim, err := b.claimOwed(context.Background()); err != nil || claim != nil {
+		t.Fatalf("another process's claim after the save took %+v (err %v); want none: the held read still holds the source", claim, err)
+	}
+	branch.moveHead(commitTwo)
+	branch.releaseHeld()
+
+	answer := testwait.Receive(t, "the held sync to end once released", held)
+	if !errors.Is(answer.err, errFenced) {
+		t.Fatalf("the held sync answered %v; want errFenced: a save in Settings came after its claim", answer.err)
+	}
+	waitForPushWorkers(t, a)
+	waitForPushWorkers(t, b)
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Fatalf("after the save's read the source holds %s; want the moved head %s", got, commitTwo)
 	}
 }
 

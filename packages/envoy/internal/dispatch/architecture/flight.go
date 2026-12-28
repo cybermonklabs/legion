@@ -106,10 +106,15 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 	syncCtx, cancel := cmp.Or[clock.Clock](i.Clock, clock.Real()).WithTimeout(base, syncTimeout)
 	defer cancel()
 	if claim == nil {
+		defer i.Wake()
 		if claim, err = i.claimForPerson(syncCtx, project, repo); err != nil {
 			return flight, err
 		}
-		defer i.Wake()
+		if claim == nil {
+			stored, loadErr := i.loadSourceByRepo(syncCtx, project, repo)
+			flight.source = stored.ArchitectureSource
+			return flight, loadErr
+		}
 	}
 	try, held := githubreads.Hold(syncCtx)
 	source, err := i.syncOnce(try, base, project, repo, flight, claim)

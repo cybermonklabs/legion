@@ -51,8 +51,15 @@ func (i *Importer) markDue(ctx context.Context, repo, branch string, claim func(
 			}
 		}
 		tag, err := tx.Exec(ctx, `
-			update architecture_sources set read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1
-			where enabled and lower(repo) = lower($1) and branch = $2
+			with locked as materialized (
+				select project_key, id from architecture_sources
+				where enabled and lower(repo) = lower($1) and branch = $2
+				order by project_key, id
+				for update
+			)
+			update architecture_sources s
+			set read_owed_at = coalesce(s.read_owed_at, now()), read_marks = s.read_marks + 1
+			from locked where s.project_key = locked.project_key and s.id = locked.id
 		`, repo, branch)
 		marked = tag.RowsAffected()
 		return err

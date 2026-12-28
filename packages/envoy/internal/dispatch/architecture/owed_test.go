@@ -2,11 +2,14 @@ package architecture
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -309,4 +312,110 @@ func TestAMarkDuringAReadIsReadAgainAfterIt(t *testing.T) {
 		t.Fatalf("after the reads the source holds %s; want %s, the head after the mark", got, commitTwo)
 	}
 	requireNothingOwed(t, database, "the read after the mark")
+}
+
+// A mark that reaches several sources of a project locks their rows in the order of project_key and
+// id, the order in which a store's lockProjectSources locks a project's rows. The test holds the lower
+// row as a store does, starts the mark, then takes the higher row as the store goes on: the mark
+// waits on the lower row without holding the higher one, so both commit. The higher row is stored
+// ahead of the lower one in the table, so a mark that locked the rows in the order it scans them
+// would hold the higher row, and the two would deadlock.
+func TestAMarkOfManySourcesAndAStoreLockTheirRowsInOneOrder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		mark func(ctx context.Context, importer *Importer) error
+	}{
+		{"an end of access", func(ctx context.Context, importer *Importer) error {
+			return pgx.BeginFunc(ctx, importer.store.Pool, func(tx pgx.Tx) error {
+				_, err := importer.MarkReached(ctx, tx, 11, "", "")
+				return err
+			})
+		}},
+		{"the hourly mark", func(ctx context.Context, importer *Importer) error {
+			importer.markStale(ctx)
+			return nil
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
+			var lower, higher int64
+			if err := database.Pool.QueryRow(ctx, `
+				insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+				values ('CORE', 'legion/ops', 'main', 11, '{"kind":"user","id":"alice"}') returning id
+			`).Scan(&higher); err != nil {
+				t.Fatalf("add a second source: %v", err)
+			}
+			if err := database.Pool.QueryRow(ctx, `
+				update architecture_sources set read_owed_at = null, answered_at = null
+				where project_key = 'CORE' and repo = $1 returning id
+			`, archRepo).Scan(&lower); err != nil {
+				t.Fatalf("store the first source after the second: %v", err)
+			}
+			if lower >= higher {
+				t.Fatalf("the first source has id %d, the second %d; want the first lower", lower, higher)
+			}
+			store, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the store: %v", err)
+			}
+			defer store.Rollback(ctx)
+			lock := `select 1 from architecture_sources where project_key = 'CORE' and id = $1 for update`
+			if _, err := store.Exec(ctx, lock, lower); err != nil {
+				t.Fatalf("the store's lock of the lower row: %v", err)
+			}
+			marked := make(chan error, 1)
+			go func() { marked <- row.mark(ctx, importer) }()
+			testwait.Eventually(t, "the mark to wait on the row the store holds", func() bool {
+				var waiting bool
+				err := database.Pool.QueryRow(ctx, `
+					select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
+					               where not l.granted and a.datname = current_database())
+				`).Scan(&waiting)
+				return err == nil && waiting
+			})
+			if _, err := store.Exec(ctx, lock, higher); err != nil {
+				t.Fatalf("the store's lock of the higher row: %v", err)
+			}
+			if err := store.Commit(ctx); err != nil {
+				t.Fatalf("commit the store: %v", err)
+			}
+			if err := testwait.Receive(t, "the mark to end", marked); err != nil {
+				t.Fatalf("the mark answered %v; want both sources marked", err)
+			}
+			var owed int
+			if err := database.Pool.QueryRow(ctx,
+				`select count(*) from architecture_sources where project_key = 'CORE' and read_owed_at is not null`).Scan(&owed); err != nil {
+				t.Fatalf("count the owed sources: %v", err)
+			}
+			if owed != 2 {
+				t.Fatalf("the mark left %d sources owed a read; want 2", owed)
+			}
+		})
+	}
+}
+
+// A person's sync of a source turned off in Settings marks nothing and asks GitHub nothing.
+func TestAPersonsSyncOfATurnedOffSourceReadsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := database.Pool.Exec(ctx, `update architecture_sources set enabled = false, read_owed_at = null`); err != nil {
+		t.Fatalf("turn the source off: %v", err)
+	}
+	installations, heads := fake.lookups()
+	if _, err := importer.Sync(ctx, "CORE", archRepo); !errors.Is(err, ErrNoSource) {
+		t.Fatalf("the sync of the turned-off source answered %v; want ErrNoSource", err)
+	}
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
+		t.Fatalf("the sync looked up %d installations and %d heads; want none", moreInstallations-installations, moreHeads-heads)
+	}
+	var owed bool
+	if err := database.Pool.QueryRow(ctx,
+		`select read_owed_at is not null from architecture_sources where project_key = 'CORE'`).Scan(&owed); err != nil || owed {
+		t.Fatalf("after the sync the turned-off source is owed a read: %v (err %v); want no mark", owed, err)
+	}
 }

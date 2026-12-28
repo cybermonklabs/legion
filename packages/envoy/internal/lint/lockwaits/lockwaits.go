@@ -302,6 +302,11 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/architecture/importer.go": {
 		"lockProjectSources": {{"from architecture_sources where project_key = $1 order by id for update", rowLockReadsItsAnswer}},
 		"lockSourceRow":      {{"from architecture_sources where project_key = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/architecture/owed.go": {
+		"MarkReached": {{"with locked as materialized ( select project_key, id from architecture_sources", lockInsideALargerStatement}},
+		"markStale":   {{"with locked as materialized ( select project_key, id from architecture_sources", lockInsideALargerStatement}}},
+	"internal/dispatch/architecture/push.go": {
+		"markDue": {{"with locked as materialized ( select project_key, id from architecture_sources", lockInsideALargerStatement}}},
 	"internal/dispatch/asks/settle.go": {
 		"heldAnswerStatement": {{"from asks k where k.id = $1::uuid for no key update of k", rowLockReadsItsAnswer}}},
 	"internal/dispatch/cievents/jobs.go": {
