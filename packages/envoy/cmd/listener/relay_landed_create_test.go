@@ -362,6 +362,10 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
 				case anotherCreate:
 					redelivering, records, readings = 2, 2, append(readings, last)
+					testwait.Until(t, "the pull request that waits on the consumer to take the message stored after it", func() (uint64, bool) {
+						delivered := r.info(t).Delivered.Stream
+						return delivered, delivered == last
+					})
 				case ended:
 					r.relays.runExited(r.run, relayCancelNotOurs)
 					r.requireReadings(t, r.requireRestarts(t, "after the relay ended", map[string]float64{consumerRestartRedeliver: 1}, 1), r.run.id, 0, readings...)
@@ -392,7 +396,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				case anotherStream, nameless:
 					want.priorDelivered = next.start.AckFloor
 				case anotherCreate:
-					want.priorCreated, want.priorSent = created.Created.UTC().String(), 1
+					want.priorCreated, want.priorSent, want.priorDelivered = created.Created.UTC().String(), 2, last
 				case belowFirst:
 					want.gap = true
 				}

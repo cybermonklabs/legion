@@ -16,7 +16,7 @@ import (
 
 func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *testing.T) {
 	t.Parallel()
-	rig, hold, _, client := heldReplyListener(t)
+	rig, hold, url, client := heldReplyListener(t)
 	met := metrics.New()
 	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
 	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
@@ -40,6 +40,7 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 		t.Fatalf("take a message with no answer: %v", err)
 	}
 	unanswered.Stop()
+	leavePullWaiting(t, testnats.Connect(t, url), sessionID)
 	replaced, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil || replaced.NumAckPending != 1 {
 		t.Fatalf("the plant did not take: the consumer holds %+v (%v), want one message with no answer", replaced, err)
