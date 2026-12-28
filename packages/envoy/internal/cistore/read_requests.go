@@ -485,7 +485,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64
 			ask = readAsk{snapshot: r.snapshot, nextAt: now}
 		}
 	case !held || ask.dues == nil:
-		ask = readAsk{dues: r.readDues, nextAt: r.readDues[0].at}
+		ask = readAsk{dues: r.readDues, nextAt: now}
 	case !slices.Equal(ask.dues, r.readDues):
 		ask.dues = r.readDues
 		ask.nextAt = ask.next()
