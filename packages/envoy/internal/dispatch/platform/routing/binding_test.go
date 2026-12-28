@@ -1,0 +1,312 @@
+package routing
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+)
+
+type boundQuery struct {
+	Limit int    `query:"limit"`
+	State string `query:"state"`
+}
+
+type boundBody struct {
+	Title string `json:"title"`
+}
+
+type boundAnswer struct {
+	Query     boundQuery `json:"query"`
+	Title     string     `json:"title"`
+	Values    []string   `json:"values"`
+	Member    string     `json:"member"`
+	Raw       string     `json:"raw"`
+	File      string     `json:"file"`
+	MediaType string     `json:"media_type"`
+	ID        string     `json:"id"`
+	IfMatch   string     `json:"if_match"`
+	Version   int        `json:"version"`
+	Caller    string     `json:"caller"`
+}
+
+type boundOutput struct {
+	Status int
+	ETag   string `header:"ETag"`
+	Body   boundAnswer
+}
+
+type boundInput = In[boundQuery, boundBody]
+
+func boundOperation(path string) Operation[boundInput, boundOutput] {
+	return Operation[boundInput, boundOutput]{
+		Huma:  huma.Operation{Method: http.MethodPost, Path: path},
+		Query: boundQuery{},
+	}
+}
+
+// serve registers each binding at version on a Huma API over a ServeMux, behind a layer that puts
+// request on each request's context, as api's chain puts the decoder's read there.
+func serve(t *testing.T, version int, request func(*http.Request) *Request, bindings ...Binding) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	config := huma.DefaultConfig("routing test", "1")
+	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
+	api := humago.New(mux, config)
+	for _, binding := range bindings {
+		if !binding.Register(api, version) {
+			t.Fatalf("%v is not served at /api/v%d", binding.Facts().Ref, version)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if value := request(r); value != nil {
+			r = r.WithContext(WithRequest(r.Context(), value))
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func send(t *testing.T, method, url string, header http.Header) (int, http.Header, []byte) {
+	t.Helper()
+	request, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = header
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, response.Header, body
+}
+
+func TestABoundOperationReadsItsRequestValue(t *testing.T) {
+	op := boundOperation("/bound/{id}")
+	binding := Bind(op, func(_ context.Context, in *boundInput) (*boundOutput, error) {
+		caller, _, err := in.Callers().Optional()
+		if err != nil {
+			return nil, err
+		}
+		answer := boundAnswer{
+			Query: in.Query(), Title: in.Body().Title, Values: in.Values()["state"], Member: string(in.Members()["title"]),
+			Raw: string(in.Raw()), File: in.File().Name, MediaType: in.MediaType(), ID: in.Path("id"),
+			IfMatch: in.Header("If-Match"), Version: in.Version(), Caller: caller.(string),
+		}
+		return &boundOutput{Status: http.StatusCreated, ETag: `"v1"`, Body: answer}, nil
+	})
+
+	server := serve(t, 2, func(r *http.Request) *Request {
+		return &Request{
+			Query:     boundQuery{Limit: 3, State: "open"},
+			Values:    map[string][]string{"state": {"open"}},
+			Body:      boundBody{Title: "a & b"},
+			Members:   map[string]json.RawMessage{"title": json.RawMessage(`"a & b"`)},
+			Raw:       []byte(`{"title":"a & b"}`),
+			File:      &File{Name: "notes.txt"},
+			MediaType: "application/json",
+			// The layer runs before the mux matches, so it reads the path value from the URL.
+			PathValues: map[string]string{
+				"id": strings.TrimPrefix(r.URL.Path, "/api/v2/bound/"),
+			},
+			Headers: http.Header{"If-Match": r.Header["If-Match"]},
+			Version: 2,
+			Callers: NewCallers(func() (any, bool, error) { return "ada", true, nil }, nil, nil),
+		}
+	}, binding)
+
+	status, header, body := send(t, http.MethodPost, server.URL+"/api/v2/bound/ISS-1", http.Header{"If-Match": {`"v0"`}})
+	if status != http.StatusCreated || header.Get("ETag") != `"v1"` {
+		t.Fatalf("the answer is %d with ETag %q: %s, want 201 with the handler's ETag", status, header.Get("ETag"), body)
+	}
+	var got boundAnswer
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	want := boundAnswer{
+		Query: boundQuery{Limit: 3, State: "open"}, Title: "a & b", Values: []string{"open"}, Member: `"a & b"`,
+		Raw: `{"title":"a & b"}`, File: "notes.txt", MediaType: "application/json", ID: "ISS-1", IfMatch: `"v0"`,
+		Version: 2, Caller: "ada",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the handler read %+v, want %+v", got, want)
+	}
+	if _, served := Bind(boundOperation("/bound"), nil).Facts().Registration(1); !served {
+		t.Error("an operation of both versions is not served at /api/v1")
+	}
+}
+
+func TestABoundOperationWithNoRequestValueAnswers500(t *testing.T) {
+	called := false
+	binding := Bind(boundOperation("/bound"), func(context.Context, *boundInput) (*boundOutput, error) {
+		called = true
+		return &boundOutput{}, nil
+	})
+
+	server := serve(t, 2, func(*http.Request) *Request { return nil }, binding)
+	status, _, body := send(t, http.MethodPost, server.URL+"/api/v2/bound", nil)
+	if status != http.StatusInternalServerError || called {
+		t.Errorf("a request with no request value answered %d (handler called %t): %s, want 500 before the handler", status, called, body)
+	}
+}
+
+func TestTheCallersResolveOnceWhenFirstAsked(t *testing.T) {
+	optionalCalls, personCalls := 0, 0
+	refusal := errors.New("no person acts here")
+	callers := NewCallers(
+		func() (any, bool, error) { optionalCalls++; return "ada", true, nil },
+		func(supplied any) (any, error) { return supplied, nil },
+		func() (any, error) { personCalls++; return nil, refusal },
+	)
+	if optionalCalls != 0 || personCalls != 0 {
+		t.Fatalf("making the callers resolved %d optional and %d person callers, want none before a handler asks", optionalCalls, personCalls)
+	}
+	for range 3 {
+		if caller, present, err := callers.Optional(); caller != "ada" || !present || err != nil {
+			t.Fatalf("Optional() = %v, %t, %v, want ada", caller, present, err)
+		}
+		if _, err := callers.Person(); !errors.Is(err, refusal) {
+			t.Fatalf("Person() refused with %v, want the resolver's own refusal", err)
+		}
+	}
+	if optionalCalls != 1 || personCalls != 1 {
+		t.Errorf("three asks resolved the optional caller %d times and the person %d times, want once each", optionalCalls, personCalls)
+	}
+	if supplied, err := callers.From("grace"); supplied != "grace" || err != nil {
+		t.Errorf("From(grace) = %v, %v, want the supplied actor checked", supplied, err)
+	}
+}
+
+type rawOperationInput = In[struct{}, struct{}]
+
+func TestARawAnswerIsWrittenAsItsBytes(t *testing.T) {
+	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
+	binding := Bind(op, func(context.Context, *rawOperationInput) (*Raw, error) {
+		return &Raw{Status: http.StatusOK, ContentType: "text/plain; charset=utf-8", ContentDisposition: `attachment; filename="a.txt"`, Body: []byte("a & b\n")}, nil
+	})
+
+	server := serve(t, 2, func(*http.Request) *Request { return &Request{Version: 2} }, binding)
+	status, header, body := send(t, http.MethodGet, server.URL+"/api/v2/raw", nil)
+	if status != http.StatusOK || string(body) != "a & b\n" || header.Get("Content-Type") != "text/plain; charset=utf-8" ||
+		header.Get("Content-Disposition") != `attachment; filename="a.txt"` || header.Get("ETag") != "" {
+		t.Errorf("the raw answer is %d %v: %q, want 200 text/plain with its disposition, no ETag, and its bytes", status, header, body)
+	}
+}
+
+type flushRecorder struct {
+	*httptest.ResponseRecorder
+	frames []string
+}
+
+func (recorder *flushRecorder) Flush() {
+	recorder.frames = append(recorder.frames, recorder.Body.String())
+}
+
+func TestAStreamWritesAndFlushesEachFrame(t *testing.T) {
+	op := Operation[rawOperationInput, Stream]{Huma: huma.Operation{Method: http.MethodGet, Path: "/stream"}}
+	binding := Bind(op, func(context.Context, *rawOperationInput) (*Stream, error) {
+		return &Stream{Body: func(ctx huma.Context) {
+			ctx.SetHeader("Content-Type", "text/event-stream")
+			ctx.SetStatus(http.StatusOK)
+			for _, frame := range []string{"data: one\n\n", "data: two\n\n"} {
+				io.WriteString(ctx.BodyWriter(), frame)
+				ctx.BodyWriter().(http.Flusher).Flush()
+			}
+		}}, nil
+	})
+
+	mux := http.NewServeMux()
+	config := huma.DefaultConfig("routing test", "1")
+	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
+	binding.Register(humago.New(mux, config), 2)
+	recorder := &flushRecorder{ResponseRecorder: httptest.NewRecorder()}
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/stream", nil)
+	mux.ServeHTTP(recorder, request.WithContext(WithRequest(request.Context(), &Request{Version: 2})))
+	if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("the stream answered %d %q, want 200 text/event-stream", recorder.Code, recorder.Header().Get("Content-Type"))
+	}
+	if want := []string{"data: one\n\n", "data: one\n\ndata: two\n\n"}; fmt.Sprint(recorder.frames) != fmt.Sprint(want) {
+		t.Errorf("the flushes held %q, want one flush after each frame: %q", recorder.frames, want)
+	}
+}
+
+func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
+	op := boundOperation("/bound/{id}")
+	var seen *http.Request
+	var sentBody []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r
+		sentBody, _ = io.ReadAll(r.Body)
+		switch r.URL.Query().Get("state") {
+		case "unknown-member":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"title":"t","extra":1}`)
+		case "refused":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"code":"ISSUE_CLAIMED","error":"the issue is claimed"}`)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"v2"`)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"title":"t","id":"ISS 1"}`)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	answer, err := op.Call(context.Background(), server.Client(), server.URL, []string{"ISS 1"}, boundQuery{Limit: 2, State: "open"}, boundBody{Title: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen.Method != http.MethodPost || seen.URL.EscapedPath() != "/api/v2/bound/ISS%201" || seen.URL.RawQuery != "limit=2&state=open" ||
+		strings.TrimSpace(string(sentBody)) != `{"title":"t"}` || seen.Header.Get("Content-Type") != "application/json" {
+		t.Errorf("the call sent %s %s?%s %q (%s), want POST /api/v2/bound/ISS%%201?limit=2&state=open with the JSON body",
+			seen.Method, seen.URL.EscapedPath(), seen.URL.RawQuery, sentBody, seen.Header.Get("Content-Type"))
+	}
+	if answer.Status != http.StatusCreated || answer.Output == nil || answer.Output.Status != http.StatusCreated ||
+		answer.Output.Body.Title != "t" || answer.Output.Body.ID != "ISS 1" || answer.Header.Get("ETag") != `"v2"` {
+		t.Errorf("the call's answer is %+v, want 201 with the decoded body", answer)
+	}
+
+	if _, err := op.Call(context.Background(), server.Client(), server.URL, []string{"x"}, boundQuery{State: "unknown-member"}, nil); err == nil || !strings.Contains(err.Error(), "extra") {
+		t.Errorf("an answer with a member the output type lacks decoded with %v, want a refusal naming the member", err)
+	}
+	_, err = op.Call(context.Background(), server.Client(), server.URL, []string{"x"}, boundQuery{State: "refused"}, nil)
+	var problem *Problem
+	if !errors.As(err, &problem) || problem.GetStatus() != http.StatusConflict || problem.Code() != "ISSUE_CLAIMED" ||
+		problem.Error() != "the issue is claimed" || problem.GetHeaders().Get("Retry-After") != "5" {
+		t.Errorf("a refusal decoded as %v, want its problem with its status, code, message and headers", err)
+	}
+	if _, err := op.Call(context.Background(), server.Client(), server.URL, []string{"x"}, boundBody{}, nil); err == nil ||
+		!strings.Contains(err.Error(), "POST /bound/{id}") {
+		t.Errorf("a query of another type was sent with %v, want a refusal naming the operation", err)
+	}
+	if _, err := op.Call(context.Background(), server.Client(), server.URL, nil, boundQuery{}, nil); err == nil {
+		t.Error("a call with too few path values was sent")
+	}
+}
+
+func TestADecodedRawAnswerKeepsItsBytes(t *testing.T) {
+	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
+	answer, err := op.Decode(http.StatusOK, http.Header{"Content-Type": {"text/plain"}}, []byte("a & b"))
+	if err != nil || answer.Output == nil || !bytes.Equal(answer.Output.Body, []byte("a & b")) || answer.Output.ContentType != "text/plain" {
+		t.Errorf("Decode of a raw answer gave %+v, %v, want its bytes and content type", answer, err)
+	}
+}
