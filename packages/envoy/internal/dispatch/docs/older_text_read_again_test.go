@@ -60,7 +60,11 @@ func TestAWriteReadsAnOlderRenderersTextAgainOnlyWhereTheTwoCanBeOneDocument(t *
 			if written.Wrote != write.version {
 				t.Errorf("the write stored a version = %t, want %t", written.Wrote, write.version)
 			}
-			if again := rendersOf(renders()[beforeVersion:], write.stored) > 0; again != write.read {
+			ownRenders := 0
+			if write.sent == write.stored {
+				ownRenders = 1
+			}
+			if again := rendersOf(renders()[beforeVersion:], write.stored) > ownRenders; again != write.read {
 				t.Errorf("the write read the stored text again = %t, want %t", again, write.read)
 			}
 		})
