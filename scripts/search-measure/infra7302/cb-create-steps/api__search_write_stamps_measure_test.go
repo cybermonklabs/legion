@@ -475,7 +475,7 @@ func TestSearchWriteStampsCostOnTheSeededDatabase(t *testing.T) {
 	t.Cleanup(func() { setKeptCountsStampTrigger(t, database.Pool, true) })
 
 	clock := &keptCountsCommitClock{open: map[*pgconn.PgConn]*keptCountsCommit{}}
-	handler, _, _ := keptCountsServer(t, keptCountsStampServerStore(t, database, clock), nil)
+	handler, _ := keptCountsServer(t, keptCountsStampServerStore(t, database, clock), nil)
 	workerStore := keptCountsStore(t, database, keptCountsWorkerName, nil, nil)
 	load := newKeptCountsLoad(t, ctx, runner.Conn(), database.Pool, handler, project)
 	workerWake := hubtest.Wakes(t, workerStore, EventsChannel)[0]

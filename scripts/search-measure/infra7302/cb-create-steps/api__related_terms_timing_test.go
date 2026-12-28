@@ -57,7 +57,15 @@ const (
 	// write family's 500 ms at p95 and 2 s at p99.
 	relatedCreateBudgetP95 = 250 * time.Millisecond
 	relatedCreateBudgetP99 = time.Second
+
+	// relatedGateControlDelay is what the control adds to each measured gate before it judges the
+	// budget again, which must then fail.
+	relatedGateControlDelay = 300 * time.Millisecond
 )
+
+func relatedOverBudget(together relatedSpread) bool {
+	return together.p95 > relatedCreateBudgetP95 || together.p99 > relatedCreateBudgetP99
+}
 
 // relatedPickTimingCreatesSQL reads the texts the measurement creates with: issues of the project
 // at $1 in an order that spreads them over the whole project and is the same on every run, each
@@ -123,7 +131,7 @@ select i.key, i.title, coalesce(v.markdown, ''), i.created_by::text, coalesce(i.
 //
 // The server reads as production's does, where the search items worker runs: no read drains
 // search_items_queue first, so the test drains it once before it measures. It fails where the
-// search items fill is not done, and where the measured project is still on the word counts'
+// measured project is still on the word counts'
 // not-filled list, whose picks count search_items live. Its verdict is wall time, so it runs only
 // where DISPATCH_BENCH_TIMING is set as well as DISPATCH_BENCH_DATABASE_URL, and CI sets neither.
 func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
@@ -167,9 +175,19 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 
 	t.Logf("a create's gate and check together as the create runs them, warm: p95 %v against %v, p99 %v against %v",
 		relatedTimingRound(together.p95), relatedCreateBudgetP95, relatedTimingRound(together.p99), relatedCreateBudgetP99)
-	if together.p95 > relatedCreateBudgetP95 || together.p99 > relatedCreateBudgetP99 {
+	if relatedOverBudget(together) {
 		keptCountsJudge(t)("a create's gate and check together took p95 %v and p99 %v warm, over the budget of %v and %v: the table above names each step's share",
 			relatedTimingRound(together.p95), relatedTimingRound(together.p99), relatedCreateBudgetP95, relatedCreateBudgetP99)
+	}
+	slowed := make([]time.Duration, len(warm))
+	for index, reading := range warm {
+		slowed[index] = reading.together() + relatedGateControlDelay
+	}
+	control := relatedSpreadOf(slowed)
+	t.Logf("control: with %v added to each near-copy gate, p95 %v and p99 %v against %v and %v: over the budget %t",
+		relatedGateControlDelay, relatedTimingRound(control.p95), relatedTimingRound(control.p99), relatedCreateBudgetP95, relatedCreateBudgetP99, relatedOverBudget(control))
+	if control.p95 <= relatedCreateBudgetP95 {
+		t.Errorf("the control's p95 %v is within the budget of %v, so the judgement catches no slow gate", relatedTimingRound(control.p95), relatedCreateBudgetP95)
 	}
 	explainRelatedCreates(t, ctx, runner.Conn(), database.Pool, creates, warm)
 }
@@ -439,18 +457,9 @@ func relatedPickTimingStore(t *testing.T, databaseURL string, clock *relatedStat
 }
 
 // drainForRelatedPickTiming leaves search_items holding every committed write, as the worker
-// keeps it within about a second, and analyzes it where the drain wrote to it. A fill that is not
-// done fails the test: the gate then reads each issue's text from the issue's own rows, which is
-// not the read a server whose fill is done makes.
+// keeps it within about a second, and analyzes it where the drain wrote to it.
 func drainForRelatedPickTiming(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	var done bool
-	if err := database.Pool.QueryRow(ctx, `select done from search_items_fill`).Scan(&done); err != nil {
-		t.Fatalf("read whether the search items fill is done: %v", err)
-	}
-	if !done {
-		t.Fatal("the search items fill is not done, so the gate would read each issue's text from its own row: let a server's boot run the fill to its end, then measure")
-	}
 	drained := 0
 	var progress keptCountsProgress
 	for {
@@ -472,13 +481,16 @@ func drainForRelatedPickTiming(t *testing.T, ctx context.Context, database *stor
 	t.Logf("drained %d rows of search_items_queue before measuring", drained)
 }
 
+// relatedProjectListedSQL is whether the project $1 is on the word counts' not-filled list.
+const relatedProjectListedSQL = `select exists (select from search_word_projects where project_key = $1 and listed)`
+
 // requireRelatedPickProjectFilled fails the test where project is still on the word counts'
 // not-filled list: its picks then count search_items live (relatedTermCountsSQL), which is not the
 // read a create in a filled project makes.
 func requireRelatedPickProjectFilled(t *testing.T, ctx context.Context, database *store.Store, project string) {
 	t.Helper()
 	var listed bool
-	if err := database.Pool.QueryRow(ctx, `select `+store.SearchWordCountsListedSQL, project).Scan(&listed); err != nil {
+	if err := database.Pool.QueryRow(ctx, relatedProjectListedSQL, project).Scan(&listed); err != nil {
 		t.Fatalf("read whether %s is on the word counts' not-filled list: %v", project, err)
 	}
 	if listed {
@@ -545,25 +557,11 @@ func relatedPickTimingCreates(t *testing.T, ctx context.Context, conn *pgx.Conn,
 // relatedTimingServer is the server the measurements read their creates on: the store, the
 // measurements' embedder, no drain of search_items_queue before a read, since the search items
 // worker is the measurement's to run or to stop, and its read workers counted, so a reading waits
-// for the stages a check leaves running before it reads the statements they sent. Its picks read
-// through a cache of the queued items' live rows held to production's share
-// (keptCountsCacheLimit), as a deployed server's do, and its log keeps each line that cache logs
-// its evictions in (relatedTimingEvictions).
+// for the stages a check leaves running before it reads the statements they sent.
 func relatedTimingServer(database *store.Store, embedder *relatedPacedEmbedder) *server {
-	lines := &keptCountsCreateLines{byAgent: map[string]map[string]string{}}
-	srv := directServer(Deps{
-		Store: database, SearchItemsWorkerRuns: true, Embedder: embedder,
-		Logger: slog.New(&keptCountsAccessLog{next: slog.Default().Handler(), lines: lines}),
-	})
+	srv := directServer(Deps{Store: database, SearchItemsWorkerRuns: true, Embedder: embedder, Logger: slog.Default()})
 	srv.readWorkers = &duty.Work{}
-	srv.queuedLiveRows = newQueuedLiveRowCache(keptCountsCacheLimit())
 	return srv
-}
-
-// relatedTimingEvictions is the fields of each line the cache of srv, a relatedTimingServer, logged
-// its evictions in.
-func relatedTimingEvictions(srv *server) []map[string]string {
-	return srv.deps.Logger.Handler().(*keptCountsAccessLog).lines.evicted()
 }
 
 // relatedPickReading is one create's times, with what the check's pick read: N, the text's
@@ -892,13 +890,13 @@ func explainSlowestRelatedPick(
 	lexemes := relatedPickLexemes(t, ctx, srv.deps.Store.Pool, text, create.title)
 	runner.AfterSeries(t, fmt.Sprintf("the count read of the slowest warm pick, %s for %s, %v over %d lexemes",
 		pick, create.key, relatedTimingRound(took), len(lexemes)),
-		relatedCountReadStatements(t, ctx, srv.deps.Store.Pool, project, lexemes, exclude, who, create.viewer))
+		relatedCountReadStatements(project, lexemes, exclude))
 
 	if len(lexemes) == 0 {
 		t.Logf("%s for %s counted no lexeme, so no word of it is the most common", pick, create.key)
 		return
 	}
-	_, df, err := srv.readRelatedTermCounts(ctx, srv.deps.Store.Pool, project, lexemes, exclude, who, create.viewer)
+	_, df, err := readRelatedTermCounts(ctx, srv.deps.Store.Pool, project, lexemes, exclude, who, create.viewer)
 	if err != nil {
 		t.Fatalf("count the lexemes of %s for %s: %v", pick, create.key, err)
 	}
@@ -910,42 +908,14 @@ func explainSlowestRelatedPick(
 	}
 	runner.AfterSeries(t, fmt.Sprintf("the count read of the most common word of %s for %s, %q, which %d rows hold",
 		pick, create.key, commonest, df[commonest]),
-		relatedCountReadStatements(t, ctx, srv.deps.Store.Pool, project, []string{commonest}, exclude, who, create.viewer))
+		relatedCountReadStatements(project, []string{commonest}, exclude))
 }
 
-// relatedCountReadStatements is the count read of a pick of lexemes by who under viewer's
-// projects, leaving exclude out, as readRelatedTermCounts sends it for a project off the not-filled
-// list on a process whose cache holds no row of it, and bound as it binds it now: the read of the
-// queued items' keys, the rebuild of every one of them, and the set statement over the rows that
-// rebuild reads now on pool.
-func relatedCountReadStatements(
-	t *testing.T, ctx context.Context, pool *store.Pool, project string, lexemes []string, exclude relatedExclusion,
-	who model.Actor, viewer model.Viewer,
-) []benchtime.Statement {
-	t.Helper()
-	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
-	if err != nil {
-		t.Fatalf("begin the read of %s's queued items: %v", project, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	keys, _, err := readRelatedTermQueuedKeys(ctx, tx, project)
-	if err != nil {
-		t.Fatalf("read the keys of %s's queued items: %v", project, err)
-	}
-	var cold *queuedLiveRowCache
-	live, err := cold.read(ctx, tx, project, keys, slog.Default())
-	if err != nil {
-		t.Fatalf("rebuild %s's queued items: %v", project, err)
-	}
-	kinds, ids := make([]string, len(keys)), make([]string, len(keys))
-	for at, key := range keys {
-		kinds[at], ids[at] = key.item.Kind, key.item.ID
-	}
-	return []benchtime.Statement{
-		{SQL: relatedTermQueuedKeysSQL, Args: []any{project}},
-		{SQL: relatedTermQueuedRowsSQL, Args: []any{kinds, ids, project}},
-		{SQL: relatedTermSetSQL, Args: relatedTermSetArguments(project, lexemes, exclude, who, viewer, live)},
-	}
+// relatedCountReadStatements is the count read of a pick of lexemes, leaving exclude out, as
+// readRelatedTermCounts sends and binds it for a project off the not-filled list: the set statement
+// over the kept counts.
+func relatedCountReadStatements(project string, lexemes []string, exclude relatedExclusion) []benchtime.Statement {
+	return []benchtime.Statement{{SQL: relatedTermSetSQL, Args: []any{lexemes, project, exclude.issueKey, exclude.artifact()}}}
 }
 
 // relatedPickLexemes is the lexemes pickRelatedTerms counts for text: relatedTermsSQL's, numbers
@@ -1098,7 +1068,7 @@ func relatedSendersOf(
 	if len(senders) == 0 && sql == relatedTermCountsSQL {
 		for _, reading := range readings {
 			if set, held := reading.sent[relatedSentKey{check: check, sql: relatedTermSetSQL}]; held {
-				senders = append(senders, relatedSender{reading: reading, sent: relatedLiveCountSent(t, creates[reading.create], set)})
+				senders = append(senders, relatedSender{reading: reading, sent: relatedLiveCountSent(t, creates[reading.create], check, set)})
 			}
 		}
 		bound = len(senders) > 0
@@ -1107,19 +1077,24 @@ func relatedSendersOf(
 	return senders, bound
 }
 
-// relatedLiveCountSent is the live count (relatedTermCountsSQL) that the pick which sent set, its
-// set statement, sends for a project on the walk's list, bound as readRelatedTermCounts binds it:
-// the set statement's first six arguments, its lexemes, project, excluded owner and reader.
-func relatedLiveCountSent(t *testing.T, create relatedPickCreate, set relatedSentStatement) relatedSentStatement {
+// relatedLiveCountSent is the live count (relatedTermCountsSQL) that check's pick, which sent set, its
+// set statement, sends for a project on the walk's list, bound as readRelatedTermCounts binds it: the
+// set statement's own arguments, its lexemes, project and excluded owner, and then its reader, the
+// create's caller for the gate's pick and no one for the check's.
+func relatedLiveCountSent(t *testing.T, create relatedPickCreate, check string, set relatedSentStatement) relatedSentStatement {
 	t.Helper()
 	args := slices.DeleteFunc(slices.Clone(set.args), func(argument any) bool {
 		_, mode := argument.(pgx.QueryExecMode)
 		return mode
 	})
-	if len(args) < 6 {
-		t.Fatalf("a pick's set statement for %s was sent %d arguments, fewer than the live count's six", create.key, len(args))
+	if len(args) != 4 {
+		t.Fatalf("a pick's set statement for %s was sent %d arguments, not its four", create.key, len(args))
 	}
-	return relatedSentStatement{sql: relatedTermCountsSQL, args: args[:6]}
+	who := model.Actor{}
+	if check == relatedSentByGate {
+		who = create.who
+	}
+	return relatedSentStatement{sql: relatedTermCountsSQL, args: append(args, refs.VisibilityArg(who), access.VisibilityArgument(create.viewer))}
 }
 
 // explainRelatedSenders explains statement as check sent it for the median and the slowest of

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
@@ -64,18 +64,10 @@ const (
 	// keptCountsSettle is how long the walk's measurement waits, once the writes stop, for the
 	// worker's line of taking each write made during the walk (keptCountsStampBook.awaitTaken).
 	keptCountsSettle = 2 * time.Minute
-	// keptCountsBacklogFar is the queue whose queued items the cache of the queued items' live rows
-	// must hold at production's memory limit (requireKeptCountsCacheHolds).
-	keptCountsBacklogFar = 90000
 	// keptCountsFillWriters is how many writers the fill sends its writes from at once
 	// (keptCountsLoad.fill), and keptCountsFillRoute what a fill's write's route is printed with.
 	keptCountsFillWriters = 16
 	keptCountsFillRoute   = ", unpaced fill"
-	// keptCountsProductionMemory is the memory limit production's server process reads
-	// (memorybudget.Limit): the 18 GiB GOMEMLIMIT cmd/dispatch sets in a 24Gi container, from
-	// agent-infra's dispatch/Pulumi.prod.yaml (appMemory 24Gi) and its sizing note. The caches of the
-	// measured servers are held to their share of it (keptCountsCacheLimit).
-	keptCountsProductionMemory = 18 << 30
 	// keptCountsSlowStatement is the time from which auto_explain reports the plan of a statement
 	// on the backlog measurement's server's pool and its measured creates' pool
 	// (keptCountsSlowPlans).
@@ -86,6 +78,17 @@ const (
 	// keptCountsCommitAfterGate is the longest the median of a step's creates may take from the end
 	// of a create's gate step to its write's commit.
 	keptCountsCommitAfterGate = 250 * time.Millisecond
+	// keptCountsLockHold is the longest a batch of the walk may hold the search items lock at p95.
+	keptCountsLockHold = 250 * time.Millisecond
+	// keptCountsSlowHold is the hold from which a batch of the walk is reported by itself, with what
+	// ran beside it (logKeptCountsSlowHolds): between the walk's target for a batch
+	// (store.SearchWordCountsFillBatchTarget) and keptCountsLockHold.
+	keptCountsSlowHold = 200 * time.Millisecond
+	// keptCountsWalkSampleEvery is how often the walk's sampler reads every backend of the server:
+	// several times within a batch of keptCountsSlowHold.
+	keptCountsWalkSampleEvery = 50 * time.Millisecond
+	// keptCountsSyncs is how many commits logKeptCountsMachine times.
+	keptCountsSyncs = 200
 	// keptCountsLockText is the search items lock's statement (store's lockSearchItemsQuery), which
 	// each batch of the walk takes before it reads anything.
 	keptCountsLockText = "pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)"
@@ -169,6 +172,12 @@ func keptCountsJudge(t testing.TB) func(format string, args ...any) {
 // (keptCountsBars).
 const keptCountsLargestQueueEnv = "DISPATCH_BENCH_LARGEST_QUEUE"
 
+// keptCountsControlEnv names, for a run with a mutated head, the one side of R5's limit it reads:
+// below, near copies of an issue the worker has not taken, which must be refused; or past, the steps
+// of the listed projects (keptCountsListedSteps), of which those past the gate's bound must be let in
+// soon after it.
+const keptCountsControlEnv = "DISPATCH_BENCH_BACKLOG_CONTROL"
+
 // keptCountsBacklogExplained are the backlogs at which the backlog measurement prints the plans of
 // the pick's set statement, the gate's scoring statement and the check's keyword match
 // (explainKeptCountsStep).
@@ -197,24 +206,18 @@ type keptCountsStatement struct {
 // their plans in: the picks', the gate's, then the check's in the order it sends them.
 var keptCountsStatementList = []keptCountsStatement{
 	{sql: relatedTermsSQL, name: "a pick's read of its text's lexemes", variant: "relatedTermsSQL"},
-	{sql: relatedTermQueuedKeysSQL, name: "a pick's read of the queued items' keys", variant: "relatedTermQueuedKeysSQL"},
 	{sql: relatedTermCountsSQL, name: "a pick's live count, for a project on the walk's list", variant: "relatedTermCountsSQL"},
-	{sql: relatedTermQueuedRowsSQL, name: "a pick's rebuild of the queued items its process holds no row of", variant: "relatedTermQueuedRowsSQL"},
-	{sql: relatedTermSetSQL, name: "a pick's set statement over the kept counts and the queue", variant: "relatedTermSetSQL"},
+	{sql: relatedTermSetSQL, name: "a pick's set statement over the kept counts", variant: "relatedTermSetSQL"},
 	{sql: duplicateKeyLexemesQuery, name: relatedStepGateKeys, variant: "duplicateKeyLexemesQuery", step: relatedStepGateKeys},
 	{sql: duplicateScoreQuery, name: relatedStepGateScore, variant: "duplicateScoreQuery", step: relatedStepGateScore},
 	{sql: duplicateEqualLexemesQuery, name: "the gate's equal-lexemes statement", variant: "duplicateEqualLexemesQuery", step: relatedStepGateScore},
 	{sql: relatedKeywordMatchesQuery, name: relatedStepMatches, variant: "relatedKeywordMatchesQuery", step: relatedStepMatches},
 	{sql: relatedKeywordQuery, name: relatedStepKeyword, variant: "relatedKeywordQuery", step: relatedStepKeyword},
 	{sql: relatedKeywordExcludingQuery, name: relatedStepKeyword, variant: "relatedKeywordExcludingQuery", step: relatedStepKeyword},
-	{sql: relatedMeaningJoinedBeforeFillStatement.plain, name: relatedStepMeaning, variant: "relatedMeaningJoinedBeforeFillStatement.plain",
-		step: relatedStepMeaning, setup: searchMeaningScan},
-	{sql: relatedMeaningJoinedBeforeFillStatement.excluding, name: relatedStepMeaning, variant: "relatedMeaningJoinedBeforeFillStatement.excluding",
-		step: relatedStepMeaning, setup: searchMeaningScan},
-	{sql: relatedMeaningScopedBeforeFillStatement.plain, name: relatedStepMeaning, variant: "relatedMeaningScopedBeforeFillStatement.plain",
-		step: relatedStepMeaning, setup: searchMeaningScan},
-	{sql: relatedMeaningScopedBeforeFillStatement.excluding, name: relatedStepMeaning, variant: "relatedMeaningScopedBeforeFillStatement.excluding",
-		step: relatedStepMeaning, setup: searchMeaningScan},
+	{sql: relatedMeaningScopedStatement.plain, name: relatedStepMeaning, variant: "relatedMeaningScopedStatement.plain", step: relatedStepMeaning,
+		setup: searchMeaningScan},
+	{sql: relatedMeaningScopedStatement.excluding, name: relatedStepMeaning, variant: "relatedMeaningScopedStatement.excluding", step: relatedStepMeaning,
+		setup: searchMeaningScan},
 	{sql: relatedMeaningBoundStatement.plain, name: relatedStepMeaning, variant: "relatedMeaningBoundStatement.plain", step: relatedStepMeaning,
 		setup: searchMeaningScan},
 	{sql: relatedMeaningBoundStatement.excluding, name: relatedStepMeaning, variant: "relatedMeaningBoundStatement.excluding", step: relatedStepMeaning,
@@ -267,6 +270,9 @@ var keptCountsRoutes = []keptCountsRoute{
 //   - each batch's hold of the search items lock, from the moment its batch had the lock to its
 //     commit, as the walk's own pool saw them (keptCountsLockClock): the time a worker batch that
 //     came meanwhile waited behind it;
+//   - the server's machine, its disk and how long a commit takes to reach it (logKeptCountsMachine),
+//     and each batch that held the lock for longer than keptCountsSlowHold, with its rows, the batch
+//     before it and what every backend of the server did meanwhile (logKeptCountsSlowHolds);
 //   - the lag of each write made during the walk, from its write's commit to the worker's taking
 //     it, both read from the head's commit stamps (keptCountsStampBook): the line the process logs
 //     once a searchable write's Commit returns, and the line the worker logs once the batch that
@@ -303,11 +309,12 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 		t.Fatal("no project is on the search word counts' list, so the walk has nothing to count: restore the dump again, which predates the counts' migration")
 	}
 
-	walkClock := &keptCountsLockClock{locked: map[*pgx.Conn]time.Time{}}
+	logKeptCountsMachine(t, ctx, database.Pool)
+	walkClock := &keptCountsLockClock{locked: map[*pgx.Conn]*keptCountsHold{}}
 	walkStore := keptCountsStore(t, database, keptCountsWalkName, walkClock, nil)
 	workerStore := keptCountsStore(t, database, keptCountsWorkerName, nil, nil)
 	serverClock := &keptCountsStatementClock{}
-	handler, createLines, _ := keptCountsServer(t, keptCountsStore(t, database, keptCountsServerName, serverClock, nil), nil)
+	handler, createLines := keptCountsServer(t, keptCountsStore(t, database, keptCountsServerName, serverClock, nil), nil)
 	load := newKeptCountsLoad(t, ctx, runner.Conn(), database.Pool, handler, project)
 
 	workerWake := hubtest.Wakes(t, workerStore, EventsChannel)[0]
@@ -322,6 +329,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	awaitKeptCountsQueueEmpty(t, ctx, database.Pool)
 
 	sampler := newKeptCountsSampler(benchtime.OpenStore(t, databaseURL).Pool)
+	sampler.every, sampler.keeps = keptCountsWalkSampleEvery, true
 	sampleCtx, stopSampling := context.WithCancel(t.Context())
 	sampling := sampler.run(sampleCtx)
 	logKeptCountsPhase(t, "the load's warm-up writes")
@@ -352,7 +360,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 			}
 		}
 	}()
-	counted, walkErr := walkStore.FillSearchWordCounts(ctx)
+	counted, walkErr := walkStore.FillSearchWordCounts(ctx, map[string]int{})
 	close(walking)
 	<-walked
 	walkEnded := time.Now()
@@ -370,10 +378,21 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	}
 
 	logKeptCountsPhase(t, "the walk's report")
-	held := walkClock.taken()
+	holds := walkClock.taken()
+	held := make([]time.Duration, len(holds))
+	for at, hold := range holds {
+		held[at] = hold.took
+	}
 	t.Logf("the walk counted %d rows holding a word in %v and %d batches, under writes at %.2f times production's mean rate",
 		counted, walkEnded.Sub(walkStarted).Round(time.Millisecond), len(held), keptCountsMultiple)
 	logKeptCountsSpread(t, "each batch's hold of the search items lock", held)
+	switch {
+	case len(held) == 0:
+		t.Error("no batch's hold of the search items lock was read")
+	case relatedSpreadOf(held).p95 > keptCountsLockHold:
+		keptCountsJudge(t)("a batch's hold of the search items lock is %v at p95, more than %v", relatedTimingRound(relatedSpreadOf(held).p95), keptCountsLockHold)
+	}
+	logKeptCountsSlowHolds(t, ctx, database.Pool, holds, sampler.kept, walkStarted)
 	writes := load.taken()
 	logKeptCountsWrites(t, writes, loadEnded.Sub(loadStarted), load.behind.Load())
 	logKeptCountsLag(t, stamps, writes, walkStarted, walkEnded)
@@ -395,22 +414,20 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 // next step's backlog, and stops before the step's reads. It reads a step at the empty queue and
 // then at each backlog keptCountsNextBacklog gives: twice the one before up to
 // keptCountsBacklogDoubled, then at most keptCountsBacklogStep rows more, with a step at each
-// backlog of keptCountsBacklogExplained and at the bar. At each step it reads one create in each
-// measured project untimed, so that each server's cache of the queued items' live rows holds the
-// step's queued items, then keptCountsBacklogCreates creates in the largest project and as many in
-// the smallest project the load writes in (keptCountsMeasuredProjects), as
+// backlog of keptCountsBacklogExplained and at the bar. At each step it reads keptCountsBacklogCreates
+// creates in the largest project and as many in the smallest project the load writes in
+// (keptCountsMeasuredProjects), as
 // TestRelatedTermsPickTimingOnTheSeededDatabase reads them (relatedPickCreate.read: the gate's read
 // with its scoring statement and key-word read, its ancestor read, the check as the create runs it
 // with its meaning stage, and apart each pick, the check's keyword stage, its pick included, and its
 // work after its choice, each timed), then sends a step of near-copy creates of an issue the worker
 // has not taken to the largest project through the server (keptCountsLoad.nearCopies). Each step
 // prints the queued items by project and kind (logKeptCountsQueued), each project's table, the
-// statements each project's creates sent, the pick's read of the queued items' keys and its set
-// statement over the kept counts among them (keptCountsStatementTable), and what each server's
-// cache holds and has done; at each backlog of keptCountsBacklogExplained it prints the plans of the
-// pick's set statement, with its parts, of the gate's scoring statement and of the check's keyword
-// match (explainKeptCountsStep). It stops at the first step whose gate reads in the largest project
-// reach the bound at their median, or after keptCountsBacklogLongest; past the bound it fills the
+// statements each project's creates sent (keptCountsStatementTable); at each backlog of
+// keptCountsBacklogExplained it prints the plans of the pick's set statement, of the gate's scoring
+// statement and of the check's keyword match (explainKeptCountsStep). It stops at the first step whose
+// gate reads in the largest project reach the bound at their median, at the step at the bar where
+// they are still within it, or after keptCountsBacklogLongest; past the bound it fills the
 // queue to 1.5 times that backlog and sends one more step there. Each phase prints the CPU pressure
 // and throttled time of the test's cgroup (keptCountsPhase), and each step prints the plans
 // auto_explain reported of the statements of keptCountsSlowStatement or more on the server's pool
@@ -423,30 +440,29 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 // (logKeptCountsNearCopies) with each create's row of near_copy_checks, and how many runs of each
 // measured statement Postgres planned for its values and how many under the generic plan, on the
 // measured creates' pool and the server's (logRelatedPlanChoices). Last, with the worker running,
-// it puts the largest and the smallest project back on the counts' list and sends a step to each
-// (keptCountsListedSteps), and leaves both on the list. Both the measured creates' server and the
+// it puts the largest and the smallest project back on the counts' list and sends a step to each, and
+// a third to the largest with the gate's live count held past the bound where too few creates reached
+// the bound by themselves (keptCountsListedSteps), and leaves both on the list. Both the measured creates' server and the
 // load's have the embedder of TestRelatedTermsPickTimingOnTheSeededDatabase (relatedPacedEmbedder),
-// so every check runs its meaning stage, and each holds its cache to production's share
-// (keptCountsCacheLimit); the run prints each cache at each step and the lines each logged its
-// evictions in (logKeptCountsCaches).
+// so every check runs its meaning stage.
 //
 // It fails where the read reached its bound at a step at or below the bar, and where no step reached
-// the bar (requireKeptCountsBars); where the bound was not reached; where the cache's share of
-// production's memory limit holds less than the queued items of keptCountsBacklogFar queue rows of
-// the load's mix need (requireKeptCountsCacheHolds);
-// where a near copy sent at no more than half that backlog is not refused 409 naming the issue it
-// copies (requireRefused); where one sent at 1.5 times it, or to the largest listed project, is
-// not let in 201 by a gate step its bound ended within keptCountsBoundStep, the step at 1.5 times
-// it also with the median of its writes' commits within keptCountsCommitAfterGate of their gate
-// step's end (requireLetIn), since a listed project's live count reads the whole of search_items,
-// which has no index on the project; and where one sent to the smallest listed project answers
-// otherwise than its gate's recorded step says (requireAnsweredAsRecorded). The side of a listed
+// the bar (requireKeptCountsBars);
+// where a near copy sent at no more than half that backlog, or half the queue at the bar where the
+// bound was not reached, is not refused 409 naming the issue it
+// copies (requireRefused); where one sent at 1.5 times it is not let in 201 by a gate step its bound
+// ended within keptCountsBoundStep, or the median of that step's commits is not within
+// keptCountsCommitAfterGate of their gate step's end (requireLetIn); and where the steps of the listed
+// projects do not hold (keptCountsListedSent.require). The side of a listed
 // project whose live count stays within the bound is
 // TestANearCopyInAListedProjectWithinTheBoundIsRefused.
 //
-// A queue row names only its item's kind and id, so a pick reads every queued item's source row to
-// find those of its project: the backlog is the queue's rows and its distinct items, whichever
-// project they are of. The measurement drains the queue before the writes start, and fails where
+// Under keptCountsControlEnv it runs one side alone, for a mutated head that must fail it.
+//
+// A queue row names only its item's kind and id, so the gate reads every queued issue's and primary
+// document's source row to find those of its project: the backlog is the queue's rows and its distinct
+// items, whichever project they are of. The measurement drains the queue before the writes start, and
+// fails where
 // either measured project is still on the search word counts' list, whose picks count search_items
 // live, where keptCountsLargestQueueEnv is set to no whole number of rows, and where the head holds
 // no commit stamps (requireKeptCountsStamps), from which each near-copy create's commit is read.
@@ -473,13 +489,36 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	srv := relatedTimingServer(database, embedder)
 	serverClock := &keptCountsStatementClock{}
 	serverStore := keptCountsStore(t, benchtime.OpenStore(t, databaseURL), keptCountsServerName, serverClock, plans)
-	handler, createLines, loadServer := keptCountsServer(t, serverStore, embedder)
+	handler, createLines := keptCountsServer(t, serverStore, embedder)
 	load := newKeptCountsLoad(t, ctx, runner.Conn(), database.Pool, handler, project)
 	load.stamps = stamps
-	measured := keptCountsMeasuredProjects(t, ctx, runner.Conn(), database, load, project)
 	load.makeDocuments(t)
 	drainForRelatedPickTiming(t, ctx, database)
 	logKeptCountsSlowPlans(t, "the measurement's setup", plans.take(t), time.Now())
+
+	switch side := os.Getenv(keptCountsControlEnv); side {
+	case "":
+	case "below":
+		// The run before left two projects on the counts' list, where the gate's bound would let a near copy in.
+		if _, err := database.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
+			t.Fatalf("walk the projects the run before listed: %v", err)
+		}
+		if !load.fill(t, ctx, database.Pool, keptCountsBacklogFirst, time.Now().Add(keptCountsBacklogLongest)) {
+			t.Fatalf("the queue did not reach %d rows", keptCountsBacklogFirst)
+		}
+		step := load.nearCopies(t, ctx, database.Pool, createLines, project, "below the limit, with the worker stopped", nil)
+		logKeptCountsNearCopies(t, "with the worker stopped", []keptCountsNearCopyStep{step})
+		step.requireRefused(t)
+		return
+	case "past":
+		listed := keptCountsListedSteps(t, ctx, database, load, createLines, serverClock, project, nil)
+		logKeptCountsNearCopies(t, "with the worker running and both projects on the counts' list", listed.steps())
+		listed.require(t)
+		return
+	default:
+		t.Fatalf("%s is %q, want below or past", keptCountsControlEnv, side)
+	}
+	measured := keptCountsMeasuredProjects(t, ctx, runner.Conn(), database, load, project)
 
 	sampler := newKeptCountsSampler(benchtime.OpenStore(t, databaseURL).Pool)
 	sampleCtx, stopSampling := context.WithCancel(t.Context())
@@ -507,15 +546,10 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 		logKeptCountsQueued(t, ctx, database.Pool, at)
 		phase := beginKeptCountsPhase(t, at+", its measured creates")
 		for _, in := range measured {
-			in.warm(t, ctx, srv, clock)
-		}
-		for _, in := range measured {
 			point.measured = append(point.measured, in.readStep(t, ctx, srv, clock))
 		}
 		point.after = readKeptCountsBacklog(t, ctx, database.Pool)
-		point.caches = [2]queuedLiveRowCacheSize{srv.queuedLiveRows.size(), loadServer.queuedLiveRows.size()}
 		phase.end(t)
-		logKeptCountsCacheStep(t, at, point)
 		for _, group := range point.measured {
 			backlog := fmt.Sprintf("%s in %s, a backlog of %d to %d queue rows (%d to %d items)", at, group.project,
 				point.before.rows, point.after.rows, point.before.items, point.after.items)
@@ -536,6 +570,9 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 		curve = append(curve, point)
 		if point.gateReadMedian() >= duplicateGateTimeout {
 			reached = true
+			break
+		}
+		if !slices.ContainsFunc(bars, func(bar keptCountsBar) bool { return size < bar.rows }) {
 			break
 		}
 	}
@@ -563,7 +600,6 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	logKeptCountsPhase(t, "the backlog run's report")
 	logKeptCountsSlowPlans(t, "from the curve's last step to the load's end", plans.take(t), loadStarted)
 	logKeptCountsCurve(t, curve)
-	logKeptCountsCaches(t, curve, relatedTimingEvictions(srv), createLines.evicted())
 	if len(curve) == 0 {
 		t.Fatal("no backlog was read")
 	}
@@ -599,18 +635,14 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	t.Log("the server's pool, after the backlog run:")
 	logRelatedPlanChoices(t, ctx, serverStore.Pool)
 	listedPhase := beginKeptCountsPhase(t, "the steps with both projects on the counts' list")
-	largest, smallest := keptCountsListedSteps(t, ctx, database, load, createLines, project)
+	listed := keptCountsListedSteps(t, ctx, database, load, createLines, serverClock, project, past)
 	listedPhase.end(t)
 	logKeptCountsSlowPlans(t, "the steps with both projects on the counts' list", plans.take(t), loadStarted)
-	logKeptCountsNearCopies(t, "with the worker running and both projects on the counts' list", []keptCountsNearCopyStep{largest, smallest})
+	logKeptCountsNearCopies(t, "with the worker running and both projects on the counts' list", listed.steps())
 	embedder.logDrawn(t)
 	requireKeptCountsWritesAnswered(t, writes)
 
-	if !reached {
-		keptCountsJudge(t)("the gate's whole read did not reach its %v bound at its median in %v, so no step past it ran", duplicateGateTimeout, keptCountsBacklogLongest)
-	}
 	requireKeptCountsBars(t, curve, reached, bars)
-	requireKeptCountsCacheHolds(t, curve)
 	below := 0
 	for _, point := range curve {
 		if point.nearCopies.after.rows*2 <= limit {
@@ -625,10 +657,9 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 		keptCountsJudge(t)("the queue did not reach 1.5 times %d rows in as long again as it took to reach them, so no step past the bound ran", last.after.rows)
 	}
 	if past != nil {
-		past.requireLetIn(t, true)
+		past.requireLetIn(t, keptCountsJudge(t))
 	}
-	largest.requireLetIn(t, false)
-	smallest.requireAnsweredAsRecorded(t)
+	listed.require(t)
 }
 
 // relistKeptCountsSmoke puts every project back on the counts' list (store.RecountSearchWordCounts)
@@ -678,13 +709,11 @@ func logKeptCountsCensus(t *testing.T, ctx context.Context, pool *store.Pool, wh
 	t.Helper()
 	var projects, issues, queued, wordProjects, listed, words int
 	var bytes int64
-	var filled bool
 	if err := pool.QueryRow(ctx, `
-		select (select count(*) from projects), (select count(*) from issues),
-		       (select count(*) from search_items_queue), (select done from search_items_fill),
+		select (select count(*) from projects), (select count(*) from issues), (select count(*) from search_items_queue),
 		       (select count(*) from search_word_projects), (select count(*) from search_word_projects where listed),
 		       (select count(*) from search_word_counts), pg_database_size(current_database())`).
-		Scan(&projects, &issues, &queued, &filled, &wordProjects, &listed, &words, &bytes); err != nil {
+		Scan(&projects, &issues, &queued, &wordProjects, &listed, &words, &bytes); err != nil {
 		t.Fatalf("read the census %s: %v", when, err)
 	}
 	rows, err := pool.Query(ctx, `select kind || ' ' || count(*) from search_items group by kind order by kind`)
@@ -695,9 +724,9 @@ func logKeptCountsCensus(t *testing.T, ctx context.Context, pool *store.Pool, wh
 	if err != nil {
 		t.Fatalf("count search_items by kind %s: %v", when, err)
 	}
-	t.Logf("census %s: %d projects, %d issues; search_items %s; search_items_queue %d rows; search_items fill done %t; "+
+	t.Logf("census %s: %d projects, %d issues; search_items %s; search_items_queue %d rows; "+
 		"search_word_projects %d rows, %d listed; search_word_counts %d rows; the database %d bytes",
-		when, projects, issues, strings.Join(kinds, ", "), queued, filled, wordProjects, listed, words, bytes)
+		when, projects, issues, strings.Join(kinds, ", "), queued, wordProjects, listed, words, bytes)
 	return listed
 }
 
@@ -749,12 +778,10 @@ func keptCountsMeasuredStore(
 // keptCountsServer is the API on database as the deployment serves it, but for its identity, the
 // test header's (headerIdentity), its embedder, embedder (nil for none), and the listener, which
 // it has none of: the search items worker is the measurement's to run or to stop, so no read
-// drains the queue itself (Deps.SearchItemsWorkerRuns). Its cache of the queued items' live rows
-// is held to production's share (keptCountsCacheLimit) rather than this process's. Its lines go
-// where the default logger writes, through keptCountsAccessLog, which keeps the access-log line of
-// each create of the load and each line the cache logged its evictions in; it answers those lines
-// with the handler and the server.
-func keptCountsServer(t *testing.T, database *store.Store, embedder embed.Embedder) (http.Handler, *keptCountsCreateLines, *server) {
+// drains the queue itself (Deps.SearchItemsWorkerRuns). Its lines go where the default logger writes,
+// through keptCountsAccessLog, which keeps the access-log line of each create of the load; it answers
+// those lines with the handler.
+func keptCountsServer(t *testing.T, database *store.Store, embedder embed.Embedder) (http.Handler, *keptCountsCreateLines) {
 	t.Helper()
 	lines := &keptCountsCreateLines{byAgent: map[string]map[string]string{}}
 	broker := events.NewBroker()
@@ -776,28 +803,15 @@ func keptCountsServer(t *testing.T, database *store.Store, embedder embed.Embedd
 	}
 	mux := http.NewServeMux()
 	srv := register(mux, t.Context(), deps)
-	srv.queuedLiveRows = newQueuedLiveRowCache(keptCountsCacheLimit())
 	testcleanup.Add(t, srv.background().Wait)
-	return mux, lines, srv
+	return mux, lines
 }
-
-// keptCountsCacheLimit is the limit of a measured server's cache of the queued items' live rows:
-// the share of production's memory limit a server holds it to (register).
-func keptCountsCacheLimit() int64 {
-	return memorybudget.Share(keptCountsProductionMemory, queuedLiveRowCacheBytes, memorybudget.Ceiling)
-}
-
-// keptCountsEvicted opens the line a cache of the queued items' live rows logs its evictions in
-// (queuedLiveRowCache.keep).
-const keptCountsEvicted = "dispatch: the queued items' live row cache evicted"
 
 // keptCountsCreateLines are the access-log lines of the load's creates, each line's fields by the
-// user agent its create was sent under, and the fields of each line the server's cache logged its
-// evictions in.
+// user agent its create was sent under.
 type keptCountsCreateLines struct {
-	mu        sync.Mutex
-	byAgent   map[string]map[string]string
-	evictions []map[string]string
+	mu      sync.Mutex
+	byAgent map[string]map[string]string
 }
 
 // of is the fields of the line of the create sent under agent, nil where the server wrote none.
@@ -807,17 +821,9 @@ func (l *keptCountsCreateLines) of(agent string) map[string]string {
 	return l.byAgent[agent]
 }
 
-// evicted is the fields of each line the server's cache logged its evictions in.
-func (l *keptCountsCreateLines) evicted() []map[string]string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.evictions)
-}
-
 // keptCountsAccessLog is the measurement server's log handler. It hands every record to next, as
 // the server wrote it, and keeps in lines the fields of each access-log line (accesslog.Message) of
-// a create the load sent (POST /api/v1/issues under keptCountsAgent) and of each line its cache
-// logged its evictions in (keptCountsEvicted).
+// a create the load sent (POST /api/v1/issues under keptCountsAgent).
 type keptCountsAccessLog struct {
 	next  slog.Handler
 	attrs []slog.Attr
@@ -830,7 +836,7 @@ func (h *keptCountsAccessLog) Enabled(ctx context.Context, level slog.Level) boo
 }
 
 func (h *keptCountsAccessLog) Handle(ctx context.Context, record slog.Record) error {
-	if record.Message == accesslog.Message || strings.HasPrefix(record.Message, keptCountsEvicted) {
+	if record.Message == accesslog.Message {
 		fields := make(map[string]string, len(h.attrs)+record.NumAttrs())
 		for _, attr := range h.attrs {
 			fields[attr.Key] = attr.Value.Resolve().String()
@@ -840,11 +846,7 @@ func (h *keptCountsAccessLog) Handle(ctx context.Context, record slog.Record) er
 			return true
 		})
 		h.lines.mu.Lock()
-		switch {
-		case record.Message != accesslog.Message:
-			fields["time"] = record.Time.UTC().Format(time.RFC3339Nano)
-			h.lines.evictions = append(h.lines.evictions, fields)
-		case fields["method"] == http.MethodPost && fields["route"] == "/api/v1/issues" && strings.HasPrefix(fields["user_agent"], keptCountsAgent):
+		if fields["method"] == http.MethodPost && fields["route"] == "/api/v1/issues" && strings.HasPrefix(fields["user_agent"], keptCountsAgent) {
 			h.lines.byAgent[fields["user_agent"]] = fields
 		}
 		h.lines.mu.Unlock()
@@ -1404,120 +1406,14 @@ func (m *keptCountsMeasuredProject) readStep(t *testing.T, ctx context.Context, 
 	return group
 }
 
-// warm reads the project's next create untimed (relatedPickCreate.read), so that srv's cache of the
-// queued items' live rows holds the project's queued items before a step's measured creates.
-func (m *keptCountsMeasuredProject) warm(t *testing.T, ctx context.Context, srv *server, clock *relatedStatementClock) {
-	t.Helper()
-	index := m.read % len(m.creates)
-	m.creates[index].read(t, ctx, srv, clock, m.project, index)
-	m.read++
-	clock.take()
-}
-
 // keptCountsBacklogPoint is one step of the backlog measurement: the backlog it waited for (size),
 // the backlog before and after its measured creates, those creates in each of its projects, the
-// largest's first, the near-copy step sent after them, and what the cache of the queued items' live
-// rows of the measured creates' server and of the load's server held after the measured creates.
+// largest's first, and the near-copy step sent after them.
 type keptCountsBacklogPoint struct {
 	size          int
 	before, after keptCountsBacklog
 	measured      []keptCountsMeasured
 	nearCopies    keptCountsNearCopyStep
-	caches        [2]queuedLiveRowCacheSize
-}
-
-// keptCountsCacheNames names the two servers whose caches a keptCountsBacklogPoint holds, in order.
-var keptCountsCacheNames = [2]string{"the measured creates' server", "the load's server"}
-
-// logKeptCountsCacheStep prints what each server's cache held after the step's measured creates:
-// its entries, their bytes as the cache counts them against its limit, the bytes an entry, the
-// limit, and its hits, misses and evictions so far.
-func logKeptCountsCacheStep(t *testing.T, at string, point keptCountsBacklogPoint) {
-	t.Helper()
-	for index, size := range point.caches {
-		t.Logf("%s, a backlog of %d to %d queue rows (%d to %d items): the cache of %s holds %d entries in %d bytes (%.0f bytes an entry) against its limit of %d; %d hits, %d misses and %d evictions so far",
-			at, point.before.rows, point.after.rows, point.before.items, point.after.items, keptCountsCacheNames[index],
-			size.entries, size.bytes, keptCountsPerEntry(size), keptCountsCacheLimit(), size.hits, size.misses, size.evictions)
-	}
-}
-
-// keptCountsPerEntry is the bytes an entry of size takes, 0 where it holds none.
-func keptCountsPerEntry(size queuedLiveRowCacheSize) float64 {
-	if size.entries == 0 {
-		return 0
-	}
-	return float64(size.bytes) / float64(size.entries)
-}
-
-// logKeptCountsCaches prints, for each step, each server's cache as logKeptCountsCacheStep reads
-// it, as one table, then each line each server's cache logged its evictions in.
-func logKeptCountsCaches(t *testing.T, curve []keptCountsBacklogPoint, evictions ...[]map[string]string) {
-	t.Helper()
-	var table strings.Builder
-	columns := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(columns, "step\tqueue rows\titems\tserver\tentries\tbytes\tbytes an entry\tlimit\thits\tmisses\tevictions")
-	for _, point := range curve {
-		for index, size := range point.caches {
-			_, _ = fmt.Fprintf(columns, "%d\t%d-%d\t%d-%d\t%s\t%d\t%d\t%.0f\t%d\t%d\t%d\t%d\n", point.size, point.before.rows, point.after.rows,
-				point.before.items, point.after.items, keptCountsCacheNames[index], size.entries, size.bytes, keptCountsPerEntry(size),
-				keptCountsCacheLimit(), size.hits, size.misses, size.evictions)
-		}
-	}
-	if err := columns.Flush(); err != nil {
-		t.Fatalf("write the caches' table: %v", err)
-	}
-	t.Logf("the caches of the queued items' live rows after each step's measured creates, each held to %d bytes, the share of production's %d-byte memory limit:\n%s",
-		keptCountsCacheLimit(), int64(keptCountsProductionMemory), table.String())
-	for index, lines := range evictions {
-		t.Logf("the cache of %s logged its evictions in %d lines", keptCountsCacheNames[index], len(lines))
-		for _, line := range lines {
-			t.Logf("  %s", keptCountsFields(line))
-		}
-	}
-}
-
-// keptCountsFields is a line's fields as key=value, sorted by key.
-func keptCountsFields(fields map[string]string) string {
-	keys := slices.Sorted(maps.Keys(fields))
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, key+"="+fields[key])
-	}
-	return strings.Join(parts, " ")
-}
-
-// requireKeptCountsCacheHolds prints the memory the cache holds at the curve's last step, the
-// backlog the gate's read reached its bound at, and at its step at keptCountsBacklogLeast queue rows;
-// then, from the bytes an entry of the measured creates' server's cache took at the last step and the
-// distinct items a queue row of the load's mix named there, the memory the queued items of
-// keptCountsBacklogFar queue rows need. It fails t where the cache's share of production's memory
-// limit (keptCountsCacheLimit) is less than that memory, or where no entry was read to measure it by.
-func requireKeptCountsCacheHolds(t *testing.T, curve []keptCountsBacklogPoint) {
-	t.Helper()
-	if len(curve) == 0 {
-		return
-	}
-	last := curve[len(curve)-1]
-	for _, point := range curve {
-		if point.size == keptCountsBacklogLeast {
-			t.Logf("at the step at %d queue rows the measured creates' server's cache held %d bytes in %d entries, and the load's server's %d bytes in %d entries",
-				point.size, point.caches[0].bytes, point.caches[0].entries, point.caches[1].bytes, point.caches[1].entries)
-		}
-	}
-	t.Logf("at the curve's last step, at %d queue rows, the measured creates' server's cache held %d bytes in %d entries, and the load's server's %d bytes in %d entries",
-		last.size, last.caches[0].bytes, last.caches[0].entries, last.caches[1].bytes, last.caches[1].entries)
-	perEntry := keptCountsPerEntry(last.caches[0])
-	if perEntry == 0 || last.after.rows == 0 {
-		keptCountsJudge(t)("the measured creates' server's cache held no entry at %d queue rows, so the memory a queue of %d rows needs was not measured", last.after.rows, keptCountsBacklogFar)
-		return
-	}
-	itemsPerRow := float64(last.after.items) / float64(last.after.rows)
-	need := int64(float64(keptCountsBacklogFar) * itemsPerRow * perEntry)
-	t.Logf("a queue of %d rows of the load's mix names %.0f items (%d items in %d rows at the last step); at %.0f bytes an entry they need %d bytes, against the cache's share of production's memory limit, %d bytes",
-		keptCountsBacklogFar, float64(keptCountsBacklogFar)*itemsPerRow, last.after.items, last.after.rows, perEntry, need, keptCountsCacheLimit())
-	if keptCountsCacheLimit() < need {
-		keptCountsJudge(t)("the cache's share of production's memory limit, %d bytes, holds less than the %d bytes the queued items of %d queue rows need", keptCountsCacheLimit(), need, keptCountsBacklogFar)
-	}
 }
 
 // gateReadMedian is the median of the gate's whole read over the point's creates in the largest
@@ -1733,9 +1629,9 @@ func explainKeptCountsStep(t *testing.T, ctx context.Context, conn *pgx.Conn, at
 // JSON), around which it reads search_items' block counts, and once as EXPLAIN (ANALYZE, BUFFERS,
 // SETTINGS), which it prints with those counts, the nodes that took the most time of their own
 // (logRelatedSelfTimes) and what the plan shows of the faults a read of search_items can carry
-// (logRelatedPlanFaults). Then it prints, from that plan, the set statement's parts
-// (logKeptCountsPickParts), the rows each arm of the scoring statement's hits read
-// (logRelatedGateArms), or the rows the keyword match reads and keeps (logRelatedKeywordMatches).
+// (logRelatedPlanFaults). Then it prints, from that plan, the rows each arm of the scoring statement's
+// hits read (logRelatedGateArms), or the rows the keyword match reads and keeps
+// (logRelatedKeywordMatches).
 func explainKeptCountsSent(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, statement keptCountsStatement, sent relatedSentStatement) {
 	t.Helper()
 	bound := bindRelatedStatement(t, ctx, conn, name, sent)
@@ -1765,88 +1661,11 @@ func explainKeptCountsSent(t *testing.T, ctx context.Context, conn *pgx.Conn, na
 	logRelatedSelfTimes(t, under, explanation.plan)
 	logRelatedPlanFaults(t, under, explanation.plan)
 	switch sent.sql {
-	case relatedTermSetSQL:
-		logKeptCountsPickParts(t, under, explanation)
 	case duplicateScoreQuery:
 		logRelatedGateArms(t, name, explanation)
 	case relatedKeywordMatchesQuery:
 		logRelatedKeywordMatches(t, ctx, conn, name, bound, []relatedExplanation{explanation})
 	}
-}
-
-// keptCountsPickParts are the parts of the pick's set statement (relatedTermSetSQL) that
-// logKeptCountsPickParts reads from its plan, each by the CTE that computes it.
-var keptCountsPickParts = []struct{ name, cte string }{
-	{"the queue read", "queued"},
-	{"the live rows", "live"},
-}
-
-// logKeptCountsPickParts prints the parts of one plan of the pick's set statement: each of
-// keptCountsPickParts by its CTE's time of its own, and the rest of the statement's run; each CTE
-// of the plan with its time of its own and with the CTEs it runs, its rows, and the CTE or main
-// query that runs it; and each scan of search_items_queue. A CTE runs where it is first scanned in
-// the plan's order, and its own time is its time less that of each CTE first scanned within it,
-// which is approximate where several scans of one CTE each run part of it.
-func logKeptCountsPickParts(t *testing.T, name string, explanation relatedExplanation) {
-	t.Helper()
-	ctes, runBy, order := map[string]relatedPlanNode{}, map[string]string{}, []string{}
-	var visit func(node relatedPlanNode, in string)
-	visit = func(node relatedPlanNode, in string) {
-		if cte, ok := strings.CutPrefix(node.SubplanName, "CTE "); ok {
-			ctes[cte], in, order = node, cte, append(order, cte)
-		}
-		if _, run := runBy[node.CTEName]; node.NodeType == "CTE Scan" && !run {
-			runBy[node.CTEName] = in
-		}
-		for _, child := range node.Plans {
-			visit(child, in)
-		}
-	}
-	visit(explanation.plan, "")
-	own := func(cte string) float64 {
-		took := ctes[cte].took()
-		for other, by := range runBy {
-			if by == cte {
-				took -= ctes[other].took()
-			}
-		}
-		return max(took, 0)
-	}
-	parts, rest := []string{}, explanation.execution
-	for _, part := range keptCountsPickParts {
-		node, held := ctes[part.cte]
-		if !held {
-			parts = append(parts, fmt.Sprintf("%s: the plan holds no CTE %s", part.name, part.cte))
-			continue
-		}
-		rest -= own(part.cte)
-		parts = append(parts, fmt.Sprintf("%s (CTE %s): %.1f ms, %.0f rows", part.name, part.cte, own(part.cte), node.rows()))
-	}
-	parts = append(parts, fmt.Sprintf("the rest: %.1f ms of its %.1f ms run, and %.1f ms planning", rest, explanation.execution, explanation.planning))
-	var table strings.Builder
-	columns := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(columns, "CTE\tits own ms\tms with the CTEs it runs\trows\trun by")
-	for _, cte := range order {
-		by, run := runBy[cte]
-		switch {
-		case !run:
-			by = "no scan"
-		case by == "":
-			by = "the main query"
-		}
-		_, _ = fmt.Fprintf(columns, "%s\t%.1f\t%.1f\t%.0f\t%s\n", cte, own(cte), ctes[cte].took(), ctes[cte].rows(), by)
-	}
-	if err := columns.Flush(); err != nil {
-		t.Fatalf("%s: write the CTEs' table: %v", name, err)
-	}
-	scans := []string{}
-	explanation.plan.walk(func(node relatedPlanNode) {
-		if node.RelationName == "search_items_queue" {
-			scans = append(scans, fmt.Sprintf("%s: %.1f ms over %.0f loops, %.0f rows read", node.label(), node.took(), node.ActualLoops, node.read()))
-		}
-	})
-	t.Logf("%s, its parts:\n  %s\nits CTEs:\n%s\nits scans of search_items_queue:\n  %s",
-		name, strings.Join(parts, "\n  "), table.String(), cmp.Or(strings.Join(scans, "\n  "), "none"))
 }
 
 // keptCountsCgroup is the cgroup v2 directory of the test's own processes, whose CPU files each
@@ -2332,15 +2151,18 @@ func (s keptCountsNearCopyStep) requireRefused(t *testing.T) {
 	}
 }
 
-// requireLetIn fails the test unless each create of the step answered 201 after a gate step that its
-// bound ended (accesslog.CreateStepBound) within keptCountsBoundStep, and, where committed says
-// so, unless the median over its creates of the time from that step's end to the write's commit
-// (afterGate) is within keptCountsCommitAfterGate: a create held after its gate moves the median,
-// and one commit that waited on the disk under the load's writes does not.
-func (s keptCountsNearCopyStep) requireLetIn(t *testing.T, committed bool) {
+// bound is the creates of the step whose gate step its bound ended.
+func (s keptCountsNearCopyStep) bound() []keptCountsNearCopy {
+	return slices.DeleteFunc(slices.Clone(s.creates), func(create keptCountsNearCopy) bool {
+		return create.line["near_copy_step"] != accesslog.CreateStepBound
+	})
+}
+
+// requireLetIn reports to judge each create of the step that did not answer 201 after a gate step
+// that its bound ended (accesslog.CreateStepBound) within keptCountsBoundStep, and the step where
+// its creates' commits came too late after it (requireKeptCountsCommits).
+func (s keptCountsNearCopyStep) requireLetIn(t *testing.T, judge func(format string, args ...any)) {
 	t.Helper()
-	judge := keptCountsJudge(t)
-	var commits []time.Duration
 	for _, create := range s.creates {
 		gate, timed := create.took("near_copy_ms")
 		if step := create.line["near_copy_step"]; step != accesslog.CreateStepBound || !timed || gate > keptCountsBoundStep {
@@ -2350,20 +2172,35 @@ func (s keptCountsNearCopyStep) requireLetIn(t *testing.T, committed bool) {
 		if create.status != http.StatusCreated {
 			judge("%s: the near copy sent as %s answered %d %s %s, not %d", s.name, create.agent, create.status,
 				cmp.Or(create.code, "-"), create.other, http.StatusCreated)
+		}
+	}
+	requireKeptCountsCommits(t, judge, s.name, s.creates)
+}
+
+// requireKeptCountsCommits reports to judge where the median over the 201s of creates of the time from
+// the gate step's end to the write's commit (afterGate) is more than keptCountsCommitAfterGate: a
+// create held after its gate moves the median, and one commit that waited on the disk does not.
+func requireKeptCountsCommits(t *testing.T, judge func(format string, args ...any), name string, creates []keptCountsNearCopy) {
+	t.Helper()
+	var commits []time.Duration
+	for _, create := range creates {
+		if create.status != http.StatusCreated {
 			continue
 		}
 		if after, read := create.afterGate(); read {
 			commits = append(commits, after)
-		} else if committed {
-			judge("%s: the near copy sent as %s, %s, has no commit or gate time to read its commit after the gate by", s.name, create.agent, create.key)
+		} else {
+			judge("%s: the near copy sent as %s, %s, has no commit or gate time to read its commit after the gate by", name, create.agent, create.key)
 		}
 	}
-	if !committed || len(commits) == 0 {
+	if len(commits) == 0 {
 		return
 	}
-	if median := relatedSpreadOf(commits).p50; median > keptCountsCommitAfterGate {
+	median := relatedSpreadOf(commits).p50
+	t.Logf("%s: commits after the gate step's end, median of %d creates: %v", name, len(commits), relatedTimingRound(median))
+	if median > keptCountsCommitAfterGate {
 		judge("%s: the median of %d creates' commits after their gate step ended is %v, not within %v",
-			s.name, len(commits), relatedTimingRound(median), keptCountsCommitAfterGate)
+			name, len(commits), relatedTimingRound(median), keptCountsCommitAfterGate)
 	}
 }
 
@@ -2386,15 +2223,50 @@ func (s keptCountsNearCopyStep) requireAnsweredAsRecorded(t *testing.T) {
 	}
 }
 
-// keptCountsListedSteps is the backlog measurement's last two steps, with the search items worker
+// keptCountsListedSent is what keptCountsListedSteps sent: the step of each listed project, the step with
+// the gate's live count held, nil where it did not run, and the creates its median is judged on where
+// neither that step nor the step past the limit judges it.
+type keptCountsListedSent struct {
+	largest, smallest keptCountsNearCopyStep
+	held              *keptCountsNearCopyStep
+	bound             []keptCountsNearCopy
+}
+
+func (l keptCountsListedSent) steps() []keptCountsNearCopyStep {
+	steps := []keptCountsNearCopyStep{l.largest, l.smallest}
+	if l.held != nil {
+		steps = append(steps, *l.held)
+	}
+	return steps
+}
+
+// require fails the test unless each create in either listed project answered as its gate's step says
+// (requireAnsweredAsRecorded), and unless each create of the held step was let in after its bound
+// (requireLetIn). The hold makes the held step's outcome the same at every size of the database, so a
+// smoke judges it too.
+func (l keptCountsListedSent) require(t *testing.T) {
+	t.Helper()
+	l.largest.requireAnsweredAsRecorded(t)
+	l.smallest.requireAnsweredAsRecorded(t)
+	if l.held != nil {
+		l.held.requireLetIn(t, t.Errorf)
+	}
+	requireKeptCountsCommits(t, t.Errorf, "the listed projects' creates past the bound", l.bound)
+}
+
+// keptCountsListedSteps is the backlog measurement's last steps, with the search items worker
 // running. Once the worker has taken the whole queue, it puts project, the seed's largest, and the
 // smallest project the load writes in (keptCountsLoad.smallestProject) back on the counts' list
 // (store.RecountSearchWordCounts), which leaves their picks counting search_items live, and sends a
-// near-copy step to each, each copied issue taken by the worker before its copies are sent. Nothing
-// walks the list meanwhile, and it fails where either project has left the list after its step.
+// near-copy step to each, each copied issue taken by the worker before its copies are sent. Where
+// fewer than keptCountsNearCopies creates of these steps and of past, the step past the limit or nil,
+// ended their gate step at its bound, it sends one more step to project with the gate's live count held
+// past the bound (keptCountsStatementClock.holdGateCount on server, the clock of the server's pool).
+// Nothing walks the list meanwhile, and it fails where either project has left the list after its step.
 func keptCountsListedSteps(
-	t *testing.T, ctx context.Context, database *store.Store, load *keptCountsLoad, lines *keptCountsCreateLines, project string,
-) (largest, smallest keptCountsNearCopyStep) {
+	t *testing.T, ctx context.Context, database *store.Store, load *keptCountsLoad, lines *keptCountsCreateLines,
+	server *keptCountsStatementClock, project string, past *keptCountsNearCopyStep,
+) keptCountsListedSent {
 	t.Helper()
 	wake := hubtest.Wakes(t, database, EventsChannel)[0]
 	workerCtx, stopWorker := context.WithCancel(ctx)
@@ -2415,18 +2287,35 @@ func keptCountsListedSteps(
 			t.Fatalf("put %s back on the counts' list: %v", listed, err)
 		}
 	}
-	largest = load.nearCopies(t, ctx, database.Pool, lines, project, "the largest project, on the counts' list", taken)
-	smallest = load.nearCopies(t, ctx, database.Pool, lines, small, "the smallest project, on the counts' list", taken)
+	sent := keptCountsListedSent{
+		largest:  load.nearCopies(t, ctx, database.Pool, lines, project, "the largest project, on the counts' list", taken),
+		smallest: load.nearCopies(t, ctx, database.Pool, lines, small, "the smallest project, on the counts' list", taken),
+	}
+	sent.bound = append(sent.largest.bound(), sent.smallest.bound()...)
+	reached := len(sent.bound)
+	if past != nil {
+		reached += len(past.bound())
+		sent.bound = nil
+	}
+	t.Logf("%d creates of the listed projects' steps and the step past the limit ended their gate step at its bound, of the %d the commits are judged on",
+		reached, keptCountsNearCopies)
+	if reached < keptCountsNearCopies {
+		sent.bound = nil
+		server.holdGateCount.Store(true)
+		held := load.nearCopies(t, ctx, database.Pool, lines, project, "the largest project, on the counts' list, with the gate's live count held past its bound", taken)
+		server.holdGateCount.Store(false)
+		sent.held = &held
+	}
 	for _, listed := range []string{project, small} {
 		var still bool
-		if err := database.Pool.QueryRow(ctx, `select `+store.SearchWordCountsListedSQL, listed).Scan(&still); err != nil {
+		if err := database.Pool.QueryRow(ctx, relatedProjectListedSQL, listed).Scan(&still); err != nil {
 			t.Fatalf("read whether %s is on the counts' list: %v", listed, err)
 		}
 		if !still {
-			keptCountsJudge(t)("%s left the counts' list during its step, so its creates did not all read it listed", listed)
+			t.Errorf("%s left the counts' list during its step, so its creates did not all read it listed", listed)
 		}
 	}
-	return largest, smallest
+	return sent
 }
 
 // smallestProject is the project of the load's issues that holds the fewest issues.
@@ -2515,55 +2404,137 @@ func logKeptCountsNearCopies(t *testing.T, when string, steps []keptCountsNearCo
 		when, keptCountsNearCopies, spreads.String(), creates.String())
 }
 
-// keptCountsLockClock is the walk's pool's tracer. It times each hold of the search items lock on
+// keptCountsHold is one batch of the walk from the moment it had the search items lock: how long it
+// held it, the kind it read, how many rows it was sized to read (asked), the keys its rows lie
+// between, and each statement it ran under the lock.
+type keptCountsHold struct {
+	at               time.Time
+	took             time.Duration
+	asked            int
+	fromKind, fromID string
+	kind, endID      string
+	statements       []keptCountsHoldStatement
+}
+
+type keptCountsHoldStatement struct {
+	name string
+	took time.Duration
+}
+
+// spent is the time of the hold by statement, the time between two statements under
+// keptCountsBetween: the walk's own code, its connection and the wait for a CPU to run them.
+func (h keptCountsHold) spent() map[string]time.Duration {
+	spent, rest := map[string]time.Duration{}, h.took
+	for _, statement := range h.statements {
+		spent[statement.name] += statement.took
+		rest -= statement.took
+	}
+	spent[keptCountsBetween] = rest
+	return spent
+}
+
+// The statements of a batch (store's fillSearchWordCountsBatch), as keptCountsWalkStatement names them.
+const (
+	keptCountsWalkStart   = "the smallest cursor"
+	keptCountsWalkEnd     = "the batch's end"
+	keptCountsWalkCount   = "the count"
+	keptCountsWalkCursors = "the cursors' move"
+	keptCountsWalkCommit  = "the commit"
+	keptCountsBetween     = "between them"
+)
+
+func keptCountsWalkStatement(sql string) string {
+	switch {
+	case sql == "commit" || sql == "rollback":
+		return keptCountsWalkCommit
+	case strings.Contains(sql, "search_word_counts_add("):
+		return keptCountsWalkCount
+	case strings.Contains(sql, "limit $4"):
+		return keptCountsWalkEnd
+	case strings.Contains(sql, "set cursor_kind = $1"):
+		return keptCountsWalkCursors
+	case strings.Contains(sql, "order by cursor_kind, cursor_id"):
+		return keptCountsWalkStart
+	}
+	return "another statement"
+}
+
+// keptCountsLockClock is the walk's pool's tracer. It keeps each hold of the search items lock on
 // a connection, from the end of the statement that took it to the end of the commit or rollback
 // that let it go, and hands every statement and release on to the tracer the store's own pool runs.
 type keptCountsLockClock struct {
 	pgx.QueryTracer
 	mu     sync.Mutex
-	locked map[*pgx.Conn]time.Time
-	held   []time.Duration
+	locked map[*pgx.Conn]*keptCountsHold
+	held   []keptCountsHold
 }
 
-// keptCountsLockStatement marks a statement's context with whether it takes the lock or ends a
-// transaction, from TraceQueryStart, which reads the statement, to TraceQueryEnd, which does not.
-type keptCountsLockStatement struct{}
+// keptCountsWalkRun is a statement of the walk's pool, in its context from TraceQueryStart, which
+// reads its text and arguments, to TraceQueryEnd, which does not.
+type keptCountsWalkRun struct {
+	name string
+	at   time.Time
+	args []any
+}
 
-const (
-	keptCountsTakesLock = "takes the lock"
-	keptCountsEndsTx    = "ends the transaction"
-)
+type keptCountsWalkRunKey struct{}
 
 func (c *keptCountsLockClock) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if c.QueryTracer != nil {
 		ctx = c.QueryTracer.TraceQueryStart(ctx, conn, data)
 	}
-	switch {
-	case strings.Contains(data.SQL, keptCountsLockText):
-		ctx = context.WithValue(ctx, keptCountsLockStatement{}, keptCountsTakesLock)
-	case data.SQL == "commit" || data.SQL == "rollback":
-		ctx = context.WithValue(ctx, keptCountsLockStatement{}, keptCountsEndsTx)
-	}
-	return ctx
+	return context.WithValue(ctx, keptCountsWalkRunKey{}, keptCountsWalkRun{name: keptCountsWalkStatement(data.SQL), at: time.Now(), args: data.Args})
 }
 
 func (c *keptCountsLockClock) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	now := time.Now()
+	run, _ := ctx.Value(keptCountsWalkRunKey{}).(keptCountsWalkRun)
 	c.mu.Lock()
-	switch ctx.Value(keptCountsLockStatement{}) {
-	case keptCountsTakesLock:
-		if data.Err == nil {
-			c.locked[conn] = now
-		}
-	case keptCountsEndsTx:
-		if at, held := c.locked[conn]; held {
-			c.held = append(c.held, now.Sub(at))
+	if hold := c.locked[conn]; hold != nil {
+		hold.statements = append(hold.statements, keptCountsHoldStatement{name: run.name, took: now.Sub(run.at)})
+		switch {
+		case run.name == keptCountsWalkEnd && len(run.args) == 4:
+			hold.fromKind, _ = run.args[0].(string)
+			hold.fromID, _ = run.args[1].(string)
+			hold.kind, _ = run.args[2].(string)
+			hold.asked, _ = run.args[3].(int)
+		case run.name == keptCountsWalkCount && len(run.args) == 4:
+			hold.endID, _ = run.args[3].(string)
+		case run.name == keptCountsWalkCommit:
+			hold.took = now.Sub(hold.at)
+			c.held = append(c.held, *hold)
 			delete(c.locked, conn)
 		}
 	}
 	c.mu.Unlock()
 	if c.QueryTracer != nil {
 		c.QueryTracer.TraceQueryEnd(ctx, conn, data)
+	}
+}
+
+// The walk takes the lock by one statement of a batch (store.ExecLockWait), whose answer comes with
+// those of the batch's other statements, so the batch's own trace says when the lock was held.
+func (c *keptCountsLockClock) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if batches, ok := c.QueryTracer.(pgx.BatchTracer); ok {
+		ctx = batches.TraceBatchStart(ctx, conn, data)
+	}
+	return ctx
+}
+
+func (c *keptCountsLockClock) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.Err == nil && strings.Contains(data.SQL, keptCountsLockText) {
+		c.mu.Lock()
+		c.locked[conn] = &keptCountsHold{at: time.Now()}
+		c.mu.Unlock()
+	}
+	if batches, ok := c.QueryTracer.(pgx.BatchTracer); ok {
+		batches.TraceBatchQuery(ctx, conn, data)
+	}
+}
+
+func (c *keptCountsLockClock) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	if batches, ok := c.QueryTracer.(pgx.BatchTracer); ok {
+		batches.TraceBatchEnd(ctx, conn, data)
 	}
 }
 
@@ -2576,7 +2547,7 @@ func (c *keptCountsLockClock) TraceRelease(pool *pgxpool.Pool, data pgxpool.Trac
 
 func (c *keptCountsLockClock) wrap(next pgx.QueryTracer) { c.QueryTracer = next }
 
-func (c *keptCountsLockClock) taken() []time.Duration {
+func (c *keptCountsLockClock) taken() []keptCountsHold {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.held)
@@ -2714,10 +2685,16 @@ func requireKeptCountsWritesAnswered(t *testing.T, writes []keptCountsWrite) {
 // measurement's measured creates' pool (keptCountsMeasuredStore). It times each execution of a
 // statement keptCountsStatements names, with when it started and whether it failed, and hands
 // every statement and release on to the tracer the store's own pool runs.
+//
+// While holdGateCount is set, it holds each live count of a near-copy gate (relatedTermCountsSQL) before
+// it is sent until the gate's context ends, and for at most twice the gate's bound. The related-item
+// check sends the same statement and is not held: it leaves out the issue it is for, the statement's
+// third argument, which the gate, whose issue is not written yet, sends empty.
 type keptCountsStatementClock struct {
 	pgx.QueryTracer
-	mu   sync.Mutex
-	runs []keptCountsStatementRun
+	holdGateCount atomic.Bool
+	mu            sync.Mutex
+	runs          []keptCountsStatementRun
 }
 
 // keptCountsStatementRun is one execution of a named statement.
@@ -2745,6 +2722,12 @@ func (c *keptCountsStatementClock) TraceQueryStart(ctx context.Context, conn *pg
 	}
 	if name, named := keptCountsStatements[data.SQL]; named {
 		ctx = context.WithValue(ctx, keptCountsStatementKey{}, keptCountsStatementStarted{name: name, at: time.Now()})
+	}
+	if c.holdGateCount.Load() && data.SQL == relatedTermCountsSQL && data.Args[2] == "" {
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * duplicateGateTimeout):
+		}
 	}
 	return ctx
 }
@@ -2843,13 +2826,41 @@ func keptCountsStatementOf(query string) string {
 // own pools (keptCountsStore's application_name) is doing, from pg_stat_activity: the statement it
 // runs (keptCountsStatementOf) and what it waits on, where nothing is work on a CPU; and, every
 // keptCountsListedEvery, which projects are on the walk's list (search_word_projects.listed), kept
-// as each project's changes.
+// as each project's changes. Where keeps is set it also keeps each sample whole, of every backend of
+// the server at work, autovacuum's and the checkpointer among them (keptCountsSample). every is
+// keptCountsSampleEvery unless the caller sets it before run.
 type keptCountsSampler struct {
 	pool   *store.Pool
+	every  time.Duration
+	keeps  bool
 	mu     sync.Mutex
 	ticks  int
 	seen   map[keptCountsActivity]int
+	kept   []keptCountsSample
 	listed map[string][]keptCountsListed
+}
+
+// keptCountsSample is what every backend at work was doing at at, but the sampler's own.
+type keptCountsSample struct {
+	at    time.Time
+	found []keptCountsBeside
+}
+
+// keptCountsBeside is what one backend was doing: who it is, one of the measurement's pools by its
+// name or a process of the server by its type; the statement it runs; what it waits on; and behind,
+// who held the lock it waits for, where it waits for one.
+type keptCountsBeside struct{ who, statement, wait, behind string }
+
+func (b keptCountsBeside) String() string {
+	text := b.who
+	if b.statement != "" {
+		text += ", " + b.statement
+	}
+	text += ", " + b.wait
+	if b.behind != "" {
+		text += ", behind " + b.behind
+	}
+	return text
 }
 
 // keptCountsActivity is what a sample found one backend doing.
@@ -2862,7 +2873,7 @@ type keptCountsListed struct {
 }
 
 func newKeptCountsSampler(pool *store.Pool) *keptCountsSampler {
-	return &keptCountsSampler{pool: pool, seen: map[keptCountsActivity]int{}, listed: map[string][]keptCountsListed{}}
+	return &keptCountsSampler{pool: pool, every: keptCountsSampleEvery, seen: map[keptCountsActivity]int{}, listed: map[string][]keptCountsListed{}}
 }
 
 // run samples until ctx ends, and answers a channel closed once it has stopped.
@@ -2877,45 +2888,79 @@ func (s *keptCountsSampler) run(ctx context.Context) <-chan struct{} {
 				listedAt = now
 				s.sampleListed(ctx, now)
 			}
-			keptCountsSleep(ctx, keptCountsSampleEvery)
+			keptCountsSleep(ctx, s.every)
 		}
 	}()
 	return done
 }
 
-// sampleActivity reads what each of the measurement's backends is doing, a backend between two
-// statements of a transaction counted as the server's own code running.
+// sampleActivity reads what each backend at work is doing, a backend between two statements of a
+// transaction counted as the server's own code running. A process of the server that waits for work
+// (an Activity wait) is at none; the checkpointer between two writes of a checkpoint is.
 func (s *keptCountsSampler) sampleActivity(ctx context.Context) {
+	asked := time.Now()
 	rows, err := s.pool.Query(ctx, `
-		select application_name, state, coalesce(wait_event_type || ': ' || wait_event, ''), query
+		select pid, coalesce(backend_type, ''), coalesce(application_name, ''), coalesce(state, ''),
+		       coalesce(wait_event_type || ': ' || wait_event, ''), coalesce(query, ''),
+		       case when wait_event_type = 'Lock' then pg_blocking_pids(pid) else '{}'::int[] end
 		  from pg_stat_activity
-		 where application_name like $1 and state in ('active', 'idle in transaction')`, keptCountsApplications+"%")
+		 where pid <> pg_backend_pid()
+		   and case when backend_type in ('client backend', 'parallel worker') then state in ('active', 'idle in transaction')
+		            else coalesce(wait_event_type, '') <> 'Activity' end`)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
-	found := []keptCountsActivity{}
+	seen := []keptCountsActivity{}
+	found, blockers, names := []keptCountsBeside{}, [][]int32{}, map[int32]string{}
 	for rows.Next() {
-		var application, state, wait, query string
-		if rows.Scan(&application, &state, &wait, &query) != nil {
+		var pid int32
+		var process, application, state, wait, query string
+		var blocking []int32
+		if rows.Scan(&pid, &process, &application, &state, &wait, &query, &blocking) != nil {
 			return
 		}
+		session := process == "client backend" || process == "parallel worker"
 		switch {
-		case state != "active":
+		case session && state != "active":
 			wait = "idle in transaction: the server's own code runs between statements"
 		case wait == "":
 			wait = "on a CPU: no wait event"
 		}
-		found = append(found, keptCountsActivity{application: application, statement: keptCountsStatementOf(query), wait: wait})
+		who, statement := process, ""
+		switch {
+		case session:
+			who, statement = cmp.Or(strings.TrimPrefix(application, keptCountsApplications), "a session with no name"), keptCountsStatementOf(query)
+			if process == "parallel worker" {
+				who += "'s parallel worker"
+			}
+		case process == "autovacuum worker":
+			statement = query
+		}
+		if session && strings.HasPrefix(application, keptCountsApplications) {
+			seen = append(seen, keptCountsActivity{application: application, statement: statement, wait: wait})
+		}
+		names[pid] = who
+		found, blockers = append(found, keptCountsBeside{who: who, statement: statement, wait: wait}), append(blockers, blocking)
 	}
 	if rows.Err() != nil {
 		return
 	}
+	for at, blocking := range blockers {
+		behind := map[string]bool{}
+		for _, pid := range blocking {
+			behind[cmp.Or(names[pid], "a session at rest")] = true
+		}
+		found[at].behind = strings.Join(slices.Sorted(maps.Keys(behind)), " and ")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ticks++
-	for _, activity := range found {
+	for _, activity := range seen {
 		s.seen[activity]++
+	}
+	if s.keeps {
+		s.kept = append(s.kept, keptCountsSample{at: asked.Add(time.Since(asked) / 2), found: found})
 	}
 }
 
@@ -2969,7 +3014,7 @@ func (s *keptCountsSampler) listedAt(project string, at time.Time) string {
 // log prints, for each of the measurement's pools, what its backends were found doing over run:
 // each statement and wait, the samples that found a backend in it, their share of the pool's
 // samples, and the seconds of one backend's time they stand for at one sample every
-// keptCountsSampleEvery; the pool's first keptCountsSampleRows of them, the most found first.
+// the sampler's period; the pool's first keptCountsSampleRows of them, the most found first.
 func (s *keptCountsSampler) log(t *testing.T, run string) {
 	t.Helper()
 	s.mu.Lock()
@@ -2990,14 +3035,220 @@ func (s *keptCountsSampler) log(t *testing.T, run string) {
 		for _, activity := range activities[:min(len(activities), keptCountsSampleRows)] {
 			count := s.seen[activity]
 			_, _ = fmt.Fprintf(columns, "%s\t%s\t%s\t%d\t%.1f%%\t%.1f\n", pool, activity.statement, activity.wait, count,
-				100*float64(count)/float64(totals[pool]), float64(count)*keptCountsSampleEvery.Seconds())
+				100*float64(count)/float64(totals[pool]), float64(count)*s.every.Seconds())
 		}
 	}
 	if err := columns.Flush(); err != nil {
 		t.Fatalf("write the samples' table: %v", err)
 	}
 	t.Logf("%s: what the measurement's pools' backends were doing, over %d samples of pg_stat_activity, one every %v:\n%s",
-		run, s.ticks, keptCountsSampleEvery, table.String())
+		run, s.ticks, s.every, table.String())
+}
+
+// keptCountsRows is what the rows of a batch hold: how many there are, the words of them all and
+// the words of the one that holds most.
+type keptCountsRows struct{ rows, words, most int64 }
+
+// readKeptCountsRows reads what the rows between hold's keys hold after the walk, which a write since
+// can have changed; a batch that read no row, as the last one, holds none.
+func readKeptCountsRows(t *testing.T, ctx context.Context, pool *store.Pool, hold keptCountsHold) keptCountsRows {
+	t.Helper()
+	var read keptCountsRows
+	if hold.endID == "" {
+		return read
+	}
+	if err := pool.QueryRow(ctx, `
+		select count(*), coalesce(sum(length(search)), 0)::bigint, coalesce(max(length(search)), 0)::bigint
+		  from search_items
+		 where (kind, id) > ($1, $2) and (kind, id) <= ($3, $4)`,
+		hold.fromKind, hold.fromID, hold.kind, hold.endID).Scan(&read.rows, &read.words, &read.most); err != nil {
+		t.Fatalf("read the rows of a batch of the walk: %v", err)
+	}
+	return read
+}
+
+// logKeptCountsSlowHolds prints which batches of the walk held the search items lock for longer than
+// keptCountsSlowHold, so that one run can say why. First, how many, and the share of their time each
+// statement took, beside the other batches' shares. Then what every backend was doing in the samples
+// that fall in a slow batch, each with the share of those samples it is in, beside its share of the
+// samples in the other batches: what runs as often beside a fast batch explains no slow one. Then
+// each slow batch, the slowest first: its hold, its place in the walk, its rows and their words, the
+// batch before it, whose hold set its size (store.NextTimedBatch), its statements, and what its own
+// samples found.
+func logKeptCountsSlowHolds(t *testing.T, ctx context.Context, pool *store.Pool, holds []keptCountsHold, samples []keptCountsSample, walkFrom time.Time) {
+	t.Helper()
+	if !slices.ContainsFunc(holds, func(hold keptCountsHold) bool { return hold.asked > 0 }) {
+		t.Error("no batch of the walk ran the statement that reads its end, so its rows are not known: the walk's statements are not the ones keptCountsWalkStatement names")
+	}
+	slow := func(hold keptCountsHold) bool { return hold.took > keptCountsSlowHold }
+	slowest, spent, took := []int{}, map[bool]map[string]time.Duration{true: {}, false: {}}, map[bool]time.Duration{}
+	beside, ticks := map[bool]map[keptCountsBeside]int{true: {}, false: {}}, map[bool]int{}
+	own := make([][]keptCountsSample, len(holds))
+	for at, hold := range holds {
+		of := slow(hold)
+		if of {
+			slowest = append(slowest, at)
+		}
+		took[of] += hold.took
+		for statement, part := range hold.spent() {
+			spent[of][statement] += part
+		}
+		for _, sample := range samples {
+			if sample.at.Before(hold.at) || sample.at.After(hold.at.Add(hold.took)) {
+				continue
+			}
+			own[at] = append(own[at], sample)
+			ticks[of]++
+			in := map[keptCountsBeside]bool{}
+			for _, found := range sample.found {
+				in[found] = true
+			}
+			for found := range in {
+				beside[of][found]++
+			}
+		}
+	}
+	shares := func(spent map[string]time.Duration, took time.Duration) string {
+		if took == 0 {
+			return "nothing"
+		}
+		names := slices.SortedFunc(maps.Keys(spent), func(a, b string) int { return cmp.Or(cmp.Compare(spent[b], spent[a]), strings.Compare(a, b)) })
+		for at, name := range names {
+			names[at] = fmt.Sprintf("%s %.0f%%", name, 100*spent[name].Seconds()/took.Seconds())
+		}
+		return strings.Join(names, ", ")
+	}
+	t.Logf("%d of the walk's %d batches held the lock for longer than %v; their time went to %s; the other batches' to %s",
+		len(slowest), len(holds), keptCountsSlowHold, shares(spent[true], took[true]), shares(spent[false], took[false]))
+	if len(slowest) == 0 {
+		return
+	}
+
+	share := func(found keptCountsBeside, of bool) float64 {
+		return 100 * float64(beside[of][found]) / float64(max(ticks[of], 1))
+	}
+	var table strings.Builder
+	columns := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(columns, "in the slow batches' samples\tin the other batches'\twhat a backend was doing")
+	all := slices.SortedFunc(maps.Keys(beside[true]), func(a, b keptCountsBeside) int {
+		return cmp.Or(cmp.Compare(beside[true][b], beside[true][a]), strings.Compare(a.String(), b.String()))
+	})
+	for _, found := range all[:min(len(all), 2*keptCountsSampleRows)] {
+		_, _ = fmt.Fprintf(columns, "%.0f%%\t%.0f%%\t%s\n", share(found, true), share(found, false), found)
+	}
+	if err := columns.Flush(); err != nil {
+		t.Fatalf("write the table of what ran beside the walk: %v", err)
+	}
+	t.Logf("what ran beside the walk's slow batches, over %d samples in them and %d in the others:\n%s", ticks[true], ticks[false], table.String())
+
+	slices.SortFunc(slowest, func(a, b int) int { return cmp.Compare(holds[b].took, holds[a].took) })
+	batch := func(at int) string {
+		read := readKeptCountsRows(t, ctx, pool, holds[at])
+		return fmt.Sprintf("%v for %d %s rows of %d asked, %d words, %d in one row", relatedTimingRound(holds[at].took), read.rows, cmp.Or(holds[at].kind, "no"),
+			holds[at].asked, read.words, read.most)
+	}
+	for _, at := range slowest {
+		hold, before := holds[at], "it was the first"
+		if at > 0 {
+			before = "the batch before held it " + batch(at-1)
+		}
+		statements := []string{}
+		for _, statement := range hold.statements {
+			statements = append(statements, fmt.Sprintf("%s %v", statement.name, relatedTimingRound(statement.took)))
+		}
+		counts := map[keptCountsBeside]int{}
+		for _, sample := range own[at] {
+			for _, found := range sample.found {
+				counts[found]++
+			}
+		}
+		lines := []string{}
+		for _, found := range slices.SortedFunc(maps.Keys(counts), func(a, b keptCountsBeside) int {
+			return cmp.Or(cmp.Compare(counts[b], counts[a]), strings.Compare(a.String(), b.String()))
+		}) {
+			lines = append(lines, fmt.Sprintf("%dx %s", counts[found], found))
+		}
+		t.Logf("slow batch %d of %d, at %v of the walk, held the lock %s; %s; statements: %s, %s %v; in its %d samples: %s",
+			at+1, len(holds), hold.at.Sub(walkFrom).Round(time.Millisecond), batch(at), before, strings.Join(statements, ", "),
+			keptCountsBetween, relatedTimingRound(hold.spent()[keptCountsBetween]), len(own[at]), cmp.Or(strings.Join(lines, "; "), "nothing at work"))
+	}
+}
+
+// keptCountsPartition is the name of a partition of an NVMe disk or of a SCSI one, with its disk's.
+var keptCountsPartition = regexp.MustCompile(`^(?:(nvme[0-9]+n[0-9]+)p[0-9]+|((?:s|v|xv)d[a-z]+)[0-9]+)$`)
+
+// logKeptCountsMachine prints, once, the machine the database server runs on and the disk its data
+// directory lies on, as the server itself reads them (pg_read_file, so the role must be a
+// superuser), the settings a commit and the background work go by, and the spread of
+// keptCountsSyncs commits of one small WAL record each, sent one after the other by one session
+// before the load starts: how long the disk takes to make a commit durable.
+func logKeptCountsMachine(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	read := func(path string) string {
+		var text *string
+		if err := pool.QueryRow(ctx, `select pg_read_file($1::text, true)`, path).Scan(&text); err != nil {
+			return "unread: " + err.Error()
+		}
+		if text == nil {
+			return "no such file"
+		}
+		return strings.TrimSpace(*text)
+	}
+	cpuinfo, model := read("/proc/cpuinfo"), "unnamed"
+	for line := range strings.Lines(cpuinfo) {
+		if name, value, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(name) == "model name" {
+			model = strings.TrimSpace(value)
+			break
+		}
+	}
+	memory, _, _ := strings.Cut(read("/proc/meminfo"), "\n")
+	var directory, settings string
+	if err := pool.QueryRow(ctx, `
+		select current_setting('data_directory'),
+		       string_agg(name || '=' || current_setting(name), ', ' order by name)
+		  from pg_settings
+		 where name in ('fsync', 'synchronous_commit', 'full_page_writes', 'shared_buffers', 'max_wal_size', 'checkpoint_timeout',
+		                'checkpoint_completion_target', 'autovacuum_naptime', 'autovacuum_vacuum_cost_delay', 'io_method')`).Scan(&directory, &settings); err != nil {
+		t.Fatalf("read the server's settings: %v", err)
+	}
+	mount, source, disk := "", "", "its mount is not in /proc/self/mountinfo"
+	for line := range strings.Lines(read("/proc/self/mountinfo")) {
+		fields := strings.Fields(line)
+		dash := slices.Index(fields, "-")
+		if len(fields) < 5 || dash < 0 || dash+2 >= len(fields) {
+			continue
+		}
+		if at := fields[4]; len(at) >= len(mount) && (directory == at || strings.HasPrefix(directory, strings.TrimSuffix(at, "/")+"/")) {
+			mount, source, disk = at, fields[dash+2], fields[dash+1]+" on "+fields[dash+2]
+		}
+	}
+	if name, ok := strings.CutPrefix(source, "/dev/"); ok {
+		// A partition has no queue or model of its own: its disk does.
+		about := "/sys/block/" + keptCountsPartition.ReplaceAllString(name, "$1$2")
+		disk += fmt.Sprintf(", rotational %s, model %s, scheduler %s", read(about+"/queue/rotational"), read(about+"/device/model"), read(about+"/queue/scheduler"))
+	}
+	t.Logf("the measurement's server: %d CPUs of %s, its share %s, its memory limit %s bytes, the machine's %s; %s holds the data: %s; %s",
+		strings.Count(cpuinfo, "processor\t"), model, read("/sys/fs/cgroup/cpu.max"), read("/sys/fs/cgroup/memory.max"), strings.Join(strings.Fields(memory), " "),
+		mount, disk, settings)
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("open a session for the commits: %v", err)
+	}
+	defer conn.Release()
+	commits := make([]time.Duration, keptCountsSyncs)
+	for at := range commits {
+		began := time.Now()
+		if _, err := conn.Exec(ctx, `select pg_logical_emit_message(true, 'dispatch-bench', 'a commit')`); err != nil {
+			t.Fatalf("commit a small WAL record: %v", err)
+		}
+		commits[at] = time.Since(began)
+	}
+	slices.Sort(commits)
+	at := func(share float64) time.Duration {
+		return commits[int(share*float64(len(commits)-1))].Round(time.Microsecond)
+	}
+	t.Logf("the measurement's server: a commit of one small WAL record, one after the other, over %d: p50 %v, p95 %v, max %v", len(commits), at(0.5), at(0.95), at(1))
 }
 
 // keptCountsCheck is a related-item check as related_checks recorded it.
