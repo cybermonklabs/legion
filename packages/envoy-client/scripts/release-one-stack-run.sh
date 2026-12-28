@@ -41,14 +41,6 @@ if [[ ! -x "$dir/envoy-dispatch" ]]; then
 fi
 export DISPATCH_BASE_BINARY="$dir/envoy-dispatch"
 
-pack=$(build_directory RELEASE_ONE_T0_PI_ENVOY RELEASE_ONE_T0_RUNFILE BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_T0)
-check_pin "$pack" RELEASE_ONE_T0_PI_ENVOY RELEASE_ONE_BASE_COMMIT
-if [[ ! -f "$pack/pi-envoy.tgz" ]]; then
-  echo "release-one-stack-run.sh: the T0 build $pack holds no pi-envoy.tgz" >&2
-  exit 1
-fi
-export RELEASE_ONE_T0_PI_ENVOY="$pack"
-
 web=${RELEASE_ONE_WEB_DIST:-${BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_WEB_DIST:-}}
 if [[ -n "$web" ]]; then
   export DISPATCH_RELEASE_ONE_WEB_DIST="${TEST_SRCDIR:?RELEASE_ONE_WEB_DIST is read under TEST_SRCDIR}/$web"

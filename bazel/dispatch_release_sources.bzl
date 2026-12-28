@@ -19,9 +19,8 @@ floor=$7
 install_tar=$8
 finalizer=$9
 include_pi_shared=${10}
-include_pi_envoy=${11}
 out=$PWD
-work=${12}
+work=${11}
 rm -rf -- "$work"
 mkdir -p -- "$work"
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
@@ -43,9 +42,7 @@ git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
 tar -xf "$out/source.tar" -C "$work/src"
 
-filters=()
-if [[ $include_pi_envoy != True ]]; then filters+=(--filter '!./packages/pi-envoy'); fi
-filters+=(--filter '!./packages/pi-legion')
+filters=(--filter '!./packages/pi-envoy' --filter '!./packages/pi-legion')
 if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-shared'); fi
 filters+=(--filter '!./packages/claude-envoy' --filter '!./docs/site')
 (cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2)
@@ -105,7 +102,6 @@ def _dispatch_release_source_impl(rctx):
         install_tar,
         finalizer,
         str(rctx.attr.include_pi_shared),
-        str(rctx.attr.include_pi_envoy),
         rctx.path("_fetch"),
     ])
     if result.return_code != 0:
@@ -124,7 +120,6 @@ _dispatch_release_source = repository_rule(
     attrs = {
         "commit": attr.string(mandatory = True),
         "floor": attr.string(mandatory = True),
-        "include_pi_envoy": attr.bool(),
         "include_pi_shared": attr.bool(),
         "remote": attr.string(mandatory = True),
         "_bun": attr.label(default = Label("@bun//:bun")),
@@ -205,7 +200,6 @@ def _dispatch_release_sources_impl(mctx):
                 name = release.name,
                 commit = commit,
                 floor = floor,
-                include_pi_envoy = release.include_pi_envoy,
                 include_pi_shared = release.include_pi_shared,
                 remote = "https://github.com/cybermonklabs/legion.git",
             )
@@ -220,7 +214,6 @@ dispatch_release_sources = module_extension(
         "release": tag_class(attrs = {
             "name": attr.string(mandatory = True),
             "commit": attr.string(),
-            "include_pi_envoy": attr.bool(),
             "include_pi_shared": attr.bool(),
             "pin": attr.string(),
         }),

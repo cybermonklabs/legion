@@ -807,23 +807,9 @@ export async function ownPluginCopy(plugin: string, copy: string): Promise<strin
   return copy;
 }
 
-/** The directory `directory` with the packed plugin `pack` (`bun pm pack`'s tarball) unpacked in
- *  it, under `package/`. */
-export async function unpackedPlugin(pack: string, directory: string): Promise<string> {
-  await mkdir(directory, { recursive: true });
-  const child = Bun.spawn(["tar", "-xzf", pack, "-C", directory], {
-    stdout: "ignore",
-    stderr: "pipe",
-  });
-  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-  if (code !== 0) throw new Error(`tar exited ${code} on ${pack}: ${stderr}`);
-  return directory;
-}
-
-/** The bundle Oh My Pi loads of the pi-envoy package unpacked at `plugin` (under `package/`), as
- *  its manifest names it (`omp.extensions`). */
-export async function builtPiEnvoy(plugin: string): Promise<string> {
-  const root = path.join(plugin, "package");
+/** The bundle Oh My Pi loads of the pi-envoy package at `root`, as its manifest names it
+ *  (`omp.extensions`). */
+export async function builtPiEnvoy(root: string): Promise<string> {
   const manifest = z
     .object({ omp: z.object({ extensions: z.tuple([z.string()]) }) })
     .parse(JSON.parse(await readFile(path.join(root, "package.json"), "utf8")));

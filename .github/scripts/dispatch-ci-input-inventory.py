@@ -24,23 +24,13 @@ def releases():
         direct = re.findall(r'(?m)^    commit = "([a-f0-9]{40})",$', release)
         indirect = re.findall(r'(?m)^    pin = "([A-Z_]+)",$', release)
         include = re.findall(r'(?m)^    include_pi_shared = (True|False),$', release)
-        envoy = re.findall(r'(?m)^    include_pi_envoy = (True|False),$', release)
-        if (len(names) != 1 or names[0] in seen or len(direct) + len(indirect) != 1 or len(include) > 1
-                or len(envoy) > 1):
+        if len(names) != 1 or names[0] in seen or len(direct) + len(indirect) != 1 or len(include) > 1:
             sys.exit('Invalid Dispatch release declaration')
-        if envoy == ['True'] and include != ['True']:
-            sys.exit(f'{names[0]} installs pi-envoy without pi-shared, which no archive variant names')
         commit = direct[0] if direct else pins.get(indirect[0], '')
         if not re.fullmatch('[a-f0-9]{40}', commit):
             sys.exit(f'{names[0]} does not name a full Dispatch commit')
         seen.add(names[0])
-        if envoy == ['True']:
-            variant = 'with-pi-envoy-and-pi-shared'
-        elif include == ['True']:
-            variant = 'with-pi-shared'
-        else:
-            variant = 'without-pi-shared'
-        rows.append((names[0], commit, variant))
+        rows.append((names[0], commit, 'with-pi-shared' if include == ['True'] else 'without-pi-shared'))
     if not rows:
         sys.exit('No pinned Dispatch releases in MODULE.bazel')
     return rows

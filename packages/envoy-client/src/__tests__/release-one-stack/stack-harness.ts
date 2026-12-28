@@ -59,7 +59,6 @@ import {
   startRecordingProxy,
   startRelayFrameHold,
   startStubModel,
-  unpackedPlugin,
   watchAgentStream,
 } from "../../../test/release-one-stack";
 
@@ -161,9 +160,9 @@ interface LaneSetup {
   /** Whether its rows start a base process beside the lane's Dispatch: every server process of a
    *  database must sign cookies with the keys the others hold, so the lane's share one. */
   readonly baseProcess?: boolean;
-  /** Whether its sessions run the plugins of the older build, as a session does that has not
-   *  started again since the release. Their card of a direct post names no way to answer, so the
-   *  stand-in model answers none there. */
+  /** Whether its sessions run published plugins from before a plugin took a direct post of release 1
+   *  as its session's own turn, as a session does that has not started again since. Their card of a
+   *  direct post names no way to answer, so the stand-in model answers none there. */
   readonly olderPlugins?: boolean;
 }
 
@@ -943,27 +942,26 @@ export function createStackHarness(lane: Lane) {
         throw new Error("LEGION_TEST_OMP names no Oh My Pi binary; the stack's sessions need one");
       }
       const scratchPlugin = path.join(scratch, "pi-envoy-plugin");
-      const pluginCopy = setup.olderPlugins
-        ? unpackedPlugin.bind(
-            undefined,
-            path.join(
-              running(process.env.RELEASE_ONE_T0_PI_ENVOY, "RELEASE_ONE_T0_PI_ENVOY"),
-              "pi-envoy.tgz"
+      const runfile = path.join(
+        running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
+        setup.olderPlugins
+          ? path.dirname(
+              running(
+                process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST,
+                "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"
+              )
             )
-          )
-        : ownPluginCopy.bind(
-            undefined,
-            path.join(
-              running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
+          : path.join(
               running(
                 process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN,
                 "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
-              )
+              ),
+              "package"
             )
-          );
+      );
       copies.push(async () => {
         piEnvoy = await phase("pi-envoy plugin copy", async () =>
-          builtPiEnvoy(await pluginCopy(scratchPlugin))
+          builtPiEnvoy(await ownPluginCopy(runfile, scratchPlugin))
         );
       });
     }
@@ -977,8 +975,8 @@ export function createStackHarness(lane: Lane) {
         ? path.join(
             running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
             running(
-              process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_T0_CLAUDE_MANIFEST,
-              "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_T0_CLAUDE_MANIFEST"
+              process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST,
+              "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST"
             ),
             ".."
           )

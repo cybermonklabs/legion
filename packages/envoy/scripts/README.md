@@ -2435,26 +2435,21 @@ The helper checks that pin against the release tags on origin, so the checkout n
 If it cannot read a tag or a pins file it needs for that check, or the checkout holds one of those tags at another object, the command fails and the branch stays where it is.
 INFRA's controller opens or updates the one pull request from that branch.
 
-Release 1 holds three builds from the `dispatch_release_one_source` repository (`MODULE.bazel`,
-pinned by `RELEASE_ONE_BASE_COMMIT`): `:dispatch_release_one_base_release`,
-`:dispatch_release_one_listener_release` and `:dispatch_release_one_t0_pi_envoy`.
+Release 1 holds two builds from the `dispatch_release_one_source` repository (`MODULE.bazel`,
+pinned by `RELEASE_ONE_BASE_COMMIT`): `:dispatch_release_one_base_release` and
+`:dispatch_release_one_listener_release`.
 `RELEASE_ONE_BASE_COMMIT` and `RELEASE_ONE_LISTENER_COMMIT` must name the same commit of main;
 the BUILD file refuses unequal pins at load time.
-That repository's install includes pi-envoy's and pi-shared's dependencies (`include_pi_envoy`,
-`include_pi_shared`); every other source excludes pi-envoy.
 The base uses `dispatch_release_build`.
 The listener uses `dispatch_release_listener_build`, which runs the unified
 `build-dispatch-build.sh --listener --archive` offline with the source's Go module proxy and
 `GOTOOLCHAIN=local`, writing `listener` and `COMMIT`.
-`dispatch_release_plugin_pack` extracts the same source and install and runs that commit's
-`scripts/e2e/lib/pack-plugin.sh pi-envoy <out>` with the declared Bun and jq, writing
-`pi-envoy.tgz` and `COMMIT`.
-The three builds are independent actions, with mnemonics `DispatchReleaseBuild`,
-`DispatchReleaseListenerBuild` and `DispatchReleasePluginPack`.
+The two builds are independent actions, with mnemonics `DispatchReleaseBuild` and
+`DispatchReleaseListenerBuild`.
 Editing one kind's command changes only its key.
 Editing `build-dispatch-build.sh` changes the base and listener keys, including held releases
 that use that builder.
-All three release-1 targets are `manual`.
+Both release-1 targets are `manual`.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through

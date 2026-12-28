@@ -593,8 +593,6 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_release_one_source",
-    include_pi_envoy = True,
-    include_pi_shared = True,
     pin = "RELEASE_ONE_BASE_COMMIT",
 )
 use_repo(

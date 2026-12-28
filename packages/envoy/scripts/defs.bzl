@@ -24,9 +24,8 @@ bazel/dispatch_release_sources.bzl. The build uses only those files and the repo
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
 dispatch_release_listener_build: the listener and COMMIT from the same pinned source, built offline
-by build-dispatch-build.sh --listener --archive. dispatch_release_plugin_pack runs that source's
-pack-plugin.sh offline to write pi-envoy.tgz and COMMIT. Each kind has its own action command, so
-changing one leaves the other builds cached.
+by build-dispatch-build.sh --listener --archive. Each kind has its own action command, so changing one
+leaves the other build cached.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
@@ -369,56 +368,6 @@ dispatch_release_listener_build = rule(
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "The listener and COMMIT for one commit, built offline from its held source.",
-)
-
-_PLUGIN_COMMAND = """
-set -euo pipefail
-bun=$(readlink -f "$1")
-jq=$(readlink -f "$2")
-archive=$PWD/$3
-commit=$4
-output=$PWD/$5
-install=$PWD/$6
-work=$output.work
-chmod -R u+w -- "$work" 2>/dev/null || true
-rm -rf -- "$work"
-mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src" "$output"
-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
-ln -s "$jq" "$work/bin/jq"
-export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
-tar -xf "$archive" -C "$work/src"
-tar -xf "$install" -C "$work/src"
-packed=$(cd "$work/src" && bash scripts/e2e/lib/pack-plugin.sh pi-envoy "$work/packed")
-mv -- "$packed" "$output/pi-envoy.tgz"
-printf '%s\\n' "$commit" > "$output/COMMIT"
-"""
-
-def _dispatch_release_plugin_pack_impl(ctx):
-    source = ctx.attr.source[DispatchReleaseSourceInfo]
-    if ctx.attr.commit and source.commit != ctx.attr.commit:
-        fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
-    output = ctx.actions.declare_directory(ctx.label.name)
-    ctx.actions.run_shell(
-        command = _PLUGIN_COMMAND,
-        arguments = [ctx.file._bun.path, ctx.file._jq.path, source.archive.path, source.commit, output.path, source.install.path],
-        inputs = depset([ctx.file._bun, ctx.file._jq], transitive = [source.files]),
-        outputs = [output],
-        env = {"PATH": "/usr/bin:/bin"},
-        mnemonic = "DispatchReleasePluginPack",
-        progress_message = "Packing pi-envoy at %s for %%{label}" % source.commit,
-    )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
-
-dispatch_release_plugin_pack = rule(
-    implementation = _dispatch_release_plugin_pack_impl,
-    attrs = {
-        "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
-        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target, fetched with pi-envoy and pi-shared."),
-        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
-        "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
-    },
-    doc = "pi-envoy.tgz and COMMIT for one commit, packed offline by its pack-plugin.sh.",
 )
 
 _TREE_COMMAND = """
