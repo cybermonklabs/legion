@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,15 +19,15 @@ func ReadLoadSignal(ctx context.Context, q store.Queryer) (backends int, at time
 	return backends, at.UTC(), err
 }
 
-func NewLoadSignal(leases *pgxpool.Pool) LoadSignal {
-	return databaseLoadSignal{leases: leases}
+func NewLoadSignal(database store.Queryer) LoadSignal {
+	return databaseLoadSignal{database: database}
 }
 
 type databaseLoadSignal struct {
-	leases *pgxpool.Pool
+	database store.Queryer
 }
 
 func (s databaseLoadSignal) Read(ctx context.Context) (int, error) {
-	backends, _, err := ReadLoadSignal(ctx, s.leases)
+	backends, _, err := ReadLoadSignal(ctx, s.database)
 	return backends, err
 }

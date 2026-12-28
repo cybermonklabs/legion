@@ -344,8 +344,8 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 
 Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
 After such writes, the report can count too many or too few items until the next recount ends.
-Once search upkeep is active, each server recounts about once a day, the first time after a random part of a day, and logs `upkeep recounted`.
-Before that, each server recounts as soon as it serves and then about every ten minutes, and logs `coverage counts recounted`.
+Once search upkeep is active, the report reads its counts, and each server that runs the `worker` role recounts them about once a day, the first time after a random part of a day, and logs `upkeep recounted`.
+Until then the report reads the older counts, which each such server recounts as soon as it serves and then about every ten minutes, and logs `coverage counts recounted`.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
@@ -362,7 +362,7 @@ Each process registers its embedder's identity in `server_processes` (`embedder_
 When no live process carries it, the identity of the earliest-started live process that carries one becomes active (a compare-and-set, logged at INFO with both identities);
 with none, the identity of the process that looks, and with no row yet, the first process to look records its own.
 A process's embedding queue, and so its coverage pass, starts only once the process has registered, so two processes that start at once with different embedders agree on one identity.
-When an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
+In a process that runs `worker`, when an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
 Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
 Background embedding and identity repair act only for the active embedder identity.
@@ -374,7 +374,8 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
 
 Moving a deployment to another place or Azure deployment is a release like any other.
-While both builds serve, the processes of the old identity keep it active and embed, and the processes of the new one answer meaning search by text alone.
+While both builds serve, the processes of the old identity keep it active, those of them whose roles include `worker` embed, and the processes of the new one answer meaning search by text alone.
+With the roles in processes of their own, nothing embeds from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
 Once the last process of the old identity has left the registry, the new identity becomes active:
 its pass drops every vector the old identity made, and search finds by meaning only what the new identity has embedded, and the coverage route counts the rest as lacking, until the pass and the queue have re-embedded it at the place's background pace;
 a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.

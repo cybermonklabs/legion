@@ -9,11 +9,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -29,9 +27,9 @@ func (d Deps) releaseBound() time.Duration {
 	return maxReleaseTimeout
 }
 
-func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
-	return callers.ForAll("embedding queue", "embedding queue hold renewal")
-}
+// LeaseCallers returns the names that boot reserves for the embedding queue: its hold's statements
+// and the hold's renewal.
+func LeaseCallers() []string { return []string{"embedding queue", "embedding queue hold renewal"} }
 
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {

@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -34,7 +33,7 @@ const (
 type Deps struct {
 	Store          *store.Store
 	Embedder       embed.Embedder
-	Leases         *pgxpool.Pool
+	Leases         upkeep.Leases
 	Holder         uuid.UUID
 	Wake           <-chan struct{}
 	ReleaseTimeout time.Duration
