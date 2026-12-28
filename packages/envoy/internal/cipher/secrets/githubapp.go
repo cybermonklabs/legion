@@ -719,7 +719,7 @@ func (m GitHubApp) base() string {
 // lines from every process.
 func (m GitHubApp) gitHubCall(mint *mintRetry, request *http.Request, what, budget string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(status int, header http.Header, body []byte, whole bool) {
-		githubrate.LogRefusal(m.logger(), budget, mint.app, request.URL.Path, status, header, body, whole, m.now())
+		githubrate.LogRefusal(m.logger(), budget, "", request.URL.Path, status, header, body, whole, m.now())
 	})
 }
 
