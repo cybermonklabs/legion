@@ -16,6 +16,12 @@ import (
 
 const LargeArgumentBytesForTest = largeArgumentBytes
 
+var statementTracer pgx.QueryTracer
+
+// TraceStatementsForTest gives tracer every statement of each store that is opened after this call, of the pools beside it
+// too. A test process calls it once, before it runs the server.
+func TraceStatementsForTest(tracer pgx.QueryTracer) { statementTracer = tracer }
+
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
 	return counted

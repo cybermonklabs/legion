@@ -42,12 +42,14 @@ type compatibilityWorld struct {
 	callers   map[string]tourCaller
 	unrelated string
 	roles     storetest.RequestRoles
+	sent      *storetest.ServerStatements
 }
 
 // newCompatibilityWorld makes a world in which nothing is hidden from anybody.
 func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 	t.Helper()
-	tour := newRouteTour(t)
+	sent := &storetest.ServerStatements{}
+	tour := newRouteTourOn(t, sent.Store(t, storetest.Open(t)))
 	served := &rlsServer{handler: tour.handler, served: tour.served, database: tour.database}
 	if !requestPool {
 		deps := tour.served.deps
@@ -74,7 +76,7 @@ func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 			t.Fatalf("create compatibility project %s: %d %s", key, created.Code, created.Body)
 		}
 	}
-	world := &compatibilityWorld{tour: tour, server: served, callers: map[string]tourCaller{
+	world := &compatibilityWorld{tour: tour, server: served, sent: sent, callers: map[string]tourCaller{
 		"person":             tourPerson("alice"),
 		"another-person":     tourPerson("bob"),
 		"anonymous":          {},
@@ -880,6 +882,7 @@ func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 
 func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRequest) *httptest.ResponseRecorder {
 	t.Helper()
+	world.sent.Judge()
 	if sent.As.Cookie != nil {
 		restore := compatibilityCommandSignIn(world.tour)
 		defer restore()
@@ -1103,12 +1106,17 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 					}
 				})
 			}
+			if phase.role == store.OpenRole {
+				worlds[1].requireNothingHidden(t, drives)
+			}
+			worlds[1].sent.Require(t, phase.name, 1)
 			login := storetest.Login(t, worlds[0].tour.database)
 			worlds[0].roles.Require(t, phase.name+", on the owner's server", login)
 			worlds[1].roles.Require(t, phase.name, phase.role)
 			if restrictedWorlds != nil {
 				restrictedWorlds[0].roles.Require(t, phase.name+", on the owner's server beside a limited member", login)
 				restrictedWorlds[1].roles.Require(t, phase.name+", beside a limited member", store.RequestRole)
+				restrictedWorlds[1].sent.Require(t, phase.name+", beside a limited member", 1)
 			}
 			t.Logf("%s part %d/%d, %s: %d driven route cases, %d successful pairs, %d refused pairs",
 				family, part, counts[mode], phase.name, len(drives), counted["successful pairs"], counted["refused pairs"])
