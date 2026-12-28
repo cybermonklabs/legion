@@ -177,11 +177,14 @@ test("a row whose hook Claude Code runs before it answers the append is reported
         origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
         message: { ...message, role: "user" },
       }
-      await (hooks.get("session.append") as (...hook: unknown[]) => Promise<unknown>)(
-        undefined,
-        row,
-        async (e: unknown) => e,
-      )
+      const another = { ...row, uuid: "row-of-another", origin: { kind: "plugin", name: "another" } }
+      for (const e of deny === undefined ? [another, row] : [row]) {
+        await (hooks.get("session.append") as (...hook: unknown[]) => Promise<unknown>)(
+          undefined,
+          e,
+          async (passed: unknown) => passed,
+        )
+      }
       return (deny === undefined ? row : { deny }) as unknown as SessionAppendResult
     },
   })
@@ -204,6 +207,7 @@ test("a row whose hook Claude Code runs before it answers the append is reported
   })
   await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
   expect(events.filter(({ kind }) => kind === "append")).toMatchObject([
+    { uuid: "row-of-another" },
     { uuid, wrote: "message", dispatchMessageId: "m1" },
   ])
 })

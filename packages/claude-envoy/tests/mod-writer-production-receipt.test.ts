@@ -671,7 +671,7 @@ test("receipt finds row in rotated LONGER file when ID is before the skip offset
     const receipt = claudeDeliveryReceipt(configDir, SESSION, ctrl.signal)
     await receipt(
       { as: "row", uuid: UUID_DURABLE },
-      "hello",
+      renderedEnvoy(EVENT_A, "hello"),
       skipPosition,
     )
     ctrl.abort()
@@ -754,6 +754,24 @@ test.each([
     const checked = receipt({ as: "row", uuid: "stored" }, CARD)
     if (found) await checked
     else await expect(checked).rejects.toThrow("timed out")
+  })
+})
+
+test.each([
+  { name: "a card", words: CARD, found: true },
+  { name: "a person's message that quotes the card", words: QUOTED, found: false },
+])("$name, as Claude Code 2.1.332 stores and saves a row, is the card on disk: $found", async ({ words, found }) => {
+  await withTranscript(async (configDir, transcript) => {
+    const rendered = [{ type: "text", content: `<system-reminder>\nNote from the claude-envoy plugin, not from the user:\n${words}` }]
+    for (const attachment of [
+      { type: "plugin_note", content: [words] },
+      { type: "plugin_note", content: [], heldContent: [words], rowUuid: "waiting" },
+    ]) {
+      const line = row({ type: "attachment", uuid: "stored", parentUuid: null, attachment, rendered })
+      await writeFile(transcript, `${line}\n`)
+      const scan = await claudeFindDurableEvent(configDir, SESSION)(EVENT_A)
+      expect(scan.answer !== undefined).toBe(found)
+    }
   })
 })
 

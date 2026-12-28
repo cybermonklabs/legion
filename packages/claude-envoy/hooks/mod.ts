@@ -169,12 +169,12 @@ function stoppedCommand(error: unknown): boolean {
   return message === hostError || message === `HooksError: ${hostError}`
 }
 
+function isOwn(origin: ModAppendOrigin): boolean {
+  return origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME
+}
+
 function isOwnPrompt(door: string, origin: ModAppendOrigin): boolean {
-  return (
-    (door === "prompt" || door === "delivery") &&
-    origin.kind === "plugin" &&
-    origin.name === MOD_PLUGIN_NAME
-  )
+  return (door === "prompt" || door === "delivery") && isOwn(origin)
 }
 
 function createLink(): SessionLink {
@@ -702,7 +702,13 @@ function createLink(): SessionLink {
     readonly origin: ModAppendOrigin
     readonly message: ModAppendMessage
   }): void => {
-    if (arrived.door === "note" && writer.appends(arrived.message.content)) return
+    if (
+      arrived.door === "note" &&
+      isOwn(arrived.origin) &&
+      writer.appends(arrived.message.content)
+    ) {
+      return
+    }
     if (arrived.door === "response") writer.responded()
     const armed = composer
     const recovery = armed?.recovery

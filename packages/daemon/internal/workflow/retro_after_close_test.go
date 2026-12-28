@@ -1235,6 +1235,24 @@ func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	}
 }
 
+func TestARetroAfterACloseIsNotRunByTheWorkerOfARoleThatLeftTheImplementersPlace(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+	seedTasks(t, r.pool, "LEGION-209", 3, planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskWaiting})
+	left := seedRunAt(t, r.pool, "LEGION-209", 3, stepPlace(2).StepPlace("a"), claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester)),
+		record.RunEntry{Entry: 1}, stepClock, false)
+	if left.Role != claim.RoleTester {
+		t.Fatalf("the run at place 2 under version 1 is %+v, want the tester's", left)
+	}
+	seedStepsPlan(t, r.pool, "LEGION-209", 3, "planner", "implementer", "tester")
+	r.runTo(t, "LEGION-209", phase.Planning)
+	mark := lastOutboxID(t, r.pool)
+	r.person(t, "LEGION-209", "done")
+	assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
+}
+
 func TestTheReportOfARetroAfterACloseEndsItsRowAndRatesThePlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -659,6 +659,24 @@ test("messages held since an Escape are written in the order they came, whicheve
   ])
 })
 
+test("a held card whose row is being written as the next turn starts is written once", async () => {
+  const { appends, card, holdAppends, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await card("a peer's")
+  await writer.turnEnded("turn", "aborted")
+  await settled()
+  const release = holdAppends()
+  const entering = writer.promptEnters()
+  await settled()
+  writer.turnStarted("next")
+  release()
+  await entering
+  writer.stepRequested()
+  await settled()
+
+  expect(appends.slice(1)).toEqual(["a peer's"])
+})
+
 test("a card that a stopped session refuses while the session changes is not written in the next one", async () => {
   const { appends, card, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   const written = card("for the session before")

@@ -92,6 +92,7 @@ import {
   type ToolArgumentsByOperation,
   type ToolSpec,
   toMessageMetadata,
+  withSpelledExpectsReply,
 } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
@@ -120,7 +121,7 @@ import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
   MOD_PLUGIN_NAME,
@@ -395,6 +396,15 @@ function fieldContainsText(field: unknown, text: string): boolean {
   return false
 }
 
+function fieldHoldsCard(field: unknown, text: string, head: string): boolean {
+  const blocks: unknown[] = Array.isArray(field) ? field : [field]
+  return blocks.some((block) => {
+    const words =
+      typeof block === "object" && block !== null && "text" in block ? block.text : block
+    return typeof words === "string" && pluginWords(words).startsWith(head) && words.includes(text)
+  })
+}
+
 function receiptEntryMatch(
   data: Record<string, unknown>,
   sessionId: string,
@@ -444,8 +454,8 @@ function pluginDeliveryContainsText(
   if (words?.startsWith(head) && words.includes(text)) return true
   const attachment = data["attachment"]
   if (typeof attachment === "object" && attachment !== null) {
-    if ("content" in attachment && fieldContainsText(attachment.content, text)) return true
-    if ("heldContent" in attachment && fieldContainsText(attachment.heldContent, text)) return true
+    const { content, heldContent } = attachment as Record<string, unknown>
+    return fieldHoldsCard(content, text, head) || fieldHoldsCard(heldContent, text, head)
   }
   const pp = data["pluginPrompt"]
   if (typeof pp === "object" && pp !== null && "text" in pp) {
@@ -1044,7 +1054,9 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   spec: ToolSpec & { readonly operation: Operation },
   input: unknown,
 ): ToolArgumentsByOperation[Operation] {
-  return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
+  return argumentsSchema(spec).parse(
+    withSpelledExpectsReply(input),
+  ) as ToolArgumentsByOperation[Operation]
 }
 
 export function mcpResult(value: unknown): {
