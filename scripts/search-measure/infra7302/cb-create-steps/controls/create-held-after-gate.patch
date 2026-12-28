@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issue_create.go
+@@ -903,6 +903,7 @@
+ 	ctx context.Context, who model.Actor, viewer model.Viewer, project, title, spec string, ancestors []string, force bool,
+ ) nearCopyOutcome {
+ 	gate := s.duplicateGate(ctx, who, viewer, project, title, spec, ancestors)
++	time.Sleep(300 * time.Millisecond)
+ 	refusals := gate.refusals()
+ 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
+ 	step := gate.step()

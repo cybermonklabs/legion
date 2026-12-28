@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -181,3 +181,6 @@
+ 	slice := item.filtered
++	if slice.path == meaningFilteredFirstSearch {
++		return false
++	}
+ 	if slice.path != meaningFilteredWalk {
+ 		return true

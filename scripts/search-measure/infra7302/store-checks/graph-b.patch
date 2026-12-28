@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
+@@ -187,6 +187,9 @@
+ 		f.graphs[g.name] = g
+ 		builds = append(builds, g.asBuild())
+ 	}
++	if budget.CPUs == 2 {
++		budget.CPUs = 4
++	}
+ 	synctest.Test(t, func(t *testing.T) {
+ 		for _, g := range graphs {
+ 			f.returned[g.name] = make(chan struct{})
