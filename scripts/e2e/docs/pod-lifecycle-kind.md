@@ -69,7 +69,8 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
 - `start-unbound-launcher` deletes the launcher Secret of a role other than the implementer and the tester while the implementer's turn runs, checks that the pod keeps running for 20 seconds, and has the operator start the tester.
   The trigger is a planted outside change to a launcher Secret; on kind the production triggers (a kept-volume disk-shape change) cannot fire, because a gVisor issue pod keeps no volume (`issuePod.disk` in `packages/daemon/internal/runtime/sandbox/podkind.go`).
   The start must not suspend the pod while the turn runs; the driver's gate holds the start's suspension to read the start's recorded act, then lets it go.
-  The run says `UNKNOWN` in its `FAIL` line when the start recorded no act that gives the unbound launchers as its reason for the judged pod, or when the pod went before the start.
+  On a daemon whose start waits for the pod's update round instead, the round ends the pod: the gate holds whichever comes first, an eviction of the pod or a suspension of its Sandbox that names it, and an update round that gives the unbound launchers among its reasons is the judgment.
+  The run says `UNKNOWN` in its `FAIL` line when no act or update round gives the unbound launchers as its reason for the judged pod, or when the pod went before the start.
 
 - `start-unbound-launcher-idle` runs the same fault with the implementer between turns, where the replacement is correct: the start must replace the pod, and the tester must run in the new pod.
 
@@ -91,7 +92,7 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
   The round marks the Sandbox with `legion.dev/round-displaced-pod`, and the next try of the start evicts the pod with a UID precondition.
   The driver's gate holds that eviction, recreates the pod, and lets the eviction go: the newer pod must stay for two minutes, and no eviction or suspension may end it unless it names the newer pod.
   `pod-round-idle` lets the eviction go at once: the judged pod must go under the daemon's eviction, which the API server answers 2xx.
-  `pod-round-no-precondition` is the arm's planted control: the patch `cases/pod-round-no-precondition.patch` sends the eviction with no UID precondition, and the arm must fail.
+  The control `pod-round-no-precondition` (`--control pod-round-no-precondition`) plants `controls/pod-round-no-precondition.patch`, which sends the eviction with no UID precondition: the released eviction must take the newer pod, and the run must fail at that step.
   The run says `UNKNOWN` when no round's eviction reaches the gate within 15 minutes, or when the pod goes before it.
 
 ## Moved addresses

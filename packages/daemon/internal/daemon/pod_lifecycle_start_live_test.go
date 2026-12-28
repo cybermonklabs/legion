@@ -97,6 +97,9 @@ func podLifeSuspendedNaming(body []byte) (string, bool) {
 	if named := patch.Metadata.Annotations[podLifeDisplacedPod]; named != nil {
 		return *named, true
 	}
+	if named := patch.Metadata.Annotations[podLifeRoundDisplaced]; named != nil {
+		return *named, true
+	}
 	return "", true
 }
 
@@ -219,6 +222,17 @@ func (rule *podLifeGateRule) await(s *upgradeStep, within time.Duration, what st
 	return podLifeCaught{}
 }
 
+// podLifeEndingOf matches a write that ends the judged pod in either shape the daemon uses: an eviction of the pod by its name,
+// whose precondition names a UID, or a suspension of its Sandbox that names the pod. The gate catches the first of them.
+func podLifeEndingOf(pod upgradePod) func(*http.Request, []byte) bool {
+	eviction, suspension := podLifeEvictionOf(pod.Name), podLifeSuspensionOf(pod.Sandbox, pod.UID)
+	return func(req *http.Request, body []byte) bool { return eviction(req, body) || suspension(req, body) }
+}
+
+func (g *podLifeGate) endingsSince(at time.Time) []podLifeCaught {
+	return append(g.suspensionsSince(at), g.evictionsSince(at)...)
+}
+
 func podLifeSuspensionOf(sandbox, podUID string) func(*http.Request, []byte) bool {
 	return func(req *http.Request, body []byte) bool {
 		displaced, suspends := podLifeSuspendedNaming(body)
@@ -326,7 +340,7 @@ func (p *podLife) startTook(s *upgradeStep, firstOp int, since time.Time, sandbo
 		return ""
 	}
 	return fmt.Sprintf("Sandbox suspended %t, pod gone %t, Sandbox replaced %t; the daemon's suspensions %+v; recorded acts %s",
-		suspended, gone, replaced, p.gate.suspensionsSince(since), podLifeActLine(p.issueActs(s)))
+		suspended, gone, replaced, p.gate.endingsSince(since), podLifeActLine(p.issueActs(s)))
 }
 
 func (p *podLife) endActivity(s *upgradeStep, activity string) time.Time {
@@ -433,7 +447,7 @@ func (p *podLife) startOverStaleTarget(s *upgradeStep) {
 	r := p.upgradeRun
 	p.awaitIdle(s)
 	w := p.window()
-	rule := p.gate.arm(podLifeSuspensionOf(r.pod1.Sandbox, r.pod1.UID), false)
+	rule := p.gate.arm(podLifeEndingOf(r.pod1), false)
 	sandbox := p.plantStartTrigger(s)
 	answered := p.spawnSibling(s)
 	caught := rule.await(s, 5*time.Minute, "the start's suspension of pod "+r.pod1.UID)
@@ -449,7 +463,7 @@ func (p *podLife) startOverStaleTarget(s *upgradeStep) {
 	until := released.Add(2 * time.Minute)
 	s.await(3*time.Minute, "the observation window after the held suspension went on", func() (bool, string) {
 		read.dropped, read.newerGone, read.named = rule.droppedAt(), p.uidGone(s, newer), nil
-		suspensions := p.gate.suspensionsSince(caught.At.Add(-time.Second))
+		suspensions := p.gate.endingsSince(caught.At.Add(-time.Second))
 		for _, c := range suspensions {
 			read.named = append(read.named, c.Displaced)
 		}
@@ -468,7 +482,7 @@ func (p *podLife) startOverStaleTarget(s *upgradeStep) {
 func (p *podLife) startLosesAnswer(s *upgradeStep) {
 	r := p.upgradeRun
 	p.awaitIdle(s)
-	rule := p.gate.arm(podLifeSuspensionOf(r.pod1.Sandbox, r.pod1.UID), true)
+	rule := p.gate.arm(podLifeEndingOf(r.pod1), true)
 	p.plantStartTrigger(s)
 	p.spawnSibling(s)
 	caught := rule.await(s, 5*time.Minute, "the start's suspension of pod "+r.pod1.UID)
@@ -549,15 +563,35 @@ func (p *podLife) unbindLauncher(s *upgradeStep) (string, time.Time) {
 	return "", time.Time{}
 }
 
-func (p *podLife) unboundJudgment(s *upgradeStep) (store.PodReplacement, bool) {
+const podLifeRoundOpensLine = "supervise: an update round opens over this issue's pod, which a role waits for or whose repository the issue has left"
+
+type podLifeJudgment struct {
+	By, PodUID string
+}
+
+// unboundJudgment finds the daemon's judgment of the pre-fault pod over its unbound launchers: a start's act that gives the
+// reason, an update round's act whose reasons hold it, or, once the round's record is finished, the log line that opened the round.
+func (p *podLife) unboundJudgment(s *upgradeStep) (podLifeJudgment, bool) {
 	r := p.upgradeRun
 	for _, row := range p.issueActs(s) {
 		var rec replacementRecord
-		if json.Unmarshal(row.Record, &rec) == nil && rec.Why == podLifeUnboundReason && row.PodUID == r.pod1.UID {
-			return row, true
+		if json.Unmarshal(row.Record, &rec) != nil || row.PodUID != r.pod1.UID {
+			continue
+		}
+		if rec.Why == podLifeUnboundReason {
+			return podLifeJudgment{By: "the start's act " + row.Operation, PodUID: row.PodUID}, true
+		}
+		if strings.Contains(rec.Reasons, podLifeUnboundReason) {
+			return podLifeJudgment{By: fmt.Sprintf("update round %s's act %s (%s)", rec.Round, row.Operation, rec.Reasons), PodUID: row.PodUID}, true
 		}
 	}
-	return store.PodReplacement{}, false
+	for _, line := range p.logged(s, p.currentBoot(), podLifeRoundOpensLine) {
+		reasons, _ := line["reasons"].(string)
+		if line["msg"] == podLifeRoundOpensLine && line["pod"] == r.pod1.UID && strings.Contains(reasons, podLifeUnboundReason) {
+			return podLifeJudgment{By: fmt.Sprintf("update round %v, opened at %v (%s)", line["round"], line["time"], reasons), PodUID: r.pod1.UID}, true
+		}
+	}
+	return podLifeJudgment{}, false
 }
 
 func (p *podLife) startOverUnboundLauncher(s *upgradeStep, held bool) {
@@ -571,13 +605,13 @@ func (p *podLife) startOverUnboundLauncher(s *upgradeStep, held bool) {
 	}
 	w := p.window()
 	sandbox := p.sandboxUID(r.pod1.Sandbox)
-	rule := p.gate.arm(podLifeSuspensionOf(r.pod1.Sandbox, r.pod1.UID), false)
+	rule := p.gate.arm(podLifeEndingOf(r.pod1), false)
 	secret, planted := p.unbindLauncher(s)
 	quiet := planted.Add(20 * time.Second)
 	s.await(time.Minute, "pod "+r.pod1.UID+" to keep running without the launcher Secret "+secret, func() (bool, string) {
-		if r.podGone(s, r.pod1) || p.sandboxUID(r.pod1.Sandbox) != sandbox || len(p.gate.suspensionsSince(planted)) != 0 {
-			s.fail("UNKNOWN: pod %s was replaced or suspended after the launcher Secret %s went and before any start: suspensions %+v",
-				r.pod1.UID, secret, p.gate.suspensionsSince(planted))
+		if r.podGone(s, r.pod1) || p.sandboxUID(r.pod1.Sandbox) != sandbox || len(p.gate.endingsSince(planted)) != 0 {
+			s.fail("UNKNOWN: pod %s was replaced, suspended or evicted after the launcher Secret %s went and before any start: suspensions and evictions %+v",
+				r.pod1.UID, secret, p.gate.endingsSince(planted))
 		}
 		return !time.Now().Before(quiet), "observing"
 	})
@@ -603,9 +637,10 @@ func (p *podLife) startOverUnboundLauncher(s *upgradeStep, held bool) {
 	if !caught.At.IsZero() {
 		close(rule.release)
 		if !recorded {
-			s.fail("UNKNOWN: the start's suspension names pod %s, but no recorded act of the start gives %q for it: %s", caught.Displaced, podLifeUnboundReason, podLifeActLine(p.issueActs(s)))
+			s.fail("UNKNOWN: the write the gate caught (%s) names pod %s, but no act or update round of the daemon gives %q for it: %s", caught.Path, caught.Displaced,
+				podLifeUnboundReason, podLifeActLine(p.issueActs(s)))
 		}
-		s.note("the start judged pod %s with %q (operation %s) and sent its suspension at %s", judged.PodUID, podLifeUnboundReason, judged.Operation, caught.At.Format(time.RFC3339Nano))
+		s.note("the daemon judged pod %s with %q (%s) and sent %s at %s", judged.PodUID, podLifeUnboundReason, judged.By, caught.Path, caught.At.Format(time.RFC3339Nano))
 		if held && !running {
 			s.fail("the implementer's turn ended before the driver ended it, and the start's suspension of pod %s came at %s: %s; %s", r.pod1.UID,
 				caught.At.Format(time.RFC3339Nano), read, p.siblingSeen(s, "running turn"))
@@ -644,11 +679,15 @@ func (p *podLife) startOverUnboundLauncher(s *upgradeStep, held bool) {
 func (p *podLife) failSuspendedOverTurn(s *upgradeStep, w podLifeWindow, caught podLifeCaught, turn api.OperatorClaim, read string) {
 	r := p.upgradeRun
 	var patches []podLifeAuditAct
-	s.await(time.Minute, "the API server to audit the start's suspension of Sandbox "+r.pod1.Sandbox, func() (bool, string) {
-		patches = slices.DeleteFunc(p.auditSince(s, w).actsOn("sandboxes", r.pod1.Sandbox, "patch"), func(act podLifeAuditAct) bool {
+	s.await(time.Minute, "the API server to audit the write the gate caught at "+caught.Path, func() (bool, string) {
+		acts := p.auditSince(s, w).actsOn("sandboxes", r.pod1.Sandbox, "patch")
+		if strings.HasSuffix(caught.Path, "/eviction") {
+			acts = p.auditSince(s, w).actsOn("pods/eviction", r.pod1.Name, "create")
+		}
+		patches = slices.DeleteFunc(acts, func(act podLifeAuditAct) bool {
 			return act.User != podLifeDaemonUsername || act.At.Before(caught.At)
 		})
-		return len(patches) != 0, "no audited patch yet"
+		return len(patches) != 0, "no audited write yet"
 	})
 	var ended time.Time
 	s.await(3*time.Minute, "the implementer's turn to end", func() (bool, string) {
@@ -666,8 +705,8 @@ func (p *podLife) failSuspendedOverTurn(s *upgradeStep, w podLifeWindow, caught 
 	if turn.LastTurnStart != nil {
 		start = turn.LastTurnStart.Format(time.RFC3339Nano)
 	}
-	s.fail("the start of the %s suspended pod %s while the implementer's turn ran: the driver's gate held the suspension at %s, the API server audited %+v; the turn started %s and ended %s; the implementer before the suspension: %s; the gate's suspensions %+v",
-		podLifeSibling, r.pod1.UID, caught.At.Format(time.RFC3339Nano), patches, start, ended.Format(time.RFC3339Nano), read, p.gate.suspensionsSince(caught.At.Add(-time.Second)))
+	s.fail("the start of the %s ended pod %s while the implementer's turn ran: the driver's gate held %s at %s, the API server audited %+v; the turn started %s and ended %s; the implementer before the suspension: %s; the gate's suspensions %+v",
+		podLifeSibling, r.pod1.UID, caught.Path, caught.At.Format(time.RFC3339Nano), patches, start, ended.Format(time.RFC3339Nano), read, p.gate.endingsSince(caught.At.Add(-time.Second)))
 }
 
 func (p *podLife) plantStartTrigger(s *upgradeStep) string {
@@ -679,9 +718,9 @@ func (p *podLife) plantStartTrigger(s *upgradeStep) string {
 	secret, planted := p.unbindLauncher(s)
 	quiet := planted.Add(20 * time.Second)
 	s.await(time.Minute, "pod "+r.pod1.UID+" to keep running without the launcher Secret "+secret, func() (bool, string) {
-		if r.podGone(s, r.pod1) || p.sandboxUID(r.pod1.Sandbox) != sandbox || len(p.gate.suspensionsSince(planted)) != 0 {
-			s.fail("UNKNOWN: pod %s was replaced or suspended after the launcher Secret %s went and before any start: suspensions %+v",
-				r.pod1.UID, secret, p.gate.suspensionsSince(planted))
+		if r.podGone(s, r.pod1) || p.sandboxUID(r.pod1.Sandbox) != sandbox || len(p.gate.endingsSince(planted)) != 0 {
+			s.fail("UNKNOWN: pod %s was replaced, suspended or evicted after the launcher Secret %s went and before any start: suspensions and evictions %+v",
+				r.pod1.UID, secret, p.gate.endingsSince(planted))
 		}
 		return !time.Now().Before(quiet), "observing"
 	})
@@ -695,7 +734,7 @@ func (p *podLife) requireStartJudgedPod(s *upgradeStep) {
 	}
 	judged, ok := p.unboundJudgment(s)
 	if !ok {
-		s.fail("UNKNOWN: no recorded act of the start gives %q for pod %s: %s", podLifeUnboundReason, p.pod1.UID, podLifeActLine(p.issueActs(s)))
+		s.fail("UNKNOWN: no act or update round of the daemon gives %q for pod %s: %s", podLifeUnboundReason, p.pod1.UID, podLifeActLine(p.issueActs(s)))
 	}
-	s.note("the start's act %s names the pre-fault pod %s with %q", judged.Operation, judged.PodUID, podLifeUnboundReason)
+	s.note("%s names the pre-fault pod %s with %q", judged.By, judged.PodUID, podLifeUnboundReason)
 }

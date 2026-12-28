@@ -71,9 +71,9 @@ func (p *podLife) readyController(s *upgradeStep, within time.Duration, not stri
 }
 
 func (p *podLife) controllerKeepsItsPod(s *upgradeStep, c podLifeController, since time.Time, what string) {
-	if p.uidGone(s, c.pod) || p.sandboxUID(c.pod.Sandbox) != c.sandbox || len(p.gate.suspensionsSince(since)) != 0 {
+	if p.uidGone(s, c.pod) || p.sandboxUID(c.pod.Sandbox) != c.sandbox || len(p.gate.endingsSince(since)) != 0 {
 		s.fail("UNKNOWN: the controller's pod %s was replaced or suspended %s and before any start of the controller: suspensions %+v",
-			c.pod.UID, what, p.gate.suspensionsSince(since))
+			c.pod.UID, what, p.gate.endingsSince(since))
 	}
 }
 
@@ -128,7 +128,7 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 	s.note("the daemon's controller %s is %s in pod %s of Sandbox %s (%s), generation %d", p.controller, c.held.State, c.pod.UID, c.pod.Sandbox, c.sandbox, c.held.Generation)
 	w := p.window()
 	planted := p.unbindControllerLauncher(s, c)
-	rule := p.gate.arm(podLifeSuspensionOf(c.pod.Sandbox, c.pod.UID), false)
+	rule := p.gate.arm(podLifeEndingOf(c.pod), false)
 	status, answer := p.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(p.controller)+"/stop", nil, true)
 	if status != http.StatusOK && status != http.StatusAccepted {
 		s.fail("UNKNOWN: the operator's stop of the controller %s answered %d %s", p.controller, status, answer)
@@ -149,7 +149,7 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 			retried = nil
 		case <-deadline:
 			s.fail("UNKNOWN: no start of the controller reached a suspension of its pod %s within 5m0s of the operator's stop, so the run cannot judge the start: the retry's answer %q; the controller %s; the gate's suspensions %+v",
-				c.pod.UID, retry, p.controllerLine(), p.gate.suspensionsSince(planted))
+				c.pod.UID, retry, p.controllerLine(), p.gate.endingsSince(planted))
 		case <-tick.C:
 			if retried == nil && retry == "" && operatorClaimOf(p.listed(p.controller)).State == string(supervise.StateFailed) {
 				p.controllerKeepsItsPod(s, c, planted, "by the operator's stop")
@@ -177,7 +177,7 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 	until := released.Add(2 * time.Minute)
 	s.await(3*time.Minute, "the observation window after the held suspension of the controller's pod went on", func() (bool, string) {
 		read.dropped, read.newerGone, read.named = rule.droppedAt(), p.uidGone(s, newer), nil
-		suspensions := p.gate.suspensionsSince(caught.At.Add(-time.Second))
+		suspensions := p.gate.endingsSince(caught.At.Add(-time.Second))
 		for _, held := range suspensions {
 			read.named = append(read.named, held.Displaced)
 		}

@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -88,6 +91,14 @@ func (g *podLifeGate) serveEviction(w http.ResponseWriter, req *http.Request, bo
 		rule = nil
 	}
 	g.mu.Unlock()
+	if rule != nil && rule.lose {
+		caught.Err = "the driver forwarded the eviction and dropped its answer"
+		g.mu.Lock()
+		g.evictions = append(g.evictions, caught)
+		g.mu.Unlock()
+		g.serveRule(w, req, body, caught.Displaced, rule)
+		return
+	}
 	if rule != nil {
 		rule.caught <- caught
 		select {
@@ -198,7 +209,7 @@ func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 	p.awaitIdle(s)
 	w := p.window()
 	sandbox := p.sandboxUID(judged.Sandbox)
-	rule := p.gate.arm(podLifeEvictionOf(judged.Name), false)
+	rule := p.gate.arm(podLifeEndingOf(judged), false)
 	secret := p.unbindLauncherByAnnotation(s, judged)
 	planted := time.Now().UTC()
 	quiet := planted.Add(20 * time.Second)
@@ -293,20 +304,31 @@ func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 }
 
 func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judged upgradePod, caught podLifeCaught) {
-	r := p.upgradeRun
-	s.await(3*time.Minute, "the round's eviction to end pod "+judged.UID, func() (bool, string) {
-		return p.uidGone(s, judged), fmt.Sprintf("evictions %+v", p.gate.evictionsSince(caught.At.Add(-time.Second)))
+	s.await(3*time.Minute, "the round's write "+caught.Path+" to end pod "+judged.UID, func() (bool, string) {
+		return p.uidGone(s, judged), fmt.Sprintf("suspensions and evictions %+v", p.gate.endingsSince(caught.At.Add(-time.Second)))
 	})
+	evicting := strings.HasSuffix(caught.Path, "/eviction")
 	var evicted []podLifeAuditAct
-	s.await(time.Minute, "the API server to audit the daemon's eviction of pod "+judged.Name, func() (bool, string) {
-		evicted = nil
-		for _, act := range p.auditSince(s, w).actsOn("pods/eviction", judged.Name, "create") {
-			if act.User == podLifeDaemonUsername {
-				evicted = append(evicted, act)
-			}
+	s.await(time.Minute, "the API server to audit the daemon's write "+caught.Path, func() (bool, string) {
+		acts := p.auditSince(s, w).actsOn("sandboxes", judged.Sandbox, "patch")
+		if evicting {
+			acts = p.auditSince(s, w).actsOn("pods/eviction", judged.Name, "create")
 		}
-		return len(evicted) != 0, "no audited eviction yet"
+		evicted = slices.DeleteFunc(acts, func(act podLifeAuditAct) bool {
+			return act.User != podLifeDaemonUsername || act.At.Before(caught.At.Add(-time.Second))
+		})
+		return len(evicted) != 0, "no audited write yet"
 	})
+	if !evicting {
+		if caught.Displaced != judged.UID {
+			s.fail("the round ended pod %s under a suspension that names pod %q, not it: %+v; audited %+v", judged.UID, caught.Displaced, caught, evicted)
+		}
+		s.note("the round ended pod %s by a suspension of Sandbox %s that names it, caught at %s; the daemon's audited patches %+v", judged.UID, judged.Sandbox,
+			caught.At.Format(time.RFC3339Nano), evicted)
+		p.roundRunsInANewPod(s, judged)
+		p.noRead(s, w)
+		return
+	}
 	var answered []podLifeCaught
 	for _, c := range p.gate.evictionsSince(caught.At.Add(-time.Second)) {
 		if c.Displaced == judged.UID && c.Status >= 200 && c.Status < 300 {
@@ -319,6 +341,12 @@ func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judge
 	}
 	s.note("the round's eviction of pod %s, precondition %s, was answered %d at %s; the daemon's audited evictions %+v", judged.Name, answered[0].Displaced,
 		answered[0].Status, answered[0].At.Format(time.RFC3339Nano), evicted)
+	p.roundRunsInANewPod(s, judged)
+	p.noRead(s, w)
+}
+
+func (p *podLife) roundRunsInANewPod(s *upgradeStep, judged upgradePod) {
+	r := p.upgradeRun
 	var running string
 	if testwait.Holds(5*time.Minute, 2*time.Second, func() bool {
 		held := operatorClaimOf(r.listed(r.implementer))
@@ -329,5 +357,37 @@ func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judge
 	} else {
 		s.note("%s did not run in a new pod within 5m0s of the eviction: %s", r.implementer, running)
 	}
-	p.noRead(s, w)
+}
+
+func TestThePodLifecycleGateCatchesEitherEndingOfTheJudgedPod(t *testing.T) {
+	t.Parallel()
+	const uid, other = "11111111-2222-3333-4444-555555555555", "66666666-7777-8888-9999-000000000000"
+	pod := upgradePod{Name: "legion-x-1", UID: uid, Sandbox: "legion-x-1"}
+	sandbox, pods := "/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes/", "/api/v1/namespaces/legion/pods/"
+	eviction := `{"kind":"Eviction","apiVersion":"policy/v1","metadata":{"name":"legion-x-1"},"deleteOptions":{"preconditions":{"uid":"` + uid + `"}}}`
+	suspension := func(annotation, named string) string {
+		return `{"metadata":{"annotations":{"` + annotation + `":"` + named + `"}},"spec":{"operatingMode":"Suspended"}}`
+	}
+	match := podLifeEndingOf(pod)
+	for _, tc := range []struct {
+		name, method, path, body string
+		want                     bool
+	}{
+		{"the eviction of the judged pod", http.MethodPost, pods + "legion-x-1/eviction", eviction, true},
+		{"a suspension that names the judged pod", http.MethodPatch, sandbox + "legion-x-1", suspension(podLifeDisplacedPod, uid), true},
+		{"a suspension that names the judged pod by the round's mark", http.MethodPatch, sandbox + "legion-x-1", suspension(podLifeRoundDisplaced, uid), true},
+		{"the eviction of another pod", http.MethodPost, pods + "legion-y-1/eviction", eviction, false},
+		{"a suspension that names another pod", http.MethodPatch, sandbox + "legion-x-1", suspension(podLifeDisplacedPod, other), false},
+		{"a suspension of another Sandbox", http.MethodPatch, sandbox + "legion-y-1", suspension(podLifeDisplacedPod, uid), false},
+		{"the round's mark with no suspension", http.MethodPatch, sandbox + "legion-x-1", `{"metadata":{"annotations":{"` + podLifeRoundDisplaced + `":"` + uid + `"}}}`, false},
+	} {
+		if got := match(httptest.NewRequest(tc.method, tc.path, nil), []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: the gate matches %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	for body, want := range map[string]string{eviction: uid, `{"deleteOptions":{}}`: "", `{"deleteOptions":{"preconditions":{}}}`: ""} {
+		if got := podLifeEvictionUID([]byte(body)); got != want {
+			t.Errorf("the precondition of %s reads %q, want %q", body, got, want)
+		}
+	}
 }

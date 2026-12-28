@@ -476,14 +476,13 @@ func (p *podLife) rolesEnded(s *upgradeStep, issue string) {
 func (p *podLife) requireAuditedDelete(s *upgradeStep, w podLifeWindow, pod upgradePod) podLifeAuditAct {
 	tally := p.auditSince(s, w)
 	deletes := tally.actsOn("pods", pod.Name, "delete")
-	daemonActs := slices.DeleteFunc(tally.actsOn("sandboxes", pod.Sandbox, "patch", "delete"), func(act podLifeAuditAct) bool {
-		return act.User != podLifeDaemonUsername
-	})
+	daemonActs := slices.DeleteFunc(append(tally.actsOn("sandboxes", pod.Sandbox, "patch", "delete"), tally.actsOn("pods/eviction", pod.Name, "create")...),
+		func(act podLifeAuditAct) bool { return act.User != podLifeDaemonUsername })
 	if len(deletes) == 0 || len(daemonActs) == 0 {
-		s.fail("the API server audited no delete of pod %s (%v) or no act of the daemon's account on its Sandbox %s (%v)", pod.Name, deletes, pod.Sandbox, daemonActs)
+		s.fail("the API server audited no delete of pod %s (%v) or no act of the daemon's account on its Sandbox %s or eviction of the pod (%v)", pod.Name, deletes, pod.Sandbox, daemonActs)
 	}
-	s.note("the API server audited %d acts of %s on Sandbox %s and the delete of pod %s by %s at %s",
-		len(daemonActs), podLifeDaemonUsername, pod.Sandbox, pod.Name, deletes[0].User, deletes[0].At.Format(time.RFC3339Nano))
+	s.note("the API server audited %d acts of %s on Sandbox %s or evictions of pod %s, and the delete of pod %s by %s at %s",
+		len(daemonActs), podLifeDaemonUsername, pod.Sandbox, pod.Name, pod.Name, deletes[0].User, deletes[0].At.Format(time.RFC3339Nano))
 	return deletes[0]
 }
 

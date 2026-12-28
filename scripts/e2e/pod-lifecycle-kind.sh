@@ -46,6 +46,7 @@ declare -A control_failure=(
   [recovery-read]='boot-continues-the-release-once: the API server audited'
   [recovery-helper-read]='boot-continues-the-release-once: daemon sent checkout-read frame workspace-work'
   [release-settles-uncertain]='release-leaves-a-pod-whose-act-it-cannot-settle: the release deleted the pod over an act it could not settle'
+  [pod-round-no-precondition]="a-round-eviction-ends-only-the-pod-it-judged: the start's replacement took the newer pod"
 )
 declare -A control_marker=(
   [restore-restamps-turn]='control restore-restamps-turn restamped the restored turn'
@@ -72,13 +73,13 @@ arms=(lifecycle background writer-ends recovery unknown-outcome act-completion a
 starts=(start-turn start-writer start-stale start-lost-answer start-lost-answer-no-sweep start-unbound-launcher
   start-unbound-launcher-idle start-stale-unbound start-stale-unbound-idle start-lost-answer-unbound start-lost-answer-unbound-idle
   start-lost-answer-no-sweep-unbound start-lost-answer-no-sweep-unbound-idle start-stale-unbound-controller
-  start-stale-unbound-controller-idle pod-round pod-round-idle pod-round-no-precondition)
+  start-stale-unbound-controller-idle pod-round pod-round-idle)
 moves=(move-stream-reachable move-stream-disconnected move-stream-idle move-daemon-reachable move-daemon-disconnected move-daemon-idle
   move-envoy-reachable move-envoy-disconnected move-envoy-idle move-nats-reachable move-nats-disconnected move-nats-idle)
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read
   release-without-operator dry-run-stops dry-run-read dry-run-helper-read release-read release-helper-read release-ignores-active-turn
   release-ignores-its-bound release-skips-delete release-ignores-background-writer release-stale-uid release-not-resumed
-  release-resumed-twice recovery-read recovery-helper-read release-settles-uncertain)
+  release-resumed-twice recovery-read recovery-helper-read release-settles-uncertain pod-round-no-precondition)
 usage() {
   printf 'usage: %s [--arms | --starts | --moves | --controls | --arm {%s} | --control {%s}]...\n' "$0" "${arms[*]} ${starts[*]} ${moves[*]}" "${controls[*]}" >&2
 }

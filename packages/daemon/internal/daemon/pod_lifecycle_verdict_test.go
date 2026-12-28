@@ -75,9 +75,8 @@ var podLifeArms = map[string][]string{
 		"the-settled-act-starts-no-stopped-claim", "no-controller-took-a-turn"},
 	"act-forced-own": {"boot-with-the-first-image", "prepare-the-first-pod", "an-unsettled-own-act-holds-a-forced-start",
 		"the-settled-act-starts-the-claim-once", "no-controller-took-a-turn"},
-	"pod-round":                 {"boot-with-the-first-image", "prepare-the-first-pod", "a-round-eviction-ends-only-the-pod-it-judged", "no-controller-took-a-turn"},
-	"pod-round-no-precondition": {"boot-with-the-first-image", "prepare-the-first-pod", "a-round-eviction-ends-only-the-pod-it-judged", "no-controller-took-a-turn"},
-	"pod-round-idle":            {"boot-with-the-first-image", "prepare-the-first-pod", "a-round-eviction-ends-the-judged-idle-pod", "no-controller-took-a-turn"},
+	"pod-round":      {"boot-with-the-first-image", "prepare-the-first-pod", "a-round-eviction-ends-only-the-pod-it-judged", "no-controller-took-a-turn"},
+	"pod-round-idle": {"boot-with-the-first-image", "prepare-the-first-pod", "a-round-eviction-ends-the-judged-idle-pod", "no-controller-took-a-turn"},
 }
 
 func podLifeMoveSteps(step string) []string {
@@ -121,6 +120,7 @@ var podLifeControls = map[string]podLifeControl{
 	"recovery-read":                     {arm: "recovery", step: "boot-continues-the-release-once"},
 	"recovery-helper-read":              {arm: "recovery", step: "boot-continues-the-release-once"},
 	"release-settles-uncertain":         {arm: "unknown-outcome", step: "release-leaves-a-pod-whose-act-it-cannot-settle"},
+	"pod-round-no-precondition":         {arm: "pod-round", step: "a-round-eviction-ends-only-the-pod-it-judged"},
 }
 
 func podLifeStepPlan(arm, fault string) ([]string, error) {
