@@ -1,4 +1,3 @@
-load("@legion_workspace_packages//:architecture_files.bzl", "ARCHITECTURE_FILES")
 load("//bazel:controls.bzl", "control_run_inventory_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
@@ -9,6 +8,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
+load(":architecture-guides.bzl", "architecture_guide_files")
 
 live_proofs()
 
@@ -579,6 +579,11 @@ bun_test(
     script = None,
 )
 
+architecture_guide_files(
+    name = "architecture_guides",
+    srcs = ["//:tree"],
+)
+
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
@@ -589,14 +594,13 @@ bun_test(
         "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":e2e_files",
-        "//:architecture_tree",
+        ":architecture_guides",
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
     ],
     directory = "",
-    env = {"LEGION_ARCHITECTURE_PATHS": json.encode(sorted(ARCHITECTURE_FILES)).replace("$", "$$")},
     script = None,
 )
 
