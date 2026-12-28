@@ -107,7 +107,6 @@ Each package below belongs to one part or is shared by several; its line names t
 - The TypeScript packages are one Bun workspace.
   The root `go.work` binds the Go modules (`packages/daemon`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
-  A `go_control_run_test` that patches Go code shares the ordinary build's unpatched `nogo`, which still reads that control's own sources and facts.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.

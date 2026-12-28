@@ -341,7 +341,7 @@ var (
 	// Every key holds the files of bazel/sh, so it can be one of those and no other.
 	runOptions = regexp.MustCompile(`^--((no)?(test_env|test_arg|test_filter|test_timeout|test_sharding_strategy|flaky_test_attempts|runs_per_test|` +
 		`sandbox_\w+|spawn_strategy|color|repository_cache|repo_contents_cache|experimental_circuit_breaker_strategy|` +
-		`experimental_output_paths|modify_execution_info|incompatible_strict_action_env|incompatible_remote_local_fallback_for_remote_cache)(=|$)|run_under=//bazel/sh:[\w.-]+$)`)
+		`incompatible_strict_action_env|incompatible_remote_local_fallback_for_remote_cache)(=|$)|run_under=//bazel/sh:[\w.-]+$)`)
 	harmlessFlags = regexp.MustCompile(`^--@@?rules_itest\+?//:allow_configuring_tmpdir(=|$)`)
 	// linkFlags change how rules_go links a test binary and not which files it compiles, so they join
 	// the key with their values and leave the analysis as it is.

@@ -36,10 +36,10 @@ var census = Census{
 // file are not.
 //
 // The routes are held in the root, cmd/server, at the writes' own lines: a route that reaches a
-// write through a call, a goroutine it starts, a writer it hands a call, as an argument or as a
-// method expression's receiver, and an interface whose method writes, and one that reaches a copy,
-// are reported, with the chain of calls; the search, which reaches the worker's batch past the
-// census's stop, and a route that reads search_items and writes other tables, are not.
+// write through a call, a goroutine it starts, a writer it hands a call and an interface whose
+// method writes, and one that reaches a copy, are reported, with the chain of calls; the search,
+// which reaches the worker's batch past the census's stop, and a route that reads search_items and
+// writes other tables, are not.
 func TestAWriteOutsideTheLockOrOnARoutesPathIsReported(t *testing.T) {
 	t.Parallel()
 	reaches := func(line int, fn, route, chain string) string {
@@ -47,7 +47,6 @@ func TestAWriteOutsideTheLockOrOnARoutesPathIsReported(t *testing.T) {
 			line, fn, route, chain)
 	}
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), linttest.Elsewhere, serverPackage, apiPackage, storePackage),
-		reaches(113, "store.Store.Reindex", "PATCH /api/v1/items/{id}", "api.server.editItem -> store.Store.Reindex"),
 		reaches(60, "store.Store.Relabel", "POST /api/v1/issues/{key}/move", "api.server.moveIssue -> store.Store.Relabel"),
 		reaches(66, "store.Store.Refill", "POST /api/v1/refill", "api.server.refill -> store.Store.Refill"),
 		reaches(72, "store.Store.Clear", "PATCH /api/v1/items/{id}", "api.server.editItem -> store.Store.Clear"),

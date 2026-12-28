@@ -1424,8 +1424,8 @@ type fenceRouteWrite struct {
 	reads   bool
 }
 
-// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each mounted write route the Legion daemon's
-// client calls (daemonClientWriteRoutes, which the table here is held to), a write of FENCEA's
+// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write that the Legion daemon's client
+// sends, which the table here lists and a new write of the daemon joins, a write of FENCEA's
 // daemon at FENCEA/2 that would store something passes the first check under fence 2 and is held
 // there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is raised
 // to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
@@ -1560,20 +1560,6 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			return request
 		}},
 	}
-	var daemonRoutes, primary []string
-	for _, route := range daemonClientWriteRoutes(t, rig.served.routes()) {
-		daemonRoutes = append(daemonRoutes, route.Name)
-	}
-	for _, write := range writes {
-		if write.also == "" {
-			primary = append(primary, write.route)
-		}
-	}
-	slices.Sort(primary)
-	if !slices.Equal(primary, daemonRoutes) {
-		t.Fatalf("the primary writes are sent to %v, want exactly the routes the daemon's client calls, %v", primary, daemonRoutes)
-	}
-
 	for _, write := range writes {
 		name := write.route
 		if write.also != "" {

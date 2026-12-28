@@ -263,7 +263,6 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:fixtures/references-sections.json",  # keep
         "//packages/contracts:srcs",  # keep
-        "//packages/daemon/internal/dispatch:client_go_files",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
@@ -477,8 +476,6 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/lint/daemonclient",
-        "//packages/envoy/internal/lint/fencewrite",
         "//packages/envoy/internal/lint/lockwaits",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",

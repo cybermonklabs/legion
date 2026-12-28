@@ -88,15 +88,10 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 // implements.
 func (s *server) editItem(w http.ResponseWriter, r *http.Request) {
 	_ = inTransaction(r.Context(), s.store.Clear)
-	_ = itemRun.run(s.store.Reindex, r.Context())
 	_ = s.items.Rewrite(r.Context())
 }
 
 func inTransaction(ctx context.Context, run func(context.Context) error) error { return nil }
-
-type itemRun func(context.Context) error
-
-func (run itemRun) run(ctx context.Context) error { return run(ctx) }
 
 // lockSearchItemsQuery is a constant of the store's lock's name and statement in another package,
 // which is not the store's lock.

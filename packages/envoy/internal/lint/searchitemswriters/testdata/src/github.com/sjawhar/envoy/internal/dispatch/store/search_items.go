@@ -106,9 +106,3 @@ func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 func (s *Store) DrainSearchItemsQueue(ctx context.Context) error {
 	return DrainSearchItemsQueueIn(ctx, s.Tx)
 }
-
-// Reindex writes under the lock, given to a call as a method expression's receiver.
-func (s *Store) Reindex(ctx context.Context) error {
-	s.Tx.Exec(ctx, lockSearchItemsQuery)
-	return s.Tx.Exec(ctx, "delete from search_items where kind = 'message'")
-}

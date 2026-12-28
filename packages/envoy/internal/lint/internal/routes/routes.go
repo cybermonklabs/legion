@@ -1,13 +1,14 @@
 // Package routes reads the route table of the Dispatch server's package api
-// (internal/dispatch/api), as the code rules about routes read it: each
-// `var _ = declareRoute(routeDecl{…})`, a route of /api/v1 or a test hook, and each
+// (internal/dispatch/api) from its route files' declarations, as the code rules about routes read
+// it: each `var _ = declareRoute(routeDecl{…})`, a route of /api/v1 or a test hook, and each
 // `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
 // function's last statement returns, its only return, whatever statements but a defer come
-// before it (routes_table.go, routes_versions.go). The routes the server mounts with its test
-// hooks in, which of them register keys, and which the rules of /api/v2 bind, are derived from
-// them as routes(), keyedMethod (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them
-// (Table.Routes). What a declaration's caller rule decides is read where the server decides it, in
-// the facts of the rule's kind (callerKind.facts, route_callers.go).
+// before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
+// net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
+// the package), the versions, the test-hook and INFRA-979 marks, and the query and body types.
+// The routes the server mounts with its test hooks in, which of them register keys, and which the
+// rules of /api/v2 bind, are derived from them as routes(), keyedMethod (request_keys.go) and
+// apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -42,52 +43,38 @@ import (
 // APIPackage is the package whose route files declare the server's routes.
 const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
-// The fields of a declaration the reader reads, which an Unread names. FieldWriteClass is
-// routeDecl's name of the write class, and FieldScope routeRow's. FieldCaller covers what the
-// reader takes from the facts of the caller rule's kind: Scopes, ControllerRule, Browser and
-// RaisesFence.
+// The fields of a declaration the reader reads, which an Unread names.
 const (
-	FieldMethod                 = "Method"
-	FieldPattern                = "Pattern"
-	FieldHandler                = "Handler"
-	FieldCaller                 = "Caller"
-	FieldTestHook               = "TestHook"
-	FieldVersions               = "Versions"
-	FieldOfINFRA979             = "OfINFRA979"
-	FieldQuery                  = "Query"
-	FieldBody                   = "Body"
-	FieldShape                  = "Shape"
-	FieldNoRequestKey           = "NoRequestKey"
-	FieldWriteClass             = "WriteClass"
-	FieldScope                  = "Scope"
-	FieldReplay                 = "Replay"
-	FieldReread                 = "Reread"
-	FieldRefuseKey              = "RefuseKey"
-	FieldKeyedFor               = "KeyedFor"
-	FieldAuthorizeRequestKey    = "AuthorizeRequestKey"
-	FieldAuthorizeStoredSuccess = "AuthorizeStoredSuccess"
+	FieldMethod       = "Method"
+	FieldPattern      = "Pattern"
+	FieldHandler      = "Handler"
+	FieldTestHook     = "TestHook"
+	FieldVersions     = "Versions"
+	FieldOfINFRA979   = "OfINFRA979"
+	FieldQuery        = "Query"
+	FieldBody         = "Body"
+	FieldShape        = "Shape"
+	FieldNoRequestKey = "NoRequestKey"
 )
 
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldCaller, FieldShape, FieldTestHook, FieldWriteClass},
-	"routeRow": {FieldMethod, FieldPattern, FieldHandler, FieldCaller, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody,
-		FieldNoRequestKey, FieldScope, FieldReplay, FieldReread, FieldRefuseKey, FieldKeyedFor, FieldAuthorizeRequestKey, FieldAuthorizeStoredSuccess},
-	"callerKindFacts": {"scopes", "alternative", "scopeRefuses", "refuses", "fenceRefuses"},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldTestHook},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
 }
 
-// Unmodelled is each field of routeDecl, routeRow and callerKindFacts the reader leaves unread, by
-// its struct, with why no rule about routes depends on it: none changes a route's method, pattern
-// or handler, its caller rule, the versions that serve it, whether the decoder reads it, its query
-// and body types, whether register keys it, its write class, or the functions its keyed write runs
-// beside its handler (Replay, Reread, RefuseKey, KeyedFor, AuthorizeRequestKey,
-// AuthorizeStoredSuccess). The reader lists as unreadable each field of those structs that it
-// neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
-// decides keyedMethod, is reported by every rule about routes until the reader reads it.
+// Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
+// why no rule about routes depends on it: none changes a route's method, pattern or handler, the
+// versions that serve it, whether the decoder reads it, its query and body types, or whether
+// register keys it. The reader lists as unreadable each field of either struct that it neither
+// reads nor names here, so a field that comes to decide one of those, as NoRequestKey decides
+// keyedMethod, is reported by every rule about routes until the reader reads it.
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
+		"Caller":                "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
 		"Description":           "the route's prose",
 		"VariesOnAsks":          "that its answer depends on the Dispatch-Asks header",
 		"Successor":             "the /api/v2 route its Link header names",
+		"WriteClass":            "the write class the project check reads",
 		"ID":                    "what the {id} of its pattern names",
 		"Read":                  "the read class of a GET route",
 		"ResultsScope":          "that a results token may call it",
@@ -104,6 +91,7 @@ var Unmodelled = map[string]map[string]string{
 		"WritesContent":         "that it writes a document's content, which the delete-count check and its tests read",
 	},
 	"routeRow": {
+		"Caller":                  "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -118,6 +106,7 @@ var Unmodelled = map[string]map[string]string{
 		"CreatesCredential":       "that a box sign-in with approve cannot call it",
 		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
 		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
+		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",
 		"NoSession":               "that the decoder refuses the implicit session query key and OpenAPI omits it; querykeys exempts the key independently of the route's query type",
@@ -130,7 +119,13 @@ var Unmodelled = map[string]map[string]string{
 		"DataChecks":              "the checks its handler makes on the data, for clients",
 		"BodyLimit":               "the largest body it reads",
 		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
+		"AuthorizeRequestKey":     "the caller and request checks before the route judges a key",
+		"AuthorizeStoredSuccess":  "the visibility check before releasing a kept keyed success",
+		"Replay":                  "how a repeat of its keyed write is answered",
+		"Reread":                  "how a repeat of its keyed write is read again",
 		"Resumes":                 "that its keyed write commits its steps one by one",
+		"RefuseKey":               "how its keyed write refuses a key",
+		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
@@ -141,22 +136,6 @@ var Unmodelled = map[string]map[string]string{
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 		"OwnProjectOnly":          "that a project-scoped credential reaches it on its own project alone, which the project check reads",
 		"CacheControl":            "the Cache-Control its handler sets before its checks, which the caller gate writes on a refusal in the handler's place",
-	},
-	"callerKindFacts": {
-		"name":               "the kind's name, for the refusal of a table that misuses it",
-		"auth":               "the route's auth, which the route indexes name",
-		"noCredential":       "that no caller gate runs, which register admits on a GET alone",
-		"code":               "the code of its refusal",
-		"message":            "the words of its refusal",
-		"refuse":             "what writes its refusal",
-		"lateRefuses":        "a part of the caller gate that runs inside the fence's check",
-		"lateGate":           "a part of the caller gate that runs inside the fence's check",
-		"socketGate":         "the gate of a socket, which is no route of the table",
-		"browserLate":        "that its late part refuses a person at a browser",
-		"ownSession":         "that the caller proves the session its path names, which a daemon does where that session is its own",
-		"intoAnotherSession": "that it writes into a session of another caller",
-		"path":               "the path value its gate reads",
-		"record":             "that a rule of it names the record its refusal names",
 	},
 }
 
@@ -180,8 +159,8 @@ type Table struct {
 
 func (*Table) AFact() {}
 
-// String lists the table's declarations and what the reader could not read (Unreadable), one
-// after another, so a fact row of a test names what the table holds.
+// String lists the table's declarations and its unreadable calls, one after another, so a fact
+// row of a test names what the table holds.
 func (t *Table) String() string {
 	parts := make([]string, 0, len(t.Declarations)+len(t.Unreadable))
 	for index := range t.Declarations {
@@ -193,36 +172,23 @@ func (t *Table) String() string {
 	return fmt.Sprintf("%d declarations: %s", len(t.Declarations), strings.Join(parts, "; "))
 }
 
-// Declaration is one route as its file declares it. The Reread of a routeDecl is the one that
-// keyedRereads, in package api's request_keys.go, names for it.
+// Declaration is one route as its file declares it.
 type Declaration struct {
-	Site                   report.Site
-	Row                    bool
-	Method                 string
-	Pattern                string
-	Handler                string
-	Scopes                 []string
-	ControllerRule         bool
-	Browser                bool
-	RaisesFence            bool
-	TestHook               bool
-	OfINFRA979             bool
-	OnlyV2                 bool
-	NoRequestKey           bool
-	Scope                  string
-	Replay                 string
-	ReplaySite             report.Site
-	Reread                 string
-	RefuseKey              string
-	KeyedFor               string
-	AuthorizeRequestKey    string
-	AuthorizeStoredSuccess string
-	Query                  string
-	BodyKind               string
-	Request                string
-	Multipart              bool
-	Arms                   []Arm
-	Unread                 []Unread
+	Site         report.Site
+	Row          bool
+	Method       string
+	Pattern      string
+	Handler      string
+	TestHook     bool
+	OfINFRA979   bool
+	OnlyV2       bool
+	NoRequestKey bool
+	Query        string
+	BodyKind     string
+	Request      string
+	Multipart    bool
+	Arms         []Arm
+	Unread       []Unread
 }
 
 // Arm is one arm of a union body: the value of the member that picks it, and the type it is
@@ -240,17 +206,14 @@ func (d *Declaration) Unknown(field string) bool {
 }
 
 // Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
-// all, each of the two functions the package does not declare, each field of routeDecl, routeRow
-// and callerKindFacts it neither reads nor names in Unmodelled and, where fields holds FieldReread,
-// a keyedRereads that is missing or no map literal and each key of it that is no string constant
-// (Table.Unreadable; a key that names no declareRoute declaration, and a nil value, place nothing),
-// then each field it could not read of each declaration of the table that is one of fields, in the
-// table's order and then each declaration's: what a rule that reads those fields reports, never
-// passing a row over.
+// all, each of the two functions the package does not declare and each field of routeDecl and
+// routeRow it neither reads nor names in Unmodelled (Table.Unreadable), then each field it could
+// not read of each declaration of the table that is one of fields, in the table's order and then
+// each declaration's: what a rule that reads those fields reports, never passing a row over.
 func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	return func(yield func(Unread) bool) {
 		for _, unread := range t.Unreadable {
-			if (unread.Field == "" || slices.Contains(fields, unread.Field)) && !yield(unread) {
+			if !yield(unread) {
 				return
 			}
 		}
@@ -264,8 +227,9 @@ func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	}
 }
 
-// String names the declaration as a fact row of a test reads it, with the paths of packages left
-// out.
+// String names the declaration as a fact row of a test reads it: "row " for a routeRow, the
+// method, the pattern, the handler, and each mark and type it names, with the paths of packages
+// left out.
 func (d *Declaration) String() string {
 	var text strings.Builder
 	if d.Row {
@@ -275,22 +239,15 @@ func (d *Declaration) String() string {
 	for _, mark := range []struct {
 		on   bool
 		name string
-	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}, {d.RaisesFence, "raises"}, {d.Browser, "browser"}} {
+	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}} {
 		if mark.on {
 			text.WriteString(" " + mark.name)
 		}
 	}
-	for _, named := range []struct{ name, value string }{
-		{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}, {"scope", d.Scope},
-		{"replay", d.Replay}, {"reread", d.Reread}, {"refusekey", d.RefuseKey}, {"keyedfor", d.KeyedFor},
-		{"authorizerequestkey", d.AuthorizeRequestKey}, {"authorizestoredsuccess", d.AuthorizeStoredSuccess},
-	} {
+	for _, named := range []struct{ name, value string }{{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}} {
 		if named.value != "" {
 			fmt.Fprintf(&text, " %s=%s", named.name, short(named.value))
 		}
-	}
-	if d.ReplaySite.Line > 0 {
-		fmt.Fprintf(&text, " replay@%d", d.ReplaySite.Line)
 	}
 	if len(d.Arms) > 0 {
 		arms := make([]string, 0, len(d.Arms))
@@ -445,7 +402,6 @@ type reader struct {
 	pass   *analysis.Pass
 	result *Result
 	values map[*types.Var]ast.Expr
-	kinds  map[*types.Const]map[string]ast.Expr
 }
 
 const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, " +
@@ -518,52 +474,8 @@ func (r *reader) table() {
 	for index := range r.result.Declared {
 		r.result.Declared[index].Declaration = &r.result.Table.Declarations[index]
 	}
-	r.rereads()
-	for _, name := range []string{"routeDecl", "routeRow", "callerKindFacts"} {
+	for _, name := range []string{"routeDecl", "routeRow"} {
 		r.coverFields(name)
-	}
-}
-
-func (r *reader) rereads() {
-	unread := func(at token.Pos, why string) {
-		r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Field: FieldReread, Why: why, pos: at})
-	}
-	variable, ok := r.pass.Pkg.Scope().Lookup("keyedRereads").(*types.Var)
-	if !ok {
-		unread(r.pass.Files[0].Package, "no keyedRereads in the package, so the reader puts no route file's Reread on its declaration")
-		return
-	}
-	literal, ok := ast.Unparen(r.values[variable]).(*ast.CompositeLit)
-	if ok {
-		_, ok = variable.Type().Underlying().(*types.Map)
-	}
-	if !ok {
-		unread(variable.Pos(), "a keyedRereads that is no map literal, so the reader cannot tell which route's Reread each value is")
-		return
-	}
-	declared := map[string]*Declaration{}
-	for index := range r.result.Table.Declarations {
-		if declaration := &r.result.Table.Declarations[index]; !declaration.Row {
-			declared[declaration.Method+" "+declaration.Pattern] = declaration
-		}
-	}
-	for _, element := range literal.Elts {
-		pair := element.(*ast.KeyValueExpr)
-		key, ok := r.stringConstant(pair.Key)
-		if !ok {
-			unread(pair.Key.Pos(), "a key of keyedRereads that is no string constant, so the reader cannot tell which route's Reread its value is")
-			continue
-		}
-		declaration := declared[key]
-		if declaration == nil || r.isNil(pair.Value) {
-			continue
-		}
-		if method := r.handler(pair.Value); method != nil {
-			declaration.Reread = method.FullName()
-			continue
-		}
-		why := "a keyedRereads value for " + key + " that is no method of package api, as (*server).name or s.name writes one"
-		declaration.Unread = append(declaration.Unread, Unread{Site: r.site(pair.Value.Pos()), Field: FieldReread, Why: why, pos: pair.Value.Pos()})
 	}
 }
 
@@ -677,20 +589,6 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	} else {
 		declaration.Handler = read.Handler.FullName()
 	}
-	if caller, ok := fields[FieldCaller]; !ok {
-		unread(FieldCaller, nil, "a declaration that names no Caller")
-	} else if why := r.caller(caller, declaration); why != "" {
-		unread(FieldCaller, caller, why)
-	}
-	scopeField := FieldScope
-	if !row {
-		scopeField = FieldWriteClass
-	}
-	if class, ok := fields[scopeField]; ok {
-		if declaration.Scope, ok = r.stringConstant(class); !ok {
-			unread(scopeField, class, "a "+scopeField+" that is no string constant")
-		}
-	}
 
 	var shape routeShape
 	if value, ok := fields[FieldShape]; ok {
@@ -708,7 +606,7 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		read.Query, read.Request, declaration.Multipart = shape.params, shape.request, shape.multipart
 	} else {
 		if versions, ok := fields[FieldVersions]; ok {
-			if declaration.OnlyV2, ok = r.equalsConstant(versions, "onlyV2"); !ok {
+			if declaration.OnlyV2, ok = r.onlyV2(versions); !ok {
 				unread(FieldVersions, versions, "Versions that are no constant, or a package api that declares no constant onlyV2 to compare them with")
 			}
 		}
@@ -720,33 +618,6 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if exempt, ok := fields[FieldNoRequestKey]; ok {
 			if declaration.NoRequestKey, ok = r.boolean(exempt); !ok {
 				unread(FieldNoRequestKey, exempt, "a NoRequestKey that is no constant")
-			}
-		}
-		if replay, ok := fields[FieldReplay]; ok && !r.isNil(replay) {
-			switch value := ast.Unparen(replay).(type) {
-			case *ast.CallExpr, *ast.FuncLit:
-				declaration.ReplaySite = r.site(value.Pos())
-			default:
-				if method := r.handler(replay); method != nil {
-					declaration.Replay = method.FullName()
-				} else {
-					unread(FieldReplay, replay, "a Replay that is no method of package api, as s.name writes one, no call that builds one and no function literal")
-				}
-			}
-		}
-		for _, method := range []struct {
-			field string
-			into  *string
-		}{{FieldReread, &declaration.Reread}, {FieldRefuseKey, &declaration.RefuseKey}, {FieldKeyedFor, &declaration.KeyedFor},
-			{FieldAuthorizeRequestKey, &declaration.AuthorizeRequestKey}, {FieldAuthorizeStoredSuccess, &declaration.AuthorizeStoredSuccess}} {
-			value, ok := fields[method.field]
-			if !ok || r.isNil(value) {
-				continue
-			}
-			if named := r.handler(value); named != nil {
-				*method.into = named.FullName()
-			} else {
-				unread(method.field, value, "a "+method.field+" that is no method of package api, as (*server).name or s.name writes one")
 			}
 		}
 		if query, ok := fields[FieldQuery]; ok {
@@ -875,22 +746,10 @@ func (r *reader) handler(expression ast.Expr) *types.Func {
 		return nil
 	}
 	method, ok := selection.Obj().(*types.Func)
-	if !ok || method.Pkg() != r.pass.Pkg || types.IsInterface(method.Signature().Recv().Type()) {
+	if !ok || method.Pkg() != r.pass.Pkg {
 		return nil
 	}
 	return method
-}
-
-func (r *reader) stringConstant(expression ast.Expr) (string, bool) {
-	value := r.pass.TypesInfo.Types[expression].Value
-	if value == nil || value.Kind() != constant.String {
-		return "", false
-	}
-	return constant.StringVal(value), true
-}
-
-func (r *reader) isNil(expression ast.Expr) bool {
-	return r.pass.TypesInfo.Types[expression].IsNil()
 }
 
 func (r *reader) boolean(expression ast.Expr) (bool, bool) {
@@ -901,119 +760,16 @@ func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	return constant.BoolVal(value), true
 }
 
-func (r *reader) caller(expression ast.Expr, declaration *Declaration) (why string) {
-	var kind *types.Const
-	if literal, ok := ast.Unparen(expression).(*ast.CompositeLit); ok {
-		if fields, ok := keyed(literal); ok && fields["Kind"] != nil {
-			kind = r.constantOf(fields["Kind"])
-		}
-	}
-	if kind == nil {
-		return "a Caller that is no callerRule literal whose Kind is a constant"
-	}
-	facts, ok := r.kindFacts()[kind]
-	if !ok {
-		return "a Caller of kind " + kind.Name() + ", which has no facts the reader can read: callerKind.facts answers each kind in a case of its own, by one statement that returns a callerKindFacts literal naming each field"
-	}
-	if scopes, ok := facts["scopes"]; ok {
-		if declaration.Scopes, ok = r.scopes(scopes); !ok {
-			return "a Caller of kind " + kind.Name() + ", whose facts' scopes are neither a literal of string constants nor a package-level variable holding one"
-		}
-	}
-	if alternative, ok := facts["alternative"]; ok {
-		if declaration.ControllerRule, ok = r.equalsConstant(alternative, "controllerRule"); !ok {
-			return "a Caller of kind " + kind.Name() + ", whose facts' alternative is no constant, or a package api that declares no constant controllerRule to compare it with"
-		}
-	}
-	declaration.Browser = r.namesFunction(facts["scopeRefuses"], "refusesAllButABrowser") || r.namesFunction(facts["refuses"], "refusesAllButABrowser")
-	if raises, ok := facts["fenceRefuses"]; ok {
-		declaration.RaisesFence = !r.isNil(raises)
-	}
-	return ""
-}
-
-func (r *reader) kindFacts() map[*types.Const]map[string]ast.Expr {
-	if r.kinds != nil {
-		return r.kinds
-	}
-	r.kinds = map[*types.Const]map[string]ast.Expr{}
-	for _, file := range r.pass.Files {
-		for _, declared := range file.Decls {
-			method, ok := declared.(*ast.FuncDecl)
-			if !ok || method.Body == nil || astread.FuncName(method) != "callerKind.facts" {
-				continue
-			}
-			for _, statement := range method.Body.List {
-				if of, ok := statement.(*ast.SwitchStmt); ok {
-					r.kindCases(of)
-				}
-			}
-		}
-	}
-	return r.kinds
-}
-
-func (r *reader) kindCases(of *ast.SwitchStmt) {
-	for _, statement := range of.Body.List {
-		clause := statement.(*ast.CaseClause)
-		if len(clause.Body) != 1 {
-			continue
-		}
-		returned, ok := clause.Body[0].(*ast.ReturnStmt)
-		if !ok || len(returned.Results) != 1 {
-			continue
-		}
-		literal, ok := ast.Unparen(returned.Results[0]).(*ast.CompositeLit)
-		if !ok {
-			continue
-		}
-		fields, ok := keyed(literal)
-		if !ok {
-			continue
-		}
-		for _, value := range clause.List {
-			if kind := r.constantOf(value); kind != nil {
-				r.kinds[kind] = fields
-			}
-		}
-	}
-}
-
-func (r *reader) namesFunction(expression ast.Expr, name string) bool {
-	named, ok := ast.Unparen(expression).(*ast.Ident)
-	if !ok {
-		return false
-	}
-	function, ok := r.pass.TypesInfo.Uses[named].(*types.Func)
-	return ok && function == r.pass.Pkg.Scope().Lookup(name)
-}
-
-func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
-	literal, ok := r.literalValue(expression)
-	if !ok {
-		return nil, false
-	}
-	scopes := make([]string, 0, len(literal.Elts))
-	for _, element := range literal.Elts {
-		value, ok := r.stringConstant(element)
-		if !ok {
-			return nil, false
-		}
-		scopes = append(scopes, value)
-	}
-	return scopes, true
-}
-
-func (r *reader) equalsConstant(expression ast.Expr, name string) (bool, bool) {
+func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil {
 		return false, false
 	}
-	named, ok := r.pass.Pkg.Scope().Lookup(name).(*types.Const)
+	only, ok := r.pass.Pkg.Scope().Lookup("onlyV2").(*types.Const)
 	if !ok {
 		return false, false
 	}
-	return constant.Compare(value, token.EQL, named.Val()), true
+	return constant.Compare(value, token.EQL, only.Val()), true
 }
 
 func (r *reader) typeOf(expression ast.Expr) (types.Type, bool) {

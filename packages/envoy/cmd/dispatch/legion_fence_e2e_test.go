@@ -297,9 +297,8 @@ type servedDaemonWrite struct {
 // answers 200 or 201, storing what it writes, the FENCEB issue's status among them: the writer's
 // fence decides, not the fence of the issue's project. A daemon of FENCEC, which has no fence, has
 // a write at FENCEC/1 refused 409 EPOCH_NOT_RAISED and its write with no header stored, a daemon
-// write that no route serves, the daemon's client's direct reply (api's
-// daemonClientWritesBeforeTheirRoute), answers 404 NO_ROUTE at FENCEA/2 and stores nothing, and a
-// person's write that carries FENCEA/1 is stored. Around each request /metrics is read:
+// write that no route serves, the daemon's client's direct reply, answers 404 NO_ROUTE at FENCEA/2
+// and stores nothing, and a person's write that carries FENCEA/1 is stored. Around each request /metrics is read:
 // envoy_dispatch_legion_fence_checks_total moves by one under check="request" and the request's
 // outcome, by one under check="transaction" outcome="passed" for each transaction of a passed
 // daemon write that wrote, and by nothing else; a raise, and the write that no route serves, which

@@ -33,7 +33,6 @@ single_version_override(
         "//patches:rules_go-nogo-read-file.patch",
         "//patches:rules_go-nogo-xtest-path.patch",
         "//patches:rules_go-nogo-cgo-line-paths.patch",
-        "//patches:rules_go-nogo-cgo-unmapped.patch",
         "//patches:rules_go-tool-gc-goopts.patch",
         "//patches:rules_go-nogo-list-analyzers.patch",
         "//patches:rules_go-test-archive-nogo.patch",
