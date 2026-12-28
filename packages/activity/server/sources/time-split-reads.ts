@@ -476,117 +476,127 @@ function envoyArguments(source: string, at: number, op: EnvoyCall["op"], content
   return envoy(at, op, topics);
 }
 
-/** JavaScript words after which a slash starts a regex, not a division. */
-const regexAfterWord =
-  /\b(?:return|typeof|case|do|else|in|of|new|delete|void|throw|instanceof|yield|await)\s*$/;
+type Lexed = {
+  code: string;
+  js: boolean;
+  text: [number, number][];
+  hidden: { from: number; to: number; where: string }[];
+};
 
-/**
- * The end of the string literal that opens at `code[i]`, quote `c`. `\` escapes the next character,
- * in triple quotes too (tester round 3, R3-1); a one-quote Python or JavaScript string ends at its
- * line's end, and a literal left open runs to the end. Each span of code inside it, an f-string's
- * or a t-string's braces or a template's `${}`, goes to `hidden`.
- */
-function literalEnd(code: string, i: number, js: boolean, hidden: [number, number][]) {
-  const c = code.charAt(i);
-  const quote = !js && code.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+const regexBefore = new Set(["", ..."(,=:[!&|?{;+-*%<>~^"]);
+
+function hideRest(lex: Lexed, from: number, where: string) {
+  lex.text.push([from, lex.code.length]);
+  lex.hidden.push({ from, to: lex.code.length, where });
+  return lex.code.length;
+}
+
+function regexEnd(code: string, from: number) {
+  let inClass = false;
+  for (let k = from + 1; k < code.length && code.charAt(k) !== "\n"; k++) {
+    const d = code.charAt(k);
+    if (d === "\\") k++;
+    else if (d === "[") inClass = true;
+    else if (d === "]") inClass = false;
+    else if (d === "/" && !inClass) {
+      let end = k + 1;
+      while (/[a-z]/i.test(code.charAt(end))) end++;
+      return end;
+    }
+  }
+  return -1;
+}
+
+function formatSpec(lex: Lexed, from: number): number {
+  for (let i = from; i < lex.code.length; i++) {
+    if (lex.code.charAt(i) === "}") return i;
+    if (lex.code.charAt(i) === "{") i = scanCode(lex, i + 1, true);
+  }
+  return lex.code.length;
+}
+
+function stringLiteral(lex: Lexed, from: number): number {
+  const { code, js } = lex;
+  const c = code.charAt(from);
+  const quote = !js && code.startsWith(c.repeat(3), from) ? c.repeat(3) : c;
   const braces = js
     ? c === "`"
-    : /(?:^|\W)(?:[fFtT][rR]?|[rR][fFtT])$/.test(code.slice(Math.max(0, i - 3), i));
-  let end = i + quote.length;
-  let open = -1;
-  let depth = 0;
-  while (end < code.length) {
+    : /(?:^|\W)(?:[fFtT][rR]?|[rR][fFtT])$/.test(code.slice(Math.max(0, from - 3), from));
+  let first = -1;
+  let end = from + quote.length;
+  while (end < code.length && !code.startsWith(quote, end)) {
     const d = code.charAt(end);
-    if (depth > 0) {
-      // Code inside the literal, to the brace that closes it, over the strings it holds.
-      if (d === "{") depth++;
-      else if (d === "}" && --depth === 0) hidden.push([open, end + 1]);
-      else if (d === "'" || d === '"' || d === "`") {
-        const close = code.indexOf(d, end + 1);
-        end = close < 0 ? code.length : close;
-      }
-      end++;
-    } else if (code.startsWith(quote, end)) return end + quote.length;
-    else if (d === "\\") end += 2;
-    else if (quote === c && c !== "`" && d === "\n") return end + 1;
+    if (d === "\\") end += braces && !js && code.charAt(end + 1) === "{" ? 1 : 2;
+    else if ((quote === "'" || quote === '"') && d === "\n") break;
     else if (braces && !js && code.startsWith("{{", end)) end += 2;
     else if (braces && (js ? code.startsWith("${", end) : d === "{")) {
-      open = end;
-      depth = 1;
-      end += js ? 2 : 1;
+      if (first < 0) first = end;
+      end = scanCode(lex, end + (js ? 2 : 1), true) + 1;
     } else end++;
   }
-  if (depth > 0) hidden.push([open, code.length]);
+  if (!code.startsWith(quote, end)) return hideRest(lex, from, "in a string that does not close");
+  const close = end + quote.length;
+  lex.text.push([from, close]);
+  if (first >= 0) lex.hidden.push({ from: first, to: close, where: "in a string's interpolation" });
+  return close;
+}
+
+function scanCode(lex: Lexed, from: number, field: boolean): number {
+  const { code, js } = lex;
+  let depth = 0;
+  let prev = "";
+  for (let i = from; i < code.length; ) {
+    const c = code.charAt(i);
+    if (js ? code.startsWith("//", i) : c === "#") {
+      const end = code.indexOf("\n", i);
+      lex.text.push([i, end < 0 ? code.length : end]);
+      i = end < 0 ? code.length : end;
+    } else if (js && code.startsWith("/*", i)) {
+      const end = code.indexOf("*/", i + 2);
+      if (end < 0) return hideRest(lex, i, "in a comment that does not close");
+      lex.text.push([i, end + 2]);
+      i = end + 2;
+    } else if (js && c === "/") {
+      const end = regexBefore.has(prev) ? regexEnd(code, i) : -1;
+      if (end < 0) return hideRest(lex, i, "after a slash that may start a regex");
+      lex.text.push([i, end]);
+      lex.hidden.push({ from: i, to: end, where: "in a regex" });
+      prev = "literal";
+      i = end;
+    } else if (c === "'" || c === '"' || (js && c === "`")) {
+      i = stringLiteral(lex, i);
+      prev = "literal";
+    } else if (field && depth === 0 && (c === "}" || (!js && c === ":"))) {
+      return c === "}" ? i : formatSpec(lex, i + 1);
+    } else {
+      if ("([{".includes(c)) depth++;
+      else if (")]}".includes(c)) depth--;
+      if (!/\s/.test(c))
+        prev = /[\w$]/.test(c) || ("+-".includes(c) && code.charAt(i - 1) === c) ? "word" : c;
+      i++;
+    }
+  }
   return code.length;
 }
 
-/**
- * `code` with each string literal and comment blanked to spaces, at the same length, so a name
- * found in `bare` is code (finding 3(b)): Python's `#` comments and quotes, triple quotes
- * included, or JavaScript's `//` and block comments, quotes and templates. `hidden` holds each span
- * that may run code the blanking hid, or that the scanner cannot tell from text (reviewer round 3,
- * finding 2): an f-string's or a t-string's braces, a template's `${}`, and a JavaScript slash that
- * may start a regex (after anything but a name, a number or `]`) to the next slash on its line.
- */
 function codeOnly(code: string, js: boolean) {
-  const hidden: [number, number][] = [];
-  let bare = "";
-  let i = 0;
-  while (i < code.length) {
-    const c = code.charAt(i);
-    let end = i;
-    if (js ? code.startsWith("//", i) : c === "#") {
-      end = code.indexOf("\n", i);
-      if (end < 0) end = code.length;
-    } else if (js && code.startsWith("/*", i)) {
-      end = code.indexOf("*/", i + 2);
-      end = end < 0 ? code.length : end + 2;
-    } else if (js && c === "/") {
-      let k = i + 1;
-      for (let inClass = false; k < code.length && code.charAt(k) !== "\n"; k++) {
-        const d = code.charAt(k);
-        if (d === "\\") k++;
-        else if (d === "[") inClass = true;
-        else if (d === "]") inClass = false;
-        else if (d === "/" && !inClass) break;
-      }
-      const tail = bare.slice(-40);
-      const divides = /[\w$\]]\s*$/.test(tail) && !regexAfterWord.test(tail);
-      if (code.charAt(k) === "/" && !divides) {
-        end = k + 1;
-        while (/[a-z]/i.test(code.charAt(end))) end++;
-        hidden.push([i, end]);
-      }
-    } else if (c === "'" || c === '"' || (js && c === "`")) end = literalEnd(code, i, js, hidden);
-    if (end === i) {
-      bare += c;
-      i++;
-    } else {
-      bare += code.slice(i, end).replace(/[^\n]/g, " ");
-      i = end;
-    }
-  }
-  return { bare, hidden };
+  const lex: Lexed = { code, js, text: [], hidden: [] };
+  scanCode(lex, 0, false);
+  const bare = code.split("");
+  for (const [from, to] of lex.text)
+    for (let k = from; k < to; k++) if (bare[k] !== "\n") bare[k] = " ";
+  return { bare: bare.join(""), hidden: lex.hidden };
 }
 
-/**
- * The text between the parentheses of each `name(...)` that `code`'s code (not its strings or
- * comments, `bare`) calls, or null where one does not close.
- */
 function callArguments(code: string, bare: string, name: string): string[] | null {
   const found: string[] = [];
   for (const call of bare.matchAll(new RegExp(String.raw`\b${name}\s*\(`, "g"))) {
     const start = call.index + call[0].length;
     let depth = 1;
-    let quote = "";
     let i = start;
-    for (; i < code.length && depth > 0; i++) {
-      const c = code.charAt(i);
-      if (quote !== "") {
-        if (c === "\\") i++;
-        else if (c === quote) quote = "";
-      } else if (c === "'" || c === '"' || c === "`") quote = c;
-      else if ("([{".includes(c)) depth++;
+    for (; i < bare.length && depth > 0; i++) {
+      const c = bare.charAt(i);
+      if ("([{".includes(c)) depth++;
       else if (")]}".includes(c)) depth--;
     }
     if (depth > 0) return null;
@@ -608,19 +618,49 @@ function literalTopics(argument: string): string[] | null | undefined {
   return [...items.matchAll(/'([^']*)'|"([^"]*)"/g)].map((m) => m[1] ?? m[2] ?? "");
 }
 
+function evalCall(at: number, code: string, js: boolean) {
+  const { bare, hidden } = codeOnly(code, js);
+  const inHidden = hidden.find(({ from, to }) => envoyName.test(code.slice(from, to)));
+  if (inHidden !== undefined) return { unparsed: `eval call name ${inHidden.where}` };
+  for (const name of bare.matchAll(new RegExp(envoyName.source, "g")))
+    if (
+      /[\w$]/.test(bare.charAt(name.index - 1)) ||
+      !/^envoy_(?:un)?subscribe\s*\(/.test(bare.slice(name.index))
+    )
+      return { unparsed: "eval call name that no envoy_subscribe or envoy_unsubscribe call takes" };
+  const writes = subscriptionAddress.test(code) ? callArguments(code, bare, "write") : [];
+  if (writes === null || writes.some((w) => subscriptionAddress.test(w)))
+    return { unparsed: "eval writes to a subscription address" };
+  const subscribes = callArguments(code, bare, "envoy_subscribe");
+  const unsubscribes = callArguments(code, bare, "envoy_unsubscribe");
+  if (subscribes === null || unsubscribes === null) return { unparsed: "eval call does not close" };
+  if (subscribes.length === 0 && unsubscribes.length === 0) return null;
+  if (subscribes.length > 0 && unsubscribes.length > 0)
+    return { unparsed: "eval subscribes and unsubscribes" };
+  const op = subscribes.length > 0 ? "subscribe" : "unsubscribe";
+  const lists = (op === "subscribe" ? subscribes : unsubscribes).map(literalTopics);
+  if (lists.includes(undefined) || (op === "subscribe" && lists.includes(null)))
+    return { unparsed: "eval topics are not literal" };
+  return envoy(at, op, lists.includes(null) ? null : lists.flatMap((l) => l ?? []));
+}
+
 /**
  * One tool call as an Envoy call or a declared wait. A failed call gives nothing. An omp `eval`
  * cell counts only through the `topics` argument of its own `envoy_subscribe(...)` or
- * `envoy_unsubscribe(...)` call, written as literal strings; a topic written elsewhere in the cell,
- * or a call written in a string or a comment, gives nothing. A call name in code the scanner hid or
- * cannot tell from text, and a `write(...)` to a subscription address, may run the call, so they are
- * unparsed (reviewer round 3, finding 2). `unparsed` names a call whose topics or time the text does
- * not give. A command of 4,000 characters that is not whole JSON was cut, and may hold a call past
- * the cut (finding 3(c), reviewer round 3 finding 1): one whose kept text (an eval cell's code, from
+ * `envoy_unsubscribe(...)` call, written as literal strings; a topic written elsewhere in the cell
+ * gives nothing. The cell's code is read without a guess: a call name in a plain string or a comment
+ * is text, and a call name is unparsed where the reader cannot tell code from text (in a string's
+ * interpolation, from its first `${` or `{` to the string's end; in a JavaScript regex; after a
+ * JavaScript slash that may divide or start a regex, which follows `)`, `]`, `}`, a word or a
+ * literal, to the cell's end; in a string or a comment that does not close), and where no
+ * `envoy_subscribe(` or `envoy_unsubscribe(` call takes it (an alias, a callback, `?.(`, `.call(`,
+ * a dict value). A `write(...)` to a subscription address is unparsed too. `unparsed` names a call
+ * whose topics or time the text does not give. A command of 4,000 characters that is not whole
+ * JSON was cut, and may hold a call past the cut: one whose kept text (an eval cell's code, from
  * the partial JSON) names its Envoy call or `declare_wait` is unparsed; an eval cell, or a write
- * whose kept text gives no path, that names none is `cut` (the architect's option 3); a write that
- * gives another path, such as `xd://envoy_publish`, is no call. Under the cut, an eval cell whose
- * arguments do not parse is unparsed.
+ * whose kept text gives no path, that names none is `cut`; a write that gives another path, such
+ * as `xd://envoy_publish`, is no call. Under the cut, an eval cell whose arguments do not parse is
+ * unparsed.
  */
 export function callFromRow(
   row: CallRow
@@ -677,27 +717,8 @@ export function callFromRow(
   }
   if (tool === "eval") {
     const cell = evalCell.safeParse(json(command));
-    // Under the cut, nothing explains arguments that do not parse (brief-reviewfix2 C).
     if (!cell.success) return { unparsed: "eval arguments do not parse" };
-    const { code, language } = cell.data;
-    const { bare, hidden } = codeOnly(code, language === "js");
-    if (hidden.some(([from, to]) => envoyName.test(code.slice(from, to))))
-      return { unparsed: "eval call name in an f-string's braces, a template's code, or a regex" };
-    const writes = subscriptionAddress.test(code) ? callArguments(code, bare, "write") : [];
-    if (writes === null || writes.some((w) => subscriptionAddress.test(w)))
-      return { unparsed: "eval writes to a subscription address" };
-    const subscribes = callArguments(code, bare, "envoy_subscribe");
-    const unsubscribes = callArguments(code, bare, "envoy_unsubscribe");
-    if (subscribes === null || unsubscribes === null)
-      return { unparsed: "eval call does not close" };
-    if (subscribes.length === 0 && unsubscribes.length === 0) return null;
-    if (subscribes.length > 0 && unsubscribes.length > 0)
-      return { unparsed: "eval subscribes and unsubscribes" };
-    const op = subscribes.length > 0 ? "subscribe" : "unsubscribe";
-    const lists = (op === "subscribe" ? subscribes : unsubscribes).map(literalTopics);
-    if (lists.includes(undefined) || (op === "subscribe" && lists.includes(null)))
-      return { unparsed: "eval topics are not literal" };
-    return envoy(at, op, lists.includes(null) ? null : lists.flatMap((l) => l ?? []));
+    return evalCall(at, cell.data.code, cell.data.language === "js");
   }
   return null;
 }

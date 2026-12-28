@@ -1217,13 +1217,70 @@ test("an eval call name in an f-string's braces, a template's code, or a regex i
   for (const text of [
     // The deep audit's case: a regex that holds a quote does not hide the call after it.
     jsCell(`const re = /'/g; await tool.envoy_subscribe({ topics: ["a.b"] });`),
-    jsCell(`const x = a / b; await tool.envoy_subscribe({ topics: ["a.b"] });`),
     cell(`print(f"{n}"); await tool.envoy_subscribe({'topics': ['a.b']})`),
   ])
     expect([text, callFromRow(call("eval", text))]).toEqual([
       text,
       { envoy: { at: 1000, op: "subscribe", topics: ["a.b"] } },
     ]);
+});
+
+test("an eval call name after a slash that may divide, in a string's interpolation to its end, or taken by no name( call is unparsed, never no call or a false call", () => {
+  const sub = 'await tool.envoy_subscribe({topics: ["github.o.r.pr.1"]})';
+  const cases = {
+    slash: [
+      jsCell(`const ratio = (a) / 2; const p = \`/tmp/x\`;\n${sub};`),
+      jsCell(
+        `const secs = (Date.now() - t0) / 1000; console.log(\`took \${secs}s in /work\`);\n${sub};`
+      ),
+      jsCell(`const pct = (n) / 2; const sep = "/"; ${sub};`),
+      jsCell(`const half = (n) / 2; // later: ${sub}`),
+      jsCell(`const v = Math.round(x * 100) / 100 + \`ms /api\`;\n${sub};`),
+      jsCell(`const x = a / b; ${sub};`),
+      jsCell(`debugger\n/'/g; ${sub};`),
+    ],
+    interpolation: [
+      jsCell(`const value = \`\${"\\"}" + ${sub}}\`;`),
+      cell(`print(f"{'\\'}' + str(await tool.envoy_subscribe({'topics':['x.>']}))}")`),
+      jsCell(`\`\${ /* } */ ${sub} }\`;`),
+    ],
+    notCalled: [
+      jsCell("const s = tool.envoy_subscribe;\nawait s({topics: ['x.>']});"),
+      cell("s = tool.envoy_subscribe\nawait s({'topics': ['x.>']})"),
+      jsCell("await Promise.all([{topics: ['x.>']}].map(tool.envoy_subscribe));"),
+      jsCell("await tool.envoy_subscribe?.({topics: ['x.>']});"),
+      jsCell("await tool.envoy_subscribe.call(tool, {topics: ['x.>']});"),
+      cell("fns = {'u': tool.envoy_unsubscribe}\nawait fns['u']({})"),
+    ],
+  };
+  const reasons = Object.entries(cases).map(([kind, texts]) => {
+    const each = new Set<string>();
+    for (const text of texts) {
+      const result = callFromRow(call("eval", text));
+      expect([kind, text, result]).toEqual([kind, text, { unparsed: expect.any(String) }]);
+      if (result !== null && "unparsed" in result) each.add(result.unparsed);
+    }
+    expect([kind, each.size]).toEqual([kind, 1]);
+    return [...each][0];
+  });
+  expect(new Set(reasons).size).toBe(3);
+  for (const text of [
+    cell(`print(f"{name:'>10}")\nawait tool.envoy_subscribe({'topics': ['a.b']})`),
+    cell(`x = f"{"a" + "b"}"\nawait tool.envoy_subscribe({'topics': ['a.b']})`),
+    cell(`x = f"""{\n  1 # } "\n}"""\nawait tool.envoy_subscribe({'topics': ['a.b']})`),
+    cell(`print(f"{f'{1}'}" + str(await tool.envoy_subscribe({'topics': ['a.b']})))`),
+    cell(`print(f"{x:{w}}"); await tool.envoy_subscribe({'topics': ['a.b']})`),
+    jsCell(`const t = \`a \${b} c\`; await tool.envoy_subscribe({topics: ['a.b']});`),
+    jsCell(`const r = /'/g; await tool.envoy_subscribe({topics: ['a.b']});`),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([
+      text,
+      { envoy: { at: 1000, op: "subscribe", topics: ["a.b"] } },
+    ]);
+  expect(callFromRow(call("eval", jsCell(`const half = n * 2; // later: ${sub}`)))).toBeNull();
+  expect(
+    callFromRow(call("eval", cell("print(await tool.read({'path': 'xd://envoy_subscribe'}))")))
+  ).toBeNull();
 });
 
 // Reviewer round 3, finding 1 (brief-reviewfix2 A): the pipeline keeps a call's first 4,000
