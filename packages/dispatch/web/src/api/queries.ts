@@ -3,6 +3,7 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import {
   infiniteQueryOptions,
   type QueryFunctionContext,
+  type QueryState,
   queryOptions,
   replaceEqualDeep,
   skipToken,
@@ -24,8 +25,10 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
 import type {
+  CheckBlock,
   DeliveryLiveView,
   InboxRow,
+  IssueCheckResults,
   IssueDetails,
   LegionIssueResponse,
   MyAgreementRow,
@@ -151,10 +154,63 @@ export const issueCoverageQuery = (key: string, trees = true) =>
     queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
   });
 
+const UNREAD_CI_FIRST_WAIT_MS = 30_000;
+const UNREAD_CI_LONGEST_WAIT_MS = 5 * 60_000;
+
+interface UnreadCIWait {
+  readonly ms: number;
+  readonly query: object;
+  readonly reads: number;
+  readonly since: number;
+}
+
+const unreadCIWaits = new WeakMap<object, UnreadCIWait>();
+
+function ciUnread({ ci, compared_nothing, pass_stands }: CheckBlock): boolean {
+  const unreadAtAnOmittedHead =
+    ci !== undefined &&
+    compared_nothing === undefined &&
+    pass_stands.answer === "unknown" &&
+    pass_stands.reason === undefined;
+  return (
+    ci?.state === "unread" ||
+    (pass_stands.subjects ?? []).some((subject) => subject.ci?.state === "unread") ||
+    unreadAtAnOmittedHead
+  );
+}
+
+function rereadWhileCIUnread(query: {
+  readonly observers: readonly object[];
+  readonly state: Pick<
+    QueryState<IssueCheckResults>,
+    "data" | "dataUpdateCount" | "errorUpdateCount"
+  >;
+}): number | false {
+  const { data, dataUpdateCount, errorUpdateCount } = query.state;
+  const firstView = query.observers[0];
+  if (firstView === undefined) return false;
+  if (!(data?.checks ?? []).some(ciUnread)) {
+    unreadCIWaits.delete(firstView);
+    return false;
+  }
+  const reads = dataUpdateCount + errorUpdateCount;
+  const held = unreadCIWaits.get(firstView);
+  const last = held?.query === query ? held : undefined;
+  if (last?.reads === reads) return last.ms;
+  const since = Date.now();
+  let ms = last?.ms ?? UNREAD_CI_FIRST_WAIT_MS;
+  if (last !== undefined && since - last.since >= last.ms) {
+    ms = Math.min(2 * last.ms, UNREAD_CI_LONGEST_WAIT_MS);
+  }
+  unreadCIWaits.set(firstView, { ms, query, reads, since });
+  return ms;
+}
+
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const standingResultsQuery = (key: string, trees: boolean) =>
@@ -166,7 +222,7 @@ export const standingResultsQuery = (key: string, trees: boolean) =>
         trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
         trees
       ),
-    refetchOnMount: "always",
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const checkHistoryQuery = (key: string, check: string) =>
