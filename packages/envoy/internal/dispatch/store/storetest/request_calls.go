@@ -605,6 +605,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueTree},
 		Calls: ownerCalls(`select * from public.dispatch_read_display_trees(-1, array['\xca7a']::bytea[], array[1]::smallint[])`),
 	},
+	"dispatch_role_held_hidden": {
+		Rows: []string{
+			catalogueProject, catalogueSession,
+			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ('role', 'cat-role', 'held_by', 'session', 'cat-session', now(), '{"kind":"session","id":"cat-session"}', 1)`,
+		},
+		Calls: ownerCalls(`select public.dispatch_role_held_hidden('cat-role', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`),
+	},
 	"dispatch_search_builtin_candidates": {
 		Rows:   catalogueSearched,
 		Calls:  ownerCalls(`select * from public.dispatch_search_builtin_candidates('catalogueword', null, ''::tsquery, null, null, null, null, null, null, null)`),
