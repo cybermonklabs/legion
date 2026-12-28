@@ -49,7 +49,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   One function, `repeats` (`src/host/identity.ts`), decides everywhere whether a copy is a message that the host already holds: against the records, a delivery in work, a line whose record a crash lost, a line of an earlier release, and Claude Code's inbox.
   It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.
   Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and exact words.
+  The names of a session's message leave its source out, since its card does not print one.
+  A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words, and so hides no event of the source.
   An exact person attempt includes its target, mode and text version, while a different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
+  A copy that only the 72 hours hide gets a record of its own, so that it stays hidden after them.
   A copy that shows to nobody by rule hides only copies that show to nobody too, since the same event can also come by a route that shows it.
   A card carries one mark for each name, a short hash under the store's secret, so a line alone answers as its record would, and a pasted or forged card answers nothing.
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
@@ -61,6 +64,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Optional unknown records remain byte-for-byte intact, and unsupported required records or unreadable initialized storage stop handling rather than become an empty history.
   Startup imports completed legacy effects and replaces follows at each detected older-writer takeover.
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
+  A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
 - A topic that a role left keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
   `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.
