@@ -29,7 +29,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { until } from "@legion/test-fixtures/wait";
 import { worldIssueKey } from "./rig-world";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { SCRIPT_RUN } from "./test-limit";
 import {
   fileBelow,
   GIT_COPY_LIMITS,
@@ -41,9 +41,8 @@ import {
   unknowns,
 } from "./visible-world";
 
-const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
 setDefaultTimeout(60_000);
-beforeEach(() => useRowGuard(ROW_LIMIT_MS));
+beforeEach(() => useRowGuard(60_000));
 
 const works = {
   planted: temporaryDirectory("visible-world-planted", { real: true }),
