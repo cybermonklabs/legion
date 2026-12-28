@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Tests of the clustered hub's websocket port and of the broker's NATS sign-in no longer fail when a
+  busy machine takes more than 2 to 10 seconds for a connect, a flush or a read.
+time: 2026-12-28T06:40:00Z
+custom:
+  Issue: INFRA-8088
