@@ -225,6 +225,11 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 			}); err != nil {
 				t.Fatal(err)
 			}
+			const reply = "67676767-6767-4767-8767-676767676767"
+			changeRow(t, database, `insert into messages (id, issue_key, target, author, body, in_reply_to, replies_to_quote)
+				select $1, issue_key, target, '{"kind":"user","id":"dave"}', 'a reply', id, 'unverified summary' from messages where id = $2`, reply, message)
+			changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
+				select issue_key, 'message.created', author, jsonb_build_object('id', id), false, 7 from messages where id = $1`, message)
 			changeRow(t, database, `insert into live_undelivered_marks_owed (message_id)
 				select $1::uuid from generate_series(1, $2::integer)`, message, UndeliveredMarksBatch)
 			const retained = `select
@@ -278,12 +283,81 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 				if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != UndeliveredMarksBatch || repaired != 1 {
 					t.Fatalf("resolved source took=%d repaired=%d (%v), want a retried repair", taken, repaired, err)
 				}
+				return
+			}
+
+			age := func() {
+				changeRow(t, database, `update live_undelivered_marks_owed set next_attempt_at = '-infinity', created_at = now() - $1::interval`, undeliveredMarkPatience)
+			}
+			everybody := []string{"HOME", "SOURCE", "MOVED", EveryProjectTarget}
+			if got := readableUndelivered(t, database, everybody...); got != 3 {
+				t.Fatalf("an all-public deployment shows %d of the summary, its reply and its event before the mark ends", got)
+			}
+			age()
+			if problem.name != "pending-note" {
+				changeRow(t, database, `insert into live_undelivered_marks_owed (message_id, next_attempt_at) values ($1, 'infinity')`, message)
+				if _, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || repaired != 0 {
+					t.Fatalf("drain beside a new mark repaired=%d (%v), want the message kept for a write that explains it", repaired, err)
+				}
+				age()
+			}
+			for {
+				taken, _, err := database.DrainUndeliveredMarks(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if taken == 0 {
+					break
+				}
+			}
+			if err := database.Pool.QueryRow(ctx, `select count(*) from live_undelivered_marks_owed`).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			if problem.cause == "" {
+				if pending == 0 {
+					t.Fatal("a mark ended while a key of its source was still owed")
+				}
+				return
+			}
+			if pending != 0 {
+				t.Fatalf("%d marks outlived %s", pending, undeliveredMarkPatience)
+			}
+			if got := readableUndelivered(t, database, everybody...); got != 3 {
+				t.Fatalf("an all-public deployment shows %d of the summary, its reply and its event once the mark ended", got)
+			}
+			if err := database.FillKeys(ctx, discardLog); err != nil {
+				t.Fatal(err)
+			}
+			changeRow(t, database, `update messages set body = body || ' edited' where id = $1`, message)
+			if got := readableUndelivered(t, database, "HOME", "SOURCE", "MOVED"); got != 0 {
+				t.Errorf("a member who may not read every project reads %d of the summary, its reply and its event", got)
+			}
+			if got := readableUndelivered(t, database, everybody...); got != 3 {
+				t.Errorf("a member of every project reads %d of the summary, its reply and its event", got)
 			}
 		})
 	}
 }
 
 //nolint:paralleltest // It captures the process-wide default logger through logtest.SetDefault.
+func readableUndelivered(t *testing.T, database *Store, sees ...string) int {
+	t.Helper()
+	var readable int
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local role dispatch_app`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_person', 'dave', true),
+			set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_sees', $1, true)`, strings.Join(sees, ",")); err != nil {
+			return err
+		}
+		return tx.QueryRow(t.Context(), `select (select count(*) from messages) + (select count(*) from events where type = 'message.created')`).Scan(&readable)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return readable
+}
+
 func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 	database := openTestStore(t)
 	ctx := t.Context()
@@ -323,6 +397,18 @@ func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 }
 
 //nolint:paralleltest // It captures the process-wide default logger through logtest.SetDefault.
+func TestUndeliveredMarksOfAMissingMessageEnd(t *testing.T) {
+	database := openTestStore(t)
+	changeRow(t, database, `insert into live_undelivered_marks_owed (message_id) values (gen_random_uuid())`)
+	if taken, repaired, err := database.DrainUndeliveredMarks(t.Context()); err != nil || taken != 1 || repaired != 0 {
+		t.Fatalf("drain took=%d repaired=%d (%v), want the mark taken with nothing to repair", taken, repaired, err)
+	}
+	var pending int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from live_undelivered_marks_owed`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("%d marks of a missing message remain (%v)", pending, err)
+	}
+}
+
 func TestUndeliveredMarksDeferAnOwnerWithoutLockingItsMessage(t *testing.T) {
 	database := openTestStore(t)
 	ctx := t.Context()

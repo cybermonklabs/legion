@@ -230,6 +230,7 @@ The three share one module, which pins their dependency versions, and one image;
   Use reports and item checks retain separate bounded service capacity.
 
 - Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
+  Where the sources of a summary stay unknown for ten minutes, only a reader who sees every project reads it, its message events and the replies that quote it.
   Retries attach only verified source identities and retain protection already copied.
   An unresolved summary remains an unfilled row; bounded late-marker repair acts per message and does not prevent unrelated ordinary messages or events from being read.
 

@@ -267,7 +267,7 @@ func liveRowSecuritySourceGuard(name string, table RowSecurityTable) string {
 		return `if (new.undelivered_role is null) <> (new.undelivered_event_ids is null) then
   raise exception 'undelivered message sources require both role and event ids' using errcode = 'foreign_key_violation';
 end if;
-if new.undelivered_role is not null and (tg_op = 'INSERT' or copy_replacing) then
+if new.undelivered_role is not null and (tg_op = 'INSERT' or copy_replacing and not (new.undelivered_role = '' and new.undelivered_event_ids = '{}')) then
   if btrim(new.undelivered_role) = '' or new.issue_key is null or cardinality(new.undelivered_event_ids) = 0
     or new.undelivered_event_ids is distinct from array(select distinct event_id from unnest(new.undelivered_event_ids) event_id where event_id > 0 order by event_id) then
     raise exception 'undelivered message sources require canonical event ids and an issue' using errcode = 'foreign_key_violation';

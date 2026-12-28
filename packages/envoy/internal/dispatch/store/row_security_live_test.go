@@ -117,6 +117,7 @@ func TestLiveUndeliveredMessageRejectsPartialAndCrossIssueSources(t *testing.T) 
 		{nil, []int64{event}, "HOME-1"},
 		{"reviewer", nil, "HOME-1"},
 		{"reviewer", []int64{}, "HOME-1"},
+		{"", []int64{}, "HOME-1"},
 		{"reviewer", []int64{event, event}, "HOME-1"},
 		{"reviewer", []int64{event, event + 1000000}, "HOME-1"},
 		{"reviewer", []int64{event}, "HOME-2"},
