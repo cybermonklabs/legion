@@ -302,7 +302,11 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 			t.Fatalf("direct message to %s: status=%d body=%s", targeted, created.Code, created.Body.String())
 		}
 		message := decodeBody[model.Message](t, created)
-		if attempts := messageAttempts(t, database, message.ID); len(attempts) != 1 ||
+		attempts := testwait.Until(t, fmt.Sprintf("message %s's attempt to settle", message.ID), func() ([]model.MessageDelivery, bool) {
+			attempts := messageAttempts(t, database, message.ID)
+			return attempts, len(attempts) != 1 || attempts[0].State != model.DeliveryStatePending
+		})
+		if len(attempts) != 1 ||
 			attempts[0].State != model.DeliveryStateSent || attempts[0].SessionID != targeted {
 			t.Fatalf("the message's attempts = %#v, want one sent attempt pinned to %s", attempts, targeted)
 		}
