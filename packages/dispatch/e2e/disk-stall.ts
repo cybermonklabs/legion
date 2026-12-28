@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -65,8 +66,12 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   chmodSync(dir, 0o755);
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
   const built = join(dir, library);
-  rmSync(built, { force: true });
   const prebuilt = (process.env[stallLibraryVariable] ?? "").trim();
+  if (prebuilt !== "" && sameFile(prebuilt, built)) {
+    chmodSync(built, 0o755);
+    return;
+  }
+  rmSync(built, { force: true });
   if (prebuilt !== "") {
     try {
       copyFileSync(prebuilt, built);
@@ -88,6 +93,15 @@ export async function buildStallLibrary(dir: string): Promise<void> {
     }
   }
   chmodSync(built, 0o755);
+}
+
+function sameFile(a: string, b: string): boolean {
+  try {
+    const [first, second] = [statSync(a), statSync(b)];
+    return first.dev === second.dev && first.ino === second.ino;
+  } catch {
+    return false;
+  }
 }
 
 const probeStatus = "fsync-stall-probe.rc";

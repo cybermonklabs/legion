@@ -560,6 +560,19 @@ function binariesProvider(
     await sqlAt(admin, [`create database ${databaseName}`], signal);
     await sqlAt(url, ["create extension vector"], signal);
   };
+  // Waits for both, so a failure leaves no extract writing into a directory that cleanup removes.
+  const extractWithStall = async (
+    archive: string,
+    data: string,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const [extracted, built] = await Promise.allSettled([
+      execFileAsync("tar", ["-xf", archive, "-C", data], { signal }),
+      stall?.built(),
+    ]);
+    if (extracted.status === "rejected") throw extracted.reason;
+    if (built.status === "rejected") throw built.reason;
+  };
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
@@ -641,12 +654,13 @@ function binariesProvider(
             if (previousArchive) {
               // Do not migrate the restored database until B is serving and A upgrades it.
               await restorePreviousPostgres(bin, privateData, previousArchive, signal);
+              await stall?.built();
               db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
             } else if (templateArchive !== undefined) {
               // The template took this run's migrations with build A's web build
-              // (e2e/build-layout-postgres.sh); B publishes its own when it starts.
+              // (e2e/build-layout-postgres.sh), so A finds its assets stored and B stores its own.
               mkdirSync(privateData);
-              await execFileAsync("tar", ["-xf", templateArchive, "-C", privateData], { signal });
+              await extractWithStall(templateArchive, privateData, signal);
               db = await startPrivateCluster(
                 bin,
                 privateData,
@@ -675,6 +689,7 @@ function binariesProvider(
                 signal?.removeEventListener("abort", abort);
                 await initialize.stop(2_000);
               }
+              await stall?.built();
               db = await startPrivateCluster(
                 bin,
                 privateData,
@@ -703,10 +718,7 @@ function binariesProvider(
         }
         if (templateArchive !== undefined) {
           mkdirSync(data);
-          await Promise.all([
-            execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal }),
-            stall?.built(),
-          ]);
+          await extractWithStall(templateArchive, data, signal);
         } else {
           template ??= makeTemplate(signal);
           await execFileAsync("cp", ["-a", await template, data]);
