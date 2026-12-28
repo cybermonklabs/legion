@@ -23,6 +23,7 @@ IMAGE_TAGS = {
 }
 
 BUILT_IMAGE_LOADERS = [
+    "//packages/envoy:dispatch_proof_image_built_load",
     "//packages/envoy:intake_receiver_image_built_load",
     "//packages/envoy:smoke_image_built_load",
     "//packages/envoy/infra/host/heldportwrapper:heldport_loader_built_load",

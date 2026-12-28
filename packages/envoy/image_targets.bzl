@@ -19,6 +19,7 @@ _ASSEMBLE = "//scripts:assemble-third-party-notices.sh"
 _COLLECT = "//scripts:go-third-party-notices.sh"
 _WORK = ["//:go_work", "//tools:pinned_go_licenses"]
 _LISTENER = "//packages/envoy/cmd/listener"
+_DISPATCH = "//packages/envoy/cmd/dispatch"
 _INFRA = "//packages/envoy/infra/cmd/envoy-infra"
 _RDS = "docker/rds-global-bundle.pem"
 _TELEMETRY = "//packages/envoy/internal/dispatch/telemetry:reader/redpanda-connect.yaml"
@@ -81,7 +82,7 @@ def _listener_image():
     binaries = {
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
-        "//packages/envoy/cmd/dispatch": "envoy-dispatch",
+        _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
         _LISTENER: "envoy-listener",
     }
@@ -123,11 +124,17 @@ def _listener_image():
             "$(location %s)" % _PLAIN_WORDS,
         ]),
     )
+    user, uid, home = "envoy", 999, "/home/envoy"
+    env = {
+        "DISPATCH_WEB_DIST": "/srv/dispatch-web",
+        "HOME": home,
+        "SSL_CERT_FILE": _CA_FILE,
+    }
     _program_layer(
         name = "smoke_application",
         binaries = binaries | {_INFRA: "envoy-infra"},
         notice = ":smoke_combined_notice",
-        uid = 999,
+        uid = uid,
         web = _WEB,
         assets = {
             _RDS: "etc/ssl/rds/global-bundle.pem",
@@ -137,9 +144,9 @@ def _listener_image():
     image_account(
         name = "smoke_account",
         base = _BOOKWORM,
-        user = "envoy",
-        uid = 999,
-        home = "/home/envoy",
+        user = user,
+        uid = uid,
+        home = home,
         owned_dirs = [
             "home/envoy",
             "home/envoy/.local",
@@ -148,24 +155,42 @@ def _listener_image():
             "srv/dispatch-web",
         ],
     )
+    debs = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener"))
     oci_image(
         name = "smoke_image",
         base = _BOOKWORM,
         entrypoint = ["/usr/local/bin/envoy-listener"],
-        env = {
-            "DISPATCH_WEB_DIST": "/srv/dispatch-web",
-            "HOME": "/home/envoy",
-            "SSL_CERT_FILE": _CA_FILE,
-        },
+        env = env,
         exposed_ports = ["9020/tcp"],
         labels = _SOURCE,
         target_compatible_with = ["@platforms//os:linux"],
-        tars = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener")) + [":smoke_account", ":smoke_application"],
-        user = "envoy",
+        tars = debs + [":smoke_account", ":smoke_application"],
+        user = user,
         visibility = ["//packages/envoy/infra/host/heldportwrapper:__pkg__"],
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)
+
+    # //scripts:dispatch_compose_credential_live_test loads its Dispatch image inside the test's own
+    # time and runs only envoy-dispatch from it, so its image is smoke_image with envoy-dispatch as
+    # its only program, beside the web app that Dispatch serves.
+    _program_layer(
+        name = "dispatch_proof_application",
+        binaries = {_DISPATCH: binaries[_DISPATCH]},
+        notice = ":smoke_combined_notice",
+        uid = uid,
+        web = _WEB,
+    )
+    oci_image(
+        name = "dispatch_proof_image",
+        base = _BOOKWORM,
+        entrypoint = ["/usr/local/bin/" + binaries[_DISPATCH]],
+        env = env,
+        labels = _SOURCE,
+        target_compatible_with = ["@platforms//os:linux"],
+        tars = debs + [":smoke_account", ":dispatch_proof_application"],
+        user = user,
+    )
 
 def envoy_images():
     """Declare the native-platform OCI artifacts in the Envoy package."""
