@@ -1164,6 +1164,29 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	}
 }
 
+// While no operation of a kind placed in CLIENTS publishes the private wake family today
+// (reviewed/supported-operations.json), no CLIENTS import carries it at either step, though the
+// notification stream captures it: a protected family crosses from CLIENTS with its first writer
+// there, and the change that gives a CLIENTS writer the family changes this test with it.
+func TestTheProtectedFamilyThatNoCLIENTSOperationPublishesCrossesFromNoCLIENTSAccount(t *testing.T) {
+	t.Parallel()
+	family := bus.PrivateLegionWakeSubjects()
+	require.Contains(t, bus.StreamCarriedSubjects(), family, "the notification stream's subjects")
+	fixtures, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+	require.NoError(t, err)
+	for _, step := range declaredSteps {
+		require.False(t, publishedFromClients(step, family), "an operation of a CLIENTS kind publishes %s at %s today", family, step)
+		for name, in := range map[string]Inputs{"bare": {}, "fixtures": fixtures} {
+			t.Run(string(step)+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				for _, i := range mustAccount(t, declared(t, step, in), ClientsAccount).ServiceImports {
+					require.False(t, natsgrant.SubjectsOverlap(i.Subject, family), "CLIENTS imports %s from %s, which carries %s", i.Subject, i.From, family)
+				}
+			})
+		}
+	}
+}
+
 const fixtureCatchupRequests = "layout.catchup.requests.>"
 
 var catchupDurables = map[string]string{"envoy-catchup": "ENVOY_CATCHUP_REQUESTS", "catchup-retirements": "ENVOY_NOTIFICATIONS"}

@@ -59,8 +59,9 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 }
 
 type ConsumerSpec struct {
-	Project      string
-	Repositories []ghrepo.Repository
+	Project       string
+	Repositories  []ghrepo.Repository
+	WakeTrustFile string
 
 	RankWatch func(key string, blockers []string) bool
 
@@ -119,6 +120,9 @@ type Consumers struct {
 	stream jetstream.Stream
 	lanes  []intakeLane
 	names  consumerNaming
+
+	projectWake              atomic.Pointer[projectWake]
+	waitingForWakeTrustMount bool
 
 	maxAge      time.Duration
 	created     time.Time
@@ -200,6 +204,9 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	now := spec.Clock.Now()
 	for i := range consumers.lanes {
 		consumers.lanes[i].progress.opened = now
+	}
+	if _, err := consumers.openProjectWake(ctx, stream.CachedInfo()); err != nil {
+		spec.Logger.Error("intake: project wake intake refused", "error", err)
 	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
@@ -450,7 +457,8 @@ func (c *Consumers) repositories() []ghrepo.Repository {
 }
 
 func (c *Consumers) Records() Records {
-	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created}
+	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created,
+		projectWake: c.projectWake.Load, js: c.js}
 }
 
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
@@ -502,6 +510,26 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
+	if spec.WakeTrustFile != "" && config.Durable == projectWakeConsumerName(spec.Project) {
+		current, err := readNotificationStream(ctx, js)
+		if err != nil {
+			return nil, err
+		}
+		floor, err := wakeFloor(ctx, pool, current.CachedInfo(), config.Durable)
+		if err != nil {
+			return nil, err
+		}
+		if floor > 0 {
+			config.OptStartSeq = max(floor+1, config.OptStartSeq)
+			config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
+		}
+	}
+	if config.OptStartSeq > 0 {
+		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
+			return nil, err
+		}
+		return stream.CreateConsumer(ctx, config)
+	}
 	start, stored, err := storedStreamTime(ctx, pool, config.Durable)
 	if err != nil {
 		return nil, err
@@ -860,10 +888,16 @@ func (p *consumerProgress) lastHandled() time.Time {
 // nothing. A scoped daemon's grant holds no STREAM.MSG.GET, and it opens no probe for the age, so
 // there only a message that this process holds has an age.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
-	lags := make([]ConsumerLag, len(c.lanes))
-	var reads sync.WaitGroup
+	progress := make([]*consumerProgress, len(c.lanes), len(c.lanes)+1)
 	for i := range c.lanes {
-		progress := c.lanes[i].progress
+		progress[i] = c.lanes[i].progress
+	}
+	if p := c.projectWake.Load(); p != nil {
+		progress = append(progress, p.progress)
+	}
+	lags := make([]ConsumerLag, len(progress))
+	var reads sync.WaitGroup
+	for i, progress := range progress {
 		reads.Go(func() { lags[i] = c.lagOf(ctx, progress) })
 	}
 	reads.Wait()
@@ -1006,6 +1040,9 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 		})
 	}
 	c.mu.Unlock()
+	if c.spec.WakeTrustFile != "" {
+		group.Go(func() error { return c.runProjectWake(consumeContext, handlers) })
+	}
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
 	})
@@ -1034,6 +1071,14 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		repositories, wanted := c.deliveryScope(subject)
 		run := consumerRun{spec: c.spec, repositories: repositories, links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
+		if p := c.projectWake.Load(); p != nil && progress == p.progress {
+			run.projectWake = p
+			run.wakeStreamID, run.unverified = c.projectWakeEvidence(ctx, p, metadata)
+			if run.unverified != nil {
+				logProjectWake(ctx, c.spec.Logger, slog.LevelWarn, "intake: project wake stream could not be verified",
+					progress.name, p.subject, metadata, run.unverified)
+			}
+		}
 		handle := consumeMessage
 		if !inFilter || !wanted {
 			handle = skipMessage
@@ -1199,9 +1244,19 @@ func skipMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
+	if run.unverified == nil && ownProjectWake(message.Subject(), spec.Project) &&
+		(metadata == nil || !run.projectWake.accepts(message.Subject(), run.wakeStreamID, metadata.Sequence.Stream)) {
+		logProjectWake(ctx, spec.Logger, slog.LevelWarn, "intake: refused a project wake outside the committed boundary",
+			projectWakeConsumerName(spec.Project), message.Subject(), metadata, nil)
+		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
+	}
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
+	}
+	if run.unverified != nil {
+		return run.failed(ctx, message, metadata, decoded, nakOutcome("intake: a project wake waits until its stream can be verified",
+			"nak the unverifiable project wake", run.unverified))
 	}
 
 	if decoded.Source != "dispatch" || decoded.Fact == nil {
@@ -1691,6 +1746,10 @@ func githubConsumerName(project string) string {
 
 func WakeConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
+}
+
+func projectWakeConsumerName(project string) string {
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)
 }
 
 func previousConsumerNames(project string) []string {

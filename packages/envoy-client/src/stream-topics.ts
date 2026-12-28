@@ -3,6 +3,7 @@ import {
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
+  PRIVATE_LEGION_WAKE_SUBJECTS,
   ROLE_TOPIC_PREFIX,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -77,6 +78,7 @@ export function shortKeysForRetry(
 const PRIVATE_STREAM_SUBJECTS = [
   `${AGENT_TOPIC_PREFIX}>`,
   `${LEGION_NOTICE_TOPIC_PREFIX}>`,
+  PRIVATE_LEGION_WAKE_SUBJECTS,
   `${EXCEPTION_TOPIC_PREFIX}${AGENT_TOPIC_PREFIX}>`,
   `${EXCEPTION_TOPIC_PREFIX}notifications.team.>`,
   "notifications.envoy.kept.>",

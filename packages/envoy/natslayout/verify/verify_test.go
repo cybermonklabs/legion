@@ -601,6 +601,10 @@ func verifierRows() []verifierRow {
 			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, "notifications.legion.*.wake")
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.FanoutAccount, "notifications.legion.*.wake", natslayout.SameName())
 		}, RuleWakeCrossing, "notifications.legion.*.wake", false},
+		{"private-wake-crossing-as-stream-import", firstHold, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, "private.*.notifications.legion.*.wake")
+			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.FanoutAccount, "private.*.notifications.legion.*.wake", natslayout.SameName())
+		}, RuleWakeCrossing, "private.*.notifications.legion.*.wake", false},
 		{"wake-crossing-onto-shared-wake", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, bus.LegionWakeTopic, "")
 		}, RuleWakeCrossing, bus.LegionWakeTopic, false},
