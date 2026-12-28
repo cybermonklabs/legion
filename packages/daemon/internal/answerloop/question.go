@@ -798,7 +798,7 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	holder, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(record.AnswerKeyPrefix+q.ID, q.ForwardRefusals))
 =======
 	taken, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(answerDedupePrefix+q.ID, q.ForwardRefusals))
->>>>>>> 304e1d8d4cab1819dd7446491f1ed16db4fb5a28
+>>>>>>> 507e440f3fa
 	if errors.Is(err, notify.ErrPublishRefused) {
 		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID); noted != nil {
 			return fmt.Errorf("forward the question to %s: %w; counting the refusal did not confirm its commit: %w", q.Token, err, noted)

@@ -25,6 +25,8 @@ func (r *outbox) logSuperseded(ctx context.Context, row record.OutboxRow, line s
 	})
 }
 
+// earlierHolder says whether the session that published names is an earlier holder of role than one the daemon
+// has seen, and otherwise raises the role's epoch in the transaction that records whom the message reached.
 func earlierHolder(ctx context.Context, tx pgx.Tx, role string, published notify.Published) (*supervise.SupersededError, error) {
 	err := store.RaiseRoleEpoch(ctx, tx, role, published.Epoch)
 	var superseded *supervise.SupersededError

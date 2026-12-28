@@ -86,7 +86,7 @@ func callListener(t *testing.T, cfg config.Config, credential listenerCredential
 	if _, err := credential.publisher(cfg.EnvoyURL).Publish(ctx, notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
 		t.Fatalf("the outbox's publish: %v", err)
 	}
-	if _, err := roleHolderLookup(cfg.EnvoyURL, credential)(ctx, "legion-example-controller"); err != nil {
+	if _, err := (plan{listener: credential}).roleHolder(cfg.EnvoyURL)(ctx, "legion-example-controller"); err != nil {
 		t.Fatalf("the supervisor's role lookup: %v", err)
 	}
 	var inFlight sessionStopsInFlight
