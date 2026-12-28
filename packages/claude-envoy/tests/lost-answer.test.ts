@@ -5,6 +5,7 @@ import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts
 import { DispatchNoRouteError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import {
+  asMessageFrame,
   cardCommand,
   DIRECT_POST,
   type DirectReplyStandIn,
@@ -38,6 +39,7 @@ import {
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, FakeNotifier, sessionOptions, useScratchState } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 const SESSION = "ses_claude"
 const QUESTION = "What blocks the release?"
@@ -134,7 +136,7 @@ async function start(
   const notifier =
     host === "Codex"
       ? codexCardNotifier(codex.deliver)
-      : claudeNotifier(claude, inPane ? pane : undefined)
+      : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined)
   const session = await startChannelSession(
     sessionOptions(identity, directory, {
       configFile,
@@ -157,6 +159,7 @@ async function start(
               deliver: codex.deliver,
             })
           : createUserTurnRouter({
+              ...NO_TRANSCRIPT,
               ...shared,
               effortPicked: () => undefined,
               refreshSettings: () => undefined,
@@ -237,6 +240,23 @@ for (const { host, shown, outcome } of [
       expect(notice).toContain(QUESTION)
       expect(notice).toContain(ANSWER)
       expect(notice).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`)
+    })
+
+    test("an answer to a post in the form of a message is told after Dispatch refused it, with the command of its card", async () => {
+      const standIn = directReplyStandIn(() => "unknown post")
+      const { take, told } = await start(host, standIn)
+      const raw = asMessageFrame(SIDE_QUESTION)
+
+      take(raw)
+      await turnsUntil("the notice", () => told().length > 0)
+      await noMore()
+
+      expect(standIn.tries.map(({ body }) => body)).toEqual([ANSWER, undefined])
+      expect(told()).toHaveLength(1)
+      const [notice = ""] = told()
+      expect(notice).toContain("did not store your answer")
+      expect(notice).toContain(ANSWER)
+      expect(notice).toEndWith(`: ${cardCommand(raw, SESSION)}`)
     })
 
     test("an answer that a later try stores brings no notice", async () => {
@@ -437,7 +457,8 @@ for (const { post, error, settlement, notice } of [
       { isOpen: () => true, started: () => undefined, replyOnClose: () => undefined },
     )
 
-    if (typeof taken !== "object") throw new Error(`the command ended as ${String(taken)}`)
+    if (typeof taken !== "object" || !("settlement" in taken))
+      throw new Error(`the command ended as ${String(taken)}`)
     expect({ settlement: await taken.settlement, told }).toEqual({
       settlement,
       told:
