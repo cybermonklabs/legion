@@ -3113,6 +3113,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 		name, statement    string
 		unfiltered         bool
 		meaning            bool
+		held               bool
 		live               string
 		arguments          []any
 		settings           []string
@@ -3122,7 +3123,12 @@ func searchAtACutAnswersMains(t *testing.T) {
 	var cases []cutCase
 	var oracle []searchAtACutRead
 	for _, shape := range searchAtACutShapes(word, project, since) {
-		if !part.holds(shape) {
+		// The unfiltered first page of main's unscoped meaning statement checks the world each meaning
+		// comparison rests on: that main finds the other project's message, and that the document and
+		// comment arms change its answer. Each part checks its own world, so a part that does not hold
+		// such a shape still reads main's answer to it, with no subtest.
+		held := part.holds(shape)
+		if !held && !(shape.statement.meaning && !shape.statement.scoped && shape.unfiltered) {
 			continue
 		}
 		statement, parameters := shape.statement, shape.parameters
@@ -3144,7 +3150,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 		}
 		c := cutCase{
 			name: shape.name, statement: statement.name, unfiltered: shape.unfiltered, meaning: statement.meaning,
-			live: live, arguments: arguments, settings: settings,
+			held: held, live: live, arguments: arguments, settings: settings,
 			mainRead: len(oracle), bothRead: -1,
 		}
 		oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set),
@@ -3201,15 +3207,19 @@ func searchAtACutAnswersMains(t *testing.T) {
 	if atTheCut != "version" {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
-	lives := make([]searchAtACutRead, len(cases))
-	for at, c := range cases {
-		lives[at] = searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings}
+	var lives []searchAtACutRead
+	var checked []cutCase
+	for _, c := range cases {
+		if c.held {
+			lives = append(lives, searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings})
+			checked = append(checked, c)
+		}
 	}
 	gotten, finished := readAtACut(ctx, w.database, lives)
 	if finished != nil {
-		t.Errorf("finish the oracle reads: %v", finished)
+		t.Errorf("finish this build's reads: %v", finished)
 	}
-	for at, c := range cases {
+	for at, c := range checked {
 		t.Run(c.name, func(t *testing.T) {
 			got := gotten[at]
 			if got.err != nil {
