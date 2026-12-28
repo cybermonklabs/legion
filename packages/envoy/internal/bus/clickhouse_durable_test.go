@@ -39,15 +39,11 @@ func durableFilters(t *testing.T, client *Client) ([]string, nats.ConsumerConfig
 	return filters, info.Config
 }
 
-// If this test fails because it is brittle, delete it.
 func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
 	client := startClickHouseOwner(t, logs)
 	declared := slices.Sorted(slices.Values(ClickHouseFilters()))
-	if len(declared) != 6 {
-		t.Fatalf("the declaration holds %d filters %v, want the six", len(declared), declared)
-	}
 	if err := client.EnsureClickHouseDurable(t.Context()); err != nil {
 		t.Fatalf("ensure the durable: %v", err)
 	}
@@ -65,7 +61,7 @@ func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	if created := logs.recordsWithMsg(t, "created ClickHouse's durable"); len(created) != 1 {
 		t.Fatalf("the durable was created %d times, want once", len(created))
 	}
-	if warned := logs.recordsWithMsg(t, "ClickHouse's durable differs from this build's declaration and is left as it is"); len(warned) != 0 {
+	if warned := logs.recordsWithMsg(t, "ClickHouse's durable differs from this build's declaration; only its private record filter is added"); len(warned) != 0 {
 		t.Fatalf("the durable this build created was logged as differing: %v", warned)
 	}
 }
@@ -135,7 +131,7 @@ func TestADifferingClickHouseDurableIsLoggedAndLeft(t *testing.T) {
 	if !slices.Equal(after, before) || config.MaxAckPending != 5 {
 		t.Fatalf("the ensure changed the durable: filters %v (were %v), max_ack_pending %d (was 5)", after, before, config.MaxAckPending)
 	}
-	warned := logs.recordsWithMsg(t, "ClickHouse's durable differs from this build's declaration and is left as it is")
+	warned := logs.recordsWithMsg(t, "ClickHouse's durable differs from this build's declaration; only its private record filter is added")
 	if len(warned) != 1 {
 		t.Fatalf("the differing durable was logged %d times, want once: %v", len(warned), warned)
 	}

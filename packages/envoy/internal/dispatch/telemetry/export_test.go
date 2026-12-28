@@ -1,6 +1,9 @@
 package telemetry
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // SchemaFiles is the embedded migration set, from which a control takes a view's statement as the
 // migration writes it, to make it again with one rule changed (timeline_test.go,
@@ -19,3 +22,19 @@ func DropViewerFilter(t testing.TB) {
 	viewerClause = func([]string) string { return "1" }
 	t.Cleanup(func() { viewerClause = kept })
 }
+
+// slowStoreProofBudget is the time that a test's refresh gives the capture and the proofs of public
+// records, so that a store that writes slowly finishes both in the one refresh that the test reads.
+const slowStoreProofBudget = time.Minute
+
+// NewSnapshotForTest supplies a previously completed observation for source-order and grant tests.
+func NewSnapshotForTest(client *Client, current []Visibility) *Snapshot {
+	rows := make(map[string]Visibility, len(current))
+	for _, project := range current {
+		rows[project.Project] = project
+	}
+	return &Snapshot{client: client, rows: rows, proofBudget: slowStoreProofBudget}
+}
+
+// AllowSlowStore gives the refreshes of a snapshot that Run returned the time of NewSnapshotForTest.
+func (s *Snapshot) AllowSlowStore() { s.proofBudget = slowStoreProofBudget }
