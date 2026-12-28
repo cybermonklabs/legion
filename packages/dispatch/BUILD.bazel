@@ -863,7 +863,7 @@ _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
-_LINE615 = [("", 0)] + [(fault, turn) for turn in range(3) for fault in ["slow", "late", "none", "both", "chromium", "webkit", "never", "blank", "stuck"]]
+_LINE615 = [("", 0)] + [(fault, turn) for turn in range(3) for fault in ["slow", "late", "none", "both", "chromium", "webkit", "never", "blank", "stuck", "profile"]]
 
 [
     bun_script_test(

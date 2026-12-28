@@ -474,6 +474,24 @@ export default defineConfig({
     process.env.LINE615_FAULT !== undefined
       ? parallelProjects.map((project) => ({
           ...project,
+          ...(process.env.LINE615_FAULT === "profile" && project.name === "firefox"
+            ? {
+                use: {
+                  ...project.use,
+                  launchOptions: {
+                    env: {
+                      ...(process.env as Record<string, string>),
+                      MOZ_PROFILER_STARTUP: "1",
+                      MOZ_PROFILER_STARTUP_ENTRIES: "16777216",
+                      MOZ_PROFILER_STARTUP_FEATURES: "js,stackwalk,cpu",
+                      MOZ_PROFILER_STARTUP_FILTERS: "GeckoMain,DOM Worker",
+                      MOZ_PROFILER_STARTUP_INTERVAL: "10",
+                      MOZ_PROFILER_SHUTDOWN: `${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/firefox-profile-%p.json`,
+                    },
+                  },
+                },
+              }
+            : {}),
           grep: project.name === ({ chromium: "chromium", webkit: "webkit" }[process.env.LINE615_FAULT ?? ""] ?? "firefox") ? /a reader who opens the live view while a long turn streams/ : /(?!)/,
         }))
       : harnessProcessCount === 2
