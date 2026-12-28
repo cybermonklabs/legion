@@ -10,11 +10,11 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs the package under `-race` as one binary in 46 shards in the `test-arm64` legs.
+The GitHub `ci` job runs only small tests (`--test_size_filters=small`); the deployment's full-suite run (`bazel test //...`, published as `legion/full-suite`, see [running-tests-with-bazel.md](running-tests-with-bazel.md)) runs the package under `-race` as one binary in 46 shards.
 `api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_46` run the rest.
 Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
-its source-guard tests, the two tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), and the walk of every route that answers stored text (`api_stored_text_routes_test`), run by name as targets of their own in the same legs.
-`docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
+its source-guard tests, the two tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), and the walk of every route that answers stored text (`api_stored_text_routes_test`, medium like the shards), run by name as targets of their own in the same run.
+`docs` runs under `-race` in the same run as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
