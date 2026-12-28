@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const readyReleaseTimeout = 30 * time.Second
@@ -93,6 +94,7 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 		return
 	}
 	w.readied.add(c.Token)
+	w.readiedEntries.add(c.Token)
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {
@@ -252,4 +254,40 @@ func (w *workflowRuntime) releaseReadied(ctx context.Context) {
 			w.log.Error("release the notices waiting for ready architects", "architects", architects, "error", err)
 		}
 	}
+}
+
+const readiedEntryLine = "workflow: a ready architect is sent the work of the entry it is owed"
+
+func (w *workflowRuntime) sendReadiedEntries(ctx context.Context) {
+	for {
+		architects, ok := w.readiedEntries.take(ctx)
+		if !ok {
+			return
+		}
+		for _, architect := range architects {
+			if err := w.sendReadiedEntry(ctx, architect); err != nil && ctx.Err() == nil {
+				w.log.Error("queue the start of the entry a ready architect is owed", "architect", architect, "error", err)
+			}
+		}
+	}
+}
+
+func (w *workflowRuntime) sendReadiedEntry(ctx context.Context, architect claim.Token) error {
+	issue, ok := architect.IssueKey()
+	if !ok {
+		return nil
+	}
+	sending, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
+	defer cancel()
+	var sent bool
+	err := store.TransactScoped(sending, w.pool, "queue the start of a ready architect's owed entry", treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			sent, err = w.engine.ArchitectOwedEntry(ctx, tx, issue, architect)
+			return err
+		})
+	if err == nil && sent {
+		w.log.Info(readiedEntryLine, "architect", architect, "issue", issue)
+	}
+	return err
 }
