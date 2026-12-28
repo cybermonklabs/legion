@@ -30,6 +30,8 @@ const CANARY = [
 ].join("\n");
 const RULE_MESSAGE = "no-test-sleep: ";
 
+const SLEEP_NEEDLES = ["sleep", "setTimeout", "realTime", "waitForTimeout", "fake-clock", "timers/promises"];
+
 const problems: string[] = [];
 
 function problem(where: string, what: string): void {
@@ -133,6 +135,14 @@ function checkDiscovery(files: readonly string[]): void {
   }
 }
 
+function needsPlugin(file: string): boolean {
+  const text = readFileSync(join(ROOT, file), "utf8");
+  for (const needle of SLEEP_NEEDLES) {
+    if (text.includes(needle)) return true;
+  }
+  return false;
+}
+
 function diagnosticFile(diagnostic: Json): string {
   const location = diagnostic["location"];
   const path = isObject(location) ? location["path"] : undefined;
@@ -175,9 +185,16 @@ function lint(files: readonly string[]): Map<string, Sleep[]> {
     `check-biome-sleeps-canary-${randomUUID()}.test.ts`
   );
   const sleeps = new Map<string, Sleep[]>();
+  const pluginSet = new Set<string>();
+  for (const f of files) {
+    if (needsPlugin(f)) pluginSet.add(f);
+  }
+  const pluginFiles = files.filter((f) => pluginSet.has(f));
+  const cleanFiles = files.filter((f) => !pluginSet.has(f));
   writeFileSync(join(ROOT, canary), CANARY, { flag: "wx" });
   try {
-    for (const batch of batches(files)) {
+    const pluginBatches = pluginFiles.length > 0 ? batches(pluginFiles) : [[] as string[]];
+    for (const batch of pluginBatches) {
       const what = "Biome's run of the plugin";
       const done = run([
         BIOME,
@@ -189,7 +206,8 @@ function lint(files: readonly string[]): Map<string, Sleep[]> {
         canary,
       ]);
       let canaryReported = false;
-      for (const diagnostic of reportOf(done, what)) {
+      const diagnostics = reportOf(done, what);
+      for (const diagnostic of diagnostics) {
         if (!isObject(diagnostic)) continue;
         const file = diagnosticFile(diagnostic);
         const text = typeof diagnostic["message"] === "string" ? diagnostic["message"] : "";
@@ -217,6 +235,32 @@ function lint(files: readonly string[]): Map<string, Sleep[]> {
           CONFIG,
           `the plugin did not report its canary, ${canary}, a test file of this run that holds one Bun.sleep call, so Biome skipped the plugin or the plugin failed to run, and the rule may not run on this test's files`
         );
+      }
+    }
+    for (const batch of batches(cleanFiles)) {
+      const what = "Biome's check of files the plugin does not need to scan";
+      const done = run([
+        BIOME,
+        "lint",
+        `--config-path=${CONFIG}`,
+        "--reporter=json",
+        "--max-diagnostics=none",
+        "--skip=plugin",
+        ...batch,
+      ]);
+      const diagnostics = reportOf(done, what);
+      for (const diagnostic of diagnostics) {
+        if (!isObject(diagnostic)) continue;
+        const file = diagnosticFile(diagnostic);
+        const text = typeof diagnostic["message"] === "string" ? diagnostic["message"] : "";
+        const severity = diagnostic["severity"];
+        const category = diagnostic["category"];
+        if (severity === "error" || category === "plugin") {
+          problem(
+            file === "" ? CONFIG : file,
+            `Biome reported ${String(category)}: ${text.replace(/\s*\n\s*/g, " ")}`
+          );
+        }
       }
     }
   } finally {
