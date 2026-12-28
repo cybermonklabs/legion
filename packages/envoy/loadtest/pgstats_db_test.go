@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -91,9 +93,45 @@ func TestPGStatsReadsIOAndRelationSizesFromARealServer(t *testing.T) {
 	if buffers, err := db.sharedBuffers(ctx); err != nil || buffers != setting {
 		t.Errorf("sharedBuffers answered %d (%v), want shared_buffers' %d bytes", buffers, err, setting)
 	}
-	if s, err := db.activity(ctx); err != nil || s.Waiting == nil || s.At.IsZero() {
-		t.Errorf("activity answered %+v (%v), want a sample with its waits", s, err)
+	if s, err := db.activity(ctx); err != nil || s.Waiting == nil || s.At.IsZero() || s.Sending != 0 {
+		t.Errorf("activity answered %+v (%v), want a sample with its waits and no backend that sends", s, err)
 	}
+}
+
+// TestPGStatsCountsABackendThatWaitsToSend: a client that stops reading leaves its backend active in
+// ClientWrite, which the sample counts apart from the other waits on a client.
+func TestPGStatsCountsABackendThatWaitsToSend(t *testing.T) {
+	admin := shapeTestAdmin(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	dsn := testdb.DatabaseOn(t, admin, "", "pgstats_sending_test")
+	db, err := openPGStats(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.close()
+	reader, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread, w := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = reader.PgConn().CopyTo(ctx, w, `copy (select repeat('x', 1000000) from generate_series(1, 200)) to stdout`)
+	}()
+	defer func() {
+		cancel()
+		_ = unread.Close()
+		<-done
+		_ = reader.Close(context.Background())
+	}()
+	testwait.Eventually(t, "a backend that waits to send", func() bool {
+		s, err := db.activity(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Sending == 1 && s.Active == 1 && s.Waiting["Client"] == 1
+	})
 }
 
 func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testing.T) {

@@ -95,6 +95,8 @@ type pgActivitySample struct {
 	At      time.Time      `json:"at"`
 	Active  int            `json:"active"`
 	Waiting map[string]int `json:"waiting"`
+	// Sending are the active backends that wait for their client to take what they send (ClientWrite).
+	Sending int `json:"sending"`
 }
 
 type pgSearchStatements struct {
@@ -392,7 +394,7 @@ func (d *pgxStatsDB) sharedBuffers(ctx context.Context) (int64, error) {
 }
 
 func (d *pgxStatsDB) activity(ctx context.Context) (pgActivitySample, error) {
-	rows, err := d.conn.Query(ctx, `select coalesce(wait_event_type, ''), count(*)::int from pg_catalog.pg_stat_activity
+	rows, err := d.conn.Query(ctx, `select coalesce(wait_event_type, ''), count(*)::int, (count(*) filter (where wait_event = 'ClientWrite'))::int from pg_catalog.pg_stat_activity
 where state = 'active' and pid <> pg_catalog.pg_backend_pid()
 group by 1`)
 	if err != nil {
@@ -402,11 +404,11 @@ group by 1`)
 	s := pgActivitySample{At: time.Now().UTC(), Waiting: map[string]int{}}
 	for rows.Next() {
 		var kind string
-		var n int
-		if err := rows.Scan(&kind, &n); err != nil {
+		var n, sending int
+		if err := rows.Scan(&kind, &n, &sending); err != nil {
 			return pgActivitySample{}, err
 		}
-		s.Active += n
+		s.Active, s.Sending = s.Active+n, s.Sending+sending
 		if kind != "" {
 			s.Waiting[kind] = n
 		}

@@ -399,6 +399,7 @@ const (
 	measureDiskReadBytes             = "db.disk.read_bytes_per_s"
 	measureDiskWriteIOPS             = "db.disk.write_iops"
 	measureDiskWriteBytes            = "db.disk.write_bytes_per_s"
+	measureSentBytes                 = "db.network.sent_bytes"
 	measureMemoryTotalUsageMax       = "db.memory.total_usage_max"
 	measureMemoryQuota               = "db.memory.quota"
 	measureMemoryComponents          = "db.memory.components"
@@ -505,6 +506,7 @@ func readingsMeasures(in judgeInput) []measure {
 		out = append(out, rateMeasures(measureDiskReadBytes, unitBytesPerSecond, f.ReadBytes, l.ReadMiBps*mibBytes, "-read-limit-mibps")...)
 		out = append(out, rateMeasures(measureDiskWriteIOPS, unitWritesPerSecond, f.WriteOps, l.WriteIOPS, "-write-limit-iops")...)
 		out = append(out, rateMeasures(measureDiskWriteBytes, unitBytesPerSecond, f.WriteBytes, l.WriteMiBps*mibBytes, "-write-limit-mibps")...)
+		out = append(out, rateOnlyMeasures(measureSentBytes, unitBytesPerSecond, f.SentBytes)...)
 		out = append(out, diagnostic(measureMemoryTotalUsageMax, f.Memory.TotalUsageMaxBytes, unitBytes),
 			cloudsqlMeasure(measureMemoryQuota, f.Memory.QuotaBytes, unitBytes, f.Memory.QuotaMetric))
 	}
@@ -522,12 +524,16 @@ func readingsMeasures(in judgeInput) []measure {
 	return out
 }
 
-func rateMeasures(base, unit string, r cloudsqlRate, limit float64, flag string) []measure {
-	out := []measure{
+func rateOnlyMeasures(base, unit string, r cloudsqlRate) []measure {
+	return []measure{
 		cloudsqlMeasure(base+".mean", r.PerSMean, unit, r.Metric),
 		cloudsqlMeasure(base+".p95_1m", r.PerSP95, unit, r.Metric),
 		cloudsqlMeasure(base+".max_1m", r.PerSMax1m, unit, r.Metric),
 	}
+}
+
+func rateMeasures(base, unit string, r cloudsqlRate, limit float64, flag string) []measure {
+	out := rateOnlyMeasures(base, unit, r)
 	id := base + ".max_1m_of_limit"
 	switch {
 	case limit <= 0:
@@ -734,9 +740,28 @@ type limitingMinute struct {
 	CPU         *float64       `json:"cpu"`
 	DiskShare   *float64       `json:"disk_share"`
 	DiskShareOf string         `json:"disk_share_of,omitempty"`
+	SentBytes   *float64       `json:"sent_bytes"`
 	Active      *int           `json:"active"`
 	Waiting     map[string]int `json:"waiting,omitempty"`
+	Sending     *int           `json:"sending"`
 	Limiting    string         `json:"limiting,omitempty"`
+}
+
+// limitingSentShare is how near the window's most bytes a minute sends to stand at a ceiling. Google
+// publishes no limit for a Cloud SQL instance's network, so the ceiling is read from the run.
+const limitingSentShare = 0.95
+
+// sends says whether the network holds the minute: it sends about the most that any minute does, and
+// more active backends wait for the client to take their bytes than run on the CPU.
+func (r limitingMinute) sends(most float64) bool {
+	if r.SentBytes == nil || r.Active == nil || *r.SentBytes < limitingSentShare*most {
+		return false
+	}
+	running := *r.Active
+	for _, n := range r.Waiting {
+		running -= n
+	}
+	return *r.Sending > running
 }
 
 func limitingMinutesOf(in judgeInput) []limitingMinute {
@@ -785,21 +810,32 @@ func limitingMinutesOf(in judgeInput) []limitingMinute {
 			}
 		}
 	}
+	most := 0.0
+	if f := in.CloudSQLIO; f != nil {
+		for _, p := range f.SentBytes.Points {
+			if r := row(p.At.Add(-cloudsqlAlignment)); r != nil {
+				r.SentBytes, most = new(p.Delta), max(most, p.Delta)
+			}
+		}
+	}
 	if in.Activity != nil {
 		for _, s := range in.Activity.Samples {
 			if r := row(s.At); r != nil {
-				r.Active, r.Waiting = new(s.Active), s.Waiting
+				r.Active, r.Waiting, r.Sending = new(s.Active), s.Waiting, new(s.Sending)
 			}
 		}
 	}
 	out := make([]limitingMinute, 0, len(rows))
 	for _, minute := range slices.SortedFunc(maps.Keys(rows), time.Time.Compare) {
 		r := rows[minute]
-		if r.CPU != nil && r.DiskShare != nil {
+		switch {
+		case r.sends(most):
+			r.Limiting = "network"
+		case r.CPU == nil || r.DiskShare == nil:
+		case *r.CPU >= *r.DiskShare:
+			r.Limiting = "cpu"
+		default:
 			r.Limiting = "disk"
-			if *r.CPU >= *r.DiskShare {
-				r.Limiting = "cpu"
-			}
 		}
 		out = append(out, *r)
 	}
@@ -807,23 +843,35 @@ func limitingMinutesOf(in judgeInput) []limitingMinute {
 }
 
 const (
-	measureLimitingCPUMinutes  = "db.limiting.cpu_minutes"
-	measureLimitingDiskMinutes = "db.limiting.disk_minutes"
-	measureBackendsActiveMax   = "db.backends.active.max_1m"
-	measureBackendsWaitingMax  = "db.backends.waiting.%s.max_1m"
+	measureLimitingCPUMinutes     = "db.limiting.cpu_minutes"
+	measureLimitingDiskMinutes    = "db.limiting.disk_minutes"
+	measureLimitingNetworkMinutes = "db.limiting.network_minutes"
+	measureBackendsActiveMax      = "db.backends.active.max_1m"
+	measureBackendsWaitingMax     = "db.backends.waiting.%s.max_1m"
+	measureBackendsSendingMax     = "db.backends.sending.max_1m"
 )
 
 func limitingMeasures(rows []limitingMinute, activity *pgActivityWindow) []measure {
-	cpu, disk := 0, 0
+	cpu, disk, network, sampled := 0, 0, 0, 0
 	for _, r := range rows {
+		if r.SentBytes != nil && r.Active != nil {
+			sampled++
+		}
 		switch r.Limiting {
 		case "cpu":
 			cpu++
 		case "disk":
 			disk++
+		case "network":
+			network++
 		}
 	}
-	var out []measure
+	net := unmeasuredDiagnostic(measureLimitingNetworkMinutes, unitCount, "no minute of the window holds both the bytes the instance sent ("+cloudsqlIOFileName+") and a sample of its active backends ("+pgStatementsFileName+"'s activity)")
+	if sampled > 0 {
+		net = diagnostic(measureLimitingNetworkMinutes, float64(network), unitCount)
+		net.Reason = fmt.Sprintf("the minutes of the %d holding both readings in which the instance sends at least %g of the window's most bytes a minute and more active backends wait to send (ClientWrite) than run on the CPU; no other resource counts such a minute", sampled, limitingSentShare)
+	}
+	out := []measure{net}
 	if cpu+disk == 0 {
 		why := "no minute of the window holds both the CPU and the disk's share of a limit the judge was given (-read-limit-iops, -read-limit-mibps, -write-limit-iops, -write-limit-mibps)"
 		out = append(out, unmeasuredDiagnostic(measureLimitingCPUMinutes, unitCount, why), unmeasuredDiagnostic(measureLimitingDiskMinutes, unitCount, why))
@@ -839,16 +887,16 @@ func limitingMeasures(rows []limitingMinute, activity *pgActivityWindow) []measu
 	case len(activity.Samples) == 0:
 		return append(out, unmeasuredDiagnostic(measureBackendsActiveMax, unitCount, fmt.Sprintf("pg-statements took no sample of pg_stat_activity (%d reads failed)", activity.Failures)))
 	}
-	active, waiting := 0, map[string]int{}
+	active, sending, waiting := 0, 0, map[string]int{}
 	for _, s := range activity.Samples {
-		active = max(active, s.Active)
+		active, sending = max(active, s.Active), max(sending, s.Sending)
 		for kind, n := range s.Waiting {
 			waiting[kind] = max(waiting[kind], n)
 		}
 	}
 	m := diagnostic(measureBackendsActiveMax, float64(active), unitCount)
 	m.Reason = fmt.Sprintf("the most backends in state active in one of %d samples of pg_stat_activity, one every %g s", len(activity.Samples), activity.IntervalS)
-	out = append(out, m)
+	out = append(out, m, diagnostic(measureBackendsSendingMax, float64(sending), unitCount))
 	for _, kind := range sortedKeys(waiting) {
 		out = append(out, diagnostic(fmt.Sprintf(measureBackendsWaitingMax, kind), float64(waiting[kind]), unitCount))
 	}
@@ -1118,6 +1166,7 @@ func readingsSeriesOf(in judgeInput) []readingSeries {
 		add(measureDiskReadBytes, unitBytesPerSecond, f.ReadBytes.Metric, perSecond(f.ReadBytes))
 		add(measureDiskWriteIOPS, unitWritesPerSecond, f.WriteOps.Metric, perSecond(f.WriteOps))
 		add(measureDiskWriteBytes, unitBytesPerSecond, f.WriteBytes.Metric, perSecond(f.WriteBytes))
+		add(measureSentBytes, unitBytesPerSecond, f.SentBytes.Metric, perSecond(f.SentBytes))
 		for _, c := range f.MemoryComponents.Components {
 			add(measureMemoryComponents+"."+strings.ToLower(c.Component), unitPercent, f.MemoryComponents.Metric, c.Points)
 		}
@@ -1126,14 +1175,16 @@ func readingsSeriesOf(in judgeInput) []readingSeries {
 	}
 	if a := in.Activity; a != nil {
 		kinds := map[string]bool{}
-		var active []cloudsqlGaugePoint
+		var active, sending []cloudsqlGaugePoint
 		for _, s := range a.Samples {
 			active = append(active, cloudsqlGaugePoint{At: s.At, Value: float64(s.Active)})
+			sending = append(sending, cloudsqlGaugePoint{At: s.At, Value: float64(s.Sending)})
 			for kind := range s.Waiting {
 				kinds[kind] = true
 			}
 		}
 		add("db.backends.active", unitCount, "pg_stat_activity", active)
+		add("db.backends.sending", unitCount, "pg_stat_activity's ClientWrite", sending)
 		for _, kind := range sortedKeys(kinds) {
 			var waiting []cloudsqlGaugePoint
 			for _, s := range a.Samples {
@@ -1180,8 +1231,8 @@ func renderReadingsMarkdown(b *strings.Builder, r *reportReadings) {
 	}
 	if len(r.Limiting) > 0 {
 		fmt.Fprint(b, "\n## The resource that limits the shape, by minute\n\n")
-		fmt.Fprintln(b, "| minute | CPU | disk's share of its limit | active backends | waiting | limiting |")
-		fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
+		fmt.Fprintln(b, "| minute | CPU | disk's share of its limit | GB sent | active backends | waiting | waiting to send | limiting |")
+		fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- |")
 		shown := func(p *float64) string {
 			if p == nil {
 				return "—"
@@ -1189,9 +1240,12 @@ func renderReadingsMarkdown(b *strings.Builder, r *reportReadings) {
 			return fmt.Sprintf("%.3f", *p)
 		}
 		for _, m := range r.Limiting {
-			active, waiting := "—", ""
+			active, sending, sent, waiting := "—", "—", "—", ""
 			if m.Active != nil {
-				active = fmt.Sprint(*m.Active)
+				active, sending = fmt.Sprint(*m.Active), fmt.Sprint(*m.Sending)
+			}
+			if m.SentBytes != nil {
+				sent = fmt.Sprintf("%.1f", *m.SentBytes/1e9)
 			}
 			for _, kind := range sortedKeys(m.Waiting) {
 				waiting += fmt.Sprintf("%s %d ", kind, m.Waiting[kind])
@@ -1200,8 +1254,8 @@ func renderReadingsMarkdown(b *strings.Builder, r *reportReadings) {
 			if m.DiskShareOf != "" {
 				disk += " (" + m.DiskShareOf + ")"
 			}
-			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s |\n", m.Minute.UTC().Format(time.RFC3339), shown(m.CPU), disk, active,
-				cmp.Or(strings.TrimSpace(waiting), "—"), cmp.Or(m.Limiting, "—"))
+			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", m.Minute.UTC().Format(time.RFC3339), shown(m.CPU), disk, sent, active,
+				cmp.Or(strings.TrimSpace(waiting), "—"), sending, cmp.Or(m.Limiting, "—"))
 		}
 	}
 	if len(r.Series) > 0 {
