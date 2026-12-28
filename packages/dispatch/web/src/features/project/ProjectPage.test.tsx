@@ -16,6 +16,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -26,7 +27,7 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
-import { queryRetry } from "../../api/query-client";
+import { DispatchQueryClient, queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -117,7 +118,7 @@ function renderPage(
   const getArchitecture = spyOn(api, "getArchitecture").mockImplementation(
     () => Promise.withResolvers<never>().promise
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const entries = typeof path === "string" ? [path] : [...path];
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
@@ -659,14 +660,74 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
 
   const failed = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
   try {
-    const alert = await screen.findByText(/^Could not check for an architecture\./);
-    expect(alert).toHaveAttribute("role", "alert");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check for an architecture.");
     failed.listProjectArchitectureSources.mockResolvedValue([coreSource]);
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
     expect(screen.queryByText("Could not check for an architecture.")).not.toBeInTheDocument();
   } finally {
     failed.restore();
+  }
+});
+
+test.each([
+  ["no source", []],
+  ["a source", [coreSource]],
+] as const)(
+  "Retry of the architecture check is held while its read is out, and gives the focus to the selected tab once the read answers with %s",
+  async (_answer, sources) => {
+    const user = userEvent.setup();
+    const stopFixup = emulateChromiumFocusFixup();
+    const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, noAnswer());
+    try {
+      const alert = await screen.findByText("Could not check for an architecture.");
+      const retry = screen.getByRole("button", { name: "Retry" });
+      const read = Promise.withResolvers<ArchitectureSource[]>();
+      page.listProjectArchitectureSources.mockClear();
+      page.listProjectArchitectureSources.mockReturnValue(read.promise);
+      await pressHeld(user, retry, {
+        name: "Retry",
+        sent: () => page.listProjectArchitectureSources.mock.calls.length,
+      });
+      expect(alert).toBeInTheDocument();
+      expect(retry).toHaveTextContent("Retrying…");
+
+      await act(async () => read.resolve([...sources]));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const selected = screen.getByRole("tab", { name: "Issues", selected: true });
+      expect(focusedName(selected, "the selected tab")).toBe("the selected tab");
+    } finally {
+      page.restore();
+      stopFixup();
+    }
+  }
+);
+
+test("the browser tab drops the project's name once Dispatch refuses the projects, and takes it back when they load", async () => {
+  const page = renderPage("/projects/CORE/documents");
+  const readProjects = () =>
+    act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+  try {
+    await waitFor(() => expect(document.title).toBe("CORE · Core · Dispatch"));
+    const projects = await page.listProjects.mock.results[0]?.value;
+    page.listProjects.mockRejectedValue(noAnswer());
+    await readProjects();
+    expect(document.title).toBe("CORE · Core · Dispatch");
+
+    page.listProjects.mockRejectedValue(refusal());
+    await readProjects();
+    expect(document.title).toBe("Dispatch");
+    page.listProjects.mockRejectedValue(noAnswer());
+    await readProjects();
+    expect(document.title).toBe("Dispatch");
+
+    page.listProjects.mockResolvedValue(projects);
+    await readProjects();
+    await waitFor(() => expect(document.title).toBe("CORE · Core · Dispatch"));
+  } finally {
+    page.restore();
   }
 });
 

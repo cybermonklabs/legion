@@ -101,14 +101,14 @@ test("a whole read that fails is read no more often than the client retries it, 
   const { reads } = answerReads([refused, async () => rows]);
   const { result } = renderPages();
   await waitFor(() => {
-    expect(result.current.isError).toBe(true);
+    expect(result.current.kind).toBe("old");
     expect(result.current.data?.length).toBe(200);
   });
   expect(reads).toHaveBeenCalledTimes(1);
   expect(result.current.allIn).toBe(false);
   await act(async () => result.current.refetch());
   await waitFor(() => expect(result.current.allIn).toBe(true));
-  expect(result.current.isError).toBe(false);
+  expect(result.current.kind).toBe("current");
   expect(reads).toHaveBeenCalledTimes(2);
   expect(keys(result.current.data)).toEqual(keys(rows));
 });

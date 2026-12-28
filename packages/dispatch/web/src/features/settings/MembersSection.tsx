@@ -1,10 +1,14 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { armAcceptedPress } from "../../components/focus-place";
+import { PageError } from "../../components/PageError";
+import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { StepButton } from "../../components/StepButton";
 import {
   TableBody,
@@ -55,23 +59,29 @@ export function MembersSection(): ReactNode {
       void queryClient.invalidateQueries({ exact: true, queryKey: meQuery().queryKey });
     },
   });
-  const page = members.data;
-  if (!canManageMembers || members.isPending) return null;
-  if (page === undefined && isNotOfferedYet(members.error)) return null;
+  const read = usePageRead(query.queryKey, {
+    data: members.isPlaceholderData ? undefined : members.data,
+    fetchStatus: members.fetchStatus,
+    refetch: members.refetch,
+  });
+  const notOffered = isNotOfferedYet(read.error);
+  const page = read.replaced && !notOffered ? undefined : members.data;
+  if (!canManageMembers) return null;
+  if (page === undefined && (read.kind === "loading" || notOffered)) return null;
   const items = page?.items ?? [];
-  const held = save.isPending || members.isError || members.isPlaceholderData;
+  const held = save.isPending || read.replaced || members.isPlaceholderData;
   return (
     <section aria-labelledby="members-heading">
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="members-heading">
         Members
       </h2>
-      {members.isError ? (
-        <QueryError
-          message={apiErrorMessage(members.error, "Could not load members.")}
-          onRetry={() => void members.refetch()}
-          {...retryOver([members])}
+      {read.replaced ? (
+        <PageError
+          message={apiErrorMessage(read.error, "Could not load members.")}
+          reads={[read]}
         />
       ) : null}
+      <RefreshFailed reads={[read]} what="the members" />
       {page === undefined ? null : (
         <>
           <TableShell label="Members" className="mt-4" holdsControls={items.length > 0}>
@@ -96,7 +106,9 @@ export function MembersSection(): ReactNode {
                       onChange={(event) => {
                         if (held) return;
                         const kind = event.target.value === "restricted" ? "restricted" : "full";
-                        if (kind !== member.member_kind) save.mutate({ email: member.email, kind });
+                        if (kind === member.member_kind) return;
+                        armAcceptedPress(event.currentTarget);
+                        save.mutate({ email: member.email, kind });
                       }}
                       value={member.member_kind}
                     >

@@ -11,7 +11,8 @@ import { controlBar } from "../../__tests__/chips-line";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { expectReplaced } from "../../__tests__/kept-page";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
@@ -26,7 +27,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
-import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
+import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
@@ -525,12 +526,16 @@ test("the open table read waits behind an unanswered Board move", async () => {
     .execute(undefined);
   await started.promise;
   const calls = listing.mock.calls.length;
-  const reading = client.fetchQuery(projectIssuesQuery("CORE", [], true));
-  await Promise.resolve();
+  let reading: Promise<IssueSummary[]> | undefined;
+  await act(async () => {
+    reading = client.fetchQuery(projectIssuesQuery("CORE", [], true));
+  });
   expect(listing.mock.calls.length).toBe(calls);
-  gate.resolve();
-  await move;
-  await reading;
+  await act(async () => {
+    gate.resolve();
+    await move;
+    await reading;
+  });
   expect(listing.mock.calls.length).toBe(calls + 1);
 });
 
@@ -543,9 +548,149 @@ test("a failed project listing can be retried without navigating away", async ()
     await client.invalidateQueries({ queryKey: ["issues"] });
   });
   await screen.findByRole("alert");
-  await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
 });
+
+const tableOnApp = (search = "", options: Parameters<typeof table>[2] = {}) => {
+  restores.push(emulateChromiumFocusFixup());
+  return table([issue("CORE-1")], search, {
+    client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+    inMain: true,
+    ...options,
+  });
+};
+
+const issuesDrawn = () => screen.queryByRole("table", { name: "Project issues table" });
+
+test("Retry loading issues of a list that never loaded stays while its read is out, sends one read for two presses, and gives the focus to a control of the table", async () => {
+  const unread = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("", { open: unread.promise });
+  await act(async () => unread.reject(noAnswer()));
+  const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  listing.mockClear();
+  listing.mockReturnValue(read.promise);
+  await pressHeld(userEvent.setup(), retry, {
+    name: "Retry loading issues",
+    sent: () => listing.mock.calls.length,
+  });
+  expect(retry).toHaveTextContent("Retrying…");
+
+  await act(async () => read.resolve([issue("CORE-1")]));
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await afterFrameAndTasks();
+  expect(issuesDrawn()?.contains(document.activeElement)).toBe(true);
+});
+
+test("Retry loading issues pressed with no network is held, and reads once when the network is back", async () => {
+  const user = userEvent.setup();
+  const unread = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("", { open: unread.promise });
+  await act(async () => unread.reject(noAnswer()));
+  const retry = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Retry loading issues",
+  });
+  listing.mockClear();
+  listing.mockResolvedValue([issue("CORE-1")]);
+  try {
+    act(() => onlineManager.setOnline(false));
+    await pressWithEnter(user, retry);
+    await afterFrameAndTasks();
+    expect(heldNotDisabled(retry, "Retry loading issues")).toBe(true);
+    await user.keyboard("{Enter}");
+    expect(focusedName()).toBe("Retrying…");
+    expect(listing).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => onlineManager.setOnline(true));
+  }
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await afterFrameAndTasks();
+  expect(listing).toHaveBeenCalledTimes(1);
+  expect(issuesDrawn()?.contains(document.activeElement)).toBe(true);
+});
+
+test("Retry loading closed issues stays while its read is out, sends one read for two presses, and leaves the focus in the list", async () => {
+  const closed = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("?nofilter=1", { full: closed.promise });
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await act(async () => closed.reject(noAnswer()));
+  const retry = await screen.findByRole("button", { name: "Retry loading closed issues" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  listing.mockClear();
+  listing.mockReturnValue(read.promise);
+  await pressHeld(userEvent.setup(), retry, {
+    name: "Retry loading closed issues",
+    sent: () => listing.mock.calls.length,
+  });
+  expect(retry).toHaveTextContent("Retrying…");
+
+  await act(async () => read.resolve([issue("CORE-1"), issue("CORE-2", { status: "done" })]));
+  await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  await afterFrameAndTasks();
+  expect(retry).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("region", { name: "Project issues" }).contains(document.activeElement)
+  ).toBe(true);
+});
+
+test("Retry loading ancestors stays while its read is out, sends one read for two presses, and leaves the focus in the list", async () => {
+  const get = spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+  restores.push(() => get.mockRestore());
+  const { client } = tableOnApp();
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  act(() => {
+    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+      issue("CORE-1", { parent: "CORE-9" }),
+    ]);
+  });
+  const retry = await screen.findByRole("button", { name: "Retry loading ancestors" });
+  const read = Promise.withResolvers<IssueDetails>();
+  get.mockClear();
+  get.mockReturnValue(read.promise);
+  await pressHeld(userEvent.setup(), retry, {
+    name: "Retry loading ancestors",
+    sent: () => get.mock.calls.length,
+  });
+  expect(retry).toHaveTextContent("Retrying…");
+
+  await act(async () => read.resolve(epicIssue("CORE-9", "Platform", "in_progress") as never));
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  await afterFrameAndTasks();
+  expect(
+    screen.getByRole("region", { name: "Project issues" }).contains(document.activeElement)
+  ).toBe(true);
+});
+
+test.each([
+  ["the reader's marks", "getMyState", userStateQuery().queryKey],
+  ["the list", "listIssues", projectIssuesQuery("CORE", [], true).queryKey],
+] as const)(
+  "the table stays when a later read of %s gets no answer, and goes when Dispatch refuses it, until it loads again",
+  async (_what, method, queryKey) => {
+    const user = userEvent.setup();
+    const { client } = tableOnApp();
+    const mark = await screen.findByRole("checkbox", { name: "Select CORE-1" });
+    act(() => mark.focus());
+    const read = spyOn(api, method);
+    const readAgain = () => act(() => client.refetchQueries({ exact: true, queryKey }));
+
+    read.mockRejectedValue(noAnswer());
+    await readAgain();
+    expectKept("the issues", mark, "Select CORE-1");
+
+    read.mockRejectedValue(refusal());
+    await readAgain();
+    expect(issuesDrawn()).toBeNull();
+    read.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(issuesDrawn()).toBeNull();
+
+    read.mockResolvedValue((method === "listIssues" ? [issue("CORE-1")] : {}) as never);
+    await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+    await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  }
+);
 
 test("Title and Columns popovers allow internal Tab, dismiss on an outside press and on Escape", async () => {
   const user = userEvent.setup();
@@ -4195,7 +4340,7 @@ test.each(
   "%s, saved before, hands the focus to the error's Retry when Dispatch refuses the reader's marks %s it answers the list",
   async (name, order) => {
     await actionSavedBefore(name, order, "getMyState");
-    screen.getByRole("button", { name: "Retry loading issues" });
+    await screen.findByRole("button", { name: "Retry loading issues" });
     expect(focusedName()).toBe("Retry loading issues");
   }
 );

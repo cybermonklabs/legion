@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
-import { expectReplaced } from "../../__tests__/kept-page";
+import { expectReplaced, noAnswer, refusal as notYours } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
@@ -405,6 +405,61 @@ for (const section of sections) {
       cleanup();
       queryClient.clear();
       confirm.mockRestore();
+      stubs.restore();
+    }
+  });
+
+  test(`${section.heading}: a refused revoke's line goes with the list once Dispatch refuses it`, async () => {
+    const user = userEvent.setup();
+    const stubs = section.stub(async () => {
+      throw new ApiError(403, { code: "NOT_APPROVER", error: section.refusal });
+    });
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+      const region = within(await screen.findByRole("region", { name: section.heading }));
+      await user.click(await region.findByRole("button", { name: "Revoke" }));
+      const named = `Couldn't revoke ${section.name} — ${section.refusal}`;
+      expect(await region.findByText(named)).toBeInTheDocument();
+
+      stubs.readList(Promise.reject(notYours()));
+      await act(() => queryClient.invalidateQueries());
+      expect(await region.findByText(/^Couldn't load /)).toBeInTheDocument();
+      expect(region.queryByText(named)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
+      confirm.mockRestore();
+      stubs.restore();
+    }
+  });
+
+  test(`${section.heading}: a list that never loaded shows its error alone while Retry reads it again`, async () => {
+    const user = userEvent.setup();
+    const stubs = section.stub(async () => undefined);
+    stubs.readList(Promise.reject(noAnswer()));
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <main>{section.section()}</main>
+        </QueryClientProvider>
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const answerList = stubs.holdList();
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(retry).toHaveTextContent("Retrying…");
+      expect(screen.getByText(/^Couldn't load /)).toBeInTheDocument();
+      expect(screen.queryByText(/^Loading /)).not.toBeInTheDocument();
+
+      await act(async () => answerList());
+      expect(await screen.findByText(section.empty)).toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
       stubs.restore();
     }
   });

@@ -92,7 +92,7 @@ export function RevocableList<Row>({
   });
   const refused = useRefusalOfSubject(
     mutation,
-    (row) => query.data?.some((listed) => rowKey(listed) === rowKey(row)) === true
+    (row) => !read.replaced && query.data?.some((listed) => rowKey(listed) === rowKey(row)) === true
   )
     ? mutation.variables
     : undefined;
@@ -109,7 +109,9 @@ export function RevocableList<Row>({
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{description}</p>
 
-      {query.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p> : null}
+      {read.kind === "loading" ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p>
+      ) : null}
       {read.replaced ? (
         <div className="mt-6">
           <PageError message={`Couldn't load ${noun}.`} reads={[read]} />

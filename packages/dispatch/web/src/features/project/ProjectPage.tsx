@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { usePageRead } from "../../api/page-error";
 
@@ -8,9 +8,11 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
+import { focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { type TabDefinition, Tabs } from "../../components/Tabs";
+import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { pressNow } from "../../lib/first-load";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
@@ -21,7 +23,6 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  dangerText,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -120,11 +121,21 @@ export function ProjectPage(): ReactNode {
   const standaloneAccess =
     route?.kind === "access" && project === undefined && projectsRead.kind !== "loading";
   useDocumentTitle(
-    project === undefined || route === undefined
+    route === undefined
       ? "Not found · Dispatch"
-      : `${route.project} · ${project.name} · Dispatch`,
+      : projects.data === undefined || projectsRead.replaced
+        ? "Dispatch"
+        : project === undefined
+          ? "Not found · Dispatch"
+          : `${route.project} · ${project.name} · Dispatch`,
     !standaloneAccess
   );
+  const navigation = useRef<HTMLDivElement>(null);
+  useFocusLossOwner(navigation, () => {
+    const selected =
+      route === undefined ? null : document.getElementById(tabButtonId("project", route.kind));
+    return selected !== null && focusNoScroll(selected);
+  });
   const retiredTab = retiredProjectTabRedirect(address.pathname);
   if (retiredTab !== undefined) {
     return <AddressRedirect to={retiredTab} />;
@@ -207,7 +218,7 @@ export function ProjectPage(): ReactNode {
         {}
         <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
-        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1" ref={navigation}>
           <Tabs
             activeTab={activeTab}
             ariaLabel="Project"
@@ -216,25 +227,17 @@ export function ProjectPage(): ReactNode {
             onSelect={selectTab}
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
-          {}
-          {sources.isPending ? (
+          {sourcesRead.kind === "loading" ? (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
             </span>
-          ) : sources.isError && sources.data === undefined ? (
-            <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
-              role="alert"
-            >
-              Could not check for an architecture.
-              <button
-                className="font-medium underline"
-                onClick={() => void sources.refetch()}
-                type="button"
-              >
-                Retry
-              </button>
-            </span>
+          ) : sources.data === undefined ? (
+            <QueryError
+              error={sourcesRead.error}
+              message="Could not check for an architecture."
+              onRetry={() => void sourcesRead.refetch()}
+              {...retryOver([sourcesRead])}
+            />
           ) : null}
         </div>
         {activeTab === "issues" ? (

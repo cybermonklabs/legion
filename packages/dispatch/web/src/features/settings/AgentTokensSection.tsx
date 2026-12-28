@@ -331,6 +331,7 @@ export function AgentTokensSection(): ReactNode {
     },
     revoking: revokeToken.isPending,
   };
+  if (tokensRead.replaced && editing !== undefined) setEditing(undefined);
   const edited = tokens.data?.find((token) => token.id === editing);
   const mintError = createToken.error instanceof ApiError ? createToken.error : null;
   const projectRefusalMessage =

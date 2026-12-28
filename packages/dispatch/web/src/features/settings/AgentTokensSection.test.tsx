@@ -2903,6 +2903,38 @@ test("Save keeps the focus, and the page, when the read after it gets no answer"
   }
 });
 
+test("a token's Edit dialog closes when Dispatch refuses the tokens, and stays closed once they load again", async () => {
+  const user = userEvent.setup();
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const readTokens = () => act(() => queryClient.invalidateQueries({ queryKey: ["agent-tokens"] }));
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AgentTokensSection />
+    </QueryClientProvider>
+  );
+  try {
+    const dialog = await openEdit(user, "architect");
+    listAgentTokens.mockRejectedValue(noAnswer());
+    await readTokens();
+    expect(dialog).toBeInTheDocument();
+
+    listAgentTokens.mockRejectedValue(refusal());
+    await readTokens();
+    expect(dialog).not.toBeInTheDocument();
+    expect(screen.getByText("Couldn't load agent tokens.")).toBeInTheDocument();
+
+    listAgentTokens.mockResolvedValue([token]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("button", { name: "Edit architect" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+  }
+});
+
 async function heldAnswer<T>(answer: () => T): Promise<T> {
   await frameAndTasks();
   await frameAndTasks();

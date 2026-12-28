@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
@@ -38,17 +39,15 @@ export function readsInPages(listing: IssueListing): listing is AdvancesListing 
   return "advances" in listing && (listing.statuses === undefined || listing.advances === "none");
 }
 
-export interface ListingRead {
+export type ListingRead = PageRead & {
   readonly data: readonly IssueSummary[] | undefined;
   readonly allIn: boolean;
   readonly total: number | undefined;
-  readonly isPending: boolean;
-  readonly isError: boolean;
-  readonly refetch: () => Promise<unknown>;
-}
+};
 
 export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
-  const whole = useQuery({ ...issueListingQuery(listing, open), enabled });
+  const query = issueListingQuery(listing, open);
+  const whole = useQuery({ ...query, enabled });
   const first = useInfiniteQuery({
     ...listingFirstPageQuery(listing, open),
     enabled: enabled && readsInPages(listing) && whole.data === undefined,
@@ -58,17 +57,28 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const rows = whole.data ?? page?.issues ?? undefined;
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total;
-  const { isError, refetch } = whole;
+  const { fetchStatus, refetch } = whole;
+  const { error, kind, replaced, replacedNow } = usePageRead(query.queryKey, {
+    data: rows,
+    fetchStatus,
+    refetch,
+  });
+  const latest = useRef(replacedNow);
+  latest.current = replacedNow;
   return useMemo(
-    () => ({
-      data: rows,
-      allIn,
-      total,
-      isPending: rows === undefined && !isError,
-      isError,
-      refetch: () => refetch(),
-    }),
-    [rows, allIn, total, isError, refetch]
+    () =>
+      ({
+        allIn,
+        data: rows,
+        error,
+        fetchStatus,
+        kind,
+        refetch,
+        replaced,
+        replacedNow: () => latest.current(),
+        total,
+      }) as ListingRead,
+    [allIn, rows, error, fetchStatus, kind, refetch, replaced, total]
   );
 }
 
@@ -95,7 +105,11 @@ export function useIssueTableItems(
   const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded);
   const issues = doneLoaded ? everyIssue : (openRead ?? openIssues);
   const listingError =
-    wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
+    wantsDone && everyIssue.error !== undefined
+      ? everyIssue
+      : issues.error !== undefined
+        ? issues
+        : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
   const text = useAgentText(all);
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
