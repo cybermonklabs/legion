@@ -195,7 +195,7 @@ export function readAnswered(
   now: number,
   random: () => number
 ): LeaseChange {
-  const lease: Lease = { ...before, open: undefined, holderBy: undefined };
+  const lease: Lease = { ...before, open: undefined };
   const isAfterLoss = before.holderBy !== undefined && asked(lease) === undefined;
   if (answer.result === "not_allowed") return lease.wanted ? deny(lease, false) : change(lease);
   if (answer.result === "no_lease") {
@@ -248,7 +248,7 @@ export function notAllowed(lease: Lease): LeaseChange {
 
 export function holderBy(lease: Lease, now: number): LeaseChange {
   if (lease.holderBy === undefined || now < lease.holderBy) return change(lease);
-  return gone({ ...lease, holderBy: undefined });
+  return gone(lease);
 }
 
 export function heartbeat(lease: Lease, now: number): Lease {
@@ -288,7 +288,7 @@ export function rightsChanged(before: Lease, now: number): Lease {
 function change(lease: Lease, notice?: HoldNotice, mail?: "hold" | "lose"): LeaseChange {
   const told = notice === undefined || sameWord(lease.said, notice);
   return {
-    lease: notice === undefined ? lease : { ...lease, said: notice },
+    lease: notice === undefined ? lease : { ...lease, said: notice, holderBy: undefined },
     tell: told ? [] : [notice],
     ...(mail === undefined ? {} : { mail }),
   };

@@ -630,6 +630,38 @@ describe("the host's word while a call is open", () => {
     expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["claim soft"]);
   });
 
+  const HOLDER = { client_instance_id: "p1", holder_state: "live", last_seen: null } as const;
+  for (const [what, read] of [
+    ["nobody", { result: "no_lease" }],
+    [
+      "another session",
+      {
+        result: "lease",
+        holder: { ...HOLDER, session: "s2", handed_back: false },
+        holder_epoch: 8n,
+      },
+    ],
+    [
+      "this process",
+      {
+        result: "lease",
+        holder: { ...HOLDER, session: "s1", handed_back: false },
+        holder_epoch: 8n,
+      },
+    ],
+  ] as const) {
+    test(`rule 8: they also end where the read names ${what} and the new claim has no answer`, () => {
+      const rig = new Rig()
+        .holds(1)
+        .word("m1", "handled")
+        .answer("receipt", { result: "superseded" });
+      rig.on({ kind: "want" }).wait(4 * SECOND);
+      rig.answer("read", read).since();
+      expect(rig.wait(SECOND).since()).toEqual(["told lost"]);
+      expect(rig.answer("claim", { ...HELD, holder_epoch: 9n }).since()[0]).toBe("told held");
+    });
+  }
+
   test("E3: a role that is let go while its claim is open still waits for the host's open calls", () => {
     const rig = new Rig()
       .holds(1)

@@ -22,6 +22,7 @@ export interface Step {
   readonly count?: number;
   readonly every?: number;
   readonly for?: number;
+  readonly within?: number;
   readonly rights?: Rights;
   readonly by_force?: boolean;
 }

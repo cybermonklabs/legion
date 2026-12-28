@@ -110,7 +110,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     down: () => mail.down(),
     up: () => mail.up(),
     push: (role, epoch) => mail.push(role, epoch),
-    stop: () => void mail.close(),
+    stop: (withinMs) => void mail.close(withinMs),
     crash: () => {
       isOver = true;
       mail.crash();
