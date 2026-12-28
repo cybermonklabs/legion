@@ -188,6 +188,8 @@ func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceRe
 
 func (s *SessionConsumers) CloseConnection() { s.client.Connection().Close() }
 
+func (s *SessionConsumers) Connection() *nats.Conn { return s.client.Connection() }
+
 func (s *SessionConsumers) SetDeleteAnswerFault(fault func(consumer string) error) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
@@ -1383,9 +1385,30 @@ func SessionOwnSubjects(sessionID string) []string {
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
 	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
-	return FirstStoredOf(SessionOwnSubjects(sessionID), none, func(subject string) (StoredMessage, error) {
-		return s.client.NextStoredMessage(ctx, subject, 1)
-	})
+	subjects := SessionOwnSubjects(sessionID)
+	// Check which subjects have messages with one filteredStreamInfo each (1
+	// request per subject). Only subjects the stream lists messages on need
+	// the full NextStoredMessage read (1-2 more requests). For a new session
+	// with no messages this costs len(subjects) requests instead of
+	// 2*len(subjects).
+	first := none
+	for _, subject := range subjects {
+		info, err := s.client.filteredStreamInfo(ctx, subject, math.MaxInt32)
+		if err != nil {
+			return 0, fmt.Errorf("read %s: %w", subject, err)
+		}
+		if *info.Total == 0 {
+			continue
+		}
+		stored, err := s.client.NextStoredMessage(ctx, subject, 1)
+		switch {
+		case err == nil:
+			first = min(first, stored.Sequence)
+		case !errors.Is(err, nats.ErrMsgNotFound):
+			return 0, fmt.Errorf("read %s: %w", subject, err)
+		}
+	}
+	return first, nil
 }
 
 // FirstStoredOf is the lowest of none and the sequences of the messages read answers for subjects,

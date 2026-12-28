@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 
 	"github.com/nats-io/nats.go"
 
@@ -76,7 +77,19 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 // ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
-	stored, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
+	subject := SessionResumeSubject(sessionID)
+	// Check whether a resume record exists on this subject with one
+	// filteredStreamInfo request. Most sessions have no resume record;
+	// skipping the full LastStoredMessage read saves one NATS request per
+	// new session.
+	info, err := s.client.filteredStreamInfo(ctx, subject, math.MaxInt32)
+	if err != nil {
+		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+	}
+	if *info.Total == 0 {
+		return 0, false, nil
+	}
+	stored, err := s.client.LastStoredMessage(ctx, subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false, nil
 	}

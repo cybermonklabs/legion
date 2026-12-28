@@ -1847,3 +1847,97 @@ func TestStreamRecreationGuards(t *testing.T) {
 			originalStreamID, newStreamID, pub.Sequence, len(seen))
 	})
 }
+
+// TestRegistrationNATSCosts measures the per-session NATS request count and
+// wall-clock time of a new session registration, serially (no contention),
+// to isolate the per-session cost from queuing effects.
+func TestRegistrationNATSCosts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires real NATS JetStream")
+	}
+	t.Parallel()
+
+	const sessions = 10
+
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	rig := newSessionConsumerRigOn(t, client, url)
+
+	// The delivery connection handles consumer-related NATS requests (info,
+	// create, stored reads for firstOwnMessage, resumeFloor).
+	deliveryConn := rig.deps.consumers.consumers.Connection()
+
+	type cost struct {
+		session    string
+		durationMs float64
+		delivOut   uint64
+		ownerOut   uint64
+	}
+
+	costs := make([]cost, sessions)
+
+	for i := 0; i < sessions; i++ {
+		sessionID := fmt.Sprintf("ses_cost_%03d", i)
+		topic := fmt.Sprintf("notifications.dispatch.issue.COST%03d.>", i)
+		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, topic)
+
+		beforeD := deliveryConn.Stats().OutMsgs
+		beforeO := client.Conn.Stats().OutMsgs
+
+		start := time.Now()
+		rec := httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		elapsed := time.Since(start)
+
+		afterD := deliveryConn.Stats().OutMsgs
+		afterO := client.Conn.Stats().OutMsgs
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("session %s: status %d %s", sessionID, rec.Code, rec.Body.String())
+		}
+
+		costs[i] = cost{
+			session:    sessionID,
+			durationMs: float64(elapsed.Microseconds()) / 1000,
+			delivOut:   afterD - beforeD,
+			ownerOut:   afterO - beforeO,
+		}
+
+		t.Logf("session %s: delivery_nats_out=%d owner_nats_out=%d total=%d duration=%.1fms",
+			sessionID, costs[i].delivOut, costs[i].ownerOut,
+			costs[i].delivOut+costs[i].ownerOut, costs[i].durationMs)
+	}
+
+	var totalD, totalO uint64
+	var totalMs float64
+	for _, c := range costs {
+		totalD += c.delivOut
+		totalO += c.ownerOut
+		totalMs += c.durationMs
+	}
+	t.Logf("SUMMARY: %d sessions, delivery=%d (%.1f/sess) owner=%d (%.1f/sess) total=%d (%.1f/sess) %.1fms (%.1fms/sess)",
+		sessions,
+		totalD, float64(totalD)/float64(sessions),
+		totalO, float64(totalO)/float64(sessions),
+		totalD+totalO, float64(totalD+totalO)/float64(sessions),
+		totalMs, totalMs/float64(sessions))
+
+	// Assert the per-session NATS cost stays at or below the optimized level.
+	// Before the firstOwnMessage and resumeFloor optimizations, each new
+	// session cost 19 delivery + 10 owner = 29 total NATS requests. The
+	// optimizations reduced delivery to 12 by checking subject presence with
+	// filteredStreamInfo (1 request) before the full storedMessage read (2
+	// requests) for empty subjects.
+	perSessDeliv := float64(totalD) / float64(sessions)
+	perSessOwner := float64(totalO) / float64(sessions)
+	if perSessDeliv > 12 {
+		t.Errorf("delivery NATS requests per session = %.1f, want <= 12 (was 19 before optimization)", perSessDeliv)
+	}
+	if perSessOwner > 10 {
+		t.Errorf("owner NATS requests per session = %.1f, want <= 10", perSessOwner)
+	}
+}
