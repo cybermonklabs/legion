@@ -208,6 +208,12 @@ func (v *lazyViewer) recordLatest() {
 	}
 }
 
+func recordAnswerViewer(ctx context.Context, viewer model.Viewer) {
+	if gate, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && gate.latest != nil {
+		gate.latest.Store(&viewer)
+	}
+}
+
 func (v *lazyViewer) hidesNothing() bool {
 	if v.latest != nil {
 		if latest := v.latest.Load(); latest != nil {

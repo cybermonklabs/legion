@@ -358,27 +358,27 @@ type relatedCounts struct {
 	opening, totals, ownComments, shown, count, joins string
 }
 
-var relatedTermsSQL = relatedTermsStatement(relatedCounts{
-	totals: `totals as (
-  select items, refreshed_at from search_term_totals where project_key = $1
-),
-`,
-	count: `case when s.ndoc is not null then greatest(s.ndoc - coalesce(o.n, 0), 0) end`,
-	joins: `  left join search_term_stats s on t.items is not null and s.project_key = $1 and s.lexeme = l.lexeme`,
-})
-
-var relatedReaderTermsSQL = relatedTermsStatement(relatedCounts{
-	opening: relatedReader,
-	totals: `counts as materialized (
+// relatedTotals takes the counts from the function that leaves out what the reader may not read, for every reader.
+const relatedTotals = `counts as materialized (
   select * from public.dispatch_search_term_counts($1, array(select lexeme from text_lexemes))
 ),
 totals as (
   select items, refreshed_at from counts limit 1
 ),
-`,
+`
+
+var relatedTermsSQL = relatedTermsStatement(relatedCounts{
+	totals: relatedTotals,
+	count:  `greatest(s.ndoc - coalesce(o.n, 0), 0)`,
+	joins:  `  left join counts s on s.word = l.lexeme`,
+})
+
+var relatedReaderTermsSQL = relatedTermsStatement(relatedCounts{
+	opening:     relatedReader,
+	totals:      relatedTotals,
 	ownComments: ` and not (` + relatedProjectedStatus + `)`,
 	shown: relatedStatusTexts(`
-     and not exists (select from search_term_queue w where w.kind = 'comment' and w.item_id = c.id and w.old_search is null)`) + `shown_counts as (
+     and not coalesce(c.id = any((select uncounted from counts limit 1)::uuid[]), false)`) + `shown_counts as (
   select u.lexeme, count(*) as n
     from status_texts s cross join lateral unnest(s.search) u
    where u.lexeme in (select lexeme from text_lexemes)

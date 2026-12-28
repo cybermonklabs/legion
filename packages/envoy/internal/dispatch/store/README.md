@@ -199,10 +199,14 @@ The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` 
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
 The runner takes the exclusive locks for `20261223223505_document_block_position` on `document_blocks` and `20261225194950_issue_row_security` on `issues` with `NOWAIT`.
-It does the same for each table-specific `content_columns_*` and `content_policy_*` migration named by `contentRowSecurityLockTable`.
 If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
-The content files set a 500 ms lock timeout for later statements in the attempt.
-The recorded SQL and schema of the two earlier migrations stay unchanged.
+The recorded SQL and schema of these two migrations stay unchanged.
+
+Every later migration that holds up a save or a read of a standing table has one of two forms, and `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses a third.
+A migration that locks one table or view sets `lock_timeout` to at most 3 s before it, because every later request for that table queues behind the wait.
+A migration that locks several never waits: one `lock table … nowait` takes them all before any other lock, and the runner tries again 200 ms after a refusal (`pgmigrate.LockRefusedRetryPause`).
+A partitioned table counts as several, and `lock table` on the parent takes its partitions.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
 
 Content protection columns are nullable, have no default and precede every stamper that can read them.
 Before the stampers are installed, earlier builds write their original columns and existing authorization still applies.
@@ -210,7 +214,7 @@ The stampers and propagators are installed together after every parent has its n
 Each policy file adds restrictions without forcing row security on the owner, and retains the compatibility policy for non-request logins.
 Named operator grants follow the policies.
 An image rollback leaves the additive columns and triggers in place.
-`TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads` writes and reads `comments` and `messages` after each of these files, and `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses an exclusive lock on a held table beside any other existing relation.
+`TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads` writes and reads `comments` and `messages` after each of these files.
 
 The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
 Until each is valid, the reads it serves use a narrower index or scan their table.
@@ -280,6 +284,10 @@ Ship the contraction no earlier than the following release, once no running buil
   A constant default does not rewrite the table.
   A later release can remove the default once every running build supplies the column.
 
+- Give a new column a name that no other table has if the previous build joins the two tables and writes that name with no table in front.
+  Postgres refuses such a statement as ambiguous (SQLSTATE `42702`), and in a sub-select the name can silently read the new column instead of the outer query's.
+  A search for the name does not show this, because the join is often a constant of another file.
+
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   Drop the old column in a later release; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
 
@@ -331,9 +339,34 @@ That is the condition under which the server skips its own hidden-row checks (`v
 A policy or an owner-run function reads `dispatch_viewer_projects()` in a subquery, `project_key in (select unnest((select dispatch_viewer_projects())))`, which Postgres runs once for each place in a statement that reads the table, and keeps as a hash table.
 Without the inner `select`, the planner also runs the function while it plans, to guess how many rows `unnest` gives.
 `= any((select dispatch_viewer_projects())::text[])` also runs it once there, but compares each row with each project of the list in turn, so a read of the whole table takes time with the number of rows times the number of projects.
+An owner-run function that finds its rows by their ids does take that form (`RowSecurityViewer.FewRows`): its caller can run it once for each row, and the hash table would then be made for every call.
+A column that lists several projects is looked up in a `jsonb` object of the viewer's projects with `?&`, which passes over a null, so `array_position(column, null) is null` stands beside it: a null there means a project that is not known.
+While nothing is private, a full member's rule asks neither: `(select dispatch_viewer_open() and not coalesce(dispatch_privacy_active(), true))` stands before each comparison of projects, with `column is not null` where the column can be null.
+It admits a row that names a project which does not exist, too.
+It never stands around a whole rule, which also judges the row's owner and parties, and never in a rule for a login other than the requests', because every login may set `dispatch.viewer_open` (`RowSecurityViewer.AllPublic`).
+No subquery in a policy of a partitioned table names a column of that table, or the server could not copy the policy onto its partitions.
 
-`dispatch_privacy_active()` answers whether privacy is active: a project is private, or some project's newest row of `project_privacy_preparations` is `preparing` or `committed`.
-The grant read (`access.VisibleProjectsSQL`) calls it too, so from the start of a preparation every new request hides rows and reads a stored event's values as the owner, before any project turns private.
+Each table that requests use also has the policy `dispatch_open_role`, which admits `dispatch_open` to every row.
+PostgreSQL drops a condition that is always true before it plans, so a request that works as `dispatch_open` keeps every index that the tables' owner has.
+A restrictive policy would take that away, because `dispatch_open` is a member of `dispatch_app` and the policy would reach it too.
+So write such a condition into the permissive policies, as `goingEvidenceConditions` does.
+`dispatch_request_role()` is false for `dispatch_open`, since the functions that ask it hide nothing from that role.
+On a table that is closed to requests, `dispatch_other_roles` therefore names `dispatch_open` as well, beside the rights that both roles lack.
+`TestTheOpenRoleReachesWhatARequestMayAndNoMore` holds the catalog to this.
+
+A migration writes each stamp, policy or function once, in its last form, in the first file where what it reads exists.
+Servers of the release before write rows between two files of a release.
+A row that gets no keys at all is what the key fill looks for, but it skips a row that has keys of an earlier rule.
+So a table whose stamp cannot have its last form yet gets no stamp until then.
+
+A full member reads each row that has no project, whoever owns it.
+So a copy of an item's words, whose item is not found, does not fall to an owner: `EveryProjectWhen` marks it, and no request reads it once anything is private.
+A table whose rows cannot miss their item, or may keep their owner without it, says why in `Unfound`; `refuseUnstatedSource` refuses an entry that says neither.
+
+`dispatch_privacy_active()` answers whether privacy is active: a project is not `public`, or some project's newest row of `project_privacy_preparations` is not `cancelled`.
+It names the values that hide nothing, so a value that a later migration allows counts as hidden until somebody decides otherwise.
+A migration that allows a new visibility also decides whether `sync_route_roster_session_projects()` records a session that reached such a project: it records only projects that are `private`.
+The grant read (`access.VisibleProjectsSQL`) also calls `dispatch_privacy_active()`, so from the start of a preparation every new request hides rows and reads a stored event's values as the owner, before any project turns private.
 Both functions read `projects` as their owner: a policy on `projects` can call them, and such a policy cannot hide from `dispatch_app` the private project that `dispatch_privacy_active()` looks for.
 
 `Query`, `QueryRow`, `Exec` and `SendBatch` each run in a transaction of their own, with settings in the statement's round trip; an explicit repeatable-read transaction also resolves its authoritative grants and installs the fresh settings before returning.
@@ -978,6 +1011,12 @@ A full member who sees every project reads and writes a row without keys as befo
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
 The pause and the pace belong to the job alone: a direct call of `Store.FillKeys` reads neither.
 
+An agent session from before `agent_sessions` gets its project from its earliest entry in `events` that notes one (`Store.PlaceSessions`).
+Only a broker's token of exactly one project notes a project on an entry, so the entry proves what a use of that token would.
+`target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects.
+Two callers place such sessions: the step `agent_sessions_projects` of the fill, and `Store.FillSources`, which fills what a run of the command bar copies even while the fill is paused.
+Both place a session before they fill a row that takes its project from it, because the fill passes by a row that has its keys.
+
 Session tuple marks are separate from that pause.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
 `api.RunSessionTuples` starts independently of the finite embedding and key fills, and checks `session_tuple_marks` every second for the process's lifetime.
@@ -1018,6 +1057,36 @@ To run the fill on an existing database, as the tables' owner:
    Set `paused = false` to go on from the last committed batch.
 
 5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
+
+## Row security switch
+
+`row_security_switch` holds one row, which says whether requests run under the row policies.
+While it is off, a request runs as `dispatch_open` and no policy judges it, unless something is hidden from somebody already.
+Only `envoy-dispatch row-security` writes the row, on an operator's word: no server, no request and no later release changes it.
+
+Nothing is hidden from anybody before the switch is on: `access.SetVisibility` refuses to make a project private, and `access.SetMemberKind` to limit a person (`store.RequireRowSecurity`).
+They also refuse while a transaction is open that began before the switch was seen to be on, since that one can still read without the policies.
+A write by plain SQL gets past this refusal. The next transaction then runs under the policies, because something is hidden, but one that is open already does not.
+
+Run each command where the server's `DATABASE_URL` is set, with the release that serves:
+
+1. Read how it stands with `envoy-dispatch row-security status`.
+   It says since when row security is on, or that it is off, names each point in the way of the first private project that Dispatch can find by itself, and lists the rest for a person to check.
+
+2. Turn it on with `envoy-dispatch row-security on`.
+   It refuses, changes nothing and exits 1 while a [key fill](#key-fill) has not ended or is paused, or while the checks of the stored keys are not validated, and names each.
+   A release that has no such checks yet refuses always.
+   If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
+
+3. Read the status until Dispatch finds nothing open: it also waits for 24 hours with row security on, and for the record of session use (`session_history_complete`), which the first limited person needs.
+   Then check what it lists for a person to check.
+   An older transaction that it names has to end first. End one that does not end by itself with `select pg_terminate_backend(<process>);`.
+
+4. To turn it off, run `envoy-dispatch row-security off`.
+   It refuses, changes nothing and exits 1 while a project is private or is being made private, or a person is limited, and names each.
+
+Turning it on or off and a write that hides something wait for each other (`store.LockRestriction`), so none of them passes another that has not committed.
+That lock is the first one of its transaction, before the lock of any project.
 
 ## Meaning vectors
 

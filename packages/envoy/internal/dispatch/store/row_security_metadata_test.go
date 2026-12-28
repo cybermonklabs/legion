@@ -215,6 +215,9 @@ func TestCanonicalFillScheduleContainsEachTableOnce(t *testing.T) {
 		if index == 0 && (fill.table != "agent_sessions" || fill.over != "events" || fill.statement != sessionsOfEvents) {
 			t.Errorf("first fill = %+v, want historical sessions", fill)
 		}
+		if index == 1 && progress != "agent_sessions_projects" {
+			t.Errorf("second fill = %+v, want the projects of the historical sessions before each table that takes them", fill)
+		}
 	}
 	if !seen["search_records"] || !seen["search_opened_hits"] || !seen["messages"] || !seen["agent_sessions_keys"] {
 		t.Fatalf("active content fills missing: %v", seen)

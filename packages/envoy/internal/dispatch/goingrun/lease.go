@@ -260,7 +260,7 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 		)
 		select public.dispatch_privacy_active()
 		  or exists (select from going_runs r join people p on p.email = r.author_login
-		    where r.id = $1::uuid and p.member_kind = 'restricted')
+		    where r.id = $1::uuid and p.member_kind is distinct from 'full')
 		from lease where lease_ends_at > clock_timestamp()
 	`, id, token).Scan(&hidesRows)
 	if err != nil {

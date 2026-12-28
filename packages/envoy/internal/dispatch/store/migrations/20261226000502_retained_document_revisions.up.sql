@@ -14,7 +14,7 @@ end $$;
 revoke all on public.question_document_removals from public, dispatch_app;
 alter table public.question_document_removals enable row level security;
 create policy dispatch_row_security on public.question_document_removals to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 
 create function public.question_document_removal_proof() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$

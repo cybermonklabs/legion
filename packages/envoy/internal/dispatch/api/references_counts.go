@@ -91,7 +91,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	if !answerNotModified(w, r, s.referencesETag(encoded, latestOnly, trees)) {
+	if !answerNotModified(w, r, sightedTag(r.Context(), s.referencesETag(encoded, latestOnly, trees))) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(encoded)
 	}

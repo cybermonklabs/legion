@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var everyProjectViewer = *model.ServerViewer
@@ -40,19 +42,20 @@ func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, pro
 	})
 }
 
+// accessWrite commits write in a transaction of its own. A write that hides rows is refused while row security is off,
+// as released, so accessWrite turns it on, as an operator does before the first of them, and writes again. It goes on
+// being refused while the test holds a transaction open. Such writes share one lock until they commit, so a second one
+// waits for good while the test holds the first open.
 func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	err := pgx.BeginFunc(ctx, database.Pool, write)
+	if errors.Is(err, store.ErrRowSecurityNotReady) {
+		storetest.TurnRowSecurityOn(t, database)
+		err = pgx.BeginFunc(ctx, database.Pool, write)
+	}
 	if err != nil {
-		t.Fatalf("begin %s: %v", what, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
 		t.Fatalf("%s: %v", what, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", what, err)
 	}
 }
 

@@ -694,7 +694,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 			{Kind: "issue", ID: "CORE-1", Project: new("CORE")},
 			{Kind: "block", ID: specKey + "#ship_it", ArtifactID: &specID, Ref: "dispatch://CORE-1/spec#b-ship%5Fit", Project: new("CORE")},
 		},
-		TruncatedKinds: []string{"artifact"},
+		TruncatedKinds: []string{"artifact"}, TruncatedProjects: map[string]map[string]int{"artifact": {"CORE": CountedChangeLimit + 1}},
 	}
 	if !reflect.DeepEqual(pastCap, wantPastCap) {
 		t.Fatalf("%d documents, an issue and a block = %#v, want %#v", CountedChangeLimit+1, pastCap, wantPastCap)
@@ -854,6 +854,41 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 	}
 }
 
+// TestMergedChangesCountAProjectsItemOnce: two parts of one write name the same items. Their counts are of the items, not
+// of the names, or a full member would be told of a cut that the items they see do not make.
+func TestMergedChangesCountAProjectsItemOnce(t *testing.T) {
+	t.Parallel()
+	issues := func(project string, from, to int) []model.ChangedReference {
+		var named []model.ChangedReference
+		for number := from; number <= to; number++ {
+			named = append(named, model.ChangedReference{Kind: "issue", ID: project + "-" + strconv.Itoa(number), Project: &project})
+		}
+		return named
+	}
+	cut := func(projects map[string]int) model.ReferenceChanges {
+		return model.ReferenceChanges{TruncatedKinds: []string{"issue"}, TruncatedProjects: map[string]map[string]int{"issue": projects}}
+	}
+	for name, test := range map[string]struct {
+		first, second model.ReferenceChanges
+		want          map[string]int
+	}{
+		"two lists that pass the cap together": {
+			model.ReferenceChanges{Targets: slices.Concat(issues("OPEN", 1, 60), issues("SHUT", 1, 10))},
+			model.ReferenceChanges{Targets: slices.Concat(issues("OPEN", 1, 60), issues("SHUT", 11, 41))},
+			map[string]int{"OPEN": 60, "SHUT": 41},
+		},
+		"two cut kinds":         {cut(map[string]int{"OPEN": 101}), cut(map[string]int{"OPEN": 120, "SHUT": 3}), map[string]int{"OPEN": 120, "SHUT": 3}},
+		"a cut kind and a list": {cut(map[string]int{"OPEN": 101}), model.ReferenceChanges{Targets: issues("OPEN", 1, 60)}, map[string]int{"OPEN": 101}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if merged := MergeChanges(test.first, test.second); !merged.Truncated() || !reflect.DeepEqual(merged.TruncatedProjects["issue"], test.want) {
+				t.Errorf("the merged event keeps the kinds %v and the counts %v, want the kind issue and %v", merged.TruncatedKinds, merged.TruncatedProjects, test.want)
+			}
+		})
+	}
+}
+
 // TestPastTheCapOnlyWhatEveryWriterSeesIsCounted: a text names as many issues of one project as an event lists, and one
 // of another, which only alice sees once it is private. While both are public the event names the kind alone, whoever
 // wrote it, also a person that Dispatch keeps no record of.
@@ -908,6 +943,10 @@ func TestPastTheCapOnlyWhatEveryWriterSeesIsCounted(t *testing.T) {
 				}
 				if got := (counted{len(changes.Targets), len(changes.Beside), changes.Truncated()}); got != test.want[index] {
 					t.Errorf("written by %+v: %+v, want %+v", writers, got, test.want[index])
+				}
+				if public := changes.TruncatedProjects != nil; public != (test.visibility == "public") {
+					t.Errorf("written by %+v, SHUT %s: the event keeps the counts %v, want them only where more public issues than the cap are named",
+						writers, test.visibility, changes.TruncatedProjects)
 				}
 				if merged := MergeChanges(changes, changes); !reflect.DeepEqual(merged, changes) {
 					t.Errorf("written by %+v: the changes merged with themselves are %+v, want %+v", writers, merged, changes)

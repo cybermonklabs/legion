@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // RowSecurityPlacement holds SQL expressions over row alias t describing whether a row's home key
@@ -37,13 +38,61 @@ type RowSecurityMetadata struct {
 	CopyColumns  []string
 }
 
-func ownAgentMarkReadPolicy(name string) (RowSecurityPolicy, bool) {
-	if name != "events" {
-		return RowSecurityPolicy{}, false
+const (
+	notARequest = "not (select public.dispatch_request_role())"
+	// dispatch_request_role is false for OpenRole, since the functions that ask it hide nothing from that role. So the
+	// policies of a table that is closed to requests name OpenRole as well.
+	neitherRequestRole = "not (select public.dispatch_request_role() or current_user = '" + OpenRole + "')"
+)
+
+// openRolePolicy stands on each table that requests use. PostgreSQL drops a condition that is always true before it
+// plans, so OpenRole keeps every index that the tables' owner has, as long as no restrictive policy reaches it.
+var openRolePolicy = RowSecurityPolicy{Name: "dispatch_open_role", Command: "ALL", Permissive: true,
+	Roles: []string{OpenRole}, Using: "true", WithCheck: "true"}
+
+// rowSecurityPolicies lists every policy of a table whose rows hold their keys in the ordinary columns.
+func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPolicy, error) {
+	predicate, err := RowSecurityPredicate(classes, name, "", requestRowViewer)
+	if err != nil {
+		return nil, err
 	}
-	return RowSecurityPolicy{Name: "dispatch_own_agent_mark_read", Command: "SELECT", Permissive: true,
-		Roles: []string{RequestRole}, Using: `"type" = 'user_agent_state.updated'
-		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`}, true
+	requests := RowSecurityPolicy{Name: RowSecurityPolicyName, Command: "ALL", Permissive: true,
+		Roles: []string{RequestRole}, Using: predicate, WithCheck: predicate}
+	others := RowSecurityPolicy{Name: "dispatch_other_roles", Command: "ALL", Permissive: true,
+		Roles: []string{"public"}, Using: notARequest}
+	if predicate == "false" {
+		others.Using = neitherRequestRole
+		return []RowSecurityPolicy{requests, others}, nil
+	}
+	if complete, limited, evidence := goingEvidenceConditions(name); evidence {
+		requests.Using = "(" + predicate + ") and (" + complete + ")"
+		others.Using, others.WithCheck = notARequest+" and ("+limited+")", notARequest
+	}
+	policies := []RowSecurityPolicy{requests, others, openRolePolicy}
+	if name == "events" {
+		policies = append(policies, RowSecurityPolicy{Name: "dispatch_own_agent_mark_read", Command: "SELECT", Permissive: true,
+			Roles: []string{RequestRole}, Using: `"type" = 'user_agent_state.updated'
+		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`})
+	}
+	return policies, nil
+}
+
+// createSQL renders the policy for one relation, whose name is already quoted.
+func (p RowSecurityPolicy) createSQL(relation string) string {
+	sql := "create policy " + p.Name + " on " + relation
+	if p.Command != "ALL" {
+		sql += " for " + p.Command
+	}
+	if !slices.Equal(p.Roles, []string{"public"}) {
+		sql += " to " + strings.Join(p.Roles, ", ")
+	}
+	if p.Using != "" {
+		sql += " using (" + p.Using + ")"
+	}
+	if p.WithCheck != "" {
+		sql += " with check (" + p.WithCheck + ")"
+	}
+	return sql + ";\n"
 }
 
 // RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance
@@ -68,40 +117,14 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if len(entry.CustomKeyColumns) != 0 {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s lacks specialized metadata", table)
 	}
-	predicate, err := RowSecurityPredicate(classes, table, "", RowSecurityViewer{
-		Projects: "(select public.dispatch_viewer_projects())",
-		Open:     "(select public.dispatch_viewer_open())",
-		Parties:  "(select public.dispatch_viewer_parties())",
-	})
+	policies, err := rowSecurityPolicies(classes, table)
 	if err != nil {
 		return RowSecurityMetadata{}, err
 	}
 	metadata := RowSecurityMetadata{
-		Columns: RowSecurityColumns(classes, table),
-		Policies: []RowSecurityPolicy{
-			{
-				Name:       RowSecurityPolicyName,
-				Command:    "ALL",
-				Permissive: true,
-				Roles:      []string{"dispatch_app"},
-				Using:      predicate,
-				WithCheck:  predicate,
-			},
-			{
-				Name:       "dispatch_other_roles",
-				Command:    "ALL",
-				Permissive: true,
-				Roles:      []string{"public"},
-				Using:      "not (select public.dispatch_request_role())",
-			},
-		},
-		Source: entry.Source,
-	}
-	if policy, evidence := goingEvidenceReadPolicy(table); evidence {
-		metadata.Policies = append(metadata.Policies, policy, goingEvidenceReaderPolicy(table))
-	}
-	if policy, marks := ownAgentMarkReadPolicy(table); marks {
-		metadata.Policies = append(metadata.Policies, policy)
+		Columns:  RowSecurityColumns(classes, table),
+		Policies: policies,
+		Source:   entry.Source,
 	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
@@ -156,13 +179,9 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 }
 
 func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
-	readPolicy := searchRecordPredicate("", RowSecurityViewer{
-		Projects: "(select public.dispatch_viewer_projects())",
-		Open:     "(select public.dispatch_viewer_open())",
-		Parties:  "(select public.dispatch_viewer_parties())",
-		Person:   "(select public.dispatch_viewer_person())",
-		Session:  "(select public.dispatch_viewer_session())",
-	})
+	reader := requestRowViewer
+	reader.Person, reader.Session = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())"
+	readPolicy := searchRecordPredicate("", reader)
 	complete := `filter_project_keys is not null and array_position(filter_project_keys, null) is null` +
 		` and not ('' = any(filter_project_keys)) and filter_projects_truncated is not null` +
 		` and maker_key is not null and maker_key <> '' and (maker_project_key is null or maker_project_key <> '')`
@@ -194,7 +213,8 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 			Policies: []RowSecurityPolicy{
 				{Name: "dispatch_search_records_read", Command: "SELECT", Permissive: true, Roles: []string{"dispatch_app"}, Using: readPolicy},
 				{Name: "dispatch_search_records_lock", Command: "UPDATE", Permissive: true, Roles: []string{"dispatch_app"}, Using: readPolicy, WithCheck: "false"},
-				{Name: "dispatch_search_records_others", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: "not (select public.dispatch_request_role())", WithCheck: "not (select public.dispatch_request_role())"},
+				{Name: "dispatch_search_records_others", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: notARequest, WithCheck: notARequest},
+				openRolePolicy,
 			},
 		}
 	}
@@ -216,7 +236,8 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		Policies: []RowSecurityPolicy{
 			{Name: "dispatch_search_opened_hits_read", Command: "SELECT", Permissive: true, Roles: []string{"dispatch_app"}, Using: readPolicy},
 			{Name: "dispatch_search_opened_hits_insert", Command: "INSERT", Permissive: true, Roles: []string{"dispatch_app"}, WithCheck: `exists (select from public.search_records r where r.id = search_id) and (maker_key = 'person:' || (select public.dispatch_viewer_person()) or maker_key = 'session:' || (select public.dispatch_viewer_session()) or maker_key = 'deployment' and (select public.dispatch_viewer_person()) is null or maker_key is null and ` + fullMemberOfEveryProject + `)`},
-			{Name: "dispatch_search_opened_hits_others", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: "not (select public.dispatch_request_role())", WithCheck: "not (select public.dispatch_request_role())"},
+			{Name: "dispatch_search_opened_hits_others", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: notARequest, WithCheck: notARequest},
+			openRolePolicy,
 		},
 	}
 }
