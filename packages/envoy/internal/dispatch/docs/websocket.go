@@ -576,7 +576,7 @@ func (s *Service) observeRoomDoc(room string, live *crdt.Doc) {
 func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 	switch {
 	case outcome.local:
-		s.scheduleSettle(room)
+		s.scheduleSettleAfterAppend(room)
 	case outcome.settles && outcome.changed:
 		s.rearmSettle(room)
 	}
