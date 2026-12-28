@@ -381,7 +381,7 @@ const searchRecordInsert = `
 		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
 
 func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
-	if !trace.origin.Valid() {
+	if !trace.origin.Valid() || startsAgain(ctx) {
 		return
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))

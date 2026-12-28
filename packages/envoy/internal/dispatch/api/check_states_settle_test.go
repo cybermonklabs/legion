@@ -603,7 +603,7 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 			rig := newCheckStatesRig(t, checkStatesTwoChecks)
 			a, b := rig.settler, rig.newSettler(t, "check states of a second process")
 			settleOwedBy(t, rig.database, b)
-			ctx := poolguard.WithTransactionTracking(t.Context())
+			ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 			settleBy(t, rig, b)
 			wantK1 := func(step, state, reason string) {
@@ -707,7 +707,7 @@ func TestASettleThatLosesItsLeaseWritesNothingMoreOfAHeadsRow(t *testing.T) {
 				rig.exec(t, `create trigger lose_lease after update of ci_record_expires_at on pull_request_heads
 					for each row execute function lose_lease('`+lease+`')`)
 			}
-			if _, failed, _ := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue); !failed {
+			if _, failed, _ := rig.settler.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue); !failed {
 				t.Fatal("the settle that lost its lease did not fail")
 			}
 			if after := held(); after != before {
@@ -738,7 +738,7 @@ func TestTheSettlerReadsNoCIRecordWithoutAMarkInLegacyMode(t *testing.T) {
 		t.Fatal("the settle of #70 read no CI record, want the record of H1")
 	}
 	counting.reads.Store(0)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	for range 10 {
 		rig.settler.pass(ctx)
 	}

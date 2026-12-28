@@ -520,7 +520,12 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
+// ConvertPremortem converts for the operator, from whom no project is hidden. The route converts for its caller.
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+	return convertPremortem(withHeldViewer(ctx, *model.ServerViewer), tx, proving, recorded, key, slug, entries, dryRun)
+}
+
+func convertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
@@ -751,7 +756,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := convertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *artifactDeletedRefusal

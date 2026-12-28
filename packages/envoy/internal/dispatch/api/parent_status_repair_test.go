@@ -489,7 +489,7 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	deps := rig.deps
 	deps.ParentStatusRule = rule
 	s := &server{deps: deps}
-	written, err := s.writeIssue(t.Context(), repairs[index].call(t.Context()))
+	written, err := s.writeIssue(asServer(t.Context()), repairs[index].call(t.Context()))
 	if err != nil {
 		t.Fatalf("the reopen of ACME-921: %v", err)
 	}

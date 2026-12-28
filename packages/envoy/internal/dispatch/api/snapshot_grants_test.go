@@ -242,8 +242,8 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the snapshot's read of %s: %v", snapshotReader, err)
 		}
-		held, carried := viewerFrom(ctx)
-		if !carried {
+		held, resolved := resolvedViewer(ctx, true)
+		if !resolved {
 			t.Fatalf("the context the snapshot's read answers carries no read")
 		}
 		return own, held

@@ -13,6 +13,8 @@ ISSUE_POLICY = [
     "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
     "TestAStatementUnderAViewerCostsOneRoundTrip",
     "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
+    "TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes",
+    "TestAWorkersRequestPoolHoldsRowSecurity",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
     "TestEveryViewReadsAsItsCaller",
     "TestIndependentTransactionViewersAndImportedSnapshots",

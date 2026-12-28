@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type sightClass int
@@ -55,11 +56,32 @@ func (class sightClass) String() string {
 	return "sightUnset"
 }
 
-func viewerFrom(ctx context.Context) (model.Viewer, bool) {
-	return cachedViewerFrom(ctx, true)
+func viewerFrom(ctx context.Context) model.Viewer {
+	return viewerOrNobody(ctx, true)
 }
 
-func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
+func viewerOrNobody(ctx context.Context, includeWriteScope bool) model.Viewer {
+	viewer, carried := carriedViewer(ctx, includeWriteScope)
+	if !carried {
+		reportLostReader(ctx)
+		return model.Viewer{Restricted: true}
+	}
+	return viewer
+}
+
+func carriedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
+	if viewer, resolved := resolvedViewer(ctx, includeWriteScope); resolved {
+		return viewer, true
+	}
+	resolve, ok := ctx.Value(viewerResolverKey{}).(func(context.Context))
+	if !ok || poolguard.HoldsPooledConnection(ctx) {
+		return model.Viewer{}, false
+	}
+	resolve(ctx)
+	return resolvedViewer(ctx, includeWriteScope)
+}
+
+func resolvedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || !lazy.read.Load() {
 		return model.Viewer{}, false
@@ -95,13 +117,12 @@ func holdListed(lazy *lazyViewer, viewer model.Viewer, listed string) {
 }
 
 func listedCredential(ctx context.Context, caller string) access.Credential {
-	viewer, _ := viewerFrom(ctx)
+	viewer := viewerFrom(ctx)
 	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
 func viewerHidesRows(ctx context.Context) bool {
-	viewer, held := viewerFrom(ctx)
-	return held && !viewerSeesEveryRow(viewer)
+	return !viewerSeesEveryRow(viewerFrom(ctx))
 }
 
 func priorityStatement(ctx context.Context, statement string) string {
@@ -112,8 +133,8 @@ func priorityStatement(ctx context.Context, statement string) string {
 }
 
 func projectSeen(ctx context.Context) func(project string) bool {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
@@ -131,8 +152,11 @@ func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
 }
 
 func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
+	if len(keys) == 0 {
+		return keys, nil
+	}
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return keys, nil
 	}
 	var seen []string
@@ -153,8 +177,8 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 }
 
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return true, nil
 	}
 	var sees bool
@@ -216,7 +240,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	if len(ids) == 0 {
 		return root, findings, list, nil
 	}
-	viewer, _ := viewerFrom(ctx)
+	viewer := viewerFrom(ctx)
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
@@ -256,8 +280,11 @@ func withheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func
 }
 
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || len(descendants) == 0 {
+	if len(descendants) == 0 {
+		return descendants, nil
+	}
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return descendants, nil
 	}
 	rows, err := q.Query(ctx, `
@@ -283,8 +310,11 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 }
 
 func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (bool, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || kind != refs.BlockNodeKind {
+	if kind != refs.BlockNodeKind {
+		return false, nil
+	}
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return false, nil
 	}
 	refKey, _, _ := strings.Cut(address, "#")
@@ -301,8 +331,8 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 }
 
 func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return read, nil
 	}
 	seen := referenceSeen(ctx)
@@ -332,8 +362,8 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 }
 
 func referenceSeen(ctx context.Context) func(project string) bool {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }

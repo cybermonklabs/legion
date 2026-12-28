@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -549,4 +550,96 @@ func passLegionDue(t *testing.T, rig *hubRig) {
 		}
 		return dirty, len(dirty) == 0
 	})
+}
+
+type heldLegionIssue struct {
+	rig                *hubRig
+	held, blocker, ask string
+}
+
+func newHeldLegionIssue(t *testing.T) heldLegionIssue {
+	t.Helper()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	world := heldLegionIssue{rig: hubOn(t, handler, database, deps, newStillHubClock(), nil)}
+	seedLegionProjects(t, handler, "SEEN", "HIDE")
+	nameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")
+	nameLegionDaemon(t, handler, "HIDE", "http://legion-hide.internal:13370")
+	world.held = seedLegionIssue(t, database, "SEEN", 1, "Held by work of another project", "a", nil, "")
+	world.blocker = seedLegionIssue(t, database, "HIDE", 1, "The work that holds it", "a", nil, "")
+	world.ask = createSessionAsk(t, handler, world.blocker, "Which way?")
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	seedLegionObservation(t, database, "HIDE", world.blocker, legion.FieldPhase, `"planning"`, at)
+	seedLegionObservation(t, database, "SEEN", world.held, legion.FieldPhase, `"awaiting_person"`, at)
+	seedLegionObservation(t, database, "SEEN", world.held, legion.FieldWaitingOn, fmt.Sprintf(`{"kind":"ask","ask":%q}`, world.ask), at)
+	seedLegionObservation(t, database, "SEEN", legion.AdmissionKey, legion.FieldAdmission,
+		fmt.Sprintf(`{"cap":1,"active":[],"waiting":[%[1]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[1]q]}]}`, world.blocker, world.held), at)
+	seedMember(t, database, deps, "limited@example.com", "restricted", "SEEN")
+	seedMember(t, database, deps, "full@example.com", "full", "")
+	return world
+}
+
+func (world heldLegionIssue) open(t *testing.T, login, issue string) *fakeLiveConn {
+	t.Helper()
+	caller := model.BrowserActor(login)
+	viewer, err := world.rig.hub.server.viewerOf(t.Context(), caller)
+	if err != nil {
+		t.Fatalf("read the projects %s sees: %v", login, err)
+	}
+	caller.Viewer = &viewer
+	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue))
+	frame.Caller, frame.readerEpoch = caller, world.rig.hub.server.socketAccess.Epoch()
+	conn := newFakeLiveConn()
+	world.rig.hub.Subscribe(conn, frame)
+	return conn
+}
+
+func (world heldLegionIssue) requireBlocker(t *testing.T, what string, body []byte, named bool) {
+	t.Helper()
+	for _, secret := range []string{world.blocker, world.ask} {
+		if strings.Contains(string(body), secret) != named {
+			t.Errorf("%s names %s: %t, want %t: %s", what, secret, !named, named, body)
+		}
+	}
+}
+
+func TestAnIssuesLegionLiveViewNamesItsReaderWhatTheRouteDoes(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	makeProjectPrivateTo(t, world.rig.database, world.rig.deps.Events, "HIDE", "alice")
+	for login, sees := range map[string]bool{"alice": true, "full@example.com": false, "limited@example.com": false} {
+		live := world.open(t, login, world.held).snapshot(t, legionIssueSub).Body
+		route := dispatchRequest(t, world.rig.handler, http.MethodGet, "/api/v1/issues/"+world.held+"/legion", nil, login)
+		requireTaken(t, "the route's read as "+login, route, http.StatusOK)
+		world.requireBlocker(t, login+"'s live view of "+world.held, live, sees)
+		if got, want := decodeLegionIssue(t, live), decodeLegionIssue(t, route.Body.Bytes()); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s's live view of %s differs from the route's read:\nlive:  %s\nroute: %s", login, world.held, live, route.Body.String())
+		}
+		hidden := world.open(t, login, world.blocker)
+		if sees {
+			hidden.snapshot(t, legionIssueSub)
+		} else {
+			hidden.refusal(t, legionIssueSub, "NOT_FOUND")
+		}
+	}
+}
+
+func TestALegionIssueViewSharedWhileEverythingWasPublicSplitsOnceAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	readers := map[string]bool{"alice": true, "full@example.com": false}
+	pages := map[string]*fakeLiveConn{}
+	for login := range readers {
+		pages[login] = world.open(t, login, world.held)
+		world.requireBlocker(t, login+"'s view while everything is public", pages[login].snapshot(t, legionIssueSub).Body, true)
+	}
+	makeProjectPrivateTo(t, world.rig.database, world.rig.deps.Events, "HIDE", "alice")
+	seedLegionObservation(t, world.rig.database, "SEEN", world.held, legion.ClaimFieldPrefix+"architect", `"working"`, time.Date(2026, 12, 20, 9, 5, 0, 0, time.UTC))
+	passLegionDue(t, world.rig)
+	for login, sees := range readers {
+		body := pages[login].snapshot(t, legionIssueSub).Body
+		world.requireBlocker(t, login+"'s next view", body, sees)
+		if !strings.Contains(string(body), "architect") {
+			t.Errorf("%s's next view lacks the change that sent it: %s", login, body)
+		}
+	}
 }

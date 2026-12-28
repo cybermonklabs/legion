@@ -1188,7 +1188,7 @@ func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
 	held := newHoldOnce(t)
 	rig.settler.hooks.afterMarks = held.hook
 	settled := make(chan [3]bool, 1)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	go func() {
 		ran, failed, owed := rig.settler.settle(ctx, rig.issue)
 		settled <- [3]bool{ran, failed, owed}
@@ -2285,7 +2285,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 		settled(t, rig)
 		before := markIDs(marksHeld(t, rig.database, rig.issue))
 		after := lastEventID(t, rig.database)
-		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
 		rig.settler.pass(ctx)

@@ -364,8 +364,8 @@ func (s *server) planStatusChangeUnderLocks(
 	if !locksHeld(held, steps) {
 		return statusChangePlan{}, &again, nil
 	}
-	viewer, _ := viewerFrom(ctx)
-	hides := viewerHidesRows(ctx)
+	viewer := viewerFrom(ctx)
+	hides := !viewerSeesEveryRow(viewer)
 	var keys []string
 	if callerProject != "" || hides {
 		keys = again.walked()

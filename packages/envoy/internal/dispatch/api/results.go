@@ -337,7 +337,7 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 }
 
 func freshResultViewer(ctx context.Context, q queryer) (context.Context, error) {
-	if _, held := viewerFrom(ctx); !held {
+	if _, resolved := resolvedViewer(ctx, true); !resolved {
 		return ctx, nil
 	}
 	readCtx, _, err := snapshotViewerOf(ctx, q)

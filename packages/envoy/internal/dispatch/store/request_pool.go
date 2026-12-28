@@ -59,6 +59,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
+	config.ConnConfig.RuntimeParams["standard_conforming_strings"] = "on"
 	if form == asRequestRole {
 		config.ConnConfig.RuntimeParams["role"] = RequestRole
 		previousAfterConnect := config.AfterConnect

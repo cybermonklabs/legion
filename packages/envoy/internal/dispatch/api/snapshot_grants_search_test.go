@@ -55,8 +55,20 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			hook := &afterTheViewerRead{}
 			rig, seen, taken := newSnapshotSearchRig(t, hook, search.meaning)
 			path := search.path + query
+			records := func() (count int) {
+				t.Helper()
+				awaitQuietDatabase(t, rig.database, false)
+				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from search_records`).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
+			recorded := records()
 			hook.armed.Store(true)
 			response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))
+			if added := records() - recorded; added != 1 {
+				t.Errorf("%s as %s left %d search records, want one for its one answer", path, snapshotReader, added)
+			}
 			if !hook.ran.Load() {
 				t.Fatalf("%s as %s read nothing of what its caller sees, so nothing was taken from it: %d %s",
 					path, snapshotReader, response.Code, response.Body.String())

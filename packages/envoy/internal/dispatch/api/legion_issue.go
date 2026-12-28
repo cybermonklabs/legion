@@ -76,7 +76,7 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		return legionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, carried := viewerFrom(ctx); carried {
+	if _, resolved := resolvedViewer(ctx, true); resolved {
 		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
 			return legionIssueResponse{}, err
 		}

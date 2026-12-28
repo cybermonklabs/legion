@@ -269,9 +269,10 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 }
 
 func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{}) {
+	spec.key, _, _ = strings.Cut(spec.key, "\x00")
 	spec.reader, spec.readerEpoch = nil, nil
 	viewer := reader.Viewer
-	if viewer == nil || (viewer.Open && !viewer.AnyPrivate) {
+	if viewer == nil || viewerSeesEveryRow(*viewer) {
 		return
 	}
 	key, _ := json.Marshal(viewer)
@@ -285,7 +286,7 @@ type legionSubCheck struct {
 }
 
 func (view *deliveryView) legionSubsLocked() []legionSubCheck {
-	if view.spec.kind != legionBoardView {
+	if view.spec.kind != legionBoardView && view.spec.kind != legionIssueView {
 		return nil
 	}
 	checks := make([]legionSubCheck, 0, len(view.subs))
@@ -313,6 +314,10 @@ func (h *deliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 			continue
 		}
 		switch {
+		case view.spec.kind == legionIssueView:
+			if legionSpecFor(sub, check.viewer).key != view.spec.key {
+				h.moveLegionSubLocked(g, sub, check.viewer, now)
+			}
 		case !slices.Contains(check.viewer.Sees, view.spec.project):
 			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound.V1Name(), "project not found"))
 			h.dropLocked(sub.conn, sub.id)
@@ -331,13 +336,20 @@ func seesAll(sees, visible []string) bool {
 	return true
 }
 
-func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
+func legionSpecFor(sub *deliverySub, viewer model.Viewer) deliveryLiveSpec {
 	spec := sub.view.spec
-	spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
-	_ = spec.seenBy(viewer.Sees)
+	if spec.kind == legionBoardView {
+		spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
+		_ = spec.seenBy(viewer.Sees)
+	}
 	reader := sub.caller
 	reader.Viewer = &viewer
 	spec.forReader(reader, nil)
+	return spec
+}
+
+func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
+	spec := legionSpecFor(sub, viewer)
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
 	if view == nil {

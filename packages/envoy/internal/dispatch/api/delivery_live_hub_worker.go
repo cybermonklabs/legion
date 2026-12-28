@@ -237,7 +237,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			reader.Viewer = &viewer
 			spec.reader, spec.readerEpoch = &reader, current
 		}
-		ctx = model.WithSocketReader(ctx, *spec.reader)
 	}
 	head, err := delivery.ChangesHead(ctx, pool)
 	read.times.read = time.Since(started)
@@ -264,6 +263,11 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		if err != nil {
 			return read, err
 		}
+	}
+	if spec.reader != nil {
+		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
+	} else {
+		ctx = withHeldViewer(ctx, *model.ServerViewer)
 	}
 	now := h.clock.Now()
 	started = time.Now()

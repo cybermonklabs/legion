@@ -316,7 +316,10 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 
 var noViewer, _ = store.Prepare(store.Viewer{})
 
+type viewerResolverKey struct{}
+
 func (s *server) requestContext(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, viewerResolverKey{}, func(ctx context.Context) { _, _ = s.requestViewer(ctx) })
 	ctx = store.WithViewerSource(poolguard.WithTransactionTracking(ctx), s.storeViewer)
 	return store.WithTransactionViewerSource(ctx, s.transactionViewer)
 }

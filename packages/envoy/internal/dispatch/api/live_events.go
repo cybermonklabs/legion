@@ -224,7 +224,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 	}
 	caller, socket := model.SocketReader(d.ctx)
 	if !socket {
-		if viewer, held := viewerFrom(d.ctx); held && viewer.All {
+		if viewerFrom(d.ctx).All {
 			return true, nil
 		}
 		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
@@ -249,24 +249,24 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
-	viewer, held := viewerFrom(d.ctx)
 	caller, socket := model.SocketReader(d.ctx)
-	if socket {
-		if caller.Viewer != nil {
-			viewer, held = *caller.Viewer, true
+	if !socket {
+		if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
+			caller = request.caller
 		}
-	} else if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
-		caller = request.caller
 	}
-	if !held || viewer.All {
-		return viewer, nil, nil
-	}
-	if caller.Credential != nil {
+	var viewer model.Viewer
+	switch {
+	case caller.Credential != nil:
 		var err error
 		viewer, err = d.server.viewerOf(d.ctx, caller)
 		if err != nil {
 			return model.Viewer{}, nil, err
 		}
+	case socket && caller.Viewer != nil:
+		viewer = *caller.Viewer
+	default:
+		viewer = viewerFrom(d.ctx)
 	}
 	if viewerSeesEveryRow(viewer) {
 		return viewer, nil, nil

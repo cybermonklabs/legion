@@ -277,7 +277,7 @@
 // read is of the present. A shadow is a WITH member of the same name that the store puts in
 // front of a statement under a cut (asof.Bind), which a schema-qualified name does not read. The
 // caller of a read at a cut waits for H under no cut (asof.WithoutCut): where H observes through
-// the shared request pool, that pool refuses under a cut the connection an observation or a mark
+// the system pool, that pool refuses under a cut the connection an observation or a mark
 // waits for (store.Pool.Acquire).
 package events
 

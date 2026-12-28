@@ -52,6 +52,25 @@ func TestAWorkersRequestPoolHoldsRowSecurity(t *testing.T) {
 	}
 }
 
+func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	execFixture(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
+	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = `back\slash' or 'x`
+	viewer := WithViewer(ctx, Viewer{Person: name, Sees: []string{"PUB"}})
+	policyIssueKeys(t, viewer, request, []string{"PUB-1"})
+	var person string
+	if err := request.QueryRow(viewer, `select current_setting('dispatch.viewer_person')`).Scan(&person); err != nil || person != name {
+		t.Errorf("the statement's viewer is %q, %v; want %q", person, err, name)
+	}
+}
+
 func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

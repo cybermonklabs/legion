@@ -469,7 +469,7 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	one := listAnswerSight(with(model.Viewer{Restricted: true, Sees: []string{"A", "B"}}))
 	same := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}))
 	other := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}}))
-	none := listAnswerSight(context.Background())
+	none := listAnswerSight(context.WithValue(context.Background(), expectsLostReader{}, new(atomic.Pointer[string])))
 	if open != "" || one == "" || one != same || one == other || none == "" || none == one || none == other {
 		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
 	}

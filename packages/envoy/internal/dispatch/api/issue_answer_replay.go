@@ -102,7 +102,7 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			withheld.Changed = projected[start:end]
 		}
 	}
-	viewer, _ := viewerFrom(ctx)
+	viewer := viewerFrom(ctx)
 	readable, err := readsEveryIssue(ctx, q, viewer, issueKeyShaped.FindAllString(string(judged), -1))
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: withhold an unverified kept refusal", "route", routeName(ctx), "error", err)

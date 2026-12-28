@@ -441,8 +441,8 @@ func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue,
 }
 
 func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return items
 	}
 	return slices.DeleteFunc(slices.Clone(items), func(item T) bool {
@@ -455,8 +455,8 @@ func seesAnswerProject(ctx context.Context, caller, project string, private bool
 	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return false
 	}
-	viewer, held := viewerFrom(ctx)
-	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
+	viewer := viewerFrom(ctx)
+	return viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
 func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {

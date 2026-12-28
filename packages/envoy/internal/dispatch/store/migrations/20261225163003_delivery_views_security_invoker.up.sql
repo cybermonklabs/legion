@@ -1,6 +1,6 @@
--- Request-readable views preserve the caller's privileges and row policies.
+-- This view preserves its caller's privileges and row policies. The change waits for the open reads of the view, and
+-- later reads wait behind it, so a try gives up after three seconds and the runner tries again. Each view has a file
+-- of its own: a try that holds one view and waits for another could end in a deadlock, which is not tried again.
+set local lock_timeout = '3s';
+
 alter view public.merge_window_current_file_lists set (security_invoker = on);
-alter view public.ci_repair_needs set (security_invoker = on);
-alter view public.ci_lane_serving set (security_invoker = on);
-alter view public.pull_request_serving_window_checks set (security_invoker = on);
-alter view public.ci_receipt_uncovered set (security_invoker = on);

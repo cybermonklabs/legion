@@ -303,6 +303,16 @@ COMMIT;
 
 Before running that SQL on a server that already has either role, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those on `dispatch_app` at startup, and does not check `dispatch_row_limited`.
 
+**More than one Dispatch database on an instance.** `dispatch_app` belongs to the whole instance, and each Dispatch database grants it that database's tables.
+PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
+So the login of one Dispatch could connect to another's database, take `dispatch_app` there and read and write its rows.
+Before a second Dispatch database on an instance holds these roles, let only its own logins connect to each of them, the read login and the export login included:
+
+```sql
+REVOKE CONNECT, TEMPORARY ON DATABASE <database> FROM PUBLIC;
+GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export login>;
+```
+
 That instance should also load the extension `pg_textsearch` in `shared_preload_libraries`, so that
 Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot. On a server
 that does not load it, Dispatch ranks with PostgreSQL's built-in text search and logs why. A

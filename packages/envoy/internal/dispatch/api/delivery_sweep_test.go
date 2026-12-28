@@ -512,7 +512,7 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runDeliveryResumeOn(ctx, ticks, MaintenanceSweepInterval, leases, served.settleOwedDeliveries)
+		runDeliveryResumeOn(ctx, ticks, MaintenanceSweepInterval, leases, asSystemWork(served.settleOwedDeliveries))
 	}()
 	first := start.Add(MaintenanceSweepInterval)
 	ticks.AwaitArmedAt(t, "the delivery resume loop's first tick", first)
@@ -926,7 +926,7 @@ func startResumeSweep(t *testing.T, ticks *clocktest.Fake, interval time.Duratio
 		var err error
 		runDeliveryResumeOn(ctx, ticks, interval, leases, func(ctx context.Context) error {
 			defer stop()
-			err = settle(ctx)
+			err = asSystemWork(settle)(ctx)
 			return err
 		})
 		answer <- err
@@ -1119,7 +1119,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 				document := createProjectDocument(t, handler, "STOP", "Glossary", "# Glossary\n\nA word.\n").ID
 				stopped := rig.strandStoppedDefine(document)
 				run := rig.defineRun(stopped)
-				pass := context.WithValue(context.Background(), sweepCutoffKey{},
+				pass := context.WithValue(store.WithSystemWork(context.Background()), sweepCutoffKey{},
 					sweepCutoff{clock: ticks, at: ticks.Now().Add(MaintenanceSweepInterval)})
 				if err := served.settleOwedDeliveries(context.WithValue(pass, resumeSweepTraceKey{}, true)); err != nil {
 					t.Fatal(err)
@@ -1382,7 +1382,7 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 	lapsed := rig.strandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((sideQuestionWait+time.Second).Seconds())))[0]
 	rig.exec(`alter table definitions rename column heartbeat_at to heartbeat_at_renamed`)
 
-	if err := served.settleOwedDeliveries(context.Background()); err != nil {
+	if err := served.settleOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("the pass returned %v; want the failed read of the stopped Defines logged, not the pass's failure", err)
 	}
 	select {

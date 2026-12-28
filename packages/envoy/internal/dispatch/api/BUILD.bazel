@@ -208,8 +208,9 @@ COUNTED_WALK_PACKAGES = [
 ISSUE_SURFACE_GROUPS = {
     "api_issue_surface_test": ["TestIssueSurfaceHidesUnseenIssuesUnderRLS"],
     "api_issue_write_refusals_test": [
+        "TestAnIssueCreateRefusesAHiddenTargetInTheOrderOfAMissingOne",
         "TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject",
-        "TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields",
+        "TestIssueWritesRefuseAHiddenTargetInTheOrderOfAMissingOne",
         "TestIssueWriteOwnerRulesAreRequired",
         "TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS",
     ],

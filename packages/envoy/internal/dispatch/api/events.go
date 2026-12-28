@@ -278,8 +278,8 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
 
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return "", arguments
 	}
 	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
@@ -344,8 +344,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 }
 
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	viewer, held := viewerFrom(ctx)
-	if caller.Credential == nil && (!held || viewer.All) {
+	if caller.Credential == nil && viewerFrom(ctx).All {
 		return "", "", arguments, nil
 	}
 	credential, err := access.CredentialArgument(caller)
@@ -478,7 +477,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !viewerSeesEveryRow(viewer) {
 		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
 		for i := range events {
 			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {

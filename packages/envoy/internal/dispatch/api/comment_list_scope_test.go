@@ -334,7 +334,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	quoted := map[string]string{"alice": `"` + private.Artifact.ID + `"`, "bob": "null"}
 
-	ctx := store.WithSystemWork(t.Context())
+	ctx := asServer(store.WithSystemWork(t.Context()))
 	basis, err := served.readCommentListBasis(ctx, issueOwner(world.issue))
 	if err != nil {
 		t.Fatalf("read the list's basis: %v", err)

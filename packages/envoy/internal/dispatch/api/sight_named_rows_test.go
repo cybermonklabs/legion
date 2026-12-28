@@ -47,10 +47,7 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 	who := model.Actor{Kind: "user", ID: sightOutsider}
 	resolve := func(viewer *model.Viewer, address string) error {
-		ctx := context.Background()
-		if viewer != nil {
-			ctx = withHeldViewer(ctx, *viewer)
-		}
+		ctx := withHeldViewer(context.Background(), *viewer)
 		_, _, err := pointerEnd(ctx, f.rig.database.Pool, who, f.seen.issue, graphstore.TuplePreventedBy, address)
 		return err
 	}
@@ -64,8 +61,8 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	if err := resolve(insider, hiddenCheck); err != nil {
 		t.Fatalf("HIDDEN's check as a far end for a viewer that sees HIDDEN: %v, want the check", err)
 	}
-	if err := resolve(nil, hiddenCheck); err != nil {
-		t.Fatalf("HIDDEN's check as a far end for a request that carries no viewer: %v, want the check", err)
+	if err := resolve(model.ServerViewer, hiddenCheck); err != nil {
+		t.Fatalf("HIDDEN's check as a far end for the server's own read: %v, want the check", err)
 	}
 	convert := func(viewer *model.Viewer) (map[string]premortemCheck, map[string]error) {
 		ctx := withHeldViewer(context.Background(), *viewer)
@@ -317,7 +314,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				plain.PrimaryArtifactID, asked.login, read.SpecForm, opened.Body.String(), root, asked.sees)
 		}
 	}
-	form, err := f.rig.served.deps.SpecForm.specFormOf(context.Background(), f.rig.database.Pool,
+	form, err := f.rig.served.deps.SpecForm.specFormOf(asServer(context.Background()), f.rig.database.Pool,
 		[]model.AskApprovalDocument{{ArtifactID: document, Name: "spec.md", Version: 1}}, specform.ActRequest)
 	if err != nil {
 		t.Fatalf("judge %s: %v", document, err)
@@ -563,10 +560,7 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 	whole := []string{f.hiddenChild, hiddenChild, seenChild, seenGrandchild}
 	slices.Sort(whole)
 	walk := func(viewer *model.Viewer) []string {
-		ctx := context.Background()
-		if viewer != nil {
-			ctx = withHeldViewer(ctx, *viewer)
-		}
+		ctx := withHeldViewer(context.Background(), *viewer)
 		under, err := refs.IssueDescendants(ctx, f.rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, f.seen.issue)
 		if err != nil {
 			t.Fatalf("read the issues under %s: %v", f.seen.issue, err)
@@ -577,8 +571,8 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 		}
 		return held
 	}
-	if every := walk(nil); !slices.Equal(every, whole) {
-		t.Fatalf("the walk for a request that carries no viewer = %v, want %v", every, whole)
+	if every := walk(model.ServerViewer); !slices.Equal(every, whole) {
+		t.Fatalf("the walk for the server = %v, want %v", every, whole)
 	}
 	both := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen, sightHidden}}
 	if sees := walk(both); !slices.Equal(sees, whole) {

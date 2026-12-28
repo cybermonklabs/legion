@@ -18,8 +18,8 @@ const maxMemberPage = 100
 const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members"
 
 func refusesAllButAnAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
-	viewer, read := viewerFrom(r.Context())
-	return !read || !s.adminReaches(r, viewer, "")
+	viewer, carried := carriedViewer(r.Context(), true)
+	return !carried || !s.adminReaches(r, viewer, "")
 }
 
 func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {

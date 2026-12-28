@@ -301,7 +301,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		targets = needsAddWaits(blockerAdds)
 	}
 	callerProject := call.writer.callerProject
-	if callerProject != "" && !viewerHidesRows(ctx) && (parentKey != "" || len(targets.targets) > 0) {
+	if viewerHidesRows(ctx) {
+		if err := s.preflightIssueWriteTargets(ctx, call, targets, parentKey); err != nil {
+			return issueWriteResult{}, err
+		}
+	} else if callerProject != "" && (parentKey != "" || len(targets.targets) > 0) {
 		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1346,8 +1350,8 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existi
 			exactURLs = append(exactURLs, link.URL)
 		}
 	}
-	viewer, held := viewerFrom(ctx)
-	hides := held && !viewerSeesEveryRow(viewer)
+	viewer := viewerFrom(ctx)
+	hides := !viewerSeesEveryRow(viewer)
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
