@@ -6,7 +6,8 @@
 DIR gets a copy of the toolchain, about 3.5 GB, whose files change here. A file that comes out with the bytes that it had
 changes nothing. With other bytes every module compiles and none is kept. Where nobody can tell which of the two it is, each
 module that would compile fails, with the reason. It also says how long the plug-in takes to start, and what Lake compiles in
-each case. At the end a file changes while a build runs.
+each case. Then several plug-ins start at once, and one toolchain is reached by two links. At the end a file changes while a
+build runs.
 """
 
 import argparse
@@ -18,7 +19,7 @@ import threading
 import time
 
 import by_hand
-from run_edits import HERE, UNIT, Builds, built, compare, replace_tree
+from run_edits import HERE, UNIT, Builds, built, compare, files, replace_tree
 
 LISTED = "is not the file that the toolchain's manifest lists"
 
@@ -87,6 +88,14 @@ def main():
         plugin.process.wait()
         return took
 
+    def starts(count, root=toolchain):
+        """Starts so many plug-ins at once with the toolchain at `root`: how each ended, whether it spoke, and what it warned of."""
+        env = builds.env | {"PATH": f"{root}/bin:/usr/bin:/bin", "LEAN_SYSROOT": str(root)}
+        pipe = {name: subprocess.PIPE for name in ("stdin", "stdout", "stderr")}
+        together = [subprocess.Popen([*builds.wrap, *options.plugin.split(), str(builds.cache)], cwd=tree, env=env, text=True, **pipe) for _ in range(count)]
+        said = [one.communicate("") for one in together]
+        return [(one.returncode, '"plugin"' in out, err.strip()[-300:]) for one, (out, err) in zip(together, said, strict=True)]
+
     ends, code, said = build()
     count = ends.get("ran", 0)
     check("the garden is built", code == 0 and count > 50 and ends == {"ran": count}, said[-300:] if code else count)
@@ -135,12 +144,15 @@ def main():
         change(file, whole)
         code, fresh = lake()
         check(f"{path} with other bytes: `lake build` works", code == 0 and fresh)
+        began = time.time_ns()
         ends, code, said = build()
+        # else what follows would hold for files that nobody wrote
+        written = all((tree / name).stat().st_ctime_ns >= began for name in files(tree))
         check(f"{path}: every module compiles, and it says why", code == 0 and ends == {"ran": count} and LISTED in said and path in said, ends)
         differ = compare(built(tree), fresh)
         # Lake writes no records then (`Lake.Module.compileSpec`), and without them an `.olean` has other bytes
-        check(f"{path}: to what Lake makes, but for the bytes of `.olean` files", fresh and [one for one in differ if ".olean" not in one] == [], f"{len(fresh)} compared, {len(differ)} differ")
-        check(f"{path}: which are the ones from before", built(tree) == first)
+        check(f"{path}: to what Lake makes, but for the bytes of `.olean` files", written and fresh and [one for one in differ if ".olean" not in one] == [], f"{len(fresh)} compared, {len(differ)} differ")
+        check(f"{path}: which are the ones from before", written and built(tree) == first)
         check(f"{path}: and none is kept", (found := build())[:2] == ({"ran": count}, 0), found[0])
         print(f"seconds to start then: {start():.2f}", flush=True)
         lake_again(f"with {path} changed and nothing else")
@@ -158,6 +170,32 @@ def main():
     file.rmdir()
     file.write_bytes(whole)
     check("and when it is back, all is kept", (found := build())[:2] == kept, found[0])
+
+    # The plug-in keeps a note of which file has other bytes, and whoever finds that file right again removes the note
+    notes = lambda: {note: note.read_bytes() for note in builds.cache.rglob("*.other")}
+    a, b = work / "by-a", work / "by-b"
+    for link in (a, b):
+        link.symlink_to(toolchain)
+    good, other = [(0, True, "")], whole + b"\n"
+    check("a plug-in that starts with the right files warns of nothing", starts(1) == good and notes() == {})
+    file.write_bytes(other)
+    alone = starts(1)
+    left = notes()
+    file.write_bytes(whole)
+    check("one that starts with another file says so and leaves a note", LISTED in alone[0][2] and len(left) == 1, alone)
+    starts(1)
+    together = []
+    for _ in range(5):
+        for note, text in left.items():
+            note.write_bytes(text)
+        together += starts(4)
+    check("of four that start at once and find the file right again, none fails", together == 20 * good, [one for one in together if one != good[0]][:2])
+    file.write_bytes(other)
+    alone = starts(1, a)
+    file.write_bytes(whole)
+    a.unlink()
+    check("a note that came by one link", LISTED in alone[0][2] and len(notes()) == 1, alone)
+    check("goes when the file is right by another link, though the first one is gone", (found := starts(1, b) + starts(1, b)) == 2 * good and notes() == {}, found)
 
     # A file with other bytes comes while a build runs, and goes again
     library = toolchain / "lib/lean/libleanshared.so"

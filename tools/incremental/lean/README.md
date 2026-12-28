@@ -147,6 +147,7 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
+  It also starts several plug-ins at once, and uses one toolchain by two links.
   With the fault `trusting` of `test/programs/planted.lean` its check of a file that changes during a build fails.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
   Without a fault, no edit may do so, since it would then seem to find every fault.
