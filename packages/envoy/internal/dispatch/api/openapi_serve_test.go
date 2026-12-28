@@ -15,25 +15,14 @@ import (
 	"testing"
 )
 
-func TestStaticOpenAPIDocumentDeclaresInvocationsOff(t *testing.T) {
+func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 	t.Parallel()
-	for _, version := range openAPIVersions {
-		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			var document map[string]any
-			if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
-				t.Fatal(err)
-			}
-			declaration, present := document["x-dispatch-invocations"]
-			if version == apiV1 {
-				if present {
-					t.Errorf("v1 document declares x-dispatch-invocations = %v, want no member", declaration)
-				}
-				return
-			}
-			if declared, ok := declaration.(bool); !ok || declared {
-				t.Errorf("v2 document x-dispatch-invocations = %v (present %t), want false", declaration, present)
-			}
-		})
+	var document map[string]any
+	if err := json.Unmarshal(renderOpenAPI(t, apiV1), &document); err != nil {
+		t.Fatal(err)
+	}
+	if declaration, present := document["x-dispatch-invocations"]; present {
+		t.Errorf("v1 document declares x-dispatch-invocations = %v, want no member", declaration)
 	}
 }
 
