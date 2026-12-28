@@ -324,7 +324,8 @@ func TestAListAnswersEverySessionOrAnError(t *testing.T) {
 
 	t.Run("a key that the server's own answer leaves out has left", func(t *testing.T) {
 		s := startStandIn(t)
-		s.serve(t, page, infoPage(fleet-1, 0, subjectsPerPage, "n1", keys[1:]...))
+		rest := infoPage(fleet-1, 0, subjectsPerPage, "n1", keys[1:]...)
+		s.serve(t, page, rest, rest)
 		s.serveDirectGets(t, func(subjects []string) []*natsgo.Msg { return everyMessage(subjects[1:]) }, everyMessage)
 		sessions, err := presence.ListSessions(testnats.Context(t), s.client, time.Now())
 		require.NoError(t, err)
@@ -345,6 +346,7 @@ func TestAListWaitsForACopyThatHoldsWhatTheKeyListCounted(t *testing.T) {
 	behind := func(subjects []string) []*natsgo.Msg { return everyMessageUpTo(listedTo - 1)(subjects[1:]) }
 	noResults := func([]string) []*natsgo.Msg { return []*natsgo.Msg{directStatus("404", "No Results", nil)} }
 	current := everyMessageUpTo(listedTo)
+	oneShort := func(subjects []string) []*natsgo.Msg { return current(subjects[1:]) }
 
 	for name, answers := range map[string][]directAnswer{
 		"a copy at the list's sequence is not asked again":          {current, behind},
@@ -352,6 +354,7 @@ func TestAListWaitsForACopyThatHoldsWhatTheKeyListCounted(t *testing.T) {
 		"a copy behind the list is asked again":                     {behind, behind, current},
 		"a copy that holds none of the listed keys is asked again":  {noResults, current},
 		"a copy that holds none and then too few is asked for more": {noResults, behind, noResults, current},
+		"a copy that holds all but one listed key is asked again":   {oneShort, oneShort, current},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := startStandIn(t)
@@ -366,6 +369,7 @@ func TestAListWaitsForACopyThatHoldsWhatTheKeyListCounted(t *testing.T) {
 	for name, answer := range map[string]directAnswer{
 		"a copy that stays behind":                            behind,
 		"a copy that goes on holding none of the listed keys": noResults,
+		"a copy that goes on holding all but one listed key":  oneShort,
 	} {
 		t.Run(name+" is an outage once the caller's time ends", func(t *testing.T) {
 			s := startStandIn(t)

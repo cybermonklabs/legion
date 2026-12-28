@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,6 +275,7 @@ type standIn struct {
 	client     jetstream.JetStream
 	errs       <-chan error
 	unreadable []string
+	served     atomic.Int64
 }
 
 func startStandIn(t *testing.T) *standIn {
@@ -295,28 +297,62 @@ func startStandIn(t *testing.T) *standIn {
 
 func (s *standIn) serve(t *testing.T, pages ...string) {
 	t.Helper()
-	served := 0
+	s.servePages(t, pages...)
+	s.serveLeaderGets(t, func(string) storedMessage { return storedMessage{sequence: 7} })
+}
+
+func (s *standIn) servePages(t *testing.T, pages ...string) {
+	t.Helper()
 	info, err := s.api.Subscribe("$JS.API.STREAM.INFO."+presenceStream, func(m *natsgo.Msg) {
-		_ = m.Respond([]byte(pages[served]))
-		served++
+		_ = m.Respond([]byte(pages[s.served.Add(1)-1]))
 	})
 	require.NoError(t, err)
 	require.NoError(t, info.AutoUnsubscribe(len(pages)))
-	_, err = s.api.Subscribe("$JS.API.STREAM.MSG.GET."+presenceStream, func(m *natsgo.Msg) {
+	require.NoError(t, s.api.FlushWithContext(testnats.Context(t)))
+}
+
+type storedMessage struct {
+	sequence int
+	marker   bool
+}
+
+func (s *standIn) serveLeaderGets(t *testing.T, stored func(subject string) storedMessage) {
+	t.Helper()
+	_, err := s.api.Subscribe("$JS.API.STREAM.MSG.GET."+presenceStream, func(m *natsgo.Msg) {
 		var request readRequest
 		_ = json.Unmarshal(m.Data, &request)
 		if slices.Contains(s.unreadable, request.LastBySubject) {
 			_ = m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`))
 			return
 		}
-		answer, _ := json.Marshal(map[string]any{
-			"type":    "io.nats.jetstream.api.v1.stream_msg_get_response",
-			"message": map[string]any{"subject": request.LastBySubject, "seq": 7, "data": []byte(`{}`), "time": time.Now().UTC()},
-		})
+		held := stored(request.LastBySubject)
+		message := map[string]any{"subject": request.LastBySubject, "seq": held.sequence, "data": []byte(`{}`), "time": time.Now().UTC()}
+		if held.marker {
+			message["hdrs"] = []byte("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n")
+		}
+		answer, _ := json.Marshal(map[string]any{"type": "io.nats.jetstream.api.v1.stream_msg_get_response", "message": message})
 		_ = m.Respond(answer)
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.api.FlushWithContext(testnats.Context(t)))
+}
+
+func directAnswerOf(upTo int, stored func(subject string) storedMessage) directAnswer {
+	return func(subjects []string) []*natsgo.Msg {
+		subjects = slices.SortedFunc(slices.Values(subjects), func(a, b string) int { return stored(a).sequence - stored(b).sequence })
+		var messages []*natsgo.Msg
+		last := 0
+		for _, subject := range subjects {
+			held := stored(subject)
+			message := directMessage(subject, held.sequence)
+			message.Header["Nats-Last-Sequence"] = []string{strconv.Itoa(last)}
+			if held.marker {
+				message.Header["KV-Operation"] = []string{"DEL"}
+			}
+			messages, last = append(messages, message), held.sequence
+		}
+		return append(messages, endOfBatch(0, last, upTo))
+	}
 }
 
 type directAnswer func(subjects []string) []*natsgo.Msg

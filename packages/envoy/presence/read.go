@@ -24,10 +24,12 @@ const (
 const kvOperationHeader = "KV-Operation"
 
 // readSession reads each key of the session at the stream's leader. A session that changes its process
-// stores the new process's record before the old one's is stopped, so where no key that it listed holds
-// a record, it lists the keys once more and reads the new ones: only a list with no new key shows that
-// the session has none. It answers the entries that it read beside an error about another key, since a
-// stop needs the stopped process's own record alone.
+// stores the new process's record before the old one's is stopped. So where a key was stopped, or left,
+// after the keys were listed, the session may hold a newer record under a key that the list does not
+// name, or that was read before it was stored: the keys are listed again, and each is read again. A
+// marker up to the list's last sequence calls for no new list, since the stream's info takes that
+// sequence before it takes the keys. It answers the entries that it read beside an error about another
+// key, since a stop needs the stopped process's own record alone.
 func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([]PresenceEntry, error) {
 	if !native.ValidNativeSessionID(sid) {
 		return nil, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
@@ -43,10 +45,9 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 		return nil, failure(op, err, nil, nil)
 	}
 	entries := []PresenceEntry{}
-	read := map[string]bool{}
 	var unread []string
 	for {
-		subjects, _, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
+		subjects, listedTo, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
 		if err != nil {
 			return entries, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
 		}
@@ -55,39 +56,37 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 				return entries, &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
 			}
 		}
-		subjects = slices.DeleteFunc(subjects, func(subject string) bool { return read[subject] })
-		if len(entries) > 0 || len(subjects) == 0 {
-			return entries, nil
-		}
 		messages, err := leaderMessages(ctx, legacy, subjects)
 		if err != nil {
-			return nil, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
+			return entries, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 		}
-		unread = nil
+		entries, unread = []PresenceEntry{}, nil
+		stoppedSince := false
 		for i, message := range messages {
-			read[subjects[i]] = true
 			if message == nil {
 				unread = append(unread, subjects[i])
-			} else if _, entry, ok := entryOf(message); ok {
+			} else if entry, ok := entryOf(message); ok {
 				entries = append(entries, entry)
+			} else if message.Sequence > listedTo {
+				stoppedSince = true
 			}
 		}
-		if len(entries) > 0 && len(unread) == 0 {
+		if !stoppedSince && len(unread) == 0 {
 			return entries, nil
 		}
 	}
 }
 
-func entryOf(message *nats.RawStreamMsg) (sid string, entry PresenceEntry, ok bool) {
-	sid, id, ok := processOf(message.Subject)
+func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {
+	_, id, ok := processOf(message.Subject)
 	if !ok || message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != "" {
-		return "", PresenceEntry{}, false
+		return PresenceEntry{}, false
 	}
 	entry = PresenceEntry{ClientInstanceID: id, InstanceMissing: id == "", Revision: message.Sequence, StoredAt: message.Time}
 	if record, err := native.DecodePresence(message.Data); err == nil {
 		entry.Record = &record
 	}
-	return sid, entry, true
+	return entry, true
 }
 
 func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context, context.CancelFunc) {

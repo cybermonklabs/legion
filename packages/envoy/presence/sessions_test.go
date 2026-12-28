@@ -70,7 +70,7 @@ func TestReadSessionsAnswersEachNamedSessionUnderDispatchsGrant(t *testing.T) {
 		sid, _, _ := strings.Cut(strings.TrimPrefix(named, keys), ".")
 		require.Contains(t, asked, sid, "a request on %s asked for %q, which names no session of the read", request.subject, named)
 	}
-	require.ElementsMatch(t, append(asked, "ses_stopped"), listed, "the sessions whose keys the read listed, the stopped one twice")
+	require.ElementsMatch(t, asked, listed, "the sessions whose keys the read listed")
 }
 
 func TestAListedKeyWithNoReadableRecordIsAbsentOnlyWhereItLeft(t *testing.T) {
@@ -212,13 +212,24 @@ func TestASessionThatChangesItsProcessDuringAReadIsPresent(t *testing.T) {
 		session presence.SessionPresence
 		err     error
 	}
+	const crashed = "process-crashed"
 	for name, read := range reads {
 		for ended, end := range ends {
-			for _, changes := range []int{1, 2} {
-				t.Run(fmt.Sprintf("%s of a session that changes it %d times, the old record %s", name, changes, ended), func(t *testing.T) {
-					sid := fmt.Sprintf("ses_%s_%s_%d", name, ended, changes)
-					process := func(i int) string { return fmt.Sprintf("process-%d", i) }
-					r.write(t, sid, process(0))
+			for row, tc := range []struct {
+				name      string
+				beside    []string
+				processes []string
+			}{
+				{"once", nil, []string{"process-0", "process-1"}},
+				{"twice", nil, []string{"process-0", "process-1", "process-2"}},
+				{"and back", nil, []string{"process-0", "process-1", "process-0"}},
+				{"once beside a crashed process's record", []string{crashed}, []string{"process-0", "process-1"}},
+			} {
+				t.Run(fmt.Sprintf("%s of a session that changes it %s, the old record %s", name, tc.name, ended), func(t *testing.T) {
+					sid := fmt.Sprintf("ses_%s_%s_%d", name, ended, row)
+					for _, process := range append(tc.beside, tc.processes[0]) {
+						r.write(t, sid, process)
+					}
 					held := proxy.Withhold(read.request, "")
 					t.Cleanup(func() { held.Release() })
 					answered := make(chan answer, 1)
@@ -226,7 +237,8 @@ func TestASessionThatChangesItsProcessDuringAReadIsPresent(t *testing.T) {
 						session, err := read.read(sid)
 						answered <- answer{session, err}
 					}()
-					for i := 1; i <= changes; i++ {
+					last := len(tc.processes) - 1
+					for i := 1; i <= last; i++ {
 						testwait.UntilBeforeAnswer(t, "the read's request for the records", "the read", answered, func() (struct{}, bool) {
 							select {
 							case <-held.Held():
@@ -235,41 +247,44 @@ func TestASessionThatChangesItsProcessDuringAReadIsPresent(t *testing.T) {
 								return struct{}{}, false
 							}
 						})
-						r.write(t, sid, process(i))
-						end(t, sid, process(i-1))
+						r.write(t, sid, tc.processes[i])
+						end(t, sid, tc.processes[i-1])
 						current := held
-						if i < changes {
+						if i < last {
 							held = proxy.Withhold(read.request, "")
 						}
 						current.Release()
 					}
 					got := testwait.Receive(t, "the read to end", answered)
 					require.NoError(t, got.err)
-					require.True(t, got.session.Present, "a session that held a record all the time reads as absent")
-					require.Len(t, got.session.Entries, 1)
-					require.Equal(t, process(changes), got.session.Entries[0].ClientInstanceID)
+					processes := []string{}
+					for _, entry := range got.session.Entries {
+						processes = append(processes, entry.ClientInstanceID)
+					}
+					require.Equal(t, append(tc.beside, tc.processes[last]), processes, "the processes read of a session whose current one held a record all the time")
 				})
 			}
 		}
 	}
 }
 
-func TestASessionWithNoRecordIsAbsentAtTheCostOfOneMoreList(t *testing.T) {
+func TestASessionStoppedBeforeAReadCostsNoOtherList(t *testing.T) {
 	const stopped = 400
 	r := startDispatchWithBucket(t)
+	r.write(t, "ses_live", "process-1")
 	r.deleteMarkers(t, stopped, func(i int) string {
 		key, err := native.PresenceKey(fmt.Sprintf("ses_stopped_%03d", i), "process-1")
 		require.NoError(t, err)
 		return key
 	})
-	r.write(t, "ses_live", "process-1")
 	const info, get = "$JS.API.STREAM.INFO." + presenceStream, "$JS.API.STREAM.MSG.GET." + presenceStream
 	for sid, want := range map[string]struct {
 		present  bool
 		requests []string
 	}{
 		"ses_live":        {true, []string{info, get}},
-		"ses_stopped_007": {false, []string{info, get, info}},
+		"ses_stopped_007": {false, []string{info, get}},
+		"ses_stopped_399": {false, []string{info, get}},
 		"ses_never":       {false, []string{info}},
 	} {
 		requests := r.watchRequests(t)
@@ -282,7 +297,136 @@ func TestASessionWithNoRecordIsAbsentAtTheCostOfOneMoreList(t *testing.T) {
 	sessions, err := r.listSessions(t, time.Now())
 	require.NoError(t, err)
 	require.Equal(t, []string{"ses_live"}, sessionIDs(sessions))
-	require.Equal(t, []string{info, directGet, info}, requestSubjects(requests()), "the requests of a list beside %d stopped sessions", stopped)
+	require.Equal(t, []string{info, directGet}, requestSubjects(requests()), "the requests of a list beside %d stopped sessions", stopped)
+}
+
+func TestAReadListsTheKeysAgainWhereAMarkerIsNewerThanItsList(t *testing.T) {
+	first, second, _ := instanceVectors(t)
+	keys := []string{first.Key, second.Key}
+	const newest = 2
+	markers := func(subject string) storedMessage {
+		return storedMessage{sequence: 1 + slices.Index(keys, strings.TrimPrefix(subject, "$KV."+native.PresenceBucket+".")), marker: true}
+	}
+	reads := map[string]func(ctx context.Context, s *standIn) (present bool, err error){
+		"ReadSession": func(ctx context.Context, s *standIn) (bool, error) {
+			session, err := presence.ReadSession(ctx, s.client, "ses_a")
+			return session.Present, err
+		},
+		"ListSessions": func(ctx context.Context, s *standIn) (bool, error) {
+			sessions, err := presence.ListSessions(ctx, s.client, time.Now())
+			return len(sessions) > 0, err
+		},
+	}
+	onePage := func(lastSeq uint64) []string {
+		return []string{infoPageIn(streamState{Messages: 2, LastSeq: lastSeq}, 2, 0, subjectsPerPage, "n1", keys...)}
+	}
+	twoPages := func(lastSeq uint64) []string {
+		state := streamState{Messages: 2, LastSeq: lastSeq}
+		return []string{infoPageIn(state, 2, 0, 1, "n1", keys[0]), infoPageIn(state, 2, 1, 1, "n1", keys[1]), infoPageIn(state, 0, 0, 0, "n1")}
+	}
+	start := func(t *testing.T) *standIn {
+		s := startStandIn(t)
+		s.serveLeaderGets(t, markers)
+		s.serveDirectGets(t, directAnswerOf(newest, markers))
+		return s
+	}
+	for name, read := range reads {
+		for of, pages := range map[string][]string{
+			"one page, a marker at its last sequence, is not made again":    onePage(newest),
+			"one page, a marker past its last sequence, is made again":      append(onePage(newest-1), onePage(newest)...),
+			"two pages, a marker at their last sequence, is not made again": twoPages(newest),
+			"two pages, a marker past their last sequence, is made again":   append(twoPages(newest-1), twoPages(newest)...),
+		} {
+			t.Run(name+": a list of "+of, func(t *testing.T) {
+				s := start(t)
+				s.servePages(t, pages...)
+				present, err := read(testnats.Context(t), s)
+				require.NoError(t, err)
+				require.False(t, present)
+				require.EqualValues(t, len(pages), s.served.Load(), "the pages of keys that the read asked for")
+			})
+		}
+		t.Run(name+": a marker past every list ends with the caller's time", func(t *testing.T) {
+			s := start(t)
+			ctx, cancel := context.WithCancel(testnats.Context(t))
+			defer cancel()
+			_, err := s.api.Subscribe("$JS.API.STREAM.INFO."+presenceStream, func(m *natsgo.Msg) {
+				if s.served.Add(1) == 3 {
+					cancel()
+				}
+				_ = m.Respond([]byte(onePage(newest - 1)[0]))
+			})
+			require.NoError(t, err)
+			require.NoError(t, s.api.FlushWithContext(ctx))
+			_, err = read(ctx, s)
+			var outage *presence.Outage
+			require.ErrorAs(t, err, &outage)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+func TestAReadOfAChangedSessionReadsItsOtherKeysAgain(t *testing.T) {
+	const before, renewed, stopped = 3, 1001, 1002
+	first, second, _ := instanceVectors(t)
+	keys := []string{first.Key, second.Key}
+	slices.Sort(keys)
+	fillers := make([]string, 519)
+	for i := range fillers {
+		key, err := native.PresenceKey(fmt.Sprintf("ses_0_%03d", i), "process-1")
+		require.NoError(t, err)
+		fillers[i] = key
+	}
+	for name, tc := range map[string]struct {
+		keys []string
+		read func(ctx context.Context, s *standIn) (presence.SessionPresence, error)
+	}{
+		"ReadSession": {keys, func(ctx context.Context, s *standIn) (presence.SessionPresence, error) {
+			return presence.ReadSession(ctx, s.client, "ses_a")
+		}},
+		"ListSessions": {slices.Concat(fillers, keys), func(ctx context.Context, s *standIn) (presence.SessionPresence, error) {
+			sessions, err := presence.ListSessions(ctx, s.client, time.Now())
+			require.NoError(t, err)
+			require.Len(t, sessions, len(fillers)+1)
+			return sessions[len(fillers)], nil
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startStandIn(t)
+			stored := func(subject string) storedMessage {
+				switch key := strings.TrimPrefix(subject, "$KV."+native.PresenceBucket+"."); key {
+				case keys[0]:
+					if s.served.Load() == 1 {
+						return storedMessage{sequence: before}
+					}
+					return storedMessage{sequence: renewed}
+				case keys[1]:
+					return storedMessage{sequence: stopped, marker: true}
+				default:
+					return storedMessage{sequence: 10 + slices.Index(fillers, key)}
+				}
+			}
+			var asked [][]string
+			s.serveLeaderGets(t, stored)
+			s.serveDirectGets(t, func(subjects []string) []*natsgo.Msg {
+				asked = append(asked, subjects)
+				return directAnswerOf(stopped, stored)(subjects)
+			})
+			page := func(lastSeq uint64) string {
+				return infoPageIn(streamState{Messages: uint64(len(tc.keys)), LastSeq: lastSeq}, len(tc.keys), 0, subjectsPerPage, "n1", tc.keys...)
+			}
+			s.servePages(t, page(renewed-1), page(stopped))
+			session, err := tc.read(testnats.Context(t), s)
+			require.NoError(t, err)
+			require.Len(t, session.Entries, 1)
+			require.EqualValues(t, renewed, session.Entries[0].Revision, "the record that the other process stored during the read")
+			if name == "ListSessions" {
+				require.Len(t, asked, 3)
+				require.Len(t, asked[1], 1, "one request read both keys of the session, so the first read is not one that a server gives")
+				require.Len(t, asked[2], 2, "the keys read again")
+			}
+		})
+	}
 }
 
 func requestSubjects(requests []readRequest) []string {
