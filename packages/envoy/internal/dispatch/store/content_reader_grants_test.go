@@ -284,7 +284,7 @@ func openContentReaderGrantStore(t *testing.T) *Store {
 	t.Cleanup(func() { testwait.Returns(t, "the private producer-grant pool to close", database.Pool.Close) })
 	withTestDeadline(t, database)
 	prerequisites := migrationSubset(t, migrationFiles, func(version int) bool {
-		return version < 20261225163050 && version != 20261224052013
+		return version < 20261225163050 && version != 20261224052013 && version != 20261225163007
 	})
 	if err := database.migrate(ctx, prerequisites); err != nil {
 		t.Fatalf("migrate the actual producer prerequisites: %v", err)
