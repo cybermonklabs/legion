@@ -136,7 +136,8 @@ What the two processes share, and what each keeps to itself:
   A row that is gone is taken whatever the standby read, since only a release deletes one, and a holder whose start the next must read lapses rather than releases.
   The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
-  Each take-over of the delivery intake's durable first marks the check states of every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`).
+  Each take-over of the delivery intake's durable then marks the check states of every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), since the holder before may have acknowledged a settlement it did not mark.
+  The intake delivers meanwhile, so a marking that fails or waits holds up no event: it runs again until it commits, or the hold or the process ends and the next take-over marks.
   The settler re-reads each affected head from the listener's CI bucket in legacy serving and Dispatch's CI record in event serving.
 
 - A delivery a process left behind is sent by another.
@@ -247,7 +248,7 @@ What the two processes share, and what each keeps to itself:
   The walk and the BM25 counts fill can run at the same time, in processes of different roles, and each takes the search items lock for one bounded batch.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
-  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
+  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lease (`duty.TryTransactionLease`), and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) that the process's roles declare reserves a connection by name at boot, including callers that renew holds, and a process reserves no caller outside its roles.
   `store.LeaseCallers.Complete` refuses startup unless the reservations match the callers those roles declare.
