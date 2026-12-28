@@ -1118,11 +1118,11 @@ reaches the model at the turn's next request, by the Claude Code that runs:
 Claude Code takes no picture from a plugin, in a prompt or a row, so either is the message's text
 alone. A card of another agent's message is a row on every version, under Claude Code's own heading.
 A `/` message runs as the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
-name; a BTW is answered off to the side and adds nothing to the conversation. When a direct post
-reached the session as a comment and Dispatch stored no try of such an answer or outcome, the session
+name; a BTW is answered off to the side and adds nothing to the conversation. When Dispatch
+stored no try of such an answer or outcome in a direct post, the session
 gets a row with its text and the command that sends it again, and the row starts no turn. A pane with
 no link to the mod gets it as a queued card instead, which starts a turn in an idle session. For a
-direct message only the log says so. Every other frame
+message on an issue only the log says so. Every other frame
 arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
 Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
 its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the
