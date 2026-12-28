@@ -584,6 +584,12 @@ type plantedBody struct{}
 
 func (plantedBody) Read([]byte) (int, error) { return 0, errors.New(plantedUpstreamText) }
 
+type plantedShortBody struct{}
+
+func (plantedShortBody) Read([]byte) (int, error) {
+	return 0, fmt.Errorf("%s: %w", plantedUpstreamText, io.ErrUnexpectedEOF)
+}
+
 func TestAnUnreadableRequestBodyAnswersAFixedMessage(t *testing.T) {
 	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -599,21 +605,30 @@ func TestAnUnreadableRequestBodyAnswersAFixedMessage(t *testing.T) {
 		{"a multipart upload", uploads, "multipart/form-data; boundary=unreadable", "", "INVALID_BODY", false},
 		{"a /api/v1 multipart upload", "/api/v1/issues/" + issue.Key + "/artifacts", "multipart/form-data; boundary=unreadable", "", "ARTIFACT_INPUT", false},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			logged := captureDefaultLog(t)
-			request := newDispatchRequest(t, http.MethodPost, row.path, nil, "alice")
-			request.Body, request.ContentLength = io.NopCloser(plantedBody{}), -1
-			request.Header.Set("Content-Type", row.contentType)
-			if row.key != "" {
-				request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			message := refusalWithoutPlantedText(t, response, logged, http.StatusBadRequest, row.code, "could not read the request body")
-			if row.whole && message != "could not read the request body" {
-				t.Errorf("refusal message %q, want exactly %q", message, "could not read the request body")
-			}
-		})
+		for _, body := range []struct {
+			name, keySuffix string
+			reader          io.Reader
+			says            []string
+		}{
+			{"a read that fails", "", plantedBody{}, []string{"could not read the request body"}},
+			{"a read that ends early", "-short", plantedShortBody{}, nil},
+		} {
+			t.Run(body.name+", "+row.name, func(t *testing.T) {
+				logged := captureDefaultLog(t)
+				request := newDispatchRequest(t, http.MethodPost, row.path, nil, "alice")
+				request.Body, request.ContentLength = io.NopCloser(body.reader), -1
+				request.Header.Set("Content-Type", row.contentType)
+				if row.key != "" {
+					request.Header.Set(contracts.IdempotencyKeyHeader, row.key+body.keySuffix)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				message := refusalWithoutPlantedText(t, response, logged, http.StatusBadRequest, row.code, body.says...)
+				if row.whole && message != "could not read the request body" {
+					t.Errorf("refusal message %q, want exactly %q", message, "could not read the request body")
+				}
+			})
+		}
 	}
 }
 
