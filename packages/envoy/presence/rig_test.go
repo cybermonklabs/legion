@@ -1,5 +1,3 @@
-//go:build natslive
-
 package presence_test
 
 import (
@@ -43,10 +41,15 @@ type rig struct {
 
 func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	t.Helper()
+	return startRigOn(t, testnats.StartClusterConfig, users...)
+}
+
+func startRigOn(t *testing.T, start func(testing.TB, int, string) *testnats.Cluster, users ...testnats.StaticUser) *rig {
+	t.Helper()
 	_, adminKey := testnats.User(t)
 	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}
 	authorization := strings.TrimPrefix(testnats.GrantedUsersConfig(append([]testnats.StaticUser{admin}, users...)...), "jetstream {}\n")
-	cluster := testnats.StartClusterConfig(t, 3, authorization+fmt.Sprintf("no_auth_user: %q\n", adminKey))
+	cluster := start(t, 3, authorization+fmt.Sprintf("no_auth_user: %q\n", adminKey))
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket, Replicas: 3})
