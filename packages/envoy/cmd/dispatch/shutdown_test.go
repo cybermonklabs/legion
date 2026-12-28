@@ -1468,8 +1468,8 @@ func TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 		t.Fatalf("Dispatch was started with DISPATCH_PORT or DISPATCH_LISTEN_HOST set:\n%s", environment)
 	}
 	process.waitHealthy(t)
-	if !process.loggedLine(process.listeningLine()) {
-		t.Errorf("Dispatch did not log %s:\n%s", process.listeningLine(), process.Output.String())
+	if !process.loggedLine(process.listeningWant()) {
+		t.Errorf("Dispatch did not log %s:\n%s", process.listeningWant(), process.Output.String())
 	}
 }
 
@@ -1717,7 +1717,11 @@ func (p *dispatchProcess) listening() bool {
 	return found && address == p.address()
 }
 
-func (p *dispatchProcess) listeningLine() lineWant {
+func (p *dispatchProcess) listeningLine() string {
+	return `msg="dispatch: listening" addr=127.0.0.1:` + strconv.Itoa(p.port)
+}
+
+func (p *dispatchProcess) listeningWant() lineWant {
 	return logLine(listeningMessage, "addr", p.address())
 }
 
@@ -1788,7 +1792,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 
 func (p *dispatchProcess) healthy(t *testing.T) error {
 	t.Helper()
-	listening := p.listeningLine()
+	listening := p.listeningWant()
 	exited := func() bool {
 		select {
 		case <-p.Exited:

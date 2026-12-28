@@ -43,7 +43,7 @@ func TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes(t *testing
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
 	process.waitHealthy(t)
 	built := process.logIndex(logLine(searchIndexesBeforeServingLine))
-	listening := process.logIndex(process.listeningLine())
+	listening := process.logIndex(process.listeningWant())
 	if built < 0 || listening < 0 || built > listening {
 		t.Fatalf("the boot's line %q is line %d of its log and its listening line is line %d; want the build logged before the process listens:\n%s",
 			searchIndexesBeforeServingLine, built, listening, process.Output.String())
