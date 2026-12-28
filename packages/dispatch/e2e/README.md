@@ -397,18 +397,20 @@ stack starts from a copy of one template cluster. When the run names its server
 in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
 server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
+build, or with `DISPATCH_E2E_IDENTITY=iap`, migrates at each server's boot. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
 archive into its own directory, so a run neither creates a cluster nor migrates one.
 In Bazel, every target whose `data` holds `:layout_postgres_template` starts so.
-A migrated cluster also holds `dispatch_e2e_migrated`, a copy no server opens. A test that starts a server on
-a database of its own makes that database with `createServerDatabase` (`e2e/psql.ts`), which copies it, so
-the server has no migration to run; where a stack has no such copy, the database is empty.
 Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
+
+A migrated cluster also holds `dispatch_e2e_migrated`, a copy that takes no connection. A push, served-address
+or IAP test starts a server on a database of its own, which `createServerDatabase` (`e2e/psql.ts`) copies from
+it with the settings of the stack's database, so the server has no migration to run. Where a stack has no such
+copy, the database is empty, a line on stderr says so, and the server migrates it.
 
 A Firefox that a worker launches makes its profile on `/dev/shm` where that is
 a writable tmpfs with 256 MiB free, else in `$TMPDIR` as before, for the same
