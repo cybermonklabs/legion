@@ -1,0 +1,5 @@
+kind: Removed
+body: "`forced-order.sh` no longer hooks `msgget.timeSelected`, the point where a message get by time has selected its sequence: no test used it."
+time: 2026-12-28T17:00:00Z
+custom:
+  Issue: INFRA-7052

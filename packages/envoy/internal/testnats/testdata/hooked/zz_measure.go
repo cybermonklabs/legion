@@ -48,7 +48,7 @@ type MeasureEvent struct {
 	// the consumer delivered the message with, which names the consumer and the sequences.
 	Subject string
 	// Stream is the stream's name at stream.apply, stream.signal, ack.process, ack.processed,
-	// meta.apply, msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
+	// meta.apply and the duplicate-window points (dedupe.reset, dedupe.purged).
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
 	// JETSTREAM, SYSTEM, ACCOUNT). At lastseq.read Client is the name of the client whose message
