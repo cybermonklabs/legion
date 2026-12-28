@@ -1515,6 +1515,41 @@ PY
 check "the public entry point keeps the effective run without changing unrelated binaries" "$(is "$status:$out" '0:')"
 extra=
 
+echo "case: a plain, a wrapped and a service target each take opt-in from their own ci-excluded tag"
+defaults
+extra="$(
+  rule "$pkg:legacy_plain_test" go_test auto "manual,ci-excluded" "$pkg:all_files" -test.run '^(TestC)$$'
+  rule "$pkg:legacy_wrapped_test" sh_test - "manual,ci-excluded" "$pkg:legacy_wrapped_test_inner" \
+    '$(rootpath :legacy_wrapped_test_inner)' -test.run '^(TestC)$$'
+  rule "$pkg:legacy_wrapped_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run '^(TestC)$$'
+  RULE_ENV="LEGION_WRAPPED_TEST=\$(rlocationpath :legacy_env_test_inner)" rule "$pkg:legacy_env_test" sh_test - \
+    "manual,ci-excluded" "$pkg:legacy_env_test_inner" -test.run '^(TestC)$$'
+  rule "$pkg:legacy_env_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run '^(TestC)$$'
+  RULE_TEST="$pkg:legacy_service_test_run" rule "$pkg:legacy_service_test" service_test - "manual,ci-excluded" \
+    "$pkg:legacy_service_test_inner" -test.run '^(TestD)$$'
+  rule "$pkg:legacy_service_test_run" sh_test - manual "$pkg:legacy_service_test_inner"
+  rule "$pkg:legacy_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run '^(TestD)$$'
+)"$'\n'
+graph "$work/opt_in_routes.jsonl"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 \
+  python3 - "$work/opt_in_routes.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import go_tests, problems
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+assert not problems, problems
+for name, opt_in in (("legacy_plain_test", True), ("legacy_wrapped_test", True), ("legacy_env_test", True),
+                     ("legacy_service_test", True), ("daemon_norace_test", False), ("daemon_test", False),
+                     ("daemon_tools_test", False), ("daemon_service_test", False)):
+    assert targets[f"{package}:{name}"].opt_in is opt_in, (name, targets[f"{package}:{name}"])
+PY
+) || status=$?
+check "each route's opt-in is its own public target's ci-excluded tag" "$(is "$status:$out" '0:')"
+extra=
+
 echo "case: a by-hand selector's missing test is reported under its public label"
 defaults
 extra="$(by_hand daemon_measurements '^(TestGone)$')"$'\n'

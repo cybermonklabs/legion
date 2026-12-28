@@ -25,6 +25,7 @@ MODULE = "example.com/envoy"
 IMPORT = f"{MODULE}/internal/dispatch/fixture"
 MEASUREMENT = "TestMeasurement"
 ORDINARY = "TestOrdinary"
+ORDINARY_SKIP = "TestOrdinarySkip"
 LEGACY = "TestLegacy"
 
 
@@ -65,6 +66,7 @@ class EnvoySkipPolicyTests(unittest.TestCase):
             "package fixture\n\nimport \"testing\"\n\n"
             "func TestMeasurement(t *testing.T) {}\n"
             "func TestOrdinary(t *testing.T) {}\n"
+            "func TestOrdinarySkip(t *testing.T) {}\n"
             "func TestLegacy(t *testing.T) {}\n"
         )
         checker = self.root / envoy.CHECKER
@@ -211,6 +213,21 @@ class EnvoySkipPolicyTests(unittest.TestCase):
                     {"package": IMPORT, "test": MEASUREMENT, "target": f"{LABEL}:measurements",
                      "reason": "Go did not report a skip reason", "disposition": "opt-in-skip"},
                 ]})
+
+    def test_an_ordinary_skip_beside_an_ordinary_pass_is_rejected(self):
+        for whole in (False, True):
+            with self.subTest(whole=whole):
+                self.assertEqual(self.judge([
+                    {"Action": "run", "Test": ORDINARY},
+                    {"Action": "pass", "Test": ORDINARY},
+                    {"Action": "run", "Test": ORDINARY_SKIP},
+                    {"Action": "output", "Test": ORDINARY_SKIP, "Output": "    fixture_test.go:8: needs a database\n"},
+                    {"Action": "skip", "Test": ORDINARY_SKIP},
+                    {"Action": "pass"},
+                ], selected={ORDINARY, ORDINARY_SKIP}, whole=whole), {"status": 0, "tests": [{
+                    "package": IMPORT, "test": ORDINARY_SKIP, "target": None,
+                    "reason": "needs a database", "disposition": "rejected",
+                }]})
 
     def test_ordinary_missing_allowance_still_fails_the_policy(self):
         envoy.CHECKER.write_text(f"EXPECTED_SKIPS='{IMPORT} TestAllowed fixture allowance'\n")

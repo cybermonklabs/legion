@@ -32,8 +32,6 @@ const (
 type PlanBuffers struct {
 	Mode            string
 	Hit, Read       int64
-	Rows            int64
-	Execution       time.Duration
 	Explained, Plan json.RawMessage
 }
 
@@ -167,35 +165,17 @@ func (r *Runner) explainBuffers(t *testing.T, name, mode, prepared string, state
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("%s: roll back the reading of %s: %v", name, mode, err)
 	}
-	return planBuffersOf(t, name, mode, raw)
+	return planBuffersOf(t, mode, raw)
 }
 
-func planBuffersOf(t testing.TB, name, mode string, raw []byte) PlanBuffers {
+func planBuffersOf(t testing.TB, mode string, raw []byte) PlanBuffers {
 	t.Helper()
 	plan := explaintest.OnePlan(t, raw)
 	top := explaintest.Nodes(t, plan)[0]
-	execution, err := executionTime(raw)
-	if err != nil {
-		t.Fatalf("%s: %s: %v:\n%s", name, mode, err, raw)
-	}
 	return PlanBuffers{
 		Mode: mode, Hit: int64(top.SharedHitBlocks), Read: int64(top.SharedReadBlocks),
-		Rows: int64(top.Rows), Execution: execution,
 		Explained: raw, Plan: plan,
 	}
-}
-
-func executionTime(raw []byte) (time.Duration, error) {
-	var plans []struct {
-		Execution *float64 `json:"Execution Time"`
-	}
-	if err := json.Unmarshal(raw, &plans); err != nil {
-		return 0, fmt.Errorf("decode the explain answer: %w", err)
-	}
-	if len(plans) != 1 || plans[0].Execution == nil {
-		return 0, fmt.Errorf("the explain answer carries no Execution Time")
-	}
-	return time.Duration(*plans[0].Execution * float64(time.Millisecond)), nil
 }
 
 func sqlLiteral(argument any) (string, string, error) {

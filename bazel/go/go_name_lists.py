@@ -997,6 +997,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if (inner := absolute(item, label[2:].partition(":")[0])) in rules
         and rules[inner].get("ruleClass") == "go_test_binary"
     }
+    opt_in = by_hand | {label for label, rule in rules.items()
+                        if "ci-excluded" in strings(attributes_of(rule), "tags")}
     telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
@@ -1015,7 +1017,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes),
-                          tuple(strings(attributes, "srcs")), "ci-excluded" in tags)
+                          tuple(strings(attributes, "srcs")), label in opt_in)
             if "ci-inner" in tags or label in held_by_hand:
                 inners[label] = test
             else:
@@ -1030,9 +1032,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
         elif rule.get("ruleClass") == "sh_test" or label in by_hand:
             env = env_of(attributes)
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY"),
-                             label in by_hand or "ci-excluded" in tags))
-    for label, package, args, data, wrapped, model_binary, opt_in in wrappers:
+                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
+    for label, package, args, data, wrapped, model_binary in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -1061,7 +1062,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
             inner = inners[in_env]
-            tests[label] = inner._replace(args=args, opt_in=opt_in)
+            tests[label] = inner._replace(args=args, opt_in=label in opt_in)
             continue
         at, inner_label = named[0]
         inner = inners[inner_label]
@@ -1071,7 +1072,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             tag = before[before.index("--tagged") + 2]
         if "--test" in before and before.index("--test") + 1 < len(before):
             passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = inner._replace(args=passed, tag=tag, opt_in=opt_in)
+        tests[label] = inner._replace(args=passed, tag=tag, opt_in=label in opt_in)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -1116,8 +1117,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
         servers = frozenset(absolute(item, package) for item in strings(attributes_of(service), "services"))
-        tests[label] = inner._replace(args=args, tag=tag, services=servers,
-                                     opt_in="ci-excluded" in strings(attributes_of(rules[label]), "tags"))
+        tests[label] = inner._replace(args=args, tag=tag, services=servers, opt_in=label in opt_in)
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return tests
