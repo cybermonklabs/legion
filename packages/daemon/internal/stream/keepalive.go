@@ -16,6 +16,13 @@ const (
 )
 
 func (l *Listener) tune(nc net.Conn) {
+	for {
+		wrapped, ok := nc.(interface{ NetConn() net.Conn })
+		if !ok {
+			break
+		}
+		nc = wrapped.NetConn()
+	}
 	tcp, ok := nc.(*net.TCPConn)
 	if !ok {
 		return

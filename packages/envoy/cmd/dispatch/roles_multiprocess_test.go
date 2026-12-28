@@ -1190,6 +1190,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "webhook-redelivery"},
 	{name: cireconcile.Lease},
 	{name: cireconcile.VerifyLease},
+	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
@@ -3135,15 +3136,15 @@ const workerAloneMergeStateHead = "7777777777777777777777777777777777777777"
 
 func workerAloneMergeStateAnswer(body []byte) (string, bool) {
 	var request struct {
-		Query     string            `json:"query"`
-		Variables map[string]string `json:"variables"`
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
 	}
 	p := workerAloneMergeState
-	if json.Unmarshal(body, &request) != nil || request.Variables["owner"] != p.Owner || request.Variables["name"] != p.Repo ||
-		request.Query != mergestate.Query([]string{p.Number}) {
+	query, variables := mergestate.Query([]mergestate.PullRequest{p})
+	if json.Unmarshal(body, &request) != nil || request.Query != query || !maps.Equal(request.Variables, variables) {
 		return "", false
 	}
-	return fmt.Sprintf(`{"data":{"repository":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
+	return fmt.Sprintf(`{"data":{"r0":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
 		p.Number, p.Number, workerAloneMergeStateHead, mergestate.Conflicting), true
 }
 
