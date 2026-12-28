@@ -196,7 +196,7 @@ func startFormerLeader(t *testing.T, newest *atomic.Uint64) string {
 	}).URL()
 }
 
-func TestASweepAnsweredByAFormerLeaderLeavesTheEarlierWalkStanding(t *testing.T) {
+func TestASweepAnsweredByAFormerLeaderHidesNoCopy(t *testing.T) {
 	t.Parallel()
 	t.Run("below the walk's start", func(t *testing.T) {
 		t.Parallel()
@@ -221,7 +221,7 @@ func TestASweepAnsweredByAFormerLeaderLeavesTheEarlierWalkStanding(t *testing.T)
 		lane.claim(t, holder, role)
 		for i, forwarded := range lane.await(t, len(keys)) {
 			if forwarded.key != keys[i] {
-				t.Fatalf("forward %d of the claim is %s, want %s: the sweep that read nothing hid the copy at %d", i+1, forwarded.key, keys[i], waiting)
+				t.Fatalf("forward %d of the claim is %s, want %s: the sweep hid the copy at %d", i+1, forwarded.key, keys[i], waiting)
 			}
 		}
 	})
