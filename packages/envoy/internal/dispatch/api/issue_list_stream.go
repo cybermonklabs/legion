@@ -89,7 +89,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	first := max(cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap))
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
 		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
-			"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('work_mem', '"+issueStreamWorkMem+"', true), set_config('plan_cache_mode', 'force_custom_plan', true)",
+			"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('work_mem', '"+issueStreamWorkMem+"', true), set_config('plan_cache_mode', 'force_custom_plan', true), "+preferIndexReads,
 			fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
 		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
 			"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)

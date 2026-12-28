@@ -2535,8 +2535,8 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 }
 
 // TestAShortListTakesTwoRoundTrips holds how often a listing waits for the database from the begin
-// of its transaction to the commit, on a connection that has prepared its statements. Over a network
-// each trip costs a short list as much as a statement does.
+// of its transaction to the commit, on a connection that has prepared its statements: over a network a
+// list pays for each time.
 func TestAShortListTakesTwoRoundTrips(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)

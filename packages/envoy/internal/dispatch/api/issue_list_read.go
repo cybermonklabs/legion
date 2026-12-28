@@ -15,6 +15,8 @@ import (
 
 const issueListRollbackBound = 5 * time.Second
 
+const preferIndexReads = `set_config('random_page_cost', '1.1', true)`
+
 type issueListRead struct {
 	conn   *pgxpool.Conn
 	tx     pgx.Tx
@@ -70,7 +72,7 @@ func (s *server) readIssuePageByKeys(ctx context.Context, query string, argument
 	defer read.release(ctx)
 	var keys []string
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
-		store.QueueExec(batch, "set the limits of an issue page's transaction", plainReadSettings)
+		store.QueueExec(batch, "set the limits of an issue page's transaction", plainReadSettings+", "+preferIndexReads)
 		queueIssueKeys(batch, &keys, query, arguments...)
 	}); err != nil {
 		return nil, err
