@@ -503,6 +503,12 @@ function stageMarksNotesIn(db: Database, scope: Scope, rows: CoverageRow[]): Cov
   });
 }
 
+/** Experiment memberships whose belonging periods overlap the bound window. */
+export function windowedExperimentMembers(db: Database, generation: string, members: string) {
+  const periods = belongingPeriods(db, generation, members, "experiment");
+  return `SELECT * FROM (${periods}) WHERE from_at < $to AND to_at > $from`;
+}
+
 /** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
  * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
 export function experimentScopeSql(
@@ -513,12 +519,11 @@ export function experimentScopeSql(
   to: number
 ): { members: string; bindings: Bindings } {
   return {
-    members: `scoped_experiment_members AS (SELECT * FROM (${belongingPeriods(
+    members: `scoped_experiment_members AS (${windowedExperimentMembers(
       db,
       generation,
-      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))",
-      "experiment"
-    )}) WHERE from_at < $to AND to_at > $from)`,
+      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
+    )})`,
     bindings: { experiments: JSON.stringify(scope.ids), from, to },
   };
 }

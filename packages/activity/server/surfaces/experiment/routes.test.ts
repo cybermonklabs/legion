@@ -1,23 +1,27 @@
 import { describe, expect, test } from "bun:test";
-import { sessionsBeingAddedSource } from "../../../shared/contract";
+import { sessionsBeingAddedSource, workRemeasurementSource } from "../../../shared/contract";
 import { routeRunner } from "../../http";
 import type { Model } from "../../model";
-import { iso } from "../../selection";
+import { experimentScopeSql, iso } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
-import type { Experiment } from "./contract";
+import type { Experiment, ExperimentList } from "./contract";
 import { routes } from "./index";
 import * as experimentRead from "./read";
 import {
   costHour,
   day,
   experimentModel,
+  fixtureProject,
   hour,
   measured,
   mergesRead,
   prepared,
   proofMerged,
+  publishMessages,
   roleOf,
   sessionOf,
+  standalone,
+  toolHour,
   uncounted,
   workHour,
 } from "./read.fixture";
@@ -34,7 +38,7 @@ async function answer<T>(
   path: string,
   query: Record<string, string>
 ): Promise<Answered<T>> {
-  const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: "LINUX" }, () =>
+  const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
     routeRunner(routes({ model } as unknown as SurfaceDependencies))
   );
   const result = await runner.run(
@@ -45,13 +49,7 @@ async function answer<T>(
   return { status: result.status, body: JSON.parse(result.body) };
 }
 
-type ListAnswer = {
-  items: { id: string; sessions: number | null; sessionsReason: string | null }[];
-  total: number;
-  limit: number;
-  offset: number;
-  window: { from: string; to: string };
-};
+type ListAnswer = ExperimentList;
 const item = (model: Model, query: Record<string, string>, experiment = "linux-exp-a") =>
   answer<Experiment>(model, "/api/experiment", { experiment, ...query });
 const list = (model: Model, query: Record<string, string>) =>
@@ -179,15 +177,74 @@ describe("the Experiment routes' windows", () => {
   test("a window that holds no whole UTC hour of the read model is not available", async () => {
     const held = { from: day.from + 20 * 60_000, to: day.from + 50 * 60_000 };
     using model = experimentModel(held);
-    const read = await item(model, { from: iso(day.from), to: iso(day.from + hour) });
-    const message = read.body.error?.message ?? "";
-    expect({
-      status: read.status,
-      code: read.body.error?.code,
-      bounds: [iso(held.from), iso(held.to)].map((bound) => message.includes(bound)),
-      wholeHour: /\b(whole|complete|full)\b.*\bhours?\b/i.test(message),
-    }).toEqual({ status: 416, code: "window_unavailable", bounds: [true, true], wholeHour: true });
+    using shifted = experimentModel({ from: day.from + 21 * 60_000, to: day.from + 51 * 60_000 });
+    const window = { from: iso(day.from), to: iso(day.from + hour) };
+    for (const route of [item, list]) {
+      const first = await route(model, window);
+      const second = await route(shifted, window);
+      for (const result of [first, second])
+        expect(refusal(result)).toEqual({
+          status: 416,
+          code: "window_unavailable",
+          field: undefined,
+        });
+      const bounds = [
+        "2026-12-26T00:20:00.000Z",
+        "2026-12-26T00:50:00.000Z",
+        "2026-12-26T00:21:00.000Z",
+        "2026-12-26T00:51:00.000Z",
+      ];
+      expect(
+        [first, second].map(({ body }) =>
+          bounds.filter((bound) => body.error?.message.includes(bound))
+        )
+      ).toEqual([bounds.slice(0, 2), bounds.slice(2)]);
+    }
   });
+});
+
+const fullWindow = { from: iso(day.from), to: iso(day.to) };
+
+test("the item distinguishes an older work-sums generation from genuinely absent work", async () => {
+  using model = experimentModel();
+  model.db.run("DELETE FROM uncounted_work");
+  prepared(model, experimentSurface, "g", day.to);
+  const absent = (await item(model, fullWindow)).body;
+  workHour(model, measured, day.from + hour);
+  const current = (await item(model, fullWindow)).body;
+  model.db.run("UPDATE generation SET work_sums_generation_id = 'older'");
+  const older = (await item(model, fullWindow)).body;
+  expect([absent.total.parts, current.total.parts?.work, older.total.parts]).toEqual([
+    null,
+    hour,
+    null,
+  ]);
+  expect(older.total.workMsReason).toMatch(/\S/);
+  expect(older.total.workMsReason).not.toBe(absent.total.workMsReason);
+  expect(roleOf(older, "prover")?.workMsReason).not.toBe(roleOf(absent, "prover")?.workMsReason);
+  expect(older.sources.sessions).toEqual(current.sources.sessions);
+});
+
+test("the item shows retained work of a session being measured again", async () => {
+  using model = experimentModel();
+  model.db.run("DELETE FROM uncounted_work");
+  prepared(model, experimentSurface, "g", day.to);
+  for (const start of [1, 2, 3, 4, 5, 6, 7]) workHour(model, measured, day.from + start * hour);
+  const current = (await item(model, fullWindow)).body;
+  model.db.run(
+    `INSERT INTO session_work_history
+     VALUES ('g', 'box-1', 'measured', ?, ?, 1, 'old-revision', 'new-revision')`,
+    [day.from, day.to]
+  );
+  const refreshed = (await item(model, fullWindow)).body;
+  const source = (body: Experiment) =>
+    body.receipt.coverage.find(({ source }) => source === workRemeasurementSource);
+  expect(source(current)).toBeUndefined();
+  const receipt = source(refreshed);
+  expect(receipt?.state).toBe("partial");
+  expect(receipt?.detail).toMatch(standalone(7));
+  expect(receipt?.detail).toMatch(standalone(1));
+  expect(refreshed.total).toEqual(current.total);
 });
 
 test("the Experiment item reports incomplete work when a host has no committed transcript cutoff", async () => {
@@ -268,7 +325,23 @@ test("the Experiment item reports incomplete work when a host has no committed t
   };
 
   const previous = day.to - hour;
+  const scope = experimentScopeSql(
+    model.db,
+    "g",
+    { kind: "experiments", ids: ["linux-exp-a"] },
+    day.from,
+    day.to
+  );
+  const gaps = () =>
+    experimentRead.readWorkGaps(
+      model.db,
+      `WITH ${scope.members} SELECT * FROM scoped_experiment_members`,
+      scope.bindings
+    );
   const held = await readAt(previous, null, "A transcript load has not committed.");
+  expect(gaps()).toEqual([
+    { role: "prover", host: "box-1", sessionId: "measured", gap: "transcript" },
+  ]);
   const lagged = await readAt(previous, previous, null);
   const restored = await readAt(day.to, day.to, null);
   for (const known of [lagged, restored]) {
@@ -280,31 +353,376 @@ test("the Experiment item reports incomplete work when a host has no committed t
     expect(sessionOf(known, "measured")).toMatchObject({ workMs: 3 * hour, workMsReason: null });
     expect(known.perProof).toMatchObject({ workMs: 4 * hour, workMsReason: null });
   }
+  expect(roleOf(restored, "prover")?.states).toEqual({ model: 3 * hour });
+  expect(roleOf(held, "reviewer")?.states).toEqual({ model: hour });
   const prover = roleOf(held, "prover");
   const session = sessionOf(held, "measured");
   expect({
     total: held.total.parts,
     prover: prover?.parts,
+    states: prover?.states,
     session: session?.workMs,
     sessionParts: session?.parts,
     perProof: held.perProof.workMs,
-  }).toEqual({ total: null, prover: null, session: null, sessionParts: null, perProof: null });
+  }).toEqual({
+    total: null,
+    prover: null,
+    states: null,
+    session: null,
+    sessionParts: null,
+    perProof: null,
+  });
 
-  const reason = experimentRead.workGapText({ short: 0, recovery: 0, transcript: 1 });
-  const sessionReason = experimentRead.workSessionGapText("transcript");
-  expect(reason).toBeTruthy();
-  expect(reason).not.toBe(experimentRead.workGapText({ short: 1, recovery: 0, transcript: 0 }));
-  expect(reason).not.toBe(experimentRead.workGapText({ short: 0, recovery: 1, transcript: 0 }));
-  expect(sessionReason).toBeTruthy();
-  expect(sessionReason).not.toBe(experimentRead.workSessionGapText("short"));
-  expect(sessionReason).not.toBe(experimentRead.workSessionGapText("recovery"));
-  expect([
-    held.total.workMsReason,
-    prover?.workMsReason,
-    held.perProof.workMsReason,
-    session?.workMsReason,
-  ]).toEqual([reason, reason, reason, sessionReason]);
+  expect(held.perProof.workMsReason).toBe<string | null | undefined>(held.total.workMsReason);
+  const contexts = (body: Experiment) => [
+    body.total.workMsReason,
+    roleOf(body, "prover")?.workMsReason,
+    sessionOf(body, "measured")?.workMsReason,
+  ];
+  model.db.run("UPDATE session_work_coverage SET complete_through = ? WHERE host = 'box-1'", [
+    day.from + 4 * hour,
+  ]);
+  const short = (await item(model, window)).body;
+  expect(gaps()).toEqual([{ role: "prover", host: "box-1", sessionId: "measured", gap: "short" }]);
+  model.db.run("INSERT INTO uncounted_work VALUES ('box-1', 'measured', 'recovery_unavailable')");
+  const recovery = (await item(model, window)).body;
+  expect(gaps()).toEqual([
+    { role: "prover", host: "box-1", sessionId: "measured", gap: "recovery" },
+  ]);
+  for (const reasons of [contexts(held), contexts(short), contexts(recovery)]) {
+    expect(reasons[0]).toMatch(standalone(1));
+    expect(reasons[1]).toMatch(standalone(1));
+    expect(reasons[2]).toMatch(/\S/);
+  }
+  for (const [index, reason] of contexts(held).entries())
+    expect(new Set([reason, contexts(short)[index], contexts(recovery)[index]]).size).toBe(3);
 });
+
+const committedMessage = {
+  host: "box-2",
+  sessionId: "uncounted",
+  at: day.from + 2 * hour + 17_000,
+  committedAt: day.from + 3 * hour,
+};
+
+function measuredPair() {
+  const model = experimentModel();
+  model.db.run("DELETE FROM uncounted_work");
+  model.db.run(
+    "DELETE FROM experiment_memberships WHERE session_id IN ('no-coverage', 'unmeasured')"
+  );
+  model.db.run(
+    "INSERT INTO coverage VALUES ('intervals','box-1',?1,'complete',NULL,?1), ('intervals','box-2',?1,'complete',NULL,?1)",
+    [day.to]
+  );
+  prepared(model, experimentSurface, "g", day.to);
+  for (const [member, price] of [
+    [measured, 11],
+    [uncounted, 7],
+  ] as const) {
+    workHour(model, member, day.from + hour);
+    costHour(model, member, day.from + hour, price);
+  }
+  toolHour(model, measured, day.from + hour);
+  mergesRead(model);
+  proofMerged(model, 1, day.from + 3 * hour);
+  return model;
+}
+
+test("the call-gap producer distinguishes tool-only, proven idle, messages and no message read", () => {
+  expect(
+    [
+      { tools: 1, idle: 0, messages: 0 },
+      { tools: 0, idle: 1, messages: 0 },
+      { tools: 0, idle: 0, messages: 1 },
+      { tools: 0, idle: 0, messages: 0 },
+    ].map(experimentRead.callGapKind)
+  ).toEqual(["uncosted", null, "messagesWithoutCalls", "unrecorded"]);
+});
+
+test("only a committed message read proving inactivity gives a call-free member zero cost", async () => {
+  const measure = async (published: false | readonly (typeof committedMessage)[]) => {
+    using model = measuredPair();
+    model.db.run("DELETE FROM experiment_cost_hours WHERE host = 'box-2'");
+    if (published !== false) await publishMessages(model, published);
+    const { status, body } = await item(model, fullWindow);
+    expect(status).toBe(200);
+    const reviewer = roleOf(body, "reviewer");
+    const session = sessionOf(body, "uncounted");
+    return {
+      amounts: [body.cost?.usd, body.perProof.usd, reviewer?.usd, session?.usd],
+      reasons: [
+        body.cost?.usdReason,
+        body.perProof.usdReason,
+        reviewer?.usdReason,
+        session?.usdReason,
+      ],
+    };
+  };
+  const idle = await measure([]);
+  const messages = await measure([committedMessage]);
+  const unrecorded = await measure(false);
+  expect(idle).toEqual({ amounts: [11, 11, 0, 0], reasons: [null, null, null, null] });
+  for (const answer of [messages, unrecorded]) {
+    expect(answer.amounts).toEqual([null, null, null, null]);
+    expect(answer.reasons).toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/\S/)));
+    expect(answer.reasons[1]).toBe(answer.reasons[0]);
+  }
+  for (const [context, reason] of messages.reasons.entries())
+    expect(unrecorded.reasons[context]).not.toBe(reason);
+  expect(await measure([{ ...committedMessage, committedAt: day.to + hour }])).toEqual(idle);
+  expect(await measure([{ ...committedMessage, at: day.to }])).toEqual(idle);
+});
+
+function shortWork(model: Model) {
+  model.db.run("UPDATE session_spans SET to_at = ? WHERE session_id = 'uncounted'", [
+    day.to - hour,
+  ]);
+  model.db.run("UPDATE session_work_coverage SET complete_through = ? WHERE host = 'box-2'", [
+    day.to - 30 * 60_000,
+  ]);
+}
+const recovery = (model: Model) =>
+  model.db.run("INSERT INTO uncounted_work VALUES ('box-2','uncounted','recovery_unavailable')");
+const noModelCall = (model: Model) =>
+  model.db.run("DELETE FROM experiment_cost_hours WHERE host = 'box-2'");
+const knownWork = [2 * hour, hour, hour, hour];
+const unknownWork = [null, null, null, hour];
+const knownCost = [18, 7, 7, 11];
+const unknownCost = [null, null, null, 11];
+
+test.each([
+  ["short certificate", shortWork, unknownWork, knownCost, "costed", 0, 1],
+  ["recovery with certificate", recovery, unknownWork, knownCost, "costed", 0, 1],
+  [
+    "recovery without certificate",
+    (model: Model) => {
+      recovery(model);
+      model.db.run("DELETE FROM session_work_coverage WHERE host = 'box-2'");
+    },
+    [null, null, undefined, hour],
+    [18, 7, undefined, 11],
+    "costed",
+    1,
+    1,
+  ],
+  [
+    "waiting",
+    (model: Model) => {
+      model.db.run(
+        "INSERT INTO experiment_memberships VALUES ('linux-exp-a','box-2','waiting',NULL,'reviewer',?,NULL,'[\"experiment_path\"]')",
+        [day.from]
+      );
+      model.db.run("INSERT INTO session_spans VALUES ('box-2','waiting',?,?)", [day.from, day.to]);
+      model.db.run("INSERT INTO uncounted_work VALUES ('box-2','waiting','waiting')");
+      costHour(model, ["box-2", "waiting"], day.from + hour, 0);
+    },
+    knownWork,
+    knownCost,
+    "costed",
+    1,
+    1,
+  ],
+  [
+    "held transcript",
+    (model: Model) => {
+      model.db.run(
+        "UPDATE coverage SET complete_through = NULL WHERE source = 'transcripts' AND host = 'box-2'"
+      );
+    },
+    unknownWork,
+    knownCost,
+    "costed",
+    0,
+    1,
+  ],
+  [
+    "unpriced",
+    (model: Model) =>
+      model.db.run("UPDATE experiment_cost_hours SET unpriced = 3 WHERE host = 'box-2'"),
+    knownWork,
+    unknownCost,
+    "costed",
+    0,
+    1,
+  ],
+  [
+    "tools without a model call",
+    (model: Model) => {
+      noModelCall(model);
+      toolHour(model, uncounted, day.from + hour);
+    },
+    knownWork,
+    unknownCost,
+    "costed",
+    0,
+    1,
+  ],
+  ["no message read or call", noModelCall, knownWork, unknownCost, "costed", 0, 1],
+  [
+    "message without a call",
+    async (model: Model) => {
+      noModelCall(model);
+      await publishMessages(model, [committedMessage]);
+    },
+    knownWork,
+    unknownCost,
+    "costed",
+    0,
+    1,
+  ],
+  [
+    "unread host",
+    (model: Model) => model.db.run("DELETE FROM experiment_read_hosts WHERE host = 'box-2'"),
+    knownWork,
+    unknownCost,
+    "notRead",
+    0,
+    1,
+  ],
+  [
+    "never read calls",
+    (model: Model) =>
+      model.db.run("DELETE FROM surface_preparations WHERE surface = ?", [experimentSurface]),
+    knownWork,
+    [null, null, null, null],
+    "notRead",
+    0,
+    1,
+  ],
+  [
+    "partial calls",
+    (model: Model) => prepared(model, experimentSurface, "g", day.to - hour),
+    knownWork,
+    [null, null, null, null],
+    "partial",
+    0,
+    1,
+  ],
+  [
+    "unknown proof count",
+    (model: Model) => model.db.run("DELETE FROM experiment_merge_reads"),
+    knownWork,
+    knownCost,
+    "costed",
+    0,
+    null,
+  ],
+  [
+    "no work for the reviewer",
+    (model: Model) => model.db.run("DELETE FROM work_hours WHERE host = 'box-2'"),
+    [hour, null, undefined, hour],
+    [18, 7, undefined, 11],
+    "costed",
+    0,
+    1,
+  ],
+  [
+    "lagged cutoff",
+    (model: Model) =>
+      model.db.run(
+        "UPDATE coverage SET complete_through = ? WHERE source = 'transcripts' AND host = 'box-1'",
+        [day.to - 4 * hour]
+      ),
+    knownWork,
+    knownCost,
+    "costed",
+    0,
+    1,
+  ],
+] as const)(
+  "each cause reaches exactly the figures of its scope: %s",
+  async (cause, change, work, usd, tools, unmeasured, proofs) => {
+    using model = measuredPair();
+    const before = await item(model, fullWindow);
+    expect(before.status).toBe(200);
+    expect(before.body.total.parts?.work).toBe(2 * hour);
+    expect(before.body.cost?.usd).toBe(18);
+    await change(model);
+    const { status, body } = await item(model, fullWindow);
+    expect(status).toBe(200);
+    const reviewer = roleOf(body, "reviewer");
+    const affected = sessionOf(body, "uncounted");
+    const prover = roleOf(body, "prover");
+    const covered = sessionOf(body, "measured");
+    expect([
+      body.total.parts?.work ?? null,
+      reviewer?.parts?.work ?? null,
+      affected?.workMs,
+      covered?.workMs,
+    ]).toEqual([...work]);
+    expect([body.cost?.usd ?? null, reviewer?.usd, affected?.usd, covered?.usd]).toEqual([...usd]);
+    expect(prover?.usd).toBe(usd[3]);
+    expect(prover?.states).toEqual({ model: hour });
+    expect(reviewer?.states).toEqual(work[1] === null ? null : { model: hour });
+    expect(body.delivered.proofs).toBe(proofs);
+    expect(body.perProof.workMs).toBe(proofs === null ? null : work[0]);
+    expect(body.perProof.usd).toBe(proofs === null ? null : usd[0]);
+    expect(body.total.unmeasured).toBe(unmeasured);
+    expect(reviewer?.unmeasured).toBe(unmeasured);
+    expect(body.tools.state).toBe(tools);
+    if (body.tools.state === "costed") {
+      const count = cause === "tools without a model call" ? 2 : 1;
+      expect(body.tools.classes).toEqual([
+        {
+          class: "bash",
+          calls: count,
+          ms: count * 1000,
+          byRole: count === 2 ? { prover: 1000, reviewer: 1000 } : { prover: 1000 },
+        },
+      ]);
+      expect(body.others).toEqual(before.body.others);
+    } else {
+      expect(body.notes).toContain(body.tools.reason);
+      expect(body.others).toBeNull();
+    }
+    for (const [amount, reason] of [
+      [work[0], body.total.workMsReason],
+      [work[1], reviewer?.workMsReason],
+      [work[2], affected?.workMsReason],
+      [work[3], covered?.workMsReason],
+      [usd[1], reviewer?.usdReason],
+      [usd[2], affected?.usdReason],
+      [usd[3], covered?.usdReason],
+    ] as const) {
+      if (amount === null) expect(reason).toMatch(/\S/);
+      else expect(reason).toBe(amount === undefined ? undefined : null);
+    }
+    const costReason = body.tools.state === "costed" ? body.cost?.usdReason : body.tools.reason;
+    expect(body.perProof.usdReason).toBe<string | null | undefined>(
+      proofs === null ? body.delivered.reason : costReason
+    );
+    if (proofs === null || usd[0] === null) expect(body.perProof.usdReason).toMatch(/\S/);
+    if (proofs === null || work[0] === null) expect(body.perProof.workMsReason).toMatch(/\S/);
+    expect(body.perProof.workMsReason).toBe<string | null | undefined>(
+      proofs === null ? body.delivered.reason : body.total.workMsReason
+    );
+    expect(body.sources.sessions).toEqual(before.body.sources.sessions);
+    const cutoff = cause === "lagged cutoff" ? "2026-12-26T20:00:00.000Z" : null;
+    expect([
+      body.total.workMeasuredThrough,
+      prover?.workMeasuredThrough,
+      covered?.workMeasuredThrough,
+      reviewer?.workMeasuredThrough,
+    ]).toEqual([cutoff, cutoff, cutoff, null]);
+    const receipt = (source: string) =>
+      body.receipt.coverage.find((entry) => entry.host === "box-2" && entry.source === source);
+    expect(receipt("transcripts")?.state).toBe(
+      cause === "held transcript" ? "partial" : "complete"
+    );
+    expect(receipt("intervals")?.state).toBe(
+      [
+        "short certificate",
+        "recovery with certificate",
+        "recovery without certificate",
+        "waiting",
+        "held transcript",
+      ].includes(cause)
+        ? "partial"
+        : "complete"
+    );
+  }
+);
 
 describe("the experiment list", () => {
   const whole = { from: iso(day.from), to: iso(day.to) };
@@ -395,6 +813,11 @@ describe("the experiment list", () => {
       day.from,
       day.from + 6 * hour,
     ]);
+    const earlier = { from: iso(day.from), to: window.from };
+    const earlierList = await list(model, earlier);
+    const earlierItem = await item(model, earlier, "linux-exp-b");
+    expect(earlierList.body.items?.find(({ id }) => id === "linux-exp-b")?.sessions).toBe(2);
+    expect(earlierItem.body.total.sessions).toBe(2);
     const listed = await list(model, window);
     const counts: [string, number | null][] = [];
     for (const { id } of listed.body.items ?? [])
@@ -447,15 +870,21 @@ describe("the experiment list", () => {
     ]);
   });
 
-  test("a page asked for another generation is refused with 409 stale_generation", async () => {
+  test("the list returns the read's generation and refuses a continuation after it advances", async () => {
     using model = experimentModel();
-    const same = await list(model, { ...whole, generation: "g" });
-    const other = await list(model, { ...whole, generation: "f" });
-    expect([same.status, other.status, other.body.error?.code]).toEqual([
+    const first = await list(model, whole);
+    expect([first.status, first.body.generation]).toEqual([200, "g"]);
+    const continuation = { ...whole, offset: "1", generation: first.body.generation };
+    const same = await list(model, continuation);
+    expect([same.status, same.body.items, same.body.generation]).toEqual([
       200,
-      409,
-      "stale_generation",
+      [{ id: "linux-exp-b", sessions: 1, sessionsReason: null }],
+      "g",
     ]);
+    model.db.run("UPDATE generation SET id = 'f', session_spans_generation_id = 'f'");
+    const other = await list(model, continuation);
+    expect([other.status, other.body.error?.code]).toEqual([409, "stale_generation"]);
+    expect((await list(model, whole)).body.generation).toBe("f");
   });
 
   test("list entries identify the counted experiments and disclose no repository or owner", async () => {

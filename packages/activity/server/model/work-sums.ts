@@ -408,24 +408,53 @@ const retainedBounds = `FROM session_work_history h
   WHERE (h.host, h.session_id) = (c.host, c.session_id)
     AND h.generation_id = (SELECT id FROM generation)`;
 
+/** Whether the saved work sums describe the current generation. */
+export const workSumsCurrentSql =
+  "EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)";
+
+/** The current generation records a failed recovery for this host-qualified session. */
+export function workRecoveryUnavailable(alias: string): string {
+  return `EXISTS (
+    SELECT 1 FROM uncounted_work u
+    WHERE (u.host, u.session_id) = (${alias}.host, ${alias}.session_id)
+      AND u.cause = 'recovery_unavailable'
+      AND EXISTS (SELECT 1 FROM generation WHERE uncounted_work_generation_id IS id)
+  )`;
+}
+
 /** Scalar lookups keep SQLite from materializing this query on the right of a LEFT JOIN. */
 export const verifiedWorkCoverage = `verified_work_coverage AS (
   SELECT c.host, c.session_id, c.complete_through,
     (SELECT h.from_at ${retainedBounds}) AS retained_from,
     (SELECT h.to_at ${retainedBounds}) AS retained_to,
-    EXISTS (
-      SELECT 1 FROM uncounted_work u
-      WHERE (u.host, u.session_id) = (c.host, c.session_id) AND u.cause = 'recovery_unavailable'
-        AND EXISTS (SELECT 1 FROM generation WHERE uncounted_work_generation_id IS id)
-    ) AS recovery_unavailable
+    ${workRecoveryUnavailable("c")} AS recovery_unavailable
   FROM session_work_coverage c
-  WHERE EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)
+  WHERE ${workSumsCurrentSql}
 )`;
 
 export const transcriptCoverage = `transcript_coverage AS (
   SELECT host, max(complete_through) AS transcript_through
   FROM coverage WHERE source = 'transcripts' GROUP BY host
 )`;
+
+/**
+ * SQL for the confirmed cutoff of a group of hosts. A host whose last record and import
+ * are both older than the idle margin does not bound the group. If every host is idle,
+ * the cutoff is the window end. A host without a confirmed cutoff makes it unknown.
+ */
+export function workCutoffSql(spans: string, idleMs: number) {
+  return {
+    idleHosts: `idle_hosts AS MATERIALIZED (
+      SELECT h.host FROM transcript_coverage h
+      WHERE CASE WHEN h.transcript_through < $to - ${idleMs}
+        THEN (SELECT max(sp.to_at) FROM ${spans} sp WHERE sp.host = h.host) < $to - ${idleMs}
+      END
+    )`,
+    activityThrough: `CASE WHEN count(*) = count(transcript_through)
+      THEN coalesce(min(transcript_through) FILTER (WHERE i.host IS NULL), $to)
+    END`,
+  };
+}
 
 /**
  * A session whose last record is this close to its certified time may still be running. Replayed

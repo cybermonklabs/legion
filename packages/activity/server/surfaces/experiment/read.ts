@@ -3,21 +3,26 @@ import { type Coverage, type Selection, sessionsBeingAddedSource } from "../../.
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import { type SurfacePreparation, surfacePreparation } from "../../model";
-import { belongingPeriods } from "../../model/session-spans";
+import { sessionSpans } from "../../model/session-spans";
 import {
   readWork,
   transcriptCoverage,
   verifiedWorkCoverage,
+  workCutoffSql,
   workIncomplete,
+  workRecoveryUnavailable,
+  workSumsCurrentSql,
 } from "../../model/work-sums";
 import {
   type Bindings,
   experimentScopeSql,
+  idleHostMs,
   iso,
   keptRead,
   readHostCoverage,
   type SelectionRead,
   surfaceSource,
+  windowedExperimentMembers,
   workNotMeasuredKnownSql,
   workNotMeasuredSql,
 } from "../../selection";
@@ -104,8 +109,29 @@ type WorkGap = "short" | "recovery" | "transcript";
 type WorkGaps = Record<WorkGap, number>;
 const noWorkGaps = (): WorkGaps => ({ short: 0, recovery: 0, transcript: 0 });
 
-/** Explains why an Experiment work total is incomplete, given the affected session counts. */
-export function workGapText(gaps: WorkGaps | undefined): string | null {
+/** The incomplete work of the selected sessions, with each cause kept as a separate row. */
+export function readWorkGaps(db: Database, members: string, bindings: Bindings) {
+  return db
+    .query<{ role: string; host: string; sessionId: string; gap: WorkGap }, Bindings>(
+      `WITH members AS MATERIALIZED (${members}), ${verifiedWorkCoverage}, ${transcriptCoverage}
+       SELECT role, host, sessionId, gap FROM (
+         SELECT s.role, s.host, s.session_id AS sessionId,
+           CASE
+             WHEN coalesce(w.recovery_unavailable, ${workRecoveryUnavailable("s")}) THEN 'recovery'
+             WHEN w.host IS NOT NULL AND (${workIncomplete}) THEN 'short'
+           END AS gap
+         FROM members s LEFT JOIN verified_work_coverage w USING (host, session_id)
+       ) WHERE gap IS NOT NULL
+       UNION
+       SELECT s.role, s.host, s.session_id AS sessionId, 'transcript' AS gap
+       FROM members s LEFT JOIN transcript_coverage t USING (host)
+       WHERE t.transcript_through IS NULL
+       ORDER BY gap, role, host, sessionId`
+    )
+    .all(bindings);
+}
+
+function workGapText(gaps: WorkGaps | undefined): string | null {
   if (gaps === undefined) return null;
   const { short, recovery, transcript } = gaps;
   const causes = [
@@ -118,8 +144,7 @@ export function workGapText(gaps: WorkGaps | undefined): string | null {
   return causes.length === 0 ? null : hostList.format(causes);
 }
 
-/** Explains one cause of incomplete work for an Experiment session. */
-export function workSessionGapText(gap: WorkGap): string {
+function workSessionGapText(gap: WorkGap): string {
   switch (gap) {
     case "short":
       return "work certification does not cover all the time this session may have been active in the window";
@@ -138,39 +163,68 @@ type CallGap = {
 };
 const noGap = (): CallGap => ({ unpriced: 0, uncosted: 0, unrecorded: 0, messagesWithoutCalls: 0 });
 
-function callGapText({
-  unpriced,
-  uncosted,
-  unrecorded,
-  messagesWithoutCalls,
-}: CallGap): string | null {
+/** The cause for a member left without a model call by the call search. */
+export function callGapKind({
+  tools,
+  idle,
+  messages,
+}: {
+  tools: number;
+  idle: number;
+  messages: number;
+}): "uncosted" | "messagesWithoutCalls" | "unrecorded" | null {
+  if (tools) return "uncosted";
+  if (idle) return null;
+  return messages ? "messagesWithoutCalls" : "unrecorded";
+}
+
+function hasModelCallSql(member: string, lower: "$from" | "$costFrom") {
+  return `EXISTS (SELECT 1 FROM experiment_cost_hours c WHERE c.host = ${member}.host
+    AND c.session_id = ${member}.session_id AND c.hour >= ${lower} AND c.hour < $to)`;
+}
+
+function costGap(
+  { unpriced, uncosted, unrecorded, messagesWithoutCalls }: CallGap,
+  scope: "window" | "role" | "session" | "others"
+): string | null {
+  const session = scope === "session";
   const causes = [
     ...(unpriced > 0 ? [unpricedText(unpriced)] : []),
-    ...(uncosted > 0 ? [uncostedText(uncosted)] : []),
-    ...(unrecorded > 0 ? [unrecordedText(unrecorded)] : []),
-    ...(messagesWithoutCalls > 0 ? [messagesWithoutCallsText(messagesWithoutCalls)] : []),
+    ...(uncosted > 0
+      ? [
+          session
+            ? "tool calls and no model call in the window or the hour before"
+            : uncostedText(uncosted),
+        ]
+      : []),
+    ...(unrecorded > 0
+      ? [
+          session
+            ? "no model or tool call in the window and no complete transcript read proving it was idle"
+            : unrecordedText(unrecorded),
+        ]
+      : []),
+    ...(messagesWithoutCalls > 0
+      ? [
+          session
+            ? "messages and no model or tool call in the window"
+            : messagesWithoutCallsText(messagesWithoutCalls),
+        ]
+      : []),
   ];
-  return causes.length === 0 ? null : hostList.format(causes);
+  if (causes.length === 0) return null;
+  const text = hostList.format(causes);
+  if (scope === "window") return `The window has ${text}, so the model cost is unknown.`;
+  if (scope === "others") return `the other sessions have ${text}`;
+  return `this ${scope} has ${text}`;
 }
 
-function sessionGapText({ unpriced, uncosted, messagesWithoutCalls }: CallGap): string {
-  if (unpriced > 0) return `this session has ${unpricedText(unpriced)}`;
-  if (uncosted > 0)
-    return "this session has tool calls and no model call in the window or the hour before";
-  if (messagesWithoutCalls > 0)
-    return "this session has messages and no model or tool call in the window";
-  return "this session has no model or tool call in the window and no complete transcript read proving it was idle";
-}
-
-function costGap(costed: CostedHours, gap: CallGap): string | null {
-  if (costed.state === "notRead" && costed.hosts.length > 0)
-    return `tool time and model cost miss ${missingHosts(costed.hosts)}`;
-  if (costed.state === "notRead")
-    return "tool time and model cost are not read yet for this window";
+function callsReadReason(costed: Exclude<CostedHours, { state: "costed" }>): string {
   if (costed.state === "partial")
-    return `tool time and model cost are read only in part, from ${time(costed.from)} to ${time(costed.through)}`;
-  const causes = callGapText(gap);
-  return causes === null ? null : `the window has ${causes}`;
+    return `Tool time and model cost are read only in part, from ${time(costed.from)} to ${time(costed.through)}, so they are not shown for this window.`;
+  return costed.hosts.length > 0
+    ? `Tool time and model cost are not shown: they miss ${missingHosts(costed.hosts)}.`
+    : "Tool time and model cost are not read yet for this window.";
 }
 
 /** A total that a figure for each proof divides: its value, or null and why. */
@@ -323,24 +377,13 @@ export function readExperiment(
   const unmeasuredByRole = new Map<string, number>();
   for (const { role } of unmeasured)
     unmeasuredByRole.set(role, (unmeasuredByRole.get(role) ?? 0) + 1);
-  const workGapRows = db
-    .query<{ role: string; host: string; sessionId: string; gap: WorkGap }, Bindings>(
-      `WITH ${verifiedWorkCoverage}, ${transcriptCoverage}
-       SELECT s.role, s.host, s.session_id AS sessionId,
-         CASE w.recovery_unavailable WHEN 1 THEN 'recovery' ELSE 'short' END AS gap
-       FROM temp.experiment_read_sessions s JOIN verified_work_coverage w USING (host, session_id)
-       WHERE ${workIncomplete}
-       UNION
-       SELECT s.role, s.host, s.session_id AS sessionId, 'transcript' AS gap
-       FROM temp.experiment_read_sessions s LEFT JOIN transcript_coverage t USING (host)
-       WHERE t.transcript_through IS NULL
-       ORDER BY gap`
-    )
-    .all(bindings);
+  const periods = "SELECT host, session_id, from_at, to_at FROM temp.experiment_read_sessions";
+  const workGapRows = readWorkGaps(db, "SELECT * FROM temp.experiment_read_sessions", bindings);
   const workGapsBySession = new Map<string, Set<WorkGap>>();
   const workGapsByRole = new Map<string, WorkGaps>();
   const totalWorkGaps = noWorkGaps();
   const shortByHost = new Map<string, number>();
+  const heldHosts = new Set<string>();
   for (const { role, host, sessionId, gap } of workGapRows) {
     const roleWorkGaps = workGapsByRole.get(role) ?? noWorkGaps();
     roleWorkGaps[gap] += 1;
@@ -353,6 +396,7 @@ export function readExperiment(
     workGapsBySession.set(key, sessionGaps);
     totalWorkGaps[gap] += 1;
     if (gap === "short") shortByHost.set(host, (shortByHost.get(host) ?? 0) + 1);
+    if (gap === "transcript") heldHosts.add(host);
   }
 
   // One read of the work of each session, keyed by the session and its role and issue.
@@ -392,15 +436,48 @@ export function readExperiment(
   const ids = `${sessions}, ids AS (
       SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
     )`;
-  const preparation = surfacePreparation(db, experimentSurface);
-  const unreadHosts = db
-    .query<{ host: string }, Bindings>(
-      `${ids} SELECT DISTINCT host FROM ids
-       WHERE host NOT IN (SELECT host FROM experiment_read_hosts) ORDER BY host`
+  const cutoff = workCutoffSql(sessionSpans(db, read.receipt.generation), idleHostMs);
+  const cutoffByHost = new Map<string, number>();
+  const cutoffByRole = new Map<string, number>();
+  let windowCutoff = read.to;
+  for (const { role, host, through } of db
+    .query<{ role: string; host: string; through: number | null }, Bindings>(
+      `${ids}, ${transcriptCoverage}, ${cutoff.idleHosts}
+       SELECT role, host, ${cutoff.activityThrough} AS through
+       FROM (SELECT DISTINCT role, host FROM ids)
+       LEFT JOIN transcript_coverage USING (host) LEFT JOIN idle_hosts i USING (host)
+       GROUP BY role, host`
     )
-    .all(bindings)
-    .map(({ host }) => host);
+    .all(bindings)) {
+    if (through === null || through >= read.to) continue;
+    cutoffByHost.set(host, through);
+    cutoffByRole.set(role, Math.min(cutoffByRole.get(role) ?? read.to, through));
+    windowCutoff = Math.min(windowCutoff, through);
+  }
+  const workByGeneration =
+    db.query<{ current: number }, []>(`SELECT ${workSumsCurrentSql} AS current`).get()?.current ===
+    1;
+  const staleWork = workByGeneration
+    ? null
+    : "work sums are unavailable for this read model generation";
+
+  const preparation = surfacePreparation(db, experimentSurface);
+  const unreadByRole = new Map<string, string[]>();
+  const unread = new Set<string>();
+  for (const { role, host } of db
+    .query<{ role: string; host: string }, Bindings>(
+      `${ids} SELECT DISTINCT role, host FROM ids
+       WHERE host NOT IN (SELECT host FROM experiment_read_hosts) ORDER BY role, host`
+    )
+    .all(bindings)) {
+    const hosts = unreadByRole.get(role) ?? [];
+    hosts.push(host);
+    unreadByRole.set(role, hosts);
+    unread.add(host);
+  }
+  const unreadHosts = [...unread].sort();
   const costed = costedHours(read.from, read.to, preparation, unreadHosts);
+  const callsRead = costedHours(read.from, read.to, preparation, []);
   const classRows =
     costed.state === "costed"
       ? db
@@ -427,7 +504,7 @@ export function readExperiment(
     for (const sum of [totalGap, gapOf(roleGaps, role), gapOf(gaps, `${host}\u0000${sessionId}`)])
       sum[cause] += n;
   };
-  if (costed.state === "costed") {
+  if (callsRead.state === "costed") {
     for (const row of db
       .query<
         { host: string; sessionId: string; role: string; usd: number; unpriced: number },
@@ -460,10 +537,8 @@ export function readExperiment(
            SELECT i.host, i.session_id, i.role,
              EXISTS (SELECT 1 FROM experiment_tool_hours t WHERE t.host = i.host
                AND t.session_id = i.session_id AND t.hour >= $from AND t.hour < $to) AS tools,
-             EXISTS (SELECT 1 FROM experiment_cost_hours c WHERE c.host = i.host
-               AND c.session_id = i.session_id AND c.hour >= $costFrom AND c.hour < $to) AS modelBefore,
-             EXISTS (SELECT 1 FROM experiment_cost_hours c WHERE c.host = i.host
-               AND c.session_id = i.session_id AND c.hour >= $from AND c.hour < $to) AS model
+             ${hasModelCallSql("i", "$costFrom")} AS modelBefore,
+             ${hasModelCallSql("i", "$from")} AS model
            FROM ids i
          )
          SELECT i.host, i.session_id AS sessionId, i.role, i.tools,
@@ -473,29 +548,34 @@ export function readExperiment(
          WHERE (i.tools AND NOT i.modelBefore) OR (NOT i.tools AND NOT i.model)`
       )
       .all({ ...bindings, costFrom: read.from - hourMs })) {
-      if (row.tools) addGap(row.host, row.sessionId, row.role, "uncosted");
-      else if (!row.idle)
-        addGap(
-          row.host,
-          row.sessionId,
-          row.role,
-          row.messages ? "messagesWithoutCalls" : "unrecorded"
-        );
+      const gap = callGapKind(row);
+      if (gap !== null) addGap(row.host, row.sessionId, row.role, gap);
     }
   }
-  const costReason = costGap(costed, totalGap);
-  const notRead = costed.state === "costed" ? null : costReason;
+  const globalRefusal = callsRead.state === "costed" ? null : callsReadReason(callsRead);
   const sessionCost = (host: string, sessionId: string): Total => {
-    const gap = gaps.get(`${host}\u0000${sessionId}`);
-    if (notRead !== null) return { value: null, reason: notRead };
-    if (gap !== undefined) return { value: null, reason: sessionGapText(gap) };
-    return { value: costs.get(`${host}\u0000${sessionId}`) ?? 0, reason: null };
+    const key = `${host}\u0000${sessionId}`;
+    const gap = gaps.get(key);
+    const reason =
+      globalRefusal ??
+      (unread.has(host)
+        ? callsReadReason({ state: "notRead", hosts: [host] })
+        : gap === undefined
+          ? null
+          : costGap(gap, "session"));
+    return reason === null ? { value: costs.get(key) ?? 0, reason } : { value: null, reason };
   };
   const roleCost = (role: string): Total => {
+    const hosts = unreadByRole.get(role);
     const gap = roleGaps.get(role);
-    if (notRead !== null) return { value: null, reason: notRead };
-    if (gap !== undefined) return { value: null, reason: `this role has ${callGapText(gap)}` };
-    return { value: roleUsd.get(role) ?? 0, reason: null };
+    const reason =
+      globalRefusal ??
+      (hosts !== undefined
+        ? callsReadReason({ state: "notRead", hosts })
+        : gap === undefined
+          ? null
+          : costGap(gap, "role"));
+    return reason === null ? { value: roleUsd.get(role) ?? 0, reason } : { value: null, reason };
   };
 
   type Listed = { measured: number; session: Experiment["roles"][number]["top"][number] };
@@ -508,12 +588,14 @@ export function readExperiment(
     const sessionGaps = workGapsBySession.get(`${row.host}\u0000${row.sessionId}`);
     const workReason =
       sessionGaps === undefined ? null : hostList.format([...sessionGaps].map(workSessionGapText));
+    const through = cutoffByHost.get(row.host);
     role.top.push({
       measured: parts?.work ?? 0,
       session: {
         ...row,
         workMs: workReason === null ? Math.round(parts?.work ?? 0) : null,
         workMsReason: workReason,
+        workMeasuredThrough: workReason === null && through !== undefined ? iso(through) : null,
         parts: workReason === null ? rounded(parts) : null,
         usd: cost.value,
         usdReason: cost.reason,
@@ -539,16 +621,20 @@ export function readExperiment(
       for (const { state, ms } of rows) states[state] = Math.round((states[state] ?? 0) + ms);
       const parts = workTimeParts(rows);
       const workReason = workGapText(workGapsByRole.get(role));
+      const shown = workReason === null ? rounded(parts) : null;
+      const through = cutoffByRole.get(role);
       const cost = roleCost(role);
       return {
         measured: parts?.work ?? 0,
         role: {
           role,
           sessions: counts.get(role) ?? 0,
-          parts: workReason === null ? rounded(parts) : null,
+          parts: shown,
           workMsReason:
-            workReason ?? (parts === null ? "no work of this role's sessions is recorded" : null),
-          states,
+            workReason ??
+            (parts === null ? (staleWork ?? "no work of this role's sessions is recorded") : null),
+          workMeasuredThrough: shown !== null && through !== undefined ? iso(through) : null,
+          states: shown === null ? null : states,
           top: top
             .sort((a, b) => b.measured - a.measured)
             .slice(0, topSessions)
@@ -598,6 +684,23 @@ export function readExperiment(
     entry.byRole[row.role] = (entry.byRole[row.role] ?? 0) + row.ms;
     classes.set(row.class, entry);
   }
+  const tools: Experiment["tools"] =
+    costed.state === "costed"
+      ? {
+          state: "costed",
+          classes: [...classes]
+            .map(([name, entry]) => ({ class: name, ...entry }))
+            .sort((a, b) => b.ms - a.ms || a.class.localeCompare(b.class)),
+        }
+      : costed.state === "partial"
+        ? {
+            state: "partial",
+            from: iso(costed.from),
+            through: iso(costed.through),
+            reason: callsReadReason(costed),
+          }
+        : { state: "notRead", hosts: [...costed.hosts], reason: callsReadReason(costed) };
+  const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
   const costTotal: Total =
     costReason === null
       ? { value: [...costs.values()].reduce((sum, value) => sum + value, 0), reason: null }
@@ -631,10 +734,7 @@ export function readExperiment(
            (SELECT count(*) FROM (SELECT host, session_id FROM spent UNION SELECT host, session_id FROM used)) AS sessions,
            (SELECT coalesce(sum(usd), 0) FROM spent) AS usd,
            (SELECT coalesce(sum(unpriced), 0) FROM spent) AS unpriced,
-           (SELECT count(*) FROM used u WHERE NOT EXISTS (
-             SELECT 1 FROM experiment_cost_hours c WHERE c.host = u.host AND c.session_id = u.session_id
-               AND c.hour >= $costFrom AND c.hour < $to
-           )) AS uncosted`
+           (SELECT count(*) FROM used u WHERE NOT ${hasModelCallSql("u", "$costFrom")}) AS uncosted`
       )
       .get({ ...outsideBindings, costFrom: read.from - hourMs });
     const outsideGap: CallGap = {
@@ -642,10 +742,7 @@ export function readExperiment(
       unpriced: spent?.unpriced ?? 0,
       uncosted: spent?.uncosted ?? 0,
     };
-    const outsideReason =
-      outsideGap.unpriced > 0 || outsideGap.uncosted > 0
-        ? `the other sessions have ${callGapText(outsideGap)}`
-        : null;
+    const outsideReason = costGap(outsideGap, "others");
     others = {
       hosts,
       sessions: spent?.sessions ?? 0,
@@ -670,53 +767,30 @@ export function readExperiment(
     notes.push(
       "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
     );
-  if (costed.state === "notRead" && costed.hosts.length > 0)
-    notes.push(
-      `Tool time and model cost are not shown for this window: they miss ${missingHosts(costed.hosts)}.`
-    );
-  else if (costed.state === "notRead")
-    notes.push("Tool time and model cost are not read yet for this window.");
-  else if (costed.state === "partial")
-    notes.push(
-      `Tool time and model cost are read only in part, from ${time(costed.from)} to ${time(costed.through)}, so they are not shown for this window.`
-    );
-  else {
+  if (tools.state === "costed") {
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
     );
-    if (totalGap.unpriced > 0)
-      notes.push(
-        `The window has ${unpricedText(totalGap.unpriced)}, so the model cost is unknown.`
-      );
-    if (totalGap.uncosted > 0)
-      notes.push(
-        `The window has ${uncostedText(totalGap.uncosted)}, so the model cost is unknown.`
-      );
-    if (totalGap.unrecorded > 0)
-      notes.push(
-        `The window has ${unrecordedText(totalGap.unrecorded)}, so the model cost is unknown.`
-      );
-    if (totalGap.messagesWithoutCalls > 0)
-      notes.push(
-        `The window has ${messagesWithoutCallsText(totalGap.messagesWithoutCalls)}, so the model cost is unknown.`
-      );
   }
+  if (costReason !== null) notes.push(costReason);
   read.receipt.coverage.push(
     ...readHostCoverage(
       db,
       { from: read.from, to: read.to },
-      { sql: "SELECT host, session_id FROM temp.experiment_read_sessions", bindings }
+      { sql: "SELECT host, session_id FROM temp.experiment_read_sessions", periods, bindings }
     ).map<Coverage>((entry) => {
-      const sessions =
-        entry.source === "intervals" && entry.host !== null
-          ? (shortByHost.get(entry.host) ?? 0)
-          : 0;
-      if (sessions === 0) return entry;
+      if (entry.source !== "intervals" || entry.host === null) return entry;
+      const sessions = shortByHost.get(entry.host) ?? 0;
+      const held =
+        heldHosts.has(entry.host) &&
+        (entry.state === "complete" || (entry.state === "partial" && entry.detail === null));
+      if (sessions === 0 && !held) return entry;
       return {
         ...entry,
         state: entry.state === "unknown" ? "unknown" : "partial",
         detail: [
-          shortCoverageText(sessions),
+          ...(sessions > 0 ? [shortCoverageText(sessions)] : []),
+          ...(held ? ["The host has no confirmed transcript cutoff."] : []),
           ...(entry.detail === null ? [] : [entry.detail]),
         ].join(" "),
       };
@@ -728,7 +802,7 @@ export function readExperiment(
     workReason !== null
       ? { value: null, reason: workReason }
       : totalParts === null
-        ? { value: null, reason: "no work of the window's sessions is recorded" }
+        ? { value: null, reason: staleWork ?? "no work of the window's sessions is recorded" }
         : { value: Math.round(totalParts.work), reason: null };
   return {
     receipt: read.receipt,
@@ -739,22 +813,14 @@ export function readExperiment(
       sessions: totalSessions,
       parts: totalWork.value === null ? null : rounded(totalParts),
       workMsReason: totalWork.reason,
+      workMeasuredThrough:
+        totalWork.value !== null && windowCutoff < read.to ? iso(windowCutoff) : null,
       unmeasured: unmeasuredKnown
         ? new Set(unmeasured.map((row) => `${row.host}\u0000${row.sessionId}`)).size
         : null,
     },
     perProof: perProofOf(merges.delivered, totalWork, costTotal),
-    tools:
-      costed.state === "costed"
-        ? {
-            state: "costed",
-            classes: [...classes]
-              .map(([name, entry]) => ({ class: name, ...entry }))
-              .sort((a, b) => b.ms - a.ms || a.class.localeCompare(b.class)),
-          }
-        : costed.state === "partial"
-          ? { state: "partial", from: iso(costed.from), through: iso(costed.through) }
-          : { state: "notRead", hosts: [...costed.hosts] },
+    tools,
     cost:
       costed.state === "costed"
         ? {
@@ -805,8 +871,7 @@ export function readExperimentList(
   const sessionsReason =
     adding === null ? null : (adding.detail ?? "New sessions are being added to this data set.");
   const counted = `WITH members AS (
-      SELECT * FROM (${belongingPeriods(db, read.receipt.generation, "SELECT * FROM experiment_memberships", "experiment")})
-      WHERE from_at < $to AND to_at > $from
+      ${windowedExperimentMembers(db, read.receipt.generation, "SELECT * FROM experiment_memberships")}
     ), counted AS (
       SELECT experiment_id AS id, count(DISTINCT host || char(0) || session_id) AS sessions
       FROM members GROUP BY experiment_id
@@ -829,5 +894,6 @@ export function readExperimentList(
     total,
     ...page,
     window: read.receipt.window,
+    generation: read.receipt.generation,
   };
 }

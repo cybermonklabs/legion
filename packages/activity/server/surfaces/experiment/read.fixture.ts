@@ -1,15 +1,19 @@
 import { workTimeClassification } from "../../../shared/timeline";
 import { type Model, openModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
+import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
 import { iso, withSelection } from "../../selection";
+import type { StoreReader } from "../../sources/store";
 import type { Experiment } from "./contract";
 import { migrations } from "./index";
 import { mergeFactsSurface } from "./merges";
+import { experimentMessageRefresh, messageHoursSql } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment } from "./read";
 
 export const hour = 3_600_000;
 export const at = (isoTime: string) => Date.parse(isoTime);
-const configured: ExperimentConfiguration = { project: "LINUX" };
+export const fixtureProject = "FIREFLY";
+const configured: ExperimentConfiguration = { project: fixtureProject };
 
 export const day = { from: at("2026-12-26T00:00:00Z"), to: at("2026-12-27T00:00:00Z") };
 
@@ -77,6 +81,39 @@ export const prepared = (
     reason,
   ]);
 
+/** Publishes the store's committed message hours through the Experiment refresh step. */
+export async function publishMessages(
+  model: Model,
+  messages: readonly { host: string; sessionId: string; at: number; committedAt: number }[] = []
+) {
+  const cut = { ...day, observedAt: day.to + 300_000, previous: null };
+  const reader: StoreReader = async function* (sql, params, decode) {
+    if (sql !== messageHoursSql) throw new Error("Expected the first read of message hours.");
+    const hosts = params.hosts as string[];
+    const sessions = params.sessions as string[];
+    for (const message of messages)
+      if (
+        message.committedAt < Number(params.observedAt) &&
+        message.at >= Number(params.from) &&
+        hosts.some((host, i) => host === message.host && sessions[i] === message.sessionId)
+      )
+        yield decode({
+          host: message.host,
+          sessionId: message.sessionId,
+          hour: String(Math.floor(message.at / hour) * hour),
+        });
+  };
+  const budgetMs = 60_000;
+  const steps = await prepareSurfaces(
+    model.db,
+    [experimentMessageRefresh(reader)],
+    cut,
+    new AbortController().signal,
+    budgetMs
+  );
+  model.db.transaction(() => writeSurfaces(model.db, steps, "g", cut.observedAt, budgetMs))();
+}
+
 const readSince = day.from - 24 * hour;
 const segment = JSON.stringify([4001, "acme/linux-exp-a", "1"]);
 
@@ -85,9 +122,9 @@ export function mergesRead(model: Model) {
   prepared(model, mergeFactsSurface, "g", day.to + hour);
   model.db.run(
     `INSERT INTO experiment_merge_reads
-       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at)
-     VALUES ('linux-exp-a', ?1, ?2, 1, 'a-launch-1', 'v1', ?2)`,
-    [readSince, day.to + hour]
+       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at, project)
+     VALUES ('linux-exp-a', ?1, ?2, 1, 'a-launch-1', 'v1', ?2, ?3)`,
+    [readSince, day.to + hour, fixtureProject]
   );
   model.db.run(
     `INSERT INTO experiment_merge_coverage
@@ -174,3 +211,5 @@ export const sessionOf = (experiment: Experiment, sessionId: string) =>
   experiment.roles.flatMap((role) => role.top).find((session) => session.sessionId === sessionId);
 export const reasonKind = (reason: string | null | undefined) =>
   reason === undefined ? "absent" : reason === null ? null : typeof reason;
+
+export const standalone = (n: number) => new RegExp(`(?<![\\w.,:-])${n}(?![\\w.,:-])`);
