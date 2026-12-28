@@ -1108,12 +1108,12 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)
 }
 
-// ShortReruns names each check suite whose newest attempt, above the first, is alone in holding
-// the head, short of the runs GitHub counts in it (suiteGaps), with the id of its workflow run, ""
-// where the record does not know it. A re-run of a workflow's failed jobs always holds its head so:
-// GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it, so the
-// record learns those runs and their attempt from a read of the run's jobs alone. A head that
-// anything else holds has none.
+// ShortReruns names each check suite whose newest attempt, above the first, is short of the runs
+// GitHub counts in it (suiteGaps), with the id of its workflow run, "" where the record does not
+// know it. It names none where a run has not ended, or a suite lacks more than runs. A re-run that
+// keeps jobs of the attempt before holds its head so: GitHub gives each job it keeps a new id in
+// the new attempt and sends no webhook of it, so the record learns those runs, and which attempt
+// they belong to, from a read of the run's jobs.
 func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
 	if !readyButSuites(r.state) {
 		return nil

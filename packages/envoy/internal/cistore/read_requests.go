@@ -24,7 +24,7 @@ const (
 
 	readAskMax   = 6 * time.Hour
 	readAskRetry = time.Minute
-	rerunAskFor  = 6 * time.Hour
+	lackAskFor   = 6 * time.Hour
 )
 
 func readKey(owner, repo, number, sha string) string {
@@ -126,8 +126,10 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 	first := now
 	switch {
 	case r.waiting:
-	case r.rerun && now < r.LastEventAt+rerunAskFor.Milliseconds():
-		first = r.LastEventAt + z.debounce.Milliseconds()
+	case r.lacking && now < r.LastEventAt+lackAskFor.Milliseconds():
+		if r.rerun {
+			first = r.LastEventAt + z.debounce.Milliseconds()
+		}
 	default:
 		delete(z.reads, key)
 		return
