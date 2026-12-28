@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -205,6 +206,7 @@ func (store *reviewObjectStore) gitOKBounded(ctx context.Context, objects, stdin
 
 type reviewGitProcess struct {
 	stdin   *os.File
+	asking  sync.WaitGroup
 	stdout  *io.PipeReader
 	answers *bufio.Reader
 	stop    context.CancelFunc
@@ -218,7 +220,7 @@ func (store *reviewObjectStore) startGit(ctx context.Context, objects string, ar
 	}
 	stdout, childStdout := io.Pipe()
 	ctx, stop := context.WithCancel(ctx)
-	git := &reviewGitProcess{stdin, stdout, bufio.NewReader(stdout), stop, make(chan struct{})}
+	git := &reviewGitProcess{stdin: stdin, stdout: stdout, answers: bufio.NewReader(stdout), stop: stop, ended: make(chan struct{})}
 	go func() {
 		defer close(git.ended)
 		_, _ = store.run.Run(ctx, Command{Argv: append(reviewGit, args...), Env: store.env(objects), Dir: store.metadata, Timeout: CloneTimeout, stdin: childStdin, stdout: childStdout})
@@ -230,7 +232,8 @@ func (store *reviewObjectStore) startGit(ctx context.Context, objects string, ar
 
 func (git *reviewGitProcess) ask(kind string, questions []string, bodies []int64, size int64, timeout time.Duration) ([]byte, error) {
 	defer time.AfterFunc(timeout, git.stop).Stop()
-	go func() { _, _ = git.stdin.WriteString(strings.Join(questions, "\n") + "\n") }()
+	asked := strings.Join(questions, "\n") + "\n"
+	git.asking.Go(func() { _, _ = git.stdin.WriteString(asked) })
 	answer := bytes.NewBuffer(make([]byte, 0, size))
 	for i, question := range questions {
 		line, err := git.answers.ReadBytes('\n')
@@ -247,6 +250,9 @@ func (git *reviewGitProcess) ask(kind string, questions []string, bodies []int64
 		if _, err := io.CopyN(answer, git.answers, bodies[i]+1); err != nil {
 			return nil, err
 		}
+		if !bytes.HasSuffix(answer.Bytes(), []byte("\n")) {
+			return nil, fmt.Errorf("object %s does not end where its header says", question)
+		}
 	}
 	return answer.Bytes(), nil
 }
@@ -254,6 +260,7 @@ func (git *reviewGitProcess) ask(kind string, questions []string, bodies []int64
 func (git *reviewGitProcess) end() {
 	_ = git.stdin.Close()
 	_ = git.stdout.Close()
+	git.asking.Wait()
 	defer time.AfterFunc(procgroup.StopGraceNow(), git.stop).Stop()
 	<-git.ended
 	git.stop()
