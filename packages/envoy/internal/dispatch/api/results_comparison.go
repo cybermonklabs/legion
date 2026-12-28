@@ -31,6 +31,7 @@ type comparisonReader struct {
 	server            *server
 	words             checkWordsMemo
 	readOnly          bool
+	resultBases       bool
 	at                string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer

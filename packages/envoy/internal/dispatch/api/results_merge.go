@@ -169,8 +169,6 @@ type afterMergeSelection struct {
 	storeFailed bool
 }
 
-// The original merge and the merge that delivered it can have different
-// commits, particularly when a branch lands by squash.
 type recordedBase struct {
 	branch, commit string
 }
@@ -234,9 +232,7 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 	}
 	if len(candidates) == 0 {
 		selection := afterMergeSelection{branch: branch, merge: mergeAnswer{state: mergeAbsent}}
-		if len(sideMerges) != 0 {
-			// MergeOfIssue and MergeIn return newest first, missing times last.
-			// An unordered set cannot identify a required commit for a descendant.
+		if c.resultBases && len(sideMerges) != 0 {
 			pull := sideMerges[0].pull
 			selection.recorded = []recordedBase{{branch: pull.BaseRef}}
 			if len(sideMerges) == 1 || sideMerges[len(sideMerges)-1].pull.MergedAt != nil {
@@ -273,8 +269,6 @@ type landingVisit struct {
 	included bool
 }
 
-// A landing can also be attributed to the issue directly. Discovering it as
-// a candidate and proving which original merges it carried are different facts.
 func sourcesOfLanding(visits map[int]landingVisit, landing int, originals []afterMergeStep) []recordedBase {
 	if len(visits[landing].parents) == 0 {
 		return nil
@@ -321,7 +315,8 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 		var source string
 		var sourceRead bool
 		for _, landing := range set.pulls {
-			if landing.Number == step.pull.Number ||
+			visit := visits[landing.Number]
+			if landing.Number == step.pull.Number || visit.state == mergeHeld && !c.resultBases ||
 				depth == mergeLandings && landing.BaseRef != branch && landing.BaseRef != noMergedBranch {
 				continue
 			}
@@ -335,7 +330,6 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				visits[step.pull.Number] = original
 				sourceRead = true
 			}
-			visit := visits[landing.Number]
 			held := delivery.HoldUnknown
 			if source != "" {
 				held = c.holds(ctx, repo, landing.HeadSHA, source)
@@ -350,7 +344,9 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				visits[landing.Number] = landingVisit{state: mergeUnknown}
 				continue
 			}
-			visit.parents = append(visit.parents, step.pull.Number)
+			if c.resultBases {
+				visit.parents = append(visit.parents, step.pull.Number)
+			}
 			if visit.state == mergeHeld {
 				visits[landing.Number] = visit
 				continue

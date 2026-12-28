@@ -128,7 +128,6 @@ export function standingResults(check: CheckStateReads): readonly CheckResult[] 
     if (check.when !== "after_merge" || answer === undefined || !standsAtBasis(result)) {
       return true;
     }
-    // An original merge can still be current without deciding the delivery check.
     if (answer.reason === "no_result") return false;
     if (answer.answer === "unknown" && answer.reason !== "pass_and_fail") return false;
     return answer.results?.includes(result.id) ?? true;

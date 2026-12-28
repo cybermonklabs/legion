@@ -718,6 +718,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		reader.resultBases = view.resultBases && at == noCommitNamed
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}
@@ -735,7 +736,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
 			}
-			if view.resultBases && at == noCommitNamed && checks[index].When == checkWhenAfterMerge {
+			if reader.resultBases && checks[index].When == checkWhenAfterMerge {
 				reader.placeAfterMergeResults(ctx, &checks[index])
 			}
 		}

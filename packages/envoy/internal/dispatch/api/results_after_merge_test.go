@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const afterMergeChecks = ":::check{#k5 when=\"after_merge\"}\n" +
@@ -330,7 +331,6 @@ func checkSquashClose(t *testing.T, attributed bool) {
 	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k5")
 	closeCheckStatus(t, database, issue, "triage", false)
 
-	// The squash contains the work but not its original commit.
 	landed := mergedHeadsAt.Add(time.Hour)
 	carrier := delivery.PullRequestHead{
 		Repo: repo, Number: 71, HeadRef: branch, HeadSHA: baseMergeCommit, BaseRef: "main", State: "merged",
@@ -370,6 +370,67 @@ func checkSquashClose(t *testing.T, attributed bool) {
 	}
 	requireTaken(t, "close with a pass at the verified landing", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestCloseDoesNotWaitForTheSourcesOfAKnownLanding(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	entered, release := make(chan string), make(chan struct{})
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+		func(base, commit string) (int, string) {
+			switch {
+			case base == afterMergeH1 && (commit == baseMergeCommit || commit == integrationCommit):
+				select {
+				case entered <- commit:
+					<-release
+				case <-release:
+				}
+				return http.StatusOK, "behind"
+			case base == "main" && commit == afterMergeM:
+				return http.StatusOK, "identical"
+			}
+			return http.StatusOK, "diverged"
+		})
+	issue := issueInRepository(t, handler, afterMergeProject, repo, "Two changes and their attributed squash").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, repo, 69, headCommit, issue, branch, baseMergeCommit)
+	writeKnownMergeOnBase(t, database, repo, 70, newHeadCommit, issue, branch, integrationCommit)
+	landed, err := time.Parse(time.RFC3339, afterMergeT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	landed = landed.Add(time.Hour)
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: repo, Number: 71, HeadRef: branch, HeadSHA: afterMergeH1, BaseRef: "main", State: "merged",
+		MergedAt: &landed, MergeCommitSHA: afterMergeM, IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+	second := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", integrationCommit)
+	pass := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+	ctx := testwait.Context(t)
+	closes := startJSONRequest(t, ctx, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+	select {
+	case commit := <-entered:
+		close(release)
+		response := testwait.Receive(t, "close after releasing the source comparison", closes)
+		t.Fatalf("close waited for the display-only comparison of %s with %s and returned %d after release", afterMergeH1, commit, response.Code)
+	case response := <-closes:
+		close(release)
+		requireTaken(t, "close with the attributed landing pass", response, http.StatusOK)
+	case <-ctx.Done():
+		close(release)
+		t.Fatal("close did not answer")
+	}
+	closeCheckStatus(t, database, issue, "done", true)
+	for _, read := range []issueResults{readResults(t, handler, issue), readChecksV2(t, handler, issue)} {
+		standsAtBranch(t, read, "k5", first, branch)
+		standsAtBranch(t, read, "k5", second, branch)
+		if stands := checkOf(t, read, "k5").PassStands; stands.Answer != "yes" || !slices.Equal(stands.Results, []string{pass}) {
+			t.Fatalf("the squash pass did not decide the check: %+v", stands)
+		}
+	}
 }
 
 func TestAfterMergeKeepsEverySourceOfASquash(t *testing.T) {

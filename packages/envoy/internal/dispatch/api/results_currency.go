@@ -15,9 +15,6 @@ const afterMergeCurrencyText = "Before a default-branch landing, an after_merge 
 	"A deleted base does not carry a new commit. The recorded merge keeps its base even after a squash. " +
 	"This result basis is not proof of delivery: compared_with and pass_stands still require the default-branch landing. "
 
-// A result can be current on the pull request's own base before that branch
-// delivers the work. Only the results routes need this placement. The check's
-// compared_with and pass_stands, and therefore close, use the verified landing.
 func (c *comparisonReader) placeAfterMergeResults(ctx context.Context, check *displaymodel.CheckBlock) {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid || check.Repo == "" {
@@ -55,7 +52,6 @@ func (c *comparisonReader) onRecordedBase(ctx context.Context, repo, named, comm
 	for _, base := range selection.recorded {
 		branch := base.branch
 		membership := c.onBranch(ctx, repo, branch, commit)
-		// Once the work lands, the default branch has its own required merge.
 		if membership != delivery.BranchCarries && selection.merge.state == mergeAbsent {
 			branch = selection.branch
 			fallback := c.onBranch(ctx, repo, branch, commit)
