@@ -1092,7 +1092,7 @@ test("an eval cell's call written inside a string literal or a comment is no cal
       call("eval", cell("await tool.envoy_subscribe({'topics': ['a.b']})  # envoy_unsubscribe()"))
     )
   ).toEqual({ envoy: { at: 1000, op: "subscribe", topics: ["a.b"] } });
-  expect(callFromRow(call("eval", cell("envoy_unsubscribe({})")))).toEqual({
+  expect(callFromRow(call("eval", cell("await tool.envoy_unsubscribe({})")))).toEqual({
     envoy: { at: 1000, op: "unsubscribe", topics: null },
   });
 });
@@ -1245,6 +1245,28 @@ test("the eval scanner's edges: a longer name, a string that does not close, a b
     callFromRow(call("eval", cell("await tool.envoy_subscribe({'topics': ['a.)b']})")))
   ).toEqual({
     envoy: { at: 1000, op: "subscribe", topics: ["a.)b"] },
+  });
+});
+
+test("an eval call name counts only as .envoy_subscribe( or .envoy_unsubscribe( with only spaces or tabs before the (; a bare name, a definition, a space before the name or a comment before the ( is unparsed", () => {
+  const notCalls = [
+    cell("def envoy_unsubscribe():\n    print('x')"),
+    cell("def envoy_unsubscribe():\n    return 'local'"),
+    cell("def envoy_unsubscribe():\n    return 'local'\nprint(envoy_unsubscribe())"),
+    cell("async def envoy_subscribe(topics=[]): ..."),
+    cell("await envoy_subscribe({'topics': ['a.b']})"),
+    cell("await tool . envoy_subscribe({'topics': ['a.b']})"),
+    cell("(tool.envoy_subscribe  # c\n ({'topics': ['a.b']}))"),
+  ];
+  expect(notCalls.map((text) => [text, callFromRow(call("eval", text))])).toEqual(
+    notCalls.map((text) => [text, { unparsed: expect.any(String) }])
+  );
+  const subscribe = { envoy: { at: 1000, op: "subscribe" as const, topics: ["a.b"] } };
+  const read = (code: string) => callFromRow(call("eval", cell(code)));
+  expect(read("await tool.envoy_subscribe({'topics': ['a.b']})")).toEqual(subscribe);
+  expect(read("t.envoy_subscribe \t({'topics': ['a.b']})")).toEqual(subscribe);
+  expect(read("await tool.envoy_unsubscribe({})")).toEqual({
+    envoy: { at: 1000, op: "unsubscribe", topics: null },
   });
 });
 

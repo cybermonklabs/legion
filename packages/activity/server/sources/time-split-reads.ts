@@ -543,22 +543,15 @@ function codeOnly(code: string) {
   return { bare: bare.join(""), hidden: lex.hidden };
 }
 
-function callArguments(code: string, bare: string, name: string): string[] | null {
-  const found: string[] = [];
-  for (const call of bare.matchAll(new RegExp(String.raw`\b${name}(\s*)\(`, "g"))) {
-    if (!/^[ \t]*$/.test(call[1] ?? "")) return null;
-    const start = call.index + call[0].length;
-    let depth = 1;
-    let i = start;
-    for (; i < bare.length && depth > 0; i++) {
-      const c = bare.charAt(i);
-      if ("([{".includes(c)) depth++;
-      else if (")]}".includes(c)) depth--;
-    }
-    if (depth > 0) return null;
-    found.push(code.slice(start, i - 1));
+function callArguments(code: string, bare: string, open: number): string | null {
+  let depth = 1;
+  let i = open + 1;
+  for (; i < bare.length && depth > 0; i++) {
+    const c = bare.charAt(i);
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
   }
-  return found;
+  return depth > 0 ? null : code.slice(open + 1, i - 1);
 }
 
 function literalTopics(argument: string): string[] | null | undefined {
@@ -586,20 +579,21 @@ function evalCall(at: number, code: string, python: boolean) {
   const { bare, hidden } = codeOnly(code);
   const inHidden = hidden.find(({ from, to }) => envoyName.test(code.slice(from, to)));
   if (inHidden !== undefined) return { unparsed: `eval call name ${inHidden.where}` };
-  for (const name of bare.matchAll(new RegExp(envoyName.source, "g")))
-    if (
-      /[\w$]/.test(bare.charAt(name.index - 1)) ||
-      !/^envoy_(?:un)?subscribe[ \t]*\(/.test(bare.slice(name.index))
-    )
-      return { unparsed: "eval call name that no envoy_subscribe or envoy_unsubscribe call takes" };
-  const subscribes = callArguments(code, bare, "envoy_subscribe");
-  const unsubscribes = callArguments(code, bare, "envoy_unsubscribe");
-  if (subscribes === null || unsubscribes === null) return { unparsed: "eval call does not close" };
-  if (subscribes.length === 0 && unsubscribes.length === 0) return null;
-  if (subscribes.length > 0 && unsubscribes.length > 0)
+  const calls = { subscribe: [] as string[], unsubscribe: [] as string[] };
+  for (const name of bare.matchAll(new RegExp(envoyName.source, "g"))) {
+    const end = name.index + name[0].length;
+    const gap = /^[ \t]*\(/.exec(code.slice(end));
+    if (bare.charAt(name.index - 1) !== "." || gap === null)
+      return { unparsed: "eval call name that is not .envoy_subscribe( or .envoy_unsubscribe(" };
+    const args = callArguments(code, bare, end + gap[0].length - 1);
+    if (args === null) return { unparsed: "eval call does not close" };
+    calls[name[0] === "envoy_subscribe" ? "subscribe" : "unsubscribe"].push(args);
+  }
+  if (calls.subscribe.length === 0 && calls.unsubscribe.length === 0) return null;
+  if (calls.subscribe.length > 0 && calls.unsubscribe.length > 0)
     return { unparsed: "eval subscribes and unsubscribes" };
-  const op = subscribes.length > 0 ? "subscribe" : "unsubscribe";
-  const lists = (op === "subscribe" ? subscribes : unsubscribes).map(literalTopics);
+  const op = calls.subscribe.length > 0 ? "subscribe" : "unsubscribe";
+  const lists = calls[op].map(literalTopics);
   if (lists.includes(undefined) || (op === "subscribe" && lists.includes(null)))
     return { unparsed: "eval topics are not literal" };
   return envoy(at, op, lists.includes(null) ? null : lists.flatMap((l) => l ?? []));
