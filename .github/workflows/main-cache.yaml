@@ -525,6 +525,17 @@ jobs:
       - name: Report free space before build
         run: df -h /
 
+      - name: Sample the disk (control)
+        working-directory: .
+        run: |
+          nohup setsid bash -c '
+            while :; do
+              folder=$(du -s -B1 "$RUNNER_TEMP/bazel-remote" 2>/dev/null | cut -f1)
+              printf "%s\t%s\t%s\t%s\n" "$(date +%s)" "$(df -B1 --output=used / | tail -1 | tr -d " ")" \
+                "$(df -B1 --output=avail / | tail -1 | tr -d " ")" "${folder:-0}"
+              sleep 10
+            done' > "$RUNNER_TEMP/disk-samples.tsv" 2> /dev/null < /dev/null &
+
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
@@ -617,6 +628,17 @@ jobs:
             case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
           done
           exit "$result"
+
+      - name: Print the disk samples (control)
+        if: always()
+        working-directory: .
+        run: |
+          grep -oE -- '--max_size=[0-9]+' "$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh" || true
+          tr '\0' ' ' < "/proc/$(cut -d' ' -f1 "$RUNNER_TEMP/bazel-remote.pid")/cmdline" | grep -oE -- '--max_size=[0-9]+' || true
+          printf 'CONTROL refused %s\n' "$(grep -ciE 'larger than the cache.s maximum size' "$RUNNER_TEMP/bazel-remote.log" || true)"
+          awk -F '\t' '{ if ($2 > u) u = $2; if ($4 > f) f = $4; if (!n++ || $3 < a) a = $3 }
+            END { printf "CONTROL samples %d, highest use of the disk %.2f GiB, least free %.2f GiB, largest folder %.2f GiB\n", n, u / 2^30, a / 2^30, f / 2^30 }' "$RUNNER_TEMP/disk-samples.tsv"
+          sed 's/^/CONTROL sample /' "$RUNNER_TEMP/disk-samples.tsv"
 
       - name: Release report disk reserve
         if: always()
