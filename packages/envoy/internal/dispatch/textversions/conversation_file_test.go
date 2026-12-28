@@ -37,7 +37,7 @@ func storeConversationFile(t *testing.T, database *store.Store) string {
 func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, kind, text, write string
+		name, kind, text, write, whole string
 	}{
 		{"an ask on the file", kindAsk, "Which photo goes on the cover?", `
 			with asked as (
@@ -48,7 +48,7 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 			)
 			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
 			select artifact_id, 1, 'ask.opened', author, to_jsonb(asked), true, now() from asked
-			returning payload->>'id', id`},
+			returning payload->>'id', id`, `select question || ' ' || ask_search_suffix(options, answer) from asks where id = $1::uuid`},
 		{"a comment on the file", kindComment, "The second photo is sharper.", `
 			with commented as (
 				insert into comments (artifact_id, author, body)
@@ -57,7 +57,7 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 			)
 			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
 			select artifact_id, 1, 'comment.created', author, to_jsonb(commented), true, now() from commented
-			returning payload->>'id', id`},
+			returning payload->>'id', id`, `select body from comments where id = $1::uuid`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -83,9 +83,13 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 				row.kind, post, event).Scan(&issueKey, &project, &body); err != nil {
 				t.Fatalf("read the version of %s: %v", row.name, err)
 			}
-			if issueKey != nil || project != "" || !strings.HasPrefix(body, row.text) {
-				t.Fatalf("the version of %s names issue %v and project %q with body %q; want no issue, no project and a body that starts %q",
-					row.name, issueKey, project, body, row.text)
+			var whole string
+			if err := database.Pool.QueryRow(t.Context(), row.whole, post).Scan(&whole); err != nil || !strings.HasPrefix(whole, row.text) {
+				t.Fatalf("read the whole text of %s, as its own row holds it: %q (%v); want one that starts %q", row.name, whole, err, row.text)
+			}
+			if issueKey != nil || project != "" || body != whole {
+				t.Fatalf("the version of %s names issue %v and project %q with body %q; want no issue, no project and the body %q",
+					row.name, issueKey, project, body, whole)
 			}
 			normal := textversionstest.Project + "-2"
 			var asks int
@@ -149,14 +153,14 @@ func TestAReReadWritesTheDeletionOfAConversationsFileComment(t *testing.T) {
 		t.Fatalf("the cursor row holds rules version %d, want %d", got, RulesVersion)
 	}
 	var issueKey *string
-	var project string
+	var project, body string
 	if err := database.Pool.QueryRow(ctx, `
-		select issue_key, project_key from search_text_versions where kind = 'comment' and id = $1 and event_id = $2`,
-		comment, deleted).Scan(&issueKey, &project); err != nil {
+		select issue_key, project_key, body from search_text_versions where kind = 'comment' and id = $1 and event_id = $2`,
+		comment, deleted).Scan(&issueKey, &project, &body); err != nil {
 		t.Fatalf("read the version of the comment's deletion: %v", err)
 	}
-	if issueKey != nil || project != "" {
-		t.Fatalf("the version of the comment's deletion names issue %v and project %q; want neither", issueKey, project)
+	if issueKey != nil || project != "" || body != "" {
+		t.Fatalf("the version of the comment's deletion names issue %v and project %q with body %q; want no issue, no project and the empty body", issueKey, project, body)
 	}
 }
 

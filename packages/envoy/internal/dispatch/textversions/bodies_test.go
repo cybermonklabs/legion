@@ -117,9 +117,10 @@ func TestACutBodyNoSourceHoldsKeepsItsEventsText(t *testing.T) {
 		secondEdit := editComment(t, database, broker, comment.id, "Rotated; the long plan is in the spec now.")
 
 		batch := readLoggedEvents(t, database, comment.event, firstEdit, secondEdit)
+		read := batch[0].PayloadBytes + batch[0].RowBodyBytes + batch[1].PayloadBytes + batch[1].RowBodyBytes
 		var logs logtest.Buffer
-		if bounded, err := decideBoundTo1Byte(t, database, &logs, batch); err != nil || bounded != 1 {
-			t.Fatalf("the batch bound to 1 byte decided %d of the comment's events (%v), want its comment.created alone", bounded, err)
+		if bounded, err := decideWithinBytes(t, database, &logs, batch, read); err != nil || bounded != 1 {
+			t.Fatalf("the batch bound to the %d bytes its first two events read decided %d of the comment's events (%v), want its comment.created alone: the first edit's whole body, which its event cut, counts too", read, bounded, err)
 		}
 		got := decideAndWrite(t, database, &logs, batch)
 		if len(got.Versions) != 3 {
@@ -500,9 +501,14 @@ func requireWarnedOnceByItsBatch(t *testing.T, database *store.Store, batch []ev
 
 func decideBoundTo1Byte(t *testing.T, database *store.Store, logs *logtest.Buffer, batch []event) (int, error) {
 	t.Helper()
+	return decideWithinBytes(t, database, logs, batch, 1)
+}
+
+func decideWithinBytes(t *testing.T, database *store.Store, logs *logtest.Buffer, batch []event, bytes int64) (int, error) {
+	t.Helper()
 	tx, _ := textversionstest.BeginTransaction(t, database)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, decidedEvents, err := decideVersions(t.Context(), tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, versionReadsOf(versions.HeadForm), batch, batchBound{bytes: 1, entries: batchEntries})
+	_, decidedEvents, err := decideVersions(t.Context(), tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, versionReadsOf(versions.HeadForm), batch, batchBound{bytes: bytes, entries: batchEntries})
 	return decidedEvents, err
 }
 
