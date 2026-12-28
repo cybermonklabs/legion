@@ -645,6 +645,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	growOwnWindows(t, fixture.database, fixture.embedder.Identity())
+	scratchDropOwnerIndex(t, fixture.database) // SCRATCH PLANT
 	ctx := context.Background()
 	drainSearchItems(t, ctx, fixture.database)
 	connection, err := fixture.database.Pool.Acquire(ctx)
