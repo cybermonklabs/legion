@@ -29,7 +29,6 @@ const sessionStreamReadOverlap = 250 * time.Millisecond
 
 type streamRead struct {
 	client *Client
-	number uint64
 	done   chan struct{}
 	state  sessionStreamState
 	lastAt time.Time
@@ -44,8 +43,7 @@ func (s *SessionConsumers) joinStreamRead() *streamRead {
 	s.streamMu.Lock()
 	read := s.streamNext
 	if read == nil {
-		s.streamReads++
-		read = &streamRead{client: s.client, number: s.streamReads, done: make(chan struct{})}
+		read = &streamRead{client: s.client, done: make(chan struct{})}
 		s.streamNext = read
 	}
 	start := !s.streamReading
@@ -92,7 +90,7 @@ func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	defer cancel()
 	read.state, read.lastAt, read.err = s.client.readStreamState(ctx)
 	if read.err == nil {
-		s.checkLosses(ctx, read.number, read.state, read.lastAt)
+		s.checkLosses(ctx, read.state.id, storedEnd{seq: read.state.lastSeq, time: read.lastAt})
 		read.state = s.trailed(read.state)
 	}
 	close(read.done)

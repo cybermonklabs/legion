@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -589,9 +588,9 @@ func TestARestartOnASlowHubStillCreates(t *testing.T) {
 			if restart.err != nil || !restart.value.Created {
 				t.Fatalf("the restart on a hub that answers each call after %s = %+v, %v after %s of its %s and the requests %q; want the consumer made again", each, restart.value, restart.err, restart.took, slowLimit, restart.asked)
 			}
-			reads := 0
-			for _, subject := range restart.asked {
-				if strings.HasPrefix(subject, storedMessageAPI) {
+			reads, lastRecord := 0, readOfRecords("last_by_subj", session)
+			for _, request := range restart.asked {
+				if lastRecord(request) {
 					reads++
 				}
 			}

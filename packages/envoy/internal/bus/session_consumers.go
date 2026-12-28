@@ -136,7 +136,6 @@ type SessionConsumers struct {
 	streamMu      sync.Mutex
 	streamNext    *streamRead
 	streamReading bool
-	streamReads   uint64
 	losses        streamLosses
 	trailUntil    time.Time
 	trailBy       uint64
@@ -168,7 +167,7 @@ func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger 
 		pullHeartbeat:     min(sessionPullHeartbeat, pullExpires/2),
 		pullClock:         client.pullClock,
 		logger:            cmp.Or(logger, client.log()),
-		losses:            streamLosses{checking: make(chan struct{}, 1)},
+		losses:            streamLosses{checking: make(chan struct{}, 1), pulled: make([]storedEnd, 0, rememberedMost)},
 	}
 	if client.consumerNames == consumernames.ModeFresh {
 		s.fresh = newFreshSessions(s)
@@ -611,7 +610,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	if err != nil {
 		return SessionConsumerStart{}, "", nil, err
 	}
-	if judged := s.judge(state, past, position, startSeq, info.Created); judged.lost || judged.clamped() {
+	if judged := s.judge(state, past, startSeq, datedStart{position, info.Created}); judged.lost || judged.clamped() {
 		return SessionConsumerStart{}, recreatePastStreamEnd, &judged, nil
 	}
 	if past {
@@ -968,7 +967,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 		return SessionConsumerStart{}, false, err
 	}
 	startSeq := ackFloor(info) + 1
-	if startSeq > state.lastSeq+1 || s.lossStart(state, startSeq, info.Created, startSeq) != 0 {
+	if startSeq > state.lastSeq+1 || s.judge(state, false, startSeq, datedStart{startSeq, info.Created}).lost {
 		return SessionConsumerStart{}, false, nil
 	}
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}.withPrior(info), true, nil
@@ -1483,7 +1482,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	startSeq := start.seq
 	switch {
 	case recorded && (startSeq == 0 || last.Floor+1 < startSeq):
-		startSeq, created = last.Floor+1, last.ConsumerCreated.Time
+		startSeq, created = last.Floor+1, last.start().created
 	case startSeq > 0:
 	case start.afterStop:
 		startSeq = state.firstStart()
@@ -1501,13 +1500,10 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		if err != nil {
 			return nil, err
 		}
-		judged = s.judge(bound, past, startSeq, startSeq, created)
-		if start.seq > startSeq && judged.lowerTo(s.judge(bound, past, start.seq, start.seq, start.created)) {
-			created = start.created
-		}
-		if recorded && last.Floor+1 > startSeq && judged.lowerTo(s.judge(bound, past, last.Floor+1, last.Floor+1, last.ConsumerCreated.Time)) {
-			created = last.ConsumerCreated.Time
-		}
+		judged = s.judge(bound, past, startSeq, datedStart{start.seq, start.created}, last.start())
+	}
+	if judged.lost {
+		created = judged.created
 	}
 	bound := judged.read
 	if recorded && !judged.clamped() {

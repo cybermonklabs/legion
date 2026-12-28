@@ -70,7 +70,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The second update goes out also where the restart was cancelled meanwhile, so only a crash leaves the short `AckWait` on the consumer, and the next restart sets it right before its pull, as a registration with a changed plan does.
   nats-server puts back what awaits an acknowledgement whatever the filter is now, so a message on a topic the session has left is sent once more, and the session's client answers it `done` without showing it.
   Where the answer to either update shows a pull request that waits, another relay's or one that a lost connection left, that request takes what is put back, so the restart deletes and creates the consumer instead.
-  A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits or the filter changed, or where a pull request still waits after the relay's own pull ended.
+  A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where a loss of the stream's newest messages moves its position (below), where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits or the filter changed, or where a pull request still waits after the relay's own pull ended.
   Before it deletes for a waiting pull request or a changed filter, it stores the consumer's floor on the session's resume lane, so that the next registration starts there where the listener ends before the create.
   It stores nothing over a record at or below that floor, or one with the mark `from_first`, and names the record that it read, so the server refuses the store where another listener's record came in between; it then reads and judges once more.
   The reads of the stream's end and of the last record and the store have `restartRecordWait` together, and a restart that could not store its record goes on without it and logs one WARN line, `a relay restart deletes the session's consumer without a record of its floor`, with the session and the cause.
@@ -105,6 +105,19 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A start that a listener holds in memory, from a restart or from a registration whose create did not land, is lowered only by a record stored after it was taken.
   Where a restart could not read the stream's end, each record stored after its start counts as such a one.
   A consumer that is lost without a sign-off, such as to the inactive threshold, leaves the session's records as they stand, so the next create can start at a low one and send again what the session has confirmed since, for at most the 72 hours that the stream keeps.
+  The stream can lose its newest messages, as a one-copy stream that lost a file block does.
+  Its end then goes back, and each message stored afterwards moves the end up again, so the end alone does not show that a consumer stands above messages it was never handed.
+  So each listener remembers the end that its last read of the stream answered and at most one message for each second of its pulls (`bus.streamLosses`), and at each read of the stream asks the stream's leader for them.
+  A remembered message is lost where its sequence holds another message, or holds none and the leader's end is below it on two reads.
+  Its stored time dates the loss: the first message stored after that time is the first one after the loss, and the listener writes one WARN line, `the stream lost its newest messages`, that names both.
+  This check has `lossCheckWait` for each read of the stream, what it could not read waits for the next one, and a check that fails changes no answer.
+  A position that is older than the first message after a loss, and above it, starts again at that message, or at its floor plus 1 where that is lower: a restart, a sign-off, a create and the keep of a listed consumer each judge it so.
+  That start wins over the stream's first message, so a sign-off's record then sets no `from_first` of its own.
+  A resume record names when the consumer whose position it holds was created (`consumer_created`) and the losses that its writer knows (`losses`, each for 72 hours, at most `lossesMost`), and each listener reads the last record of any session with each read of the stream, so a listener that started after a loss learns of it.
+  A record of an older listener names neither, and its position counts as older than every loss.
+  A client's own resume point has no date, so no loss moves it; the session's record can lower it.
+  After a loss a session can get messages again that it already got since the loss.
+  A loss stays hidden where no listener that stored the last record or judges the session had seen the lost messages.
   The inactive threshold, which each listener derives at start as the record's life, one reap interval and one sweep interval, plus the margin `inactiveThresholdMargin` for the passes and retries a delete can take past its first interval (`bus.InactiveThresholdFor`, never below `bus.SessionConsumerInactiveThreshold`), is the server's backstop for a consumer no delete of the listener's removed; the server's removal records no resume floor, which only the listener's own delete records.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
 

@@ -679,7 +679,7 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 	}{
 		{name: "a registration", each: 200 * time.Millisecond},
 		{name: "a restart from a start in memory", each: 300 * time.Millisecond, inMemory: true},
-		{name: "a registration whose walk gets no answer", each: 200 * time.Millisecond, silent: onceOnSubject(storedMessageAPI, 1), within: 4*200*time.Millisecond + time.Second},
+		{name: "a registration whose walk gets no answer", each: 200 * time.Millisecond, silent: once(readOfRecords("next_by_subj", session)), within: 4*200*time.Millisecond + time.Second},
 		{name: "a registration that still has its row and its entry to read and write", each: 250 * time.Millisecond, leaves: 7},
 		{name: "a registration that the walk would leave no time", each: 700 * time.Millisecond},
 		{name: "a registration on a hub that answers at once", reads: 16},

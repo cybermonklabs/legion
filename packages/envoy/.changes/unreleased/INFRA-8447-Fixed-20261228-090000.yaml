@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A session no longer skips messages after the notification stream lost its newest messages, as a
+  one-copy stream that lost a file block does. Messages stored after such a loss, another session's
+  resume record among them, move the stream's end up again; a session whose consumer stood above
+  that end was then kept, or made again, above messages it had never been handed. The listener now
+  notices the loss, and such a session starts again at the first message stored after it, so it can
+  get messages again that it already got since the loss. The listener writes one WARN line for each
+  loss, `the stream lost its newest messages`. The records on
+  `notifications.envoy.resume.<session id>` carry two new fields, `consumer_created` and `losses`;
+  an older listener ignores them. A loss stays hidden where no listener involved had seen the lost
+  messages.
+time: 2026-12-28T09:00:00Z
+custom:
+  Issue: INFRA-8447

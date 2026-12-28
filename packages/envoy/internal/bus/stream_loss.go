@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,16 +21,11 @@ const (
 	lossReadsAtOnce = 4
 	lossLife        = 72 * time.Hour
 	lossesMost      = 16
-	pulledMost      = 64
+	rememberedMost  = 65
 	lossRestartsFor = 10 * time.Minute
 )
 
 var noLossCounts = time.Unix(math.MaxInt32<<8, 0)
-
-type rememberedMessage struct {
-	storedEnd
-	unchecked bool
-}
 
 type streamLoss struct {
 	at    time.Time
@@ -39,35 +33,16 @@ type streamLoss struct {
 }
 
 type streamLosses struct {
-	checking chan struct{}
+	checking  chan struct{}
+	unchecked []storedEnd
 
 	mu       sync.Mutex
 	streamID string
-	read     uint64
-	messages [1 + pulledMost]rememberedMessage
-	pulled   int
+	pulled   []storedEnd
 	second   int64
 	known    []streamLoss
 	dropped  time.Time
 	learned  func(first time.Time)
-}
-
-type recordTime struct{ time.Time }
-
-func (t *recordTime) UnmarshalJSON(data []byte) error {
-	if t.Time.UnmarshalJSON(data) != nil {
-		t.Time = time.Time{}
-	}
-	return nil
-}
-
-type recordTimes []recordTime
-
-func (t *recordTimes) UnmarshalJSON(data []byte) error {
-	if json.Unmarshal(data, (*[]recordTime)(t)) != nil {
-		*t = nil
-	}
-	return nil
 }
 
 // SetStreamLossObserver has learned called with the stored time of the first message after each loss
@@ -79,56 +54,45 @@ func (s *SessionConsumers) SetStreamLossObserver(learned func(first time.Time)) 
 }
 
 func (s *SessionConsumers) rememberPulled(seq uint64, stored time.Time) {
-	l, second := &s.losses, s.client.ownClock().Now().Unix()
+	l, message, second := &s.losses, storedEnd{seq: seq, time: stored}, s.client.ownClock().Now().Unix()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.pulled == 0 || l.second != second {
-		l.pulled, l.second = l.pulled%pulledMost+1, second
-	} else if stored.Before(l.messages[l.pulled].time) {
+	if newest := len(l.pulled) - 1; newest > 0 && l.second == second {
+		if !stored.Before(l.pulled[newest].time) {
+			l.pulled[newest] = message
+		}
 		return
 	}
-	l.messages[l.pulled] = rememberedMessage{storedEnd: storedEnd{seq: seq, time: stored}}
+	if len(l.pulled) == rememberedMost {
+		l.pulled = slices.Delete(l.pulled, 1, 2)
+	}
+	l.pulled, l.second = append(l.pulled, message), second
 }
 
-func (l *streamLosses) begin(read uint64, streamID string) (messages []rememberedMessage, current bool) {
+func (l *streamLosses) take(streamID string, end storedEnd) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if read < l.read {
-		return nil, false
-	}
-	l.read = read
 	if l.streamID != streamID {
-		l.streamID, l.messages, l.known, l.dropped = streamID, [1 + pulledMost]rememberedMessage{}, nil, time.Time{}
+		l.streamID, l.unchecked, l.pulled, l.known, l.dropped = streamID, nil, l.pulled[:0], nil, time.Time{}
 	}
-	for i, message := range l.messages {
-		if message.seq != 0 {
-			messages = append(messages, message)
-			l.messages[i].unchecked = true
-		}
+	for _, message := range slices.Backward(l.pulled) {
+		l.unchecked = append(l.unchecked, message)
 	}
-	slices.SortFunc(messages, func(a, b rememberedMessage) int {
-		if a.unchecked != b.unchecked {
-			if a.unchecked {
-				return -1
+	for len(l.unchecked) > rememberedMost {
+		oldest := 1
+		for i := 2; i < len(l.unchecked); i++ {
+			if l.unchecked[i].time.Before(l.unchecked[oldest].time) {
+				oldest = i
 			}
-			return 1
 		}
-		return b.time.Compare(a.time)
-	})
-	return messages, true
-}
-
-func (l *streamLosses) checked(message rememberedMessage) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for i, held := range l.messages {
-		if held.seq == message.seq && held.time.Equal(message.time) {
-			l.messages[i] = rememberedMessage{}
-		}
+		l.unchecked = slices.Delete(l.unchecked, oldest, oldest+1)
+	}
+	if l.pulled = l.pulled[:0]; end.seq > 0 {
+		l.pulled = append(l.pulled, end)
 	}
 }
 
-func (s *SessionConsumers) checkLosses(ctx context.Context, read uint64, state sessionStreamState, lastAt time.Time) {
+func (s *SessionConsumers) checkLosses(ctx context.Context, streamID string, end storedEnd) {
 	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, lossCheckWait)
 	defer cancel()
 	l := &s.losses
@@ -138,36 +102,29 @@ func (s *SessionConsumers) checkLosses(ctx context.Context, read uint64, state s
 	case <-ctx.Done():
 		return
 	}
-	messages, current := l.begin(read, state.id)
-	if !current {
-		return
-	}
+	l.take(streamID, end)
 	var last StoredMessage
-	var laneErr error
+	var err error
 	var lane sync.WaitGroup
-	lane.Go(func() { last, laneErr = s.client.lastStoredMessageOnce(ctx, SessionResumeSubjectPrefix+">") })
-	s.checkRemembered(ctx, messages)
+	lane.Go(func() { last, err = s.client.lastStoredMessageOnce(ctx, SessionResumeSubjectPrefix+">") })
+	s.checkRemembered(ctx)
 	lane.Wait()
-	l.mu.Lock()
-	if l.messages[0].seq == 0 {
-		l.messages[0] = rememberedMessage{storedEnd: storedEnd{seq: state.lastSeq, time: lastAt}}
-	}
-	waiting := slices.DeleteFunc(slices.Clone(l.known), func(loss streamLoss) bool { return loss.first.seq != 0 })
-	l.mu.Unlock()
-	for _, loss := range waiting {
+	for _, loss := range l.known {
 		_ = s.learnLoss(ctx, loss.at)
 	}
 	var record SessionResumeRecord
-	if laneErr != nil || json.Unmarshal(last.Data, &record) != nil || record.StreamID != state.id {
+	if err != nil || json.Unmarshal(last.Data, &record) != nil || record.StreamID != streamID {
 		return
 	}
 	for _, at := range record.Losses {
-		_ = s.learnLoss(ctx, at.Time)
+		_ = s.learnLoss(ctx, timeOf(at))
 	}
 }
 
-func (s *SessionConsumers) checkRemembered(ctx context.Context, messages []rememberedMessage) {
-	for batch := range slices.Chunk(messages, lossReadsAtOnce) {
+func (s *SessionConsumers) checkRemembered(ctx context.Context) {
+	l := &s.losses
+	for len(l.unchecked) > 0 {
+		batch := l.unchecked[:min(lossReadsAtOnce, len(l.unchecked))]
 		var stored [lossReadsAtOnce]storedEnd
 		var errs [lossReadsAtOnce]error
 		var reads sync.WaitGroup
@@ -186,8 +143,7 @@ func (s *SessionConsumers) checkRemembered(ctx context.Context, messages []remem
 			if err != nil {
 				return
 			}
-			s.losses.checked(message)
-			if lost {
+			if l.unchecked = l.unchecked[1:]; lost {
 				return
 			}
 		}
@@ -208,11 +164,8 @@ func (s *SessionConsumers) endedBelow(ctx context.Context, seq uint64) (bool, er
 
 func (s *SessionConsumers) learnLoss(ctx context.Context, at time.Time) error {
 	l, now := &s.losses, s.client.ownClock().Now()
-	l.mu.Lock()
 	known := slices.IndexFunc(l.known, func(loss streamLoss) bool { return loss.at.Equal(at) })
-	settled := known >= 0 && l.known[known].first.seq != 0 || !at.After(l.dropped) || now.Sub(at) >= lossLife
-	l.mu.Unlock()
-	if settled {
+	if known >= 0 && l.known[known].first.seq != 0 || !at.After(l.dropped) || now.Sub(at) >= lossLife {
 		return nil
 	}
 	first, err := s.client.firstStoredAfter(ctx, at)
@@ -240,68 +193,61 @@ func (s *SessionConsumers) learnLoss(ctx context.Context, at time.Time) error {
 	return nil
 }
 
-func (s *SessionConsumers) lossStart(read sessionStreamState, position uint64, created time.Time, seq uint64) (start uint64) {
+func (s *SessionConsumers) carriedLosses() (carried []string) {
 	l, now := &s.losses, s.client.ownClock().Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.streamID != read.id {
-		return 0
-	}
-	for _, loss := range l.known {
-		first, older := loss.first.seq, created.Before(loss.first.time)
-		if first == 0 {
-			first, older = read.lastSeq+1, !created.After(loss.at)
-		}
-		if older && position > first && now.Sub(loss.at) < lossLife {
-			start = min(cmp.Or(start, seq), first)
-		}
-	}
-	return start
-}
-
-func (s *SessionConsumers) carriedLosses() recordTimes {
-	l, now := &s.losses, s.client.ownClock().Now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var carried recordTimes
 	for _, loss := range l.known {
 		if now.Sub(loss.at) < lossLife {
-			carried = append(carried, recordTime{loss.at.UTC()})
+			carried = append(carried, recordTime(loss.at))
 		}
 	}
 	return carried
+}
+
+type datedStart struct {
+	seq     uint64
+	created time.Time
 }
 
 type judgedEnd struct {
 	seq, start uint64
 	read       sessionStreamState
 	past, lost bool
+	created    time.Time
 }
 
 func (j judgedEnd) clamped() bool {
 	return j.past && j.seq > j.read.lastSeq+1 && j.start == j.read.firstStart()
 }
 
-func (j *judgedEnd) lowerTo(other judgedEnd) bool {
-	if !other.lost || other.start >= j.start && (j.lost || !j.past) {
-		return false
-	}
-	j.start, j.lost = other.start, true
-	return true
-}
-
-func (s *SessionConsumers) judge(read sessionStreamState, past bool, position, seq uint64, created time.Time) judgedEnd {
+func (s *SessionConsumers) judge(read sessionStreamState, past bool, seq uint64, positions ...datedStart) judgedEnd {
 	judged := judgedEnd{seq: seq, start: seq, read: read, past: past}
-	if start := s.lossStart(read, position, created, seq); start != 0 {
-		judged.start, judged.lost = start, true
-	} else if past && seq > read.lastSeq+1 {
+	if past && seq > read.lastSeq+1 {
 		judged.start = read.firstStart()
+	}
+	l, now := &s.losses, s.client.ownClock().Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.streamID != read.id {
+		return judged
+	}
+	for _, loss := range l.known {
+		for _, position := range positions {
+			first, older := loss.first.seq, position.created.Before(loss.first.time)
+			if first == 0 {
+				first, older = read.lastSeq+1, !position.created.After(loss.at)
+			}
+			if older && position.seq > first && now.Sub(loss.at) < lossLife && (!judged.lost || first < judged.start) {
+				judged.start, judged.lost, judged.created = min(first, seq), true, position.created
+			}
+		}
 	}
 	return judged
 }
 
 func (s *SessionConsumers) logLoss(message, sessionID string, judged judgedEnd) {
-	if !judged.lost || judged.clamped() {
+	if !judged.lost || judged.clamped() || !judged.past && judged.start == judged.seq {
 		return
 	}
 	level := slog.LevelInfo

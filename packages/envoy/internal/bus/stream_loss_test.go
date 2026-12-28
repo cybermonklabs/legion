@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,5 +28,39 @@ func TestStreamLossMemoryChecksAnOlderMessageAfterANewerPulledMessageIsIntact(t 
 	_, record := lastRecordAt(t, r.owner, r.first.id)
 	if losses, ok := record["losses"].([]any); !ok || len(losses) != 1 {
 		t.Fatalf("the record holds %v; want the loss of the older remembered message, despite the newer intact pulled message", record)
+	}
+}
+
+func TestStreamLossMemoryKeepsThePresentEndWhenACheckEndsAtALoss(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	owner, consumers := streamOwner(t, uri), sessionListener(t, uri, nil)
+	ctx := testwait.Context(t)
+	store := func(body string) uint64 {
+		t.Helper()
+		return publishStored(t, owner, contracts.LegacyAgentSubject("ses_loss_present_end"), body)
+	}
+	read := func() {
+		t.Helper()
+		if _, err := consumers.streamState(ctx); err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+	}
+	store("survives both losses")
+	lose := loseBackTo(t, uri)
+	read()
+	pulled, err := owner.storedAt(ctx, store("pulled, then lost"))
+	if err != nil {
+		t.Fatalf("read the message to remember as pulled: %v", err)
+	}
+	consumers.rememberPulled(pulled.seq, pulled.time)
+	lose()
+	store("the end when the first loss is found, then lost")
+	read()
+	lose()
+	store("stored after the second loss")
+	read()
+	if losses := consumers.carriedLosses(); len(losses) != 2 {
+		t.Fatalf("the listener knows the losses %v, want both: the second took only the message that was the end when the first was found", losses)
 	}
 }

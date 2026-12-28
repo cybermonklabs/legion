@@ -99,7 +99,7 @@ func (h *pacedHub) relay(client net.Conn) {
 			return
 		}
 		verb := strings.ToUpper(fields[0])
-		if (verb == "PUB" && len(fields) == 4 || verb == "HPUB" && len(fields) == 5) && !h.passes(fields[1], fields[2]) {
+		if (verb == "PUB" && len(fields) == 4 || verb == "HPUB" && len(fields) == 5) && !h.passes(fields[1], fields[2], payload) {
 			continue
 		}
 		if _, err := server.Write(append(line, payload...)); err != nil {
@@ -108,11 +108,14 @@ func (h *pacedHub) relay(client net.Conn) {
 	}
 }
 
-func (h *pacedHub) passes(subject, reply string) bool {
+func (h *pacedHub) passes(subject, reply string, payload []byte) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.fake == nil {
 		return true
+	}
+	if subject == storedMessageAPI {
+		subject += " " + strings.TrimSpace(string(payload))
 	}
 	h.asked = append(h.asked, subject)
 	silent := h.silent != nil && h.silent(subject)
@@ -241,6 +244,22 @@ func (l limitShown) Deadline() (time.Time, bool) { return l.at, true }
 
 func onSubject(prefix string) func(string) bool {
 	return func(subject string) bool { return strings.HasPrefix(subject, prefix) }
+}
+
+func readOfRecords(by, sessionID string) func(string) bool {
+	named := fmt.Sprintf("%q:%q", by, SessionResumeSubject(sessionID))
+	return func(request string) bool {
+		return strings.HasPrefix(request, storedMessageAPI+" ") && strings.Contains(request, named)
+	}
+}
+
+func once(matches func(string) bool) func(string) bool {
+	done := false
+	return func(request string) bool {
+		first := !done && matches(request)
+		done = done || first
+		return first
+	}
 }
 
 func onceOnSubject(prefix string, after int) func(string) bool {

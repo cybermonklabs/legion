@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -221,7 +220,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 		if err != nil {
 			return nil, err
 		}
-		if lowered != nil && lowered.lowered && lowered.start == start.Seq {
+		if lowered.lowered && lowered.start == start.Seq {
 			s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 				slog.String("session_id", sessionID),
 				slog.String("consumer", name),
@@ -246,26 +245,20 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 }
 
 func (s *SessionConsumers) judgeFreshStart(ctx context.Context, sessionID string, read sessionStreamState, past bool, seq uint64, source *loweredStart) judgedEnd {
-	undated := s.judge(read, past, seq, seq, noLossCounts)
-	if source != nil && source.present == seq {
-		return undated
+	if source.present == seq {
+		return s.judge(read, past, seq)
 	}
-	oldest := s.judge(read, past, seq, seq, time.Time{})
+	oldest := s.judge(read, past, seq, datedStart{seq: seq})
 	if !oldest.lost {
 		return oldest
 	}
-	last := s.lastRecordWithin(ctx, sessionID, read.id)
-	recorded := s.judge(read, past, last.Floor+1, last.Floor+1, last.ConsumerCreated.Time)
-	switch {
-	case source != nil && source.asked == seq:
-		if last.sequence > 0 {
-			undated.lowerTo(recorded)
-		}
-		return undated
-	case last.sequence > 0 && last.Floor+1 == seq:
-		return recorded
+	last, own := s.lastRecordWithin(ctx, sessionID, read.id), datedStart{seq: seq}
+	if source.asked == seq {
+		own.created = noLossCounts
+	} else if last.sequence > 0 && last.Floor+1 == seq {
+		own = last.start()
 	}
-	return oldest
+	return s.judge(read, past, seq, own, last.start())
 }
 
 func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, filters []string) jetstream.ConsumerConfig {
@@ -420,7 +413,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 	}
 	var result SessionConsumerStart
 	var judged judgedEnd
-	create := s.freshCreate(sessionID, filters, &result, nil, &judged)
+	create := s.freshCreate(sessionID, filters, &result, &loweredStart{}, &judged)
 	for conflicts := 0; ; {
 		judged = judgedEnd{}
 		stream := s.joinStreamRead()
@@ -455,7 +448,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			if err != nil {
 				return SessionConsumerStart{}, err
 			}
-			if found := s.judge(state, past, position, position, info.Created); found.lost || past {
+			if found := s.judge(state, past, position, datedStart{position, info.Created}); found.lost || past {
 				judged = found
 			}
 		}
@@ -513,7 +506,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 		return SessionConsumerStart{}, false, err
 	}
 	startSeq := ackFloor(info) + 1
-	if startSeq > state.lastSeq+1 || s.lossStart(state, startSeq, info.Created, startSeq) != 0 {
+	if startSeq > state.lastSeq+1 || s.judge(state, false, startSeq, datedStart{startSeq, info.Created}).lost {
 		return SessionConsumerStart{}, false, nil
 	}
 	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, CreatedAt: info.Created}.withPrior(info), true, nil

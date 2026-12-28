@@ -33,13 +33,25 @@ func SessionResumeSubject(sessionID string) string {
 // again at that message. A record of an older listener has none of the five: it is read alone, and its
 // position counts as older than every loss.
 type SessionResumeRecord struct {
-	Floor           uint64      `json:"floor"`
-	StreamID        string      `json:"stream_id"`
-	Ends            string      `json:"ends,omitempty"`
-	EndsAt          uint64      `json:"ends_at,omitempty"`
-	FromFirst       bool        `json:"from_first,omitempty"`
-	ConsumerCreated recordTime  `json:"consumer_created,omitzero"`
-	Losses          recordTimes `json:"losses,omitempty"`
+	Floor           uint64   `json:"floor"`
+	StreamID        string   `json:"stream_id"`
+	Ends            string   `json:"ends,omitempty"`
+	EndsAt          uint64   `json:"ends_at,omitempty"`
+	FromFirst       bool     `json:"from_first,omitempty"`
+	ConsumerCreated string   `json:"consumer_created,omitempty"`
+	Losses          []string `json:"losses,omitempty"`
+}
+
+func recordTime(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339Nano)
+}
+
+func timeOf(recorded string) time.Time {
+	at, _ := time.Parse(time.RFC3339Nano, recorded)
+	return at
 }
 
 type storedResumeRecord struct {
@@ -49,6 +61,10 @@ type storedResumeRecord struct {
 
 func (r storedResumeRecord) endedAfter(held *heldStart) bool {
 	return held == nil || r.sequence > held.StreamEnd || held.ID != "" && r.Ends == held.ends()
+}
+
+func (r storedResumeRecord) start() datedStart {
+	return datedStart{seq: r.Floor + 1, created: timeOf(r.ConsumerCreated)}
 }
 
 const (
@@ -90,7 +106,7 @@ func (s *SessionConsumers) recordResumeFloor(ctx context.Context, sessionID stri
 	if err != nil {
 		return 0, false, err
 	}
-	record := SessionResumeRecord{Floor: position.floor, StreamID: state.id, Ends: position.ends, EndsAt: min(position.streamEnd, state.lastSeq), ConsumerCreated: recordTime{position.created.UTC()}}
+	record := SessionResumeRecord{Floor: position.floor, StreamID: state.id, Ends: position.ends, EndsAt: min(position.streamEnd, state.lastSeq), ConsumerCreated: recordTime(position.created)}
 	var last storedResumeRecord
 	if position.held != nil {
 		last = s.lastRecordWithin(ctx, sessionID, state.id)
@@ -105,10 +121,7 @@ func (s *SessionConsumers) recordResumeFloor(ctx context.Context, sessionID stri
 	if err != nil {
 		return 0, false, err
 	}
-	judged := s.judge(state, pastTheEnd, record.Floor+1, record.Floor+1, record.ConsumerCreated.Time)
-	if position.floor > record.Floor {
-		judged.lowerTo(s.judge(state, pastTheEnd, position.floor+1, position.floor+1, position.created))
-	}
+	judged := s.judge(state, pastTheEnd, record.Floor+1, datedStart{position.floor + 1, position.created}, datedStart{record.Floor + 1, timeOf(record.ConsumerCreated)})
 	record.Floor = judged.start - 1
 	if pastTheEnd && !judged.lost {
 		record.FromFirst = true
@@ -169,11 +182,11 @@ func (s *SessionConsumers) recordRestart(ctx context.Context, sessionID string, 
 	}
 	if err == nil {
 		position := consumerPosition(floor, info.Created)
-		if found := s.judge(state, past, floor+1, floor+1, info.Created); found.lost {
+		if found := s.judge(state, past, floor+1, datedStart{floor + 1, info.Created}); found.lost {
 			judged, floor = &found, found.start-1
 		}
 		if !past {
-			err = s.storeRestartRecord(within, sessionID, SessionResumeRecord{Floor: floor, StreamID: state.id, Ends: position.ends, EndsAt: streamEnd, ConsumerCreated: recordTime{info.Created.UTC()}})
+			err = s.storeRestartRecord(within, sessionID, SessionResumeRecord{Floor: floor, StreamID: state.id, Ends: position.ends, EndsAt: streamEnd, ConsumerCreated: recordTime(info.Created)})
 		}
 	}
 	if err != nil && ctx.Err() == nil {
