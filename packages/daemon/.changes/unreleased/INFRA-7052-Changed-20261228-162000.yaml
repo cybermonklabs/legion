@@ -1,0 +1,5 @@
+kind: Changed
+body: The daemon's Go tests link nats-server 2.15.4 from the nats-server fork's commit `9a6c629826ae` in place of `9e6ca93e0c1f`, the commit that the nats-hub image runs.
+time: 2026-12-28T16:20:00Z
+custom:
+  Issue: INFRA-7052
