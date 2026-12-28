@@ -238,9 +238,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
-		"20261225194951_session_content_groups":             {},
-		"20261225194952_issue_inheritance_function":         {},
-		"20261225194953_issue_search_function":              {},
+		"20261225194951_session_content_groups":     {},
+		"20261225194952_issue_inheritance_function": {},
+		"20261225194953_issue_search_function":      {},
+		"20261225194954_issues_open_role": {
+			"issues": {"AccessExclusiveLock"},
+		},
 		"20261227193000_priority_members_lock_shared_grant": {},
 	}
 

@@ -238,7 +238,7 @@ func TestOnlyARequestAndTheOwnerRunTheEventKeyFunctions(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's', p.proparallel = 's', p.proconfig,
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
-			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, family.named(), LimitedReaderRole, RequestRole).
 			Scan(&definer, &stable, &parallel, &settings, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", family.function, err)
@@ -250,8 +250,8 @@ func TestOnlyARequestAndTheOwnerRunTheEventKeyFunctions(t *testing.T) {
 		if !slices.Equal(settings, pinned) {
 			t.Errorf("%s runs with %v, want %v", family.function, settings, pinned)
 		}
-		if !definer || !stable || !parallel || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, false, false, true and the request role alone",
+		if !definer || !stable || !parallel || public || limited || !request || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, false, false, true and the two request roles alone",
 				family.function, definer, stable, parallel, public, limited, request, grantees)
 		}
 		if want := "TABLE(id bigint)"; result != want {
