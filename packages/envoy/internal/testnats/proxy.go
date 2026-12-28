@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/stallrelay"
+	"github.com/sjawhar/envoy/internal/natsstream"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -429,10 +429,10 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
 	var reader string
 	operations := &clientOperations{server: serverToClient}
-	var served *protocolStream
+	var served *natsstream.Stream
 	var keptLine func(line []byte)
 	if serverToClient {
-		served = &protocolStream{fromServer: true}
+		served = &natsstream.Stream{FromServer: true}
 		keptLine = func(line []byte) { p.recordKept(c, line) }
 	} else {
 		reader = src.RemoteAddr().String()
@@ -452,7 +452,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 					due = p.clock.Now().Add(delay)
 				}
 				if served != nil {
-					served.lines(buffer[:read], keptLine)
+					served.Lines(buffer[:read], keptLine)
 				}
 				data := operations.split(buffer[:read], withholds, queue, due)
 				if len(data) > 0 {
@@ -571,13 +571,13 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		}
 		if message {
 			s.line = append(s.line, piece...)
-			s.broken = len(s.line) > maxControlLine
+			s.broken = len(s.line) > natsstream.MaxControlLine
 		} else {
 			s.skip = true
 		}
 	}
 	if !s.server && !s.notSub {
-		if mayBeLineOf(s.sub, piece, "SUB") && len(s.sub)+len(piece) <= maxControlLine {
+		if mayBeLineOf(s.sub, piece, "SUB") && len(s.sub)+len(piece) <= natsstream.MaxControlLine {
 			s.sub = append(s.sub, piece...)
 		} else {
 			s.sub, s.notSub = s.sub[:0], true
@@ -608,7 +608,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		if s.server {
 			subject, size, err = serverMessageLine(s.line)
 		} else {
-			subject, reply, size, err = stallrelay.MessageLine(s.line)
+			subject, reply, size, err = natsstream.MessageLine(s.line)
 		}
 		if err != nil {
 			s.broken = true
@@ -747,7 +747,7 @@ func serverMessageLine(line []byte) (subject [2]int, size int, err error) {
 	if len(fields) < 4 || (!bytes.Equal(fields[0], []byte("MSG")) && !bytes.Equal(fields[0], []byte("HMSG"))) {
 		return subject, 0, fmt.Errorf("not a server message: %q", line)
 	}
-	size, ok := stallrelay.MessageSize(fields[len(fields)-1])
+	size, ok := natsstream.MessageSize(fields[len(fields)-1])
 	if !ok {
 		return subject, 0, fmt.Errorf("not a server message size: %q", line)
 	}

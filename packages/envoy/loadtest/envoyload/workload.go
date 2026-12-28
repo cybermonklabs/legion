@@ -3837,7 +3837,7 @@ const keepAliveBound = contracts.SessionLiveWindow - DefaultRegistrationInterval
 // interval. A session that runs from an earlier step is not started again but reconciled with spec
 // (carrySession).
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
-	if digits, ok := strings.CutPrefix(spec.ID, scheduleSessionPrefix); ok {
+	if digits, ok := strings.CutPrefix(spec.ID, harnessdrop.SessionPrefix); ok {
 		number, err := strconv.Atoi(digits)
 		if err != nil {
 			return err

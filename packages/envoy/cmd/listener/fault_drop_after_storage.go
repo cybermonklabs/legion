@@ -4,15 +4,12 @@ package main
 
 import (
 	"log/slog"
-	"os"
 	"strconv"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/harnessdrop"
 )
-
-const faultDropAfterStorageEnabled = true
 
 var harnessDropEveryBuild = "100"
 
@@ -65,8 +62,6 @@ func faultDropAfterStorage(m *sessionRelays, sessionID, streamID string, msg bus
 	processID := ""
 	if m.log != nil {
 		processID = m.log.processID
-	} else {
-		processID = strconv.Itoa(os.Getpid())
 	}
 	m.logger.Info("envoy harness discarded stored delivery",
 		slog.String("process_id", processID),

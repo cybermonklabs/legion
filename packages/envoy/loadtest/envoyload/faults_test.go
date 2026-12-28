@@ -22,6 +22,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -188,7 +189,7 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 					if name == "drop_after_storage" {
 						c.StreamID = "stream-a"
 						for i := range c.Frames {
-							c.Frames[i].SessionID = strings.Replace(c.Frames[i].SessionID, "s", scheduleSessionPrefix+"0000000", 1)
+							c.Frames[i].SessionID = strings.Replace(c.Frames[i].SessionID, "s", harnessdrop.SessionPrefix+"0000000", 1)
 						}
 						for i := range 4 {
 							id := scheduleSessionID(i % 2)

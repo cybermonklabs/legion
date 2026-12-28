@@ -2126,7 +2126,7 @@ func TestASetupHookRunsOnceBeforeAnythingElseTheRunStores(t *testing.T) {
 			if seq < seen.seq {
 				t.Errorf("the stream stored %s at %d, before plant's message at %d", subject, seq, seen.seq)
 			}
-			if strings.HasPrefix(subject, "notifications.agent."+scheduleSessionPrefix) {
+			if strings.HasPrefix(subject, "notifications.agent."+harnessdrop.SessionPrefix) {
 				sessions++
 			}
 		}
@@ -6617,13 +6617,12 @@ func TestANATSOOMKillFailsTheSampleNamingTheContainersState(t *testing.T) {
 func TestANATSContainerWhoseNodeStopsAnsweringIsLost(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	nodeCtx, endNode := context.WithCancel(ctx)
 	var serving sync.WaitGroup
 	defer serving.Wait()
+	defer cancel()
 	at := time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
 	w := natsContainerWorkload(t, nodeCtx, &serving, func(command string) nodeAnswer { return natsContainerAnswer(command, at, 0) })
-	w.opts.NodeLostAfter = 200 * time.Millisecond
 	if err := w.sampleProcesses(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -6635,6 +6634,7 @@ func TestANATSContainerWhoseNodeStopsAnsweringIsLost(t *testing.T) {
 	if err := w.sampleProcesses(ended); !errors.Is(err, context.Canceled) || w.resources["nats-0"].Container.LostAt != nil {
 		t.Errorf("a sample its caller ended: %v, lost at %v; want the caller's end and no lost server", err, w.resources["nats-0"].Container.LostAt)
 	}
+	w.opts.NodeLostAfter = 200 * time.Millisecond
 	err := w.sampleProcesses(ctx)
 	for _, want := range []string{"nats-0 is lost", "answered no read-cgroup within 200ms", "read at 2026-12-14T07:00:00Z", "memory.max 10737418240", "oom_kill=0", "GOMEMLIMIT 8192MiB"} {
 		if err == nil || !strings.Contains(err.Error(), want) {

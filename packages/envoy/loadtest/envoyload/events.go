@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 )
 
 // ScheduledEvent is an offset from the start of the steady workload.
@@ -2182,10 +2183,8 @@ func scheduleTopic(n int) string {
 	return fmt.Sprintf("notifications.load.topic.%d", n)
 }
 
-const scheduleSessionPrefix = "load-session-"
-
 func scheduleSessionID(n int) string {
-	return fmt.Sprintf(scheduleSessionPrefix+"%08d", n)
+	return fmt.Sprintf(harnessdrop.SessionPrefix+"%08d", n)
 }
 
 const scheduleRolePrefix = "load-role-"

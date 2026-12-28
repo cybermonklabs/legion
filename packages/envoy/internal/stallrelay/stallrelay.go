@@ -15,7 +15,8 @@ import (
 	"slices"
 	"sync"
 	"syscall"
-	"unicode"
+
+	"github.com/sjawhar/envoy/internal/natsstream"
 )
 
 // Relay relays each TCP connection a client makes to a NATS server, and reads what the client
@@ -33,7 +34,7 @@ import (
 // recovered does.
 //
 // The relay forwards to the server only whole operations. It reads the client's stream as the
-// server's parser reads it (clientStream), and keeps the bytes of an operation it has not read to
+// server's parser reads it (natsstream.Stream), and keeps the bytes of an operation it has not read to
 // its end until the rest comes. So a stall that stops the relay's reader part-way through an
 // operation, such as a large PUB, leaves the server between two operations: a Reload of a server
 // that holds each of its clients at the end of an operation (internal/testnats's relay.hold), and
@@ -163,23 +164,6 @@ func (r *Relay) Stalled() []Stalled {
 	return stalled
 }
 
-// AwaitParked waits until the reader of every stalled connection has stopped at its stall, and
-// returns an error naming the connection whose reader had not when ctx ended. A reader waiting
-// inside a read as the stall began reads what its client sends next, at most stallReadBuffer bytes,
-// forwards the operations those bytes end and keeps the rest (toServer), and stops after it; a
-// client that sends nothing keeps it there. A reader that has ended, as its client's side ended,
-// counts as stopped.
-func (r *Relay) AwaitParked(ctx context.Context) error {
-	stalled := r.Stalled()
-	for i, c := range stalled {
-		if !await(ctx, c.Parked) {
-			return fmt.Errorf("the relay's reader of stalled connection %d of %d, from client %s, did not stop at its stall, "+
-				"which a reader inside a read as the stall began does only once its client sends again: %w", i+1, len(stalled), c.Client, context.Cause(ctx))
-		}
-	}
-	return nil
-}
-
 // ReadByRelay is what the relay read from stalled connections' clients after their stall began,
 // forwarded or kept as the part of an operation whose end has not come (toServer), and what their
 // sockets' kernel receive queues hold now, which the relay has acknowledged and not read (peeked,
@@ -241,39 +225,6 @@ func (r *Relay) Move() {
 	}
 }
 
-// AwaitEnded waits until every stalled connection has ended at both ends: its client's side has
-// ended -- a normal close once the relay has read everything it sent, or a reset -- and the server has
-// closed its side after reading everything the relay forwarded, which it handles before it closes. It
-// returns an error naming the connection that had not ended when ctx ended, and one when the relay
-// stalled no connection, which leaves nothing to wait for.
-func (r *Relay) AwaitEnded(ctx context.Context) error {
-	stalled := r.Stalled()
-	if len(stalled) == 0 {
-		return errors.New("the stall relay stalled no connection")
-	}
-	for i, c := range stalled {
-		if !await(ctx, c.Ended) {
-			return fmt.Errorf("stalled connection %d of %d, from client %s, did not end at both ends once the relay moved: "+
-				"its client's side ended and the server's side closed after it: %w", i+1, len(stalled), c.Client, context.Cause(ctx))
-		}
-	}
-	return nil
-}
-
-func await(ctx context.Context, ch <-chan struct{}) bool {
-	select {
-	case <-ch:
-		return true
-	case <-ctx.Done():
-	}
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
-}
-
 // Close stops listening, ends every stall and closes every connection. It returns the error of
 // closing the listener.
 func (r *Relay) Close() error {
@@ -328,7 +279,7 @@ func (r *Relay) serve() {
 const stallReadBuffer = 512
 
 func (r *Relay) toServer(c *conn) {
-	var read clientStream
+	var read natsstream.Stream
 	var kept []byte
 	for {
 		r.mu.Lock()
@@ -369,22 +320,17 @@ func (r *Relay) toServer(c *conn) {
 	_ = c.server.(*net.TCPConn).CloseWrite()
 }
 
-func wholeOperations(stream *clientStream, kept []byte, from int) int {
+func wholeOperations(stream *natsstream.Stream, kept []byte, from int) int {
 	whole := 0
-	for at := from; at < len(kept) && stream.broken == nil; {
-		step := len(kept) - at
-		if stream.payload > 0 {
-			step = min(stream.payload, step)
-		} else if end := bytes.IndexByte(kept[at:], '\n'); end >= 0 {
-			step = end + 1
-		}
-		stream.wrote(kept[at : at+step])
+	for at := from; at < len(kept) && stream.Broken == nil; {
+		step := stream.ToBoundary(kept[at:])
+		stream.Wrote(kept[at : at+step])
 		at += step
-		if stream.atBoundary() {
+		if stream.AtBoundary() {
 			whole = at
 		}
 	}
-	if stream.broken != nil {
+	if stream.Broken != nil {
 		return len(kept)
 	}
 	return whole
@@ -417,136 +363,3 @@ func (r *Relay) toClient(c *conn) {
 		}
 	}
 }
-
-const maxControlLine = 1 << 20
-
-type clientStream struct {
-	line    []byte
-	payload int
-	broken  error
-}
-
-func (s *clientStream) atBoundary() bool {
-	return s.broken == nil && len(s.line) == 0 && s.payload == 0
-}
-
-func (s *clientStream) wrote(piece []byte) {
-	for len(piece) > 0 && s.broken == nil {
-		if s.payload > 0 {
-			taken := min(s.payload, len(piece))
-			s.payload -= taken
-			piece = piece[taken:]
-			continue
-		}
-		end := bytes.IndexByte(piece, '\n')
-		if end < 0 {
-			s.line = append(s.line, piece...)
-			if len(s.line) > maxControlLine {
-				s.broken = fmt.Errorf("a control line runs past %d bytes", maxControlLine)
-			}
-			return
-		}
-		s.line = append(s.line, piece[:end+1]...)
-		piece = piece[end+1:]
-		s.payload, s.broken = payloadAfter(s.line)
-		s.line = s.line[:0]
-	}
-}
-
-func payloadAfter(line []byte) (int, error) {
-	operation := bytes.TrimLeftFunc(line, unicode.IsSpace)
-	if end := bytes.IndexFunc(operation, unicode.IsSpace); end >= 0 {
-		operation = operation[:end]
-	}
-	if !isOperation(operation, "PUB") && !isOperation(operation, "HPUB") {
-		return 0, nil
-	}
-	_, _, size, err := MessageLine(line)
-	if err != nil {
-		return 0, err
-	}
-	return size + len("\r\n"), nil
-}
-
-// MessageLine reads a client's whole PUB or HPUB line as nats-server does: where its subject and its
-// reply stand in the line, the reply empty where the line names none, and the size of its message
-// without the CRLF after it.
-func MessageLine(line []byte) (subject, reply [2]int, size int, err error) {
-	end := len(line)
-	if end > 0 && line[end-1] == '\n' {
-		end--
-	}
-	var fields [5][2]int
-	count := 0
-	for i := 0; i < end; {
-		if blank(line[i]) {
-			i++
-			continue
-		}
-		if count == 1 && bytes.LastIndexByte(line[i+1:end], '\r') >= 0 {
-			end--
-		}
-		start := i
-		for i < end && !blank(line[i]) {
-			i++
-		}
-		if count < len(fields) {
-			fields[count] = [2]int{start, i}
-		}
-		count++
-	}
-	operation := line[fields[0][0]:fields[0][1]]
-	hpub := isOperation(operation, "HPUB")
-	switch {
-	case hpub:
-		if count != 4 && count != 5 {
-			return subject, reply, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
-		}
-	case isOperation(operation, "PUB"):
-		if count != 3 && count != 4 {
-			return subject, reply, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
-		}
-	default:
-		return subject, reply, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
-	}
-	last := fields[count-1]
-	size, ok := MessageSize(line[last[0]:last[1]])
-	if !ok {
-		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
-	}
-	if hpub {
-		field := fields[count-2]
-		headers, valid := MessageSize(line[field[0]:field[1]])
-		if !valid {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
-		}
-		if headers > size {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
-		}
-	}
-	if hpub && count == 5 || !hpub && count == 4 {
-		reply = fields[2]
-	}
-	return fields[1], reply, size, nil
-}
-
-func isOperation(field []byte, name string) bool {
-	return bytes.EqualFold(field, []byte(name))
-}
-
-// MessageSize reads one size of a message line, a count of bytes of at most nine digits.
-func MessageSize(field []byte) (int, bool) {
-	if len(field) > 9 {
-		return 0, false
-	}
-	size := 0
-	for _, digit := range field {
-		if digit < '0' || digit > '9' {
-			return 0, false
-		}
-		size = size*10 + int(digit-'0')
-	}
-	return size, true
-}
-
-func blank(b byte) bool { return b == ' ' || b == '\t' }

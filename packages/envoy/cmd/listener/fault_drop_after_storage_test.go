@@ -1,9 +1,9 @@
+//go:build envoyharnessdrop
+
 package main
 
 import (
-	"os"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -71,16 +71,12 @@ func requireStoredDiscard(t *testing.T, rig *relayRig, sessionID, streamID strin
 	if found == nil {
 		t.Fatalf("discard records %v contain no %s/%d", lines, streamID, seq)
 	}
-	processID := strconv.Itoa(os.Getpid())
-	if rig.relays.log != nil {
-		processID = rig.relays.log.processID
-	}
 	raw, err := rig.harness.client.JS().GetMsg(bus.Stream, seq)
 	if err != nil {
 		t.Fatalf("read the discarded stored delivery at %d: %v", seq, err)
 	}
 	requireRecord(t, found, map[string]any{
-		"level": "INFO", "machine_id": rig.relays.machineID, "process_id": processID,
+		"level": "INFO", "machine_id": rig.relays.machineID, "process_id": rig.relays.log.processID,
 		"session_id": sessionID, "stream_id": streamID, "stream_seq": float64(seq),
 		"subject": raw.Subject, "stored_at": raw.Time.UTC().Format(time.RFC3339Nano),
 		"delivered": float64(delivered), "ack_sent": ackSent,
@@ -99,9 +95,6 @@ func requireStoredDiscard(t *testing.T, rig *relayRig, sessionID, streamID strin
 
 func awaitDiscardOutcomes(t *testing.T, rig *outcomeRig, sent, received, done float64) {
 	t.Helper()
-	if faultCountAtSendEnabled {
-		received += sent
-	}
 	awaitCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeSent): sent, outcomeSeries(outcomeReceived): received,
 		outcomeSeries(outcomeDone): done,
@@ -111,7 +104,7 @@ func awaitDiscardOutcomes(t *testing.T, rig *outcomeRig, sent, received, done fl
 //nolint:paralleltest // Every relay in the test process shares the fault's retained decisions and denominator.
 func TestStoredDeliveryDiscardAdvancesFloorWithoutRecipientOutcomes(t *testing.T) {
 	rig := newStoredDiscardRig(t, 100)
-	sessionID := "load-session-" + id.New()
+	sessionID := harnessdrop.SessionPrefix + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.register(t, sessionID)
 	rig.relays.setOwned(true)
@@ -127,71 +120,45 @@ func TestStoredDeliveryDiscardAdvancesFloorWithoutRecipientOutcomes(t *testing.T
 	if err != nil {
 		t.Fatalf("mark the repository gap: %v", err)
 	}
-	selected, selectedSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
-	if faultDropAfterStorageEnabled {
-		awaitAcked(t, rig.consumers, sessionID, selectedSeq)
-		requireStoredDiscard(t, rig.relayRig, sessionID, rig.streamID(t), selectedSeq, 1, true)
-		awaitDiscardOutcomes(t, rig, 99, 99, 99)
-		entry, err := rig.harness.sessions.Refresh(testwait.Context(t), sessionID)
-		if err != nil || entry.RepositoryGap != mark {
-			t.Fatalf("discard cleared the repository mark: %q (%v), want %q", entry.RepositoryGap, err, mark)
-		}
-	} else {
-		frame := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{frame}, selected)
-		requireFrameGap(t, frame, true)
-		awaitAcked(t, rig.consumers, sessionID, selectedSeq)
+	_, selectedSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
+	awaitAcked(t, rig.consumers, sessionID, selectedSeq)
+	requireStoredDiscard(t, rig.relayRig, sessionID, rig.streamID(t), selectedSeq, 1, true)
+	awaitDiscardOutcomes(t, rig, 99, 99, 99)
+	entry, err := rig.harness.sessions.Refresh(testwait.Context(t), sessionID)
+	if err != nil || entry.RepositoryGap != mark {
+		t.Fatalf("discard cleared the repository mark: %q (%v), want %q", entry.RepositoryGap, err, mark)
 	}
 	later, laterSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
 	frame := standIn.noneBefore(t, later)
-	requireFrameGap(t, frame, faultDropAfterStorageEnabled)
+	requireFrameGap(t, frame, true)
 	awaitAcked(t, rig.consumers, sessionID, laterSeq)
-	want := 101.0
-	if faultDropAfterStorageEnabled {
-		want = 100
-	}
-	awaitDiscardOutcomes(t, rig, want, want, want)
+	awaitDiscardOutcomes(t, rig, 100, 100, 100)
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, openReceiptsMetric: 0})
 	if got := standIn.probed.Load(); got != 0 {
 		t.Fatalf("the selected delivery caused %d connection probes, want none", got)
-	}
-	if lines := linesIn(rig.harness.logs.String(), storedDiscardLine, nil); !faultDropAfterStorageEnabled && len(lines) != 0 {
-		t.Fatalf("normal build emitted discard records: %v", lines)
 	}
 }
 
 //nolint:paralleltest // Every relay in the test process shares the fault's retained decisions and denominator.
 func TestStoredDeliveryDiscardRetainsAllDecisionsAcrossFloorReplayAndRelayRecreation(t *testing.T) {
 	rig := newStoredDiscardRig(t, 2)
-	sessionID := "load-session-" + id.New()
+	sessionID := harnessdrop.SessionPrefix + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
 	rig.relays.setOwned(true)
 	rig.awaitStarted(t, sessionID)
 	first, firstSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
 	requireFrames(t, standIn.receive(t, 1), first)
-	selected, selectedSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
+	_, selectedSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
 	third, thirdSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
-	if !faultDropAfterStorageEnabled {
-		frame := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{frame}, selected)
-		standIn.reply(frame, bus.RelayReplyDone)
-	}
 	thirdFrame := standIn.noneBefore(t, third)
 	standIn.reply(thirdFrame, bus.RelayReplyDone)
 	requireUnsettledBefore(t, rig.consumers, sessionID, firstSeq, thirdSeq)
-	if faultDropAfterStorageEnabled {
-		requireStoredDiscard(t, rig.relayRig, sessionID, rig.streamID(t), selectedSeq, 1, true)
-	}
+	requireStoredDiscard(t, rig.relayRig, sessionID, rig.streamID(t), selectedSeq, 1, true)
 	before := rig.sessionConsumer(t, sessionID)
 	replaceStoredDiscardRelays(t, rig)
 	rig.relays.setOwned(true)
 	requireFrames(t, standIn.receive(t, 1), first)
-	if !faultDropAfterStorageEnabled {
-		frame := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{frame}, selected)
-		standIn.reply(frame, bus.RelayReplyDone)
-	}
 	thirdFrame = standIn.noneBefore(t, third)
 	standIn.reply(thirdFrame, bus.RelayReplyDone)
 	requireUnsettledBefore(t, rig.consumers, sessionID, firstSeq, thirdSeq)
@@ -199,31 +166,22 @@ func TestStoredDeliveryDiscardRetainsAllDecisionsAcrossFloorReplayAndRelayRecrea
 	if before.Created.Equal(after.Created) {
 		t.Fatalf("the replay kept the consumer created at %v, want a real consumer recreation", before.Created)
 	}
-	fourth, fourthSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
+	_, fourthSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
 	fifth, fifthSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
-	if !faultDropAfterStorageEnabled {
-		frame := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{frame}, fourth)
-		standIn.reply(frame, bus.RelayReplyDone)
-	}
 	fifthFrame := standIn.noneBefore(t, fifth)
 	standIn.reply(fifthFrame, bus.RelayReplyDone)
 	requireUnsettledBefore(t, rig.consumers, sessionID, firstSeq, fifthSeq)
-	if faultDropAfterStorageEnabled {
-		lines := awaitLines(t, rig.relayRig, storedDiscardLine, sessionID, 3)
-		if len(lines) != 3 || lines[0]["stream_seq"] != float64(selectedSeq) || lines[1]["stream_seq"] != float64(selectedSeq) || lines[2]["stream_seq"] != float64(fourthSeq) {
-			t.Fatalf("discard identities after replay: %v; want %d twice, then %d", lines, selectedSeq, fourthSeq)
-		}
-		awaitDiscardOutcomes(t, rig, 5, 2, 3)
-	} else {
-		awaitDiscardOutcomes(t, rig, 8, 4, 6)
+	lines := awaitLines(t, rig.relayRig, storedDiscardLine, sessionID, 3)
+	if len(lines) != 3 || lines[0]["stream_seq"] != float64(selectedSeq) || lines[1]["stream_seq"] != float64(selectedSeq) || lines[2]["stream_seq"] != float64(fourthSeq) {
+		t.Fatalf("discard identities after replay: %v; want %d twice, then %d", lines, selectedSeq, fourthSeq)
 	}
+	awaitDiscardOutcomes(t, rig, 5, 2, 3)
 }
 
 //nolint:paralleltest // Every relay in the test process shares the fault's retained decisions and denominator.
 func TestStoredDeliveryDiscardLeavesRetentionGapForTheNextUnselectedFrame(t *testing.T) {
 	rig := newStoredDiscardRig(t, 2)
-	primerID := "load-session-primer-" + id.New()
+	primerID := harnessdrop.SessionPrefix + "primer-" + id.New()
 	primer := startSessionStandIn(t, rig.url, primerID, answerDone)
 	rig.register(t, primerID)
 	rig.relays.setOwned(true)
@@ -232,7 +190,7 @@ func TestStoredDeliveryDiscardLeavesRetentionGapForTheNextUnselectedFrame(t *tes
 	requireFrames(t, primer.receive(t, 1), item)
 	awaitAcked(t, rig.consumers, primerID, seq)
 	replaceStoredDiscardRelays(t, rig)
-	sessionID := "load-session-gap-" + id.New()
+	sessionID := harnessdrop.SessionPrefix + "gap-" + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.register(t, sessionID)
 	_, gone := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
@@ -242,17 +200,12 @@ func TestStoredDeliveryDiscardLeavesRetentionGapForTheNextUnselectedFrame(t *tes
 			t.Fatalf("remove stored message %d: %v", seq, err)
 		}
 	}
-	selected, _ := storeDiscardWorkload(t, rig.relayRig, sessionID)
+	storeDiscardWorkload(t, rig.relayRig, sessionID)
 	later, laterSeq := storeDiscardWorkload(t, rig.relayRig, sessionID)
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, gone-1)), true)
 	rig.relays.setOwned(true)
-	if !faultDropAfterStorageEnabled {
-		frame := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{frame}, selected)
-		requireFrameGap(t, frame, true)
-	}
 	frame := standIn.noneBefore(t, later)
-	requireFrameGap(t, frame, faultDropAfterStorageEnabled)
+	requireFrameGap(t, frame, true)
 	awaitAcked(t, rig.consumers, sessionID, laterSeq)
 }
 
@@ -277,7 +230,7 @@ func storedDiscardLoad(t *testing.T, sessionID, role string) []contracts.Envelop
 //nolint:paralleltest // Every relay in the test process shares the fault's retained decisions and denominator.
 func TestStoredDeliveryDiscardTakesEveryKindOfLoadAndNoControlTraffic(t *testing.T) {
 	rig := newStoredDiscardRig(t, 1)
-	sessionID := "load-session-" + id.New()
+	sessionID := harnessdrop.SessionPrefix + id.New()
 	probeID := "probe-" + id.New()
 	eventID := "load-event-" + id.New()
 	standIns := map[string]*sessionStandIn{}
@@ -312,34 +265,26 @@ func TestStoredDeliveryDiscardTakesEveryKindOfLoadAndNoControlTraffic(t *testing
 	var stored []uint64
 	for _, item := range storedDiscardLoad(t, sessionID, role) {
 		stored = append(stored, storeDiscardEnvelope(t, rig.relayRig, contracts.LegacyAgentSubject(sessionID), item))
-		if !faultDropAfterStorageEnabled {
-			requireFrames(t, standIns[sessionID].receive(t, 1), item)
-			delivered++
-		}
 	}
-	if faultDropAfterStorageEnabled {
-		for _, frame := range []string{"a frame that is no JSON", `{"kind":"JSON that is no envelope"}`} {
-			ack, err := rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(sessionID), []byte(frame))
-			if err != nil {
-				t.Fatalf("store %q: %v", frame, err)
-			}
-			stored = append(stored, ack.Sequence)
+	for _, frame := range []string{"a frame that is no JSON", `{"kind":"JSON that is no envelope"}`} {
+		ack, err := rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(sessionID), []byte(frame))
+		if err != nil {
+			t.Fatalf("store %q: %v", frame, err)
 		}
+		stored = append(stored, ack.Sequence)
 	}
 	marker := contracts.AgentSendEnvelope(sessionID, id.New(), contracts.Message{Source: "agent", Text: harnessdrop.ControlMarker})
 	markerSeq := storeDiscardEnvelope(t, rig.relayRig, contracts.LegacyAgentSubject(sessionID), marker)
 	standIns[sessionID].noneBefore(t, marker)
 	delivered++
 	awaitAcked(t, rig.consumers, sessionID, markerSeq)
-	if faultDropAfterStorageEnabled {
-		var discarded []uint64
-		for _, line := range awaitLines(t, rig.relayRig, storedDiscardLine, sessionID, len(stored)) {
-			seq, _ := line["stream_seq"].(float64)
-			discarded = append(discarded, uint64(seq))
-		}
-		if !slices.Equal(discarded, stored) {
-			t.Fatalf("the fault discarded the deliveries at %v, want every kind of load at %v", discarded, stored)
-		}
+	var discarded []uint64
+	for _, line := range awaitLines(t, rig.relayRig, storedDiscardLine, sessionID, len(stored)) {
+		seq, _ := line["stream_seq"].(float64)
+		discarded = append(discarded, uint64(seq))
+	}
+	if !slices.Equal(discarded, stored) {
+		t.Fatalf("the fault discarded the deliveries at %v, want every kind of load at %v", discarded, stored)
 	}
 	awaitDiscardOutcomes(t, rig, delivered, delivered, delivered)
 }
@@ -348,7 +293,7 @@ func TestStoredDeliveryDiscardTakesEveryKindOfLoadAndNoControlTraffic(t *testing
 func TestStoredDeliveryDiscardSuppressesAndLogsFalseWhenAckFails(t *testing.T) {
 	rig := newStoredDiscardRig(t, 1)
 	rig.relays.clock = nil
-	sessionID := "load-session-" + id.New()
+	sessionID := harnessdrop.SessionPrefix + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.register(t, sessionID)
 	role := "stored-discard-" + id.New()
@@ -363,11 +308,7 @@ func TestStoredDeliveryDiscardSuppressesAndLogsFalseWhenAckFails(t *testing.T) {
 	item := contracts.AgentSendEnvelope(sessionID, id.New(), contracts.Message{Source: "agent", Text: "Load workload"})
 	item.Role = role
 	seq := storeDiscardEnvelope(t, rig.relayRig, contracts.LegacyAgentSubject(sessionID), item)
-	if faultDropAfterStorageEnabled {
-		requireStoredDiscard(t, rig.relayRig, sessionID, rig.streamID(t), seq, 1, false)
-	} else {
-		awaitLogLine(t, rig.relayRig, "session relay could not publish a frame; restarting at the ack floor")
-	}
+	requireStoredDiscard(t, rig.relayRig, sessionID, rig.streamID(t), seq, 1, false)
 	stopRelays(t, rig.relayRig)
 	info := rig.sessionConsumer(t, sessionID)
 	if info.AckFloor.Stream >= seq || info.NumAckPending != 1 {

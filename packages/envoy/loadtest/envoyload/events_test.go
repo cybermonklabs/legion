@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
@@ -1216,7 +1217,7 @@ func TestEachSessionAScheduleOrARegisterEventStartsSettles(t *testing.T) {
 	policies := map[string]AnswerPolicy{}
 	for id, spec := range s.specs {
 		policies[id] = spec.Policy
-		if !strings.HasPrefix(id, scheduleSessionPrefix) && !slices.Contains(spec.Topics, contracts.LegacyAgentSubject(id)) {
+		if !strings.HasPrefix(id, harnessdrop.SessionPrefix) && !slices.Contains(spec.Topics, contracts.LegacyAgentSubject(id)) {
 			t.Errorf("%s started with the topics %q, without its own subject", id, spec.Topics)
 		}
 	}

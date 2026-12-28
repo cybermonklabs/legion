@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -834,7 +835,7 @@ func (b *peakBuilder) addMessage(at time.Duration, publication resolvedPublicati
 	if publication.recipientKind == RecipientRole {
 		message.Recipients = append(message.Recipients, ProfileRecipients{Kind: RecipientRole, IDs: []int{role}})
 	} else if publication.path == publicationDirect {
-		id, _ := strconv.Atoi(strings.TrimPrefix(publication.target, scheduleSessionPrefix))
+		id, _ := strconv.Atoi(strings.TrimPrefix(publication.target, harnessdrop.SessionPrefix))
 		message.Recipients = append(message.Recipients, ProfileRecipients{Kind: RecipientSession, IDs: []int{id}})
 	} else if ids := b.follows[publication.subject]; len(ids) > 0 {
 		message.Recipients = append(message.Recipients, ProfileRecipients{Kind: RecipientSession, IDs: ids})

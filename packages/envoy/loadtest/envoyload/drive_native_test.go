@@ -365,7 +365,7 @@ func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 				kept.Received[0].Receiver != kill.Read.NextHolder || kept.Received[0].StreamSeq <= kept.Stored[0].StreamSeq {
 				t.Errorf("the message to a role that nobody held reads %+v, want one copy on the kept lane alone and its forward at %s", kept, kill.Read.NextHolder)
 			}
-			if strings.HasPrefix(kill.Read.FormerHolder, scheduleSessionPrefix) {
+			if strings.HasPrefix(kill.Read.FormerHolder, harnessdrop.SessionPrefix) {
 				t.Errorf("the killed holder %s is a session of the schedule", kill.Read.FormerHolder)
 			}
 			var phases []struct {
@@ -376,7 +376,7 @@ func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 			}
 			others := 0
 			for _, registration := range phases[0].Registrations {
-				if own := contracts.LegacyAgentSubject(registration.SessionID); !strings.HasPrefix(registration.SessionID, scheduleSessionPrefix) && !slices.Contains(registration.Topics, own) {
+				if own := contracts.LegacyAgentSubject(registration.SessionID); !strings.HasPrefix(registration.SessionID, harnessdrop.SessionPrefix) && !slices.Contains(registration.Topics, own) {
 					t.Errorf("%s registered for %q at %s, without its own subject, which every client follows", registration.SessionID, registration.Topics, registration.SentAt)
 				}
 				switch {

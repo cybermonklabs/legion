@@ -17,6 +17,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
@@ -104,7 +105,7 @@ func TestASendWaitsOnlyWhileItsSessionIsStopped(t *testing.T) {
 type timedSends struct{ *slowRestartSessions }
 
 func (s *timedSends) SendDirect(_ context.Context, _, to, _ string) error {
-	s.log("direct " + strings.TrimLeft(strings.TrimPrefix(to, scheduleSessionPrefix), "0") + " at " + time.Now().Format(time.RFC3339Nano))
+	s.log("direct " + strings.TrimLeft(strings.TrimPrefix(to, harnessdrop.SessionPrefix), "0") + " at " + time.Now().Format(time.RFC3339Nano))
 	return nil
 }
 
