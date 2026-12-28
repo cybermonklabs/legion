@@ -125,8 +125,8 @@ func tokenRow(id, prefix, token string) change {
 // answered pairs their prefixes and hashes too, so a row that holds another token's still shows.
 func TestATokensPrefixAndHashMatchOnlyWhereTheTokenItselfDoes(t *testing.T) {
 	t.Parallel()
-	const baseToken, headToken, otherToken = "dsp_smo791x7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"dsp_JRWr2U_Xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "dsp_c-mU3Jw5ccccccccccccccccccccccccccccccccccc"
+	rest := strings.Repeat("r", 35)
+	baseToken, headToken, otherToken := "dsp_smo791x7"+rest, "dsp_JRWr2U_X"+rest, "dsp_c-mU3Jw5"+rest
 	const baseID, headID = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
 	shapes := map[string]tableShape{"agent_tokens": {Name: "agent_tokens", Key: []string{"id"}}}
 	created := func(token string) answer {

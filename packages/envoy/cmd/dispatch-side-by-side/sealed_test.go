@@ -29,11 +29,8 @@ func sealedToken(t *testing.T, key, kind, owner, token string) string {
 // connection or kind, or under another key, does not open, and differs.
 func TestASealedTokenIsOpenedAndTheTokenItHoldsCompared(t *testing.T) {
 	t.Parallel()
-	const (
-		owner             = "16:https://accounts8:alice-id:4242"
-		baseMint, another = "ghu_16C7e42F292c6912E7710c838347Ae178B4a", "ghu_99C7e42F292c6912E7710c838347Ae178B4a"
-		headMint          = "ghu_77C7e42F292c6912E7710c838347Ae178B4a"
-	)
+	const owner = "16:https://accounts8:alice-id:4242"
+	baseMint, another, headMint := "ghu_"+strings.Repeat("16", 18), "ghu_"+strings.Repeat("99", 18), "ghu_"+strings.Repeat("77", 18)
 	key, other := strings.Repeat("k", 32), strings.Repeat("o", 32)
 	seal := func(token string) string { return sealedToken(t, key, "access", owner, token) }
 	stored := func(access any) []change {
