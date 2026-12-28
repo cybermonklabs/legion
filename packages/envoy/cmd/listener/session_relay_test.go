@@ -570,26 +570,23 @@ func leavePullWaiting(t *testing.T, conn *natsgo.Conn, sessionID string) {
 
 func leavePullWaitingOn(t *testing.T, conn *natsgo.Conn, name string) {
 	t.Helper()
-	inbox := conn.NewInbox()
-	sub, err := conn.Subscribe(inbox, func(*natsgo.Msg) {})
+	inbox, waits := conn.NewInbox(), make(chan struct{}, 1)
+	sub, err := conn.Subscribe(inbox, func(msg *natsgo.Msg) {
+		if msg.Header.Get("Status") == "100" {
+			select {
+			case waits <- struct{}{}:
+			default:
+			}
+		}
+	})
 	if err != nil {
 		t.Fatalf("subscribe the inbox of a pull that waits on the consumer %s: %v", name, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, fmt.Appendf(nil, `{"batch":1024,"expires":%d}`, time.Hour)); err != nil {
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, fmt.Appendf(nil, `{"batch":1024,"expires":%d,"idle_heartbeat":%d}`, time.Hour, 20*time.Millisecond)); err != nil {
 		t.Fatalf("send a pull request that waits on the consumer %s: %v", name, err)
 	}
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	testwait.Until(t, "a pull request to wait on the consumer "+name+", so that a restart with an unconfirmed message makes the consumer again", func() (string, bool) {
-		info, err := js.ConsumerInfo(bus.Stream, name)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting > 0
-	})
+	testwait.Receive(t, "the server's heartbeat to this pull request, which shows that it waits on the consumer "+name, waits)
 }
 
 func awaitAcked(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {

@@ -43,11 +43,15 @@ func (r *unfinishedRig) registerAgain(t *testing.T) {
 
 // sendsAllAgain has the relay restart while another pull request waits and a message is unconfirmed,
 // which makes the consumer again: the server then delivers the acknowledged messages above the ack
-// floor again too.
-func (r *unfinishedRig) sendsAllAgain(t *testing.T) {
+// floor again too. It answers the first count frames that the session then receives.
+func (r *unfinishedRig) sendsAllAgain(t *testing.T, count int) []relayedFrame {
 	t.Helper()
+	found := sessionConsumerInfo(t, r.harness.client, r.sessionID).Created
 	leavePullWaiting(t, r.harness.client.Conn, r.sessionID)
 	r.registerAgain(t)
+	frames := r.session.receive(t, 1)
+	requireMadeAgain(t, r.harness.client, r.sessionID, "the relay's restart", found, true)
+	return append(frames, r.session.receive(t, count-1)...)
 }
 
 func (r *unfinishedRig) store(t *testing.T) (contracts.Envelope, uint64) {
@@ -91,8 +95,7 @@ func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts
 		r.session.reply(frames[i], bus.RelayReplyReceived)
 	}
 	awaitCounts(t, r.met, outcomeCounts{receivedOutcome: received + float64(len(items))})
-	r.sendsAllAgain(t)
-	requireFrames(t, r.session.receive(t, len(before)), before...)
+	requireFrames(t, r.sendsAllAgain(t, len(before)), before...)
 	for i, item := range items {
 		again[i] = r.session.next(t, item)
 		r.session.reply(again[i], bus.RelayReplyReceived)
@@ -104,8 +107,7 @@ func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts
 	}
 	return leftOpen{client: frames[0], unnaked: again[0], settle: func() {
 		t.Helper()
-		r.sendsAllAgain(t)
-		third := r.session.receive(t, len(before)+len(items))
+		third := r.sendsAllAgain(t, len(before)+len(items))
 		requireFrames(t, third, append(slices.Clone(before), items...)...)
 		r.session.reply(third[len(before)], bus.RelayReplyReceived)
 		r.session.reply(frames[0], bus.RelayReplyNak)
@@ -213,8 +215,8 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 4, doneOutcome: 3, openReceiptsMetric: kept + 1})
 			r.requireReceiptIDs(t, receipt, otherReceipt)
 
-			r.sendsAllAgain(t)
-			last := r.session.next(t, unanswered)
+			last := r.sendsAllAgain(t, 1)[0]
+			requireFrames(t, []relayedFrame{last}, unanswered)
 			for _, item := range items[:2] {
 				again := r.session.next(t, item)
 				r.session.reply(again, bus.RelayReplyReceived)
