@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The line that testwait's watchdog prints 2 s past the end of `bazel/sh/deadline.sh`'s budget says
+  what its stacks can show: where `testwait.Run` cut go test's alarm to fire by that end, the alarm
+  normally panics the binary first, so the stacks show whether a test still runs, the alarm's handler
+  is finishing, or the binary is outside the alarm, in a TestMain's setup or teardown or in `m.Run`'s
+  work outside the alarm. It also says that rules_go's wrapper process prints the line beside the
+  binary's.
+time: 2026-12-25T07:50:03Z
+custom:
+    Issue: INFRA-8091
