@@ -1,6 +1,10 @@
+//go:build testhooks
+
 package main
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath(t *testing.T) {
 	t.Parallel()

@@ -9,6 +9,8 @@ load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
+# gazelle:build_tags testhooks
+
 workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
