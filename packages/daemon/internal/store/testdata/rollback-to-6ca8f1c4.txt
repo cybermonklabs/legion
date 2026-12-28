@@ -4,6 +4,7 @@
 # The rows stand in the order a rollback takes back a store that recorded 20261224064840 early and
 # then every other embedded version: newest applied first, so 20261224064840 comes last.
 # Each row: <version> <action>, then, for standing or unknown, the reason the rollback names.
+20261227120818 way_back
 20261226063429 unknown it carries no way back, and nothing proves that the release the rollback goes to runs with it recorded; its header says what going back past it needs
 20261225235356 way_back
 20261225235355 way_back
