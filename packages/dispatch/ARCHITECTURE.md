@@ -49,14 +49,6 @@ Each concern goes through one module (paths under `web/src/`):
 - What a reader sees of a read: `ReadState` (`api/page-error.ts`), one answer for the page, its error, its `RefreshFailed` line, its name in the browser tab, its part of the margin and Approve.
   `DispatchQueryClient` records how each query's last read ended, since the query itself names only its newest error and clears that when a write puts its answer into the data; nothing but a read changes the record.
   A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; a version's text that is not text counts as no answer, since that read accepts any content type and a proxy's page can come with status 200.
-  Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
-  A version that Dispatch keeps as a file has no text to draw and counts as drawn; an answer that is neither a text nor marked as an attachment, such as a proxy's page, is no file and a failed read.
-  Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
-  The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
-  Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
-  Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
-  Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
-  Three ways to answer an approval request do not read its document, so they still send, and Dispatch refuses a reader who lost access: Retry in the corner notice of a kept answer, the request's card in the Inbox drawer, and the card of a request opened from a reply thread.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or document everything of it in the margin, but not the reader's unsent words (`useMarginItems`).
@@ -67,6 +59,15 @@ Each concern goes through one module (paths under `web/src/`):
   Outside the rule are the places that give way to their error at any failed read:
   the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation, an agent's card on the Agents page and the sidebar.
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
+
+- Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
+  A version that Dispatch keeps as a file has no text to draw and counts as drawn; an answer that is neither a text nor marked as an attachment, such as a proxy's page, is no file and a failed read.
+  Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
+  The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
+  Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
+  Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
+  Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
+  Three ways to answer an approval request do not read its document, so they still send, and Dispatch refuses a reader who lost access: Retry in the corner notice of a kept answer, the request's card in the Inbox drawer, and the card of a request opened from a reply thread.
 
 - The error that takes a page's place is `components/PageError.tsx`, or the issue page's `IssueLoadError.tsx`: its Retry or way back takes the focus that went with the page while the reader's press lasts (`takeFocusOfReplaced` in `components/focus-place.ts`).
   The live event of a reader's own save reads the page again just after the press has ended, so after a save that was or may have been made, such an error still takes the focus for `ACTION_BOUND_MS` more, where it takes the focused element away itself and the reader has done nothing since; an error in the Inbox does not (`FOCUS_ENDS_WITH_PRESS`), since another person's act there leaves the focus on the page.
