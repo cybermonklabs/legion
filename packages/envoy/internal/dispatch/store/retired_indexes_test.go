@@ -196,13 +196,14 @@ func TestABoundedIndexRetirementUnlockEndsOnItsClock(t *testing.T) {
 	})
 	defer close(gate.release)
 	fake := clocktest.New(time.Unix(0, 0))
+	traced.SetLockingForTest(fake, time.Minute, 2*time.Minute)
 	type answer struct {
 		dropped []string
 		err     error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		dropped, err := traced.RetireIndexesOn(testwait.Context(t), fake, time.Minute, 2*time.Minute)
+		dropped, err := traced.RetireIndexes(testwait.Context(t))
 		done <- answer{dropped, err}
 	}()
 	unlock := testwait.Receive(t, "the retirement to send its advisory unlock", gate.started)

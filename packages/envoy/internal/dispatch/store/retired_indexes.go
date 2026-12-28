@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -58,11 +57,6 @@ const indexRetirementKeyName = "the index retirement's advisory lock"
 var ErrIndexRetirementHeld = errors.New("another session holds the index retirement's advisory lock (store.IndexRetirementLockKey), so this process drops nothing now")
 
 var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
-
-// RetireIndexesOn retires indexes on a copy with the supplied clock and timeout bounds.
-func (s *Store) RetireIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
-	return s.onBounds(c, lockTimeout, statementTimeout).RetireIndexes(ctx)
-}
 
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
 	owed, err := s.indexRetirementOwed(ctx)

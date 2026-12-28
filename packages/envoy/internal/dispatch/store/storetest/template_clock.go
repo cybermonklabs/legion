@@ -7,34 +7,15 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// templateMigrationClock is the clock the build of Open's template runs this tree's migration
-// runner on (Store.MigrateOn). WithTimeout and WithTimeoutCause end at deadline, the test binary's
-// give-up, or after the duration the runner asks for if that ends later (bound). WithDeadline ends
-// at the give-up regardless of the requested moment, or at once if the give-up has passed. The
-// runner's lock watch calls it for each reading before an attempt's cut (pgmigrate.Locking.ForRun).
-// Store.MigrateOn sets the run's retry budget to its lock_timeout, which lasts to the give-up, so
-// that cut falls no earlier than the give-up and such a reading ends no later than the cut it asks
-// for. Under -timeout 0, none of these methods sets a deadline.
-// These bounds guard work that load on the machine only slows, such as pgmigrate's one-second
-// restore of the session settings. The diagnosis of the sessions a lock wait that ran to the
-// give-up was queued behind, and the restore after it, still run inside the margin the binary
-// keeps past its give-up. Its timers and ticks are the wall clock's, so the lock
-// watch still ticks and the migration key retry pause stays real. Sleep runs on the wall clock
-// unless the pause would end past deadline. A deployment's Store.Migrate keeps every bound on the
-// wall clock.
 type templateMigrationClock struct {
 	clock.Clock
 	deadline clock.Deadline
 }
 
-// templateClock is a templateMigrationClock whose bounds end at end, or have no end when bounded is
-// false (clock.DeadlineAt).
 func templateClock(end time.Time, bounded bool) clock.Clock {
 	return templateMigrationClock{Clock: clock.Real(), deadline: clock.DeadlineAt(end, bounded)}
 }
 
-// bound is the span of a bound armed now for the duration d the runner asks: to deadline, or d
-// where that ends later, and false under -timeout 0, where the bound has no end.
 func (c templateMigrationClock) bound(d time.Duration) (time.Duration, bool) {
 	span, bounded := c.deadline.Within(c.Clock, d)
 	return max(span, d), bounded

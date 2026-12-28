@@ -218,7 +218,7 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	}
 }
 
-func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
+func TestASetStatementTimeoutEndsAMigrationStatement(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openEmptyTestStore(t)
@@ -233,9 +233,9 @@ func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
 	lockTimeout := testdb.LockTimeoutUntil(giveUp, true)
 	statementTimeout := testdb.LockTimeoutUntil(giveUp.Add(testwait.CleanupShare()), true)
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	locking := database.onBounds(fake, lockTimeout, statementTimeout).locking
+	database.SetLockingForTest(fake, lockTimeout, statementTimeout)
 	migration := pgmigrate.Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "select pg_sleep(30)"}
-	err = locking.Exec(ctx, tx, migration, nil)
+	err = database.locking.Exec(ctx, tx, migration, nil)
 	returned := time.Now()
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "57014" ||

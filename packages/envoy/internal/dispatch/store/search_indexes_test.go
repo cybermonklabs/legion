@@ -434,7 +434,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
 }
 
-func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
+func TestASearchIndexBuildKeepsItsWatchOnTheSetClock(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * pgmigrate.IndexBuildLockTimeout
 	database := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(3)))
@@ -467,13 +467,15 @@ func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
 		}
 		t.Cleanup(held[i].Release)
 	}
+	bounded := &Store{Pool: database.Pool, locking: database.locking}
+	bounded.SetLockingForTest(fake, bound, bound+time.Minute)
 	type answer struct {
 		built []string
 		err   error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		built, err := database.BuildSearchIndexesOn(ctx, fake, bound, bound+time.Minute)
+		built, err := bounded.BuildSearchIndexes(ctx)
 		done <- answer{built, err}
 	}()
 	backend := testwait.Until(t, "the bounded build to queue behind its writer", func() (uint32, bool) {
@@ -497,7 +499,7 @@ func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
 	first := fake.AwaitArmed(t, "the bounded build's watch to arm its first reading", 1)[0]
 	fake.Set(first)
 	watchEnd := first.Add(bound)
-	fake.AwaitArmedAt(t, "the bounded copy's watch to wait for a pooled connection", watchEnd)
+	fake.AwaitArmedAt(t, "the bounded store's watch to wait for a pooled connection", watchEnd)
 	fake.Set(start.Add(pgmigrate.IndexBuildLockTimeout + time.Second))
 	fake.AwaitArmedAt(t, "the watch to remain waiting past production's five-minute bound on the Go clock", watchEnd)
 	var queued bool
@@ -529,13 +531,14 @@ func TestABoundedSearchIndexBuildUnlockEndsOnItsClock(t *testing.T) {
 	})
 	defer close(gate.release)
 	fake := clocktest.New(time.Unix(0, 0))
+	traced.SetLockingForTest(fake, time.Minute, 2*time.Minute)
 	type answer struct {
 		built []string
 		err   error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		built, err := traced.BuildSearchIndexesOn(testwait.Context(t), fake, time.Minute, 2*time.Minute)
+		built, err := traced.BuildSearchIndexes(testwait.Context(t))
 		done <- answer{built, err}
 	}()
 	unlock := testwait.Receive(t, "the build to send its advisory unlock", gate.started)

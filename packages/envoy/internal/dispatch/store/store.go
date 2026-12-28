@@ -299,34 +299,6 @@ func deferredIndexVersion(version int) bool {
 
 const deferredIndexKey int64 = 0x494e424f58494458
 
-func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
-	return s.onBounds(c, lockTimeout, statementTimeout).Migrate(ctx)
-}
-
-func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
-	return s.onBounds(c, lockTimeout, statementTimeout).MigrateSet(ctx, set)
-}
-
-func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
-	on := &Store{
-		Pool:                           s.Pool,
-		TextVersionsReachMargin:        s.TextVersionsReachMargin,
-		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
-		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
-		beforeBaseline:                 s.beforeBaseline,
-		inBaseline:                     s.inBaseline,
-		retirementHooks:                s.retirementHooks,
-		locking:                        s.locking,
-	}
-	on.ranking.Store(s.ranking.Load())
-	on.locking.Clock = c
-	on.locking.Timeout = lockTimeout
-	on.locking.IndexBuildTimeout = lockTimeout
-	on.locking.StatementTimeout = statementTimeout
-	on.locking.RetryBudget = lockTimeout
-	return on
-}
-
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateSet(ctx, embeddedMigrations, version)
 }
