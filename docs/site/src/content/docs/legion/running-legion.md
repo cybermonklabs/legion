@@ -27,8 +27,9 @@ To serve HTTPS and the secure WebSocket worker stream on the API port, set `tls_
 `tls_key_file` in `legion.yaml` to the PEM certificate chain and private key. Set `daemon_url` to
 the HTTPS address with the certificate's host name, and make the signing authority trusted by
 your API clients. Use HTTPS for the daemon's `/readyz` probe when TLS is enabled.
-A launcher or shim connecting to `wss://<host>:<port>/stream` uses the PEM
-certificate bundle at `LEGION_WORKER_STREAM_CA_FILE` to verify the daemon's name and certificate.
+A launcher connecting to `wss://<host>:<port>/stream` opens one connection for each of its roles
+and verifies the daemon's name and certificate with the PEM certificate bundle at
+`LEGION_WORKER_STREAM_CA_FILE` alone. The worker shim does not dial `wss://`.
 Do not terminate TLS before the daemon on this path. These settings do not change the TCP stream
 used by Agent Sandbox pods or the Unix socket used by tmux.
 

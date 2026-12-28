@@ -8,19 +8,20 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
@@ -32,9 +33,8 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	defer server.Close()
 	address := "wss://" + server.Listener.Addr().String() + "/stream"
-	l, err := Listen(ctx, address, func(token string) (claim.Token, uint64, bool, bool, error) {
-		return testClaim, testGeneration, false, token == "shim-token", nil
-	}, Options{RPCTimeout: time.Second})
+	var hello2s atomic.Int32
+	l, err := Listen(ctx, address, countBootTokens(&hello2s), Options{RPCTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,14 +76,6 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("launcher did not receive its acknowledgement")
 	}
-	network, destination, err := shim.ParseAddress(address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, err := shim.Run(ctx, shim.Config{Network: network, Address: destination, StreamCAFile: ca, BootToken: "shim-token", Argv: []string{"/bin/sh", "-c", "exit 42"}, Log: io.Discard})
-	if code != 42 || err != nil {
-		t.Fatalf("shim child after hello2: exit %d, error %v", code, err)
-	}
 	resp, err := server.Client().Get(server.URL + "/healthz")
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +87,157 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 	var health api.Health
 	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || health.Project != "test" {
 		t.Fatalf("daemon API health = %+v, %v", health, err)
+	}
+	if n := hello2s.Load(); n != 0 {
+		t.Fatalf("the daemon resolved %d hello2 boot tokens; the launcher registers its role with launcher_hello", n)
+	}
+}
+
+// Under INFRA-8609's launcher contract the launcher keeps one connection to the daemon for each
+// role, and the role's launcher_hello on that connection, with the role's own launcher token, is
+// what registers the role; no worker shim dials, so no hello2 reaches the daemon. A launcher of
+// three roles dials wss:// with a test CA: the two roles whose tokens the daemon holds are each
+// acknowledged on a connection of their own, which the launcher answers with its launcher_state,
+// and the role whose token the daemon no longer holds is refused and never registered.
+func TestALauncherRegistersEachRoleOnItsOwnWSSConnection(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	server := httptest.NewUnstartedServer(nil)
+	defer server.Close()
+	address := "wss://" + server.Listener.Addr().String() + "/stream"
+	var hello2s atomic.Int32
+	l, err := Listen(ctx, address, countBootTokens(&hello2s), Options{RPCTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for range l.Events() {
+		}
+	}()
+	inFiles := map[string]string{"tester": "tester-token", "reviewer": "reviewer-token", "builder": "builder-token-before-rotation"}
+	current := map[string]string{"tester": "tester-token", "reviewer": "reviewer-token", "builder": "builder-token-after-rotation"}
+	rolesDir := t.TempDir()
+	for role, token := range inFiles {
+		dir := filepath.Join(rolesDir, role, launcher.RoleLauncherDir)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, launcher.LauncherTokenFile), []byte(token+"\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registered := make(chan roleRegistration, 8)
+	refused := make(chan shimwire.LauncherHello, 8)
+	l.SetLauncherResolver(func(hello shimwire.LauncherHello) (LauncherHandler, shimwire.LauncherHelloAck, string) {
+		if hello.Token != current[hello.Role] {
+			refused <- hello
+			return nil, shimwire.LauncherHelloAck{}, "launcher token is not current"
+		}
+		return roleConnection{hello: hello, registered: registered, hello2s: &hello2s}, shimwire.LauncherHelloAck{}, ""
+	})
+	server.Config = api.NewServer("127.0.0.1", 0, api.Options{WorkerStream: l, Project: "test", DispatchProject: "TEST"})
+	server.StartTLS()
+	launchDone := make(chan error, 1)
+	go func() {
+		launchDone <- launcher.Run(ctx, launcher.Config{
+			Connect: address, StreamCAFile: writeWorkerTestCA(t, server.Certificate().Raw), Sandbox: "test", PodUID: "pod-uid",
+			RolesDir: rolesDir, Roles: []string{"tester", "reviewer", "builder"}, Stdout: io.Discard, Stderr: io.Discard,
+		})
+	}()
+	defer func() { cancel(); <-launchDone }()
+
+	roles := map[string]roleRegistration{}
+	for len(roles) < 2 {
+		select {
+		case got := <-registered:
+			if got.err != nil {
+				t.Fatalf("role %s's first frame after its acknowledgement: %v", got.hello.Role, got.err)
+			}
+			if _, again := roles[got.hello.Role]; again {
+				t.Fatalf("role %s registered twice", got.hello.Role)
+			}
+			roles[got.hello.Role] = got
+		case err := <-launchDone:
+			launchDone <- err
+			t.Fatalf("the launcher exited: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("registered %v before the test's bound; want tester and reviewer", slices.Sorted(maps.Keys(roles)))
+		}
+	}
+	for _, role := range []string{"tester", "reviewer"} {
+		got, ok := roles[role]
+		if !ok {
+			t.Fatalf("role %s was not registered; registered %v", role, roles)
+		}
+		if got.hello.Token != inFiles[role] || got.hello.Sandbox != "test" || got.hello.PodUID != "pod-uid" {
+			t.Fatalf("role %s's launcher_hello = %+v, want its own token from its file, the sandbox and the pod", role, got.hello)
+		}
+	}
+	if roles["tester"].conn == roles["reviewer"].conn || roles["tester"].hello.LauncherID == roles["reviewer"].hello.LauncherID {
+		t.Fatalf("tester and reviewer registered on %s and %s as launchers %q and %q; want a connection and a launcher id for each role",
+			roles["tester"].conn, roles["reviewer"].conn, roles["tester"].hello.LauncherID, roles["reviewer"].hello.LauncherID)
+	}
+	select {
+	case hello := <-refused:
+		if hello.Role != "builder" || hello.Token != inFiles["builder"] {
+			t.Fatalf("the daemon refused %s with token %q; want builder with the token its file still holds", hello.Role, hello.Token)
+		}
+	case <-ctx.Done():
+		t.Fatal("builder's launcher_hello with a token the daemon no longer holds never reached the daemon")
+	}
+	select {
+	case got := <-registered:
+		t.Fatalf("role %s registered after the refusal; only tester and reviewer hold current tokens", got.hello.Role)
+	default:
+	}
+	if n := hello2s.Load(); n != 0 {
+		t.Fatalf("the daemon saw %d hello2 frames; the launcher registers each role with launcher_hello and no shim dials", n)
+	}
+}
+
+// countBootTokens is a boot-token resolver that registers no worker and counts each hello2 that
+// reaches the listener, since a hello2 is the only frame that makes the listener resolve one.
+func countBootTokens(n *atomic.Int32) HelloResolver {
+	return func(string) (claim.Token, uint64, bool, bool, error) {
+		n.Add(1)
+		return "", 0, false, false, nil
+	}
+}
+
+// roleRegistration is one launcher connection the test daemon acknowledged: the hello it took,
+// the connection's remote address, and whether the launcher's next frame was its launcher_state.
+type roleRegistration struct {
+	hello shimwire.LauncherHello
+	conn  string
+	err   error
+}
+
+// roleConnection reads one acknowledged launcher connection: its first frame must be the
+// launcher_state the launcher sends only after it reads its acknowledgement, and each later
+// hello2 on it is counted.
+type roleConnection struct {
+	hello      shimwire.LauncherHello
+	registered chan<- roleRegistration
+	hello2s    *atomic.Int32
+}
+
+func (r roleConnection) ServeLauncher(conn net.Conn, reader *bufio.Reader, _ *shimwire.Writer) {
+	frames := shimwire.NewReader(reader)
+	line, err := frames.ReadLine()
+	if err == nil {
+		var frame shimwire.Frame
+		if frame, err = shimwire.Decode(line); err == nil && frame.FrameType() != shimwire.TypeLauncherState {
+			err = fmt.Errorf("got %s, want launcher_state", frame.FrameType())
+		}
+	}
+	r.registered <- roleRegistration{hello: r.hello, conn: conn.RemoteAddr().String(), err: err}
+	for err == nil {
+		if line, err = frames.ReadLine(); err == nil {
+			if frame, decodeErr := shimwire.Decode(line); decodeErr == nil && frame.FrameType() == shimwire.TypeHello2 {
+				r.hello2s.Add(1)
+			}
+		}
 	}
 }
 

@@ -49,7 +49,6 @@ go_test(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",

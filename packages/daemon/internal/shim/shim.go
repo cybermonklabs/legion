@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -71,7 +71,6 @@ func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Cont
 
 type Config struct {
 	Network, Address  string
-	StreamCAFile      string
 	BootToken         string
 	SessionEvidenceID string
 	Argv              []string
@@ -91,10 +90,6 @@ type Config struct {
 func Run(ctx context.Context, cfg Config) (int, error) {
 	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
 	s.totals.unavailable = shimwire.EnvValue(cfg.Env, runtime.CodexThreadFileVariable) != ""
-	dial, err := transport.NewDial(cfg.Network, cfg.StreamCAFile)
-	if err != nil {
-		return 1, err
-	}
 	if s.clock == nil {
 		s.clock = realClock{}
 	}
@@ -136,7 +131,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
-	return s.run(dial)
+	return s.run()
 }
 
 type shim struct {
@@ -196,10 +191,10 @@ type shim struct {
 	err  error
 }
 
-func (s *shim) run(dial transport.Dial) (int, error) {
+func (s *shim) run() (int, error) {
 	failures := 0
 	for s.loop.Err() == nil {
-		acked, err := s.connect(dial)
+		acked, err := s.connect()
 		if s.loop.Err() != nil {
 			break
 		}
@@ -226,13 +221,14 @@ func (s *shim) run(dial transport.Dial) (int, error) {
 	return s.code, s.err
 }
 
-func (s *shim) connect(dial transport.Dial) (acked bool, err error) {
+func (s *shim) connect() (acked bool, err error) {
 	identity, err := s.identity()
 	if err != nil {
 		s.finish(1, err)
 		return false, err
 	}
-	conn, err := dial(s.loop, s.cfg.Address)
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(s.loop, s.cfg.Network, s.cfg.Address)
 	if err != nil {
 		return false, err
 	}
