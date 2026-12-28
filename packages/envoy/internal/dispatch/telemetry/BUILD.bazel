@@ -8,7 +8,12 @@ exports_files(
 
 # keep
 exports_files(
-    ["testdata/ci-wait-volume/fill.sql"],
+    [
+        "testdata/ci-wait-volume/fill.sql",
+        "testdata/old-rows/check-results.sql",
+        "testdata/old-rows/github-deliveries.sql",
+        "testdata/old-rows/timeline.sql",
+    ],
     visibility = ["//bazel/clickhouse:__pkg__"],
 )
 
@@ -537,7 +542,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_check_private_project_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_private_result_intervals_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_private_result_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_check_result_before_attempts_test": ("clickhouse_volume_before_check_attempts", 2500),
+    "telemetry_containers_check_result_before_attempts_test": ("clickhouse_volume_old_rows", 2500),
     "telemetry_containers_check_result_row_identity_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_runs_fill_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_wait_volume_test": ("clickhouse_ci_wait_volume", 2500),

@@ -130,17 +130,12 @@ clickhouse_state(
     name = "state_change_base",
     base = "@envoy_migrations_base//:base",
     memory = "858993459",
+    old_rows = {"//packages/envoy/internal/dispatch/telemetry:testdata/old-rows/timeline.sql": "20261224013000"},
 )
 
 clickhouse_state(
     name = "state_before_starting_state",
     before = "20261224013000",
-    memory = "858993459",
-)
-
-clickhouse_state(
-    name = "state_before_named_repository",
-    before = "20261222123001",
     memory = "858993459",
 )
 
@@ -151,9 +146,12 @@ clickhouse_state(
 )
 
 clickhouse_state(
-    name = "state_before_check_attempts",
-    before = "20261222150341",
+    name = "state_old_rows",
     memory = "858993459",
+    old_rows = {
+        "//packages/envoy/internal/dispatch/telemetry:testdata/old-rows/check-results.sql": "20261222150341",
+        "//packages/envoy/internal/dispatch/telemetry:testdata/old-rows/github-deliveries.sql": "20261222101353",
+    },
 )
 
 clickhouse_state(
@@ -241,8 +239,7 @@ clickhouse_state(
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
-        ("server_volume_old_rows", "1717986918", "", ":state_before_named_repository", "24"),
-        ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
+        ("server_volume_old_rows", "1717986918", "", ":state_old_rows", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),

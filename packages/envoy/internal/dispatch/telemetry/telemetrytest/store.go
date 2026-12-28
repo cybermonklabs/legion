@@ -379,6 +379,10 @@ func (s *Store) Query(t testing.TB, login telemetry.Login, statement string) str
 	return strings.TrimSuffix(answer, "\n")
 }
 
+// OpenMutations asks which mutations of the events database are not done, and why one fails. Its answer is empty when all are done.
+const OpenMutations = "SELECT arrayStringConcat(groupArray(concat('mutation ', mutation_id, ' of events.', table, ': ', command, " +
+	"if(latest_fail_reason = '', '', concat(', which fails: ', latest_fail_reason)))), '; ') FROM system.mutations WHERE database = 'events' AND NOT is_done"
+
 func (s *Store) AwaitLaterVisibilityWrite(t testing.TB) {
 	t.Helper()
 	testwait.Until(t, "ClickHouse's clock to read past the newest written_at of events.project_visibility", func() (string, bool) {

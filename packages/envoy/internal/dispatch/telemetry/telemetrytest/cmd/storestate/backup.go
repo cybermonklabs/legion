@@ -143,6 +143,20 @@ type storedColumnPart struct {
 	Rows   uint64 `json:"rows"`
 }
 
+func refuseExpiringRows(ctx context.Context, admin *telemetry.Client) error {
+	tables, err := queryLines(ctx, admin, `SELECT DISTINCT p.table FROM system.parts AS p
+		JOIN system.tables AS t ON t.database = p.database AND t.name = p.table
+		WHERE p.database = 'events' AND p.active AND p.rows > 0 AND match(t.create_table_query, '\\bTTL\\b') ORDER BY p.table`)
+	if err != nil {
+		return fmt.Errorf("list the tables whose rows expire: %w", err)
+	}
+	if len(tables) != 0 {
+		return fmt.Errorf("the backup would hold rows of events.%s, which a TTL deletes: a store from the cache can be older than the TTL, and its rows would go while a test runs. "+
+			"Empty the table before the backup and fill it at each restore, as freshSnapshots and events.%s are", strings.Join(tables, ", events."), timelineChanges)
+	}
+	return nil
+}
+
 func checkStoredClocks(ctx context.Context, admin *telemetry.Client, expected []partCount, buildStart int64) error {
 	text, err := admin.Query(ctx, `SELECT table, name, column, type, rows FROM system.parts_columns
 		WHERE database = 'events' AND active AND rows > 0 ORDER BY table, column, type, name FORMAT JSONEachRow`)
@@ -301,6 +315,9 @@ func storedClockPredicate(value, typ, fence string, depth int) (string, error) {
 			}
 			return "(" + compare("0") + " OR " + compare("1") + ")", nil
 		}
+		if types := splitTupleTypes(args); len(types) == 2 && types[0] == "groupUniqArray" {
+			return storedClockPredicate("finalizeAggregation("+value+")", "Array("+types[1]+")", fence, depth)
+		}
 		fallthrough
 	default:
 		for _, match := range dateType.FindAllStringSubmatchIndex(typ, -1) {
@@ -423,6 +440,9 @@ func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot 
 		if err := admin.Exec(ctx, "TRUNCATE TABLE events."+timelineChanges+" SYNC"); err != nil {
 			return err
 		}
+	}
+	if err := refuseExpiringRows(ctx, admin); err != nil {
+		return err
 	}
 	if err := checkStoredClocks(ctx, admin, rows, buildStart); err != nil {
 		return err

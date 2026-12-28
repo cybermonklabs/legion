@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,15 +10,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
 
-func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migration {
+func requirePreparedStore(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	if store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == "0" {
 		t.Fatal("the store holds no migration: this test needs its target's prepared store, which only the first test of a process gets, so repeat it with --runs_per_test and not with -test.count")
 	}
+}
+
+func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migration {
+	t.Helper()
+	requirePreparedStore(t, store)
 	migrations, err := telemetry.EmbeddedSchema()
 	if err != nil {
 		t.Fatal(err)
@@ -48,14 +55,41 @@ func storedRows(t *testing.T, store *telemetrytest.Store) map[string]int {
 	return rows
 }
 
-func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when string, views ...string) {
+func storedColumns(t *testing.T, store *telemetrytest.Store, table string) string {
+	t.Helper()
+	return store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(groupArray(concat('`', name, '`')), ', ') FROM system.columns "+
+		"WHERE database = 'events' AND table = '"+table+"' AND default_kind NOT IN ('ALIAS', 'EPHEMERAL')")
+}
+
+func rowsOf(t *testing.T, store *telemetrytest.Store, table, columns string) map[string]int {
+	t.Helper()
+	from := table
+	if table != "bus" {
+		from += " FINAL"
+	}
+	rows := map[string]int{}
+	for row := range strings.SplitSeq(store.Query(t, telemetrytest.Admin, "SELECT formatRowNoNewline('TabSeparated', "+columns+") FROM events."+from), "\n") {
+		rows[row]++
+	}
+	return rows
+}
+
+func missingFrom(rows, others map[string]int) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(rows)), func(row string) bool { return others[row] >= rows[row] })
+}
+
+func requireSegments(t *testing.T, store *telemetrytest.Store, when, project, want string, views ...string) {
 	t.Helper()
 	for _, view := range views {
-		if got := store.Query(t, telemetrytest.Admin, strings.Replace(unknownSegmentsQuery, "%s", view, 1)); got != unknownHoleSegments {
-			t.Fatalf("%s, TL-2's segments in %s:\n got %s\nwant %s", when, view, got, unknownHoleSegments)
+		if got := store.Query(t, telemetrytest.Admin, secondIssuesSegments(view, project)); got != want {
+			t.Fatalf("%s, %s-2's segments in events.%s:\n got %s\nwant %s", when, project, view, got, want)
 		}
 	}
 }
+
+const oldRowsSegments = "10:30\t10:32\tstage\timplementer\tqueued\t1\n" +
+	"10:32\t11:20\tstage\timplementer\tworking\t1\n" +
+	"11:20\t11:30\tstage\timplementer\tidle\t1"
 
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -84,12 +118,20 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	}
 	refreshIssue(t, store, "TL", "TL-2")
 	exec("SYSTEM STOP VIEW events." + timelineRefresh)
-	requireUnknownHoleOfTL2(t, store, "before the later migrations", "events.issue_timeline")
+	requireSegments(t, store, "before the later migrations", "TL", unknownHoleSegments, "issue_timeline")
+	requireSegments(t, store, "before the later migrations", "OL", oldRowsSegments, "issue_timeline", "issue_intervals")
 	before := storedRows(t, store)
-	for _, table := range []string{"dispatch_events", "issue_facts", "legion_state_events", "state_unknown_intervals", "timeline_changes", "issue_timeline_rows", "github_deliveries", "ci_jobs"} {
+	writtenOnce := []string{"bus", "project_visibility", "project_visibility_ranked", "dispatch_events", "dispatch_records", "issue_facts",
+		"legion_state_events", "legion_worker_events", "github_deliveries", "ci_jobs"}
+	for _, table := range append([]string{"state_unknown_intervals", "timeline_changes", "issue_timeline_rows"}, writtenOnce...) {
 		if before[table] == 0 {
 			t.Fatalf("events.%s holds no row before the later migrations, so this test cannot see one lost", table)
 		}
+	}
+	columns, stored := map[string]string{}, map[string]map[string]int{}
+	for _, table := range writtenOnce {
+		columns[table] = storedColumns(t, store, table)
+		stored[table] = rowsOf(t, store, table, columns[table])
 	}
 
 	applied := store.MigrateSchema(t)
@@ -100,7 +142,20 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	if !slices.Equal(applied, lacked) {
 		t.Errorf("the runner applied the versions %v, want each that the prepared store lacks, in order: %v", applied, lacked)
 	}
+	testwait.Until(t, "every mutation of the later migrations to end", func() (string, bool) {
+		open := store.Query(t, telemetrytest.Admin, telemetrytest.OpenMutations)
+		return open, open == ""
+	})
 
+	for _, table := range writtenOnce {
+		now := rowsOf(t, store, table, columns[table])
+		gone, added := missingFrom(stored[table], now), missingFrom(now, stored[table])
+		if len(gone) != 0 || table == "bus" && len(added) != 0 {
+			t.Errorf("events.%[1]s: %[2]d stored rows are gone or changed by the later migrations, and %[3]d are new: a migration leaves each stored row as it is, and adds none to events.bus; "+
+				"where one changes a column on purpose, take it out of columns[%[1]q] here, check what it holds now, and give the reason in the commit message\n"+
+				"columns: %[4]s\nfirst gone: %.1500[5]q\nfirst new: %.1500[6]q", table, len(gone), len(added), columns[table], gone[:min(len(gone), 1)], added[:min(len(added), 1)])
+		}
+	}
 	after := storedRows(t, store)
 	for table, rows := range before {
 		if kept, ok := after[table]; !ok || kept < rows {
@@ -108,7 +163,8 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 				"where one removes rows on purpose, lower before[%[1]q] by them here, where one drops the table, delete it from before, and give the reason in the commit message", table, rows, kept, ok)
 		}
 	}
-	requireUnknownHoleOfTL2(t, store, "after the later migrations", "events.issue_timeline", "events.issue_intervals")
+	requireSegments(t, store, "after the later migrations", "TL", unknownHoleSegments, "issue_timeline", "issue_intervals")
+	requireSegments(t, store, "after the later migrations", "OL", oldRowsSegments, "issue_timeline", "issue_intervals")
 
 	insertBusIn(t, store, ciJobDelivery(t, 72, "completed"))
 	want := ciJobsBeforeLaterMigrations + "\n72" + completedCIJobFields
@@ -128,7 +184,7 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 
 // TestEachLaterMigrationRunsAgainOverWhatItMade: the runner records a version after the last
 // statement of its file, so after a statement that failed it sends the whole file again. The test
-// stores no event rows: a second send can repair what the first did wrong to rows, so
+// reads no rows: a second send can repair what the first did wrong to them, so
 // TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes, which reads them, sends each file once.
 func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())

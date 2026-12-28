@@ -17,9 +17,6 @@ const unknownHole = "INSERT INTO events.legion_state_events (deployment, project
 	`'{"seq": 7, "from": "2026-12-11T10:40:00+00:00", "kind": "unknown", "cause": "hole", "until": "2026-12-11T11:00:00+00:00", "reason": "gap"}', 'TL', now64(3, 'UTC'))`
 
 const (
-	// unknownSegmentsQuery is TL-2's segments from 10:30 to 11:30 in a view of the timeline's columns.
-	unknownSegmentsQuery = "SELECT formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), kind, segment, state, detail " +
-		"FROM %s WHERE project = 'TL' AND issue_key = 'TL-2' AND from_at >= '2026-12-11 10:30:00' AND to_at <= '2026-12-11 11:30:00' ORDER BY from_at"
 	unknownHoleSegments = "10:30\t10:32\tstage\timplementer\tqueued\t1\n" +
 		"10:32\t10:40\tstage\timplementer\tworking\t1\n" +
 		"10:40\t11:00\tunknown\tunknown\t\thole\n" +
@@ -29,6 +26,11 @@ const (
 	// controls change.
 	unknownClaim = "CAST((h.1, h.2, 0, 'unknown'"
 )
+
+func secondIssuesSegments(view, project string) string {
+	return "SELECT formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), kind, segment, state, detail " +
+		"FROM events." + view + " WHERE project = '" + project + "' AND issue_key = '" + project + "-2' AND from_at >= '2026-12-11 10:30:00' AND to_at <= '2026-12-11 11:30:00' ORDER BY from_at"
+}
 
 // issueReads answers one issue's state spans, stage visits and segments, each as its rows.
 func issueReads(t *testing.T, store *telemetrytest.Store, issue string) (spans, visits, segments string) {
@@ -48,8 +50,8 @@ func issueReads(t *testing.T, store *telemetrytest.Store, issue string) (spans, 
 func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	store := fixtureStore(t)
 	admin := store.Client(telemetrytest.Admin)
-	stored := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_timeline", 1)
-	live := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_intervals", 1)
+	stored := secondIssuesSegments("issue_timeline", "TL")
+	live := secondIssuesSegments("issue_intervals", "TL")
 	// The fixture's rows are stored. Its old marks must not hide a broken feed.
 	if err := admin.Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
 		t.Fatalf("clear old timeline changes: %v", err)
@@ -215,8 +217,8 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	}
 	backdateTimelineChanges(t, store)
 	refreshUntilStored(t, store)
-	stored := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_timeline", 1)
-	live := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_intervals", 1)
+	stored := secondIssuesSegments("issue_timeline", "TL")
+	live := secondIssuesSegments("issue_intervals", "TL")
 	wantBefore := strings.Join([]string{
 		"10:30\t10:32\tstage\timplementer\tqueued\t1",
 		"10:32\t11:20\tstage\timplementer\tworking\t1",

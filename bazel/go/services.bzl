@@ -215,17 +215,8 @@ SERVICES = {
         label = "//bazel/clickhouse:server_volume_old_rows",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_old_rows.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222123001",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_old_rows.http}",
-        },
-        data = [],
-    ),
-    "clickhouse_volume_before_check_attempts": struct(
-        label = "//bazel/clickhouse:server_volume_before_check_attempts",
-        env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150341",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.http}",
         },
         data = [],
     ),

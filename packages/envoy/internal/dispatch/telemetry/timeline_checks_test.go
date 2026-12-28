@@ -469,14 +469,17 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	}
 }
 
-const checkAttemptsVersion = 20261222150341
-
-func privateAndPublicResults(t *testing.T, store *telemetrytest.Store) *timelineFixture {
+func storePublicAndPrivateProjects(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func privateAndPublicResults(t *testing.T, store *telemetrytest.Store) *timelineFixture {
+	t.Helper()
+	storePublicAndPrivateProjects(t, store)
 	f := newTimelineFixture(t)
 	const when = "2026-12-20T10:00:00Z"
 	for _, key := range []string{"PUB-1", "PUB-2", "PRIV-3"} {
@@ -527,28 +530,19 @@ func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.St
 
 func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
-		t.Fatalf("apply the migrations before %d: %v", checkAttemptsVersion, err)
-	}
+	requirePreparedStore(t, store)
 	store.GrantReaders(t)
-	store.StartReader(t)
-	privateAndPublicResults(t, store).send(store)
-	requireTrustedPrivateAndPublicResults(t, store)
-	store.MigrateSchema(t)
-	holdTimelineRefreshes(t, store)
-	const stored = "SELECT (SELECT uniqExact(event_id) FROM events.issue_facts WHERE type IN ('result.recorded', 'result.retracted')), (SELECT count() FROM events.check_results)"
-	if got, want := store.Query(t, telemetrytest.Admin, stored), "3\t0"; got != want {
-		t.Fatalf("the result events in events.issue_facts and the rows of events.check_results after the upgrade: got %q, want %q", got, want)
+	const stored = "SELECT (SELECT arraySort(groupUniqArray(event_id)) FROM events.issue_facts WHERE type IN ('result.recorded', 'result.retracted')), (SELECT count() FROM events.check_results)"
+	if got, want := store.Query(t, telemetrytest.Admin, stored), "[50004,50005,50006]\t0"; got != want {
+		t.Fatalf("the result events in events.issue_facts and the rows of events.check_results of the prepared store (testdata/old-rows/check-results.sql): got %q, want %q", got, want)
 	}
+	requireTrustedPrivateAndPublicResults(t, store)
 	legionReaderReadsThePublicResultAlone(t, store, "dispatch_events_public", "issue_check_results_public", "issue_events_public")
 }
 
 func privateChecksResultFixture(t *testing.T, store *telemetrytest.Store, keys ...string) (f *timelineFixture, result func(issue, checkIssue, when, check, commit string)) {
 	t.Helper()
-	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
-		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
-		t.Fatal(err)
-	}
+	storePublicAndPrivateProjects(t, store)
 	f = newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
 	for _, key := range keys {

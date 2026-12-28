@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,6 +35,19 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
+	oldRows := map[int]string{}
+	flag.Func("old-rows", "<version>=<file>: the admin login runs the file's statements before the migration of that version, so that it and the later ones meet the file's rows; give it once for each file", func(value string) error {
+		version, path, _ := strings.Cut(value, "=")
+		number, err := strconv.Atoi(version)
+		if err != nil {
+			return err
+		}
+		if other, ok := oldRows[number]; ok {
+			return fmt.Errorf("%s and %s are both to be stored before migration %d: put their rows into one file", other, path, number)
+		}
+		oldRows[number], err = filepath.Abs(path)
+		return err
+	})
 	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations whose versions the -base-name files have (telemetry.MigrateBase)")
 	var base []string
 	flag.Func("base-name", "the name of a schema file that the change's base has; give it once for each", func(name string) error {
@@ -116,7 +130,7 @@ func run() error {
 	url := "http://127.0.0.1:" + httpPort
 	ctx := context.Background()
 	admin := telemetry.NewClient(url, telemetrytest.Admin)
-	migrate := func(<-chan error) error {
+	migrate := func(ended <-chan error) error {
 		migrationURL, closeProxy, err := fixtureEndpoint(url)
 		if err != nil {
 			return err
@@ -127,6 +141,20 @@ func run() error {
 			return err
 		}
 		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
+		for _, version := range slices.Sorted(maps.Keys(oldRows)) {
+			if len(base) != 0 {
+				older := slices.DeleteFunc(slices.Clone(base), func(name string) bool { return name >= strconv.Itoa(version) })
+				_, err = telemetry.MigrateBase(ctx, schema, older)
+			} else {
+				_, err = telemetry.MigrateBefore(ctx, schema, version)
+			}
+			if err != nil {
+				return err
+			}
+			if err := fillStore(ctx, buildAdmin, oldRows[version]); err != nil {
+				return err
+			}
+		}
 		switch {
 		case *baseState != "":
 			_, err = telemetry.MigrateBase(ctx, schema, base)
@@ -139,6 +167,9 @@ func run() error {
 			return err
 		}
 		if err := withoutInsertSyncs(ctx, admin); err != nil {
+			return err
+		}
+		if err := mutationsEnd(ctx, admin, ended); err != nil {
 			return err
 		}
 		boot, err := prepareBackup(ctx, admin)
@@ -164,6 +195,22 @@ func run() error {
 	}
 	restart := append(env, "CLICKHOUSE_INTERSERVER_PORT="+ports[6])
 	return serve(*launcher, restart, log, url, func(ended <-chan error) error { return settle(ctx, admin, ended) })
+}
+
+func mutationsEnd(ctx context.Context, admin *telemetry.Client, ended <-chan error) error {
+	var open string
+	err := await(ctx, ended, "the migrations' mutations to end before the backup", func(ctx context.Context) (bool, error) {
+		answer, err := admin.Query(ctx, telemetrytest.OpenMutations+" FORMAT TabSeparatedRaw")
+		if err != nil {
+			return false, err
+		}
+		open = strings.TrimSpace(answer)
+		return open == "", nil
+	})
+	if err != nil && open != "" {
+		return fmt.Errorf("%w; still open: %s", err, open)
+	}
+	return err
 }
 
 func fillStore(ctx context.Context, admin *telemetry.Client, path string) error {

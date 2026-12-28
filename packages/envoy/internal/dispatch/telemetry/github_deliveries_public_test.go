@@ -6,12 +6,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
-
-const namedRepositoryVersion = 20261222123001
 
 const mainGithubDeliveriesPublic = `CREATE OR REPLACE VIEW events.github_deliveries_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -63,69 +59,23 @@ func ciCopyOf(t *testing.T, event, fullName, id string, marked bool) contracts.E
 	return copied
 }
 
-func pullRequestOf(fullName, id string) contracts.Envelope {
-	owner, name, _ := strings.Cut(fullName, "/")
-	return contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: id, EventID: id, Body: map[string]any{
-		"action":       "opened",
-		"repository":   map[string]any{"name": name, "full_name": fullName, "owner": map[string]any{"login": owner}},
-		"pull_request": map[string]any{"number": float64(7), "title": "a pull request", "state": "open"},
-	}})
-}
-
 func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	requirePreparedStore(t, store)
 	ctx := t.Context()
-	if _, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion); err != nil {
-		t.Fatalf("apply the migrations before %d: %v", namedRepositoryVersion, err)
-	}
 	store.GrantReaders(t)
-	if err := store.Client(telemetrytest.Admin).Exec(ctx, mainGithubDeliveriesPublic); err != nil {
-		t.Fatalf("control: make events.github_deliveries_public as main made it: %v", err)
+	const named = "SELECT count() FROM system.parts_columns WHERE active AND database = 'events' AND table = 'github_deliveries' AND column = 'named_repository'"
+	if parts := store.Query(t, telemetrytest.Admin, named); parts != "0" {
+		t.Fatalf("%s stored parts of events.github_deliveries hold named_repository: the rows of testdata/old-rows/github-deliveries.sql are to be stored before the migration that adds it", parts)
 	}
-	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
-		{Project: "PV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},
-		{Project: "PB", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/public"}},
-	}); err != nil {
-		t.Fatalf("store the snapshot of PV and PB: %v", err)
-	}
-	installation := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "installation", Delivery: "installation", EventID: "installation", Body: map[string]any{
-		"action":       "deleted",
-		"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
-		"repositories": []any{map[string]any{"id": float64(5), "full_name": "Acme/Private"}},
-	}})
-	insert := func(login telemetry.Login, envelopes ...contracts.Envelope) {
-		t.Helper()
-		if err := store.Client(login).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+githubLaneRows(t, envelopes...)); err != nil {
-			t.Fatalf("insert the rows as %s: %v", login.User, err)
-		}
-	}
-	insert(telemetrytest.Admin, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker", true),
-		pullRequestOf("Acme/Private", "private-pr"),
-		ciCopyOf(t, "check_suite", "acme/public", "public-copy", false), ciCopyOf(t, "check_run", "acme/public", "public-marker", true),
-		pullRequestOf("acme/public", "public-pr"), installation)
-	seen := func() string {
-		t.Helper()
-		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
-	}
-
-	before := seen()
-	for _, leaked := range []string{"'private-copy'", "'private-marker'", "'installation'"} {
-		if !strings.Contains(before, leaked) {
-			t.Errorf("control: before the fix legion_reader reads %s, without %s, so the check cannot fail", before, leaked)
-		}
-	}
-	if strings.Contains(before, "'private-pr'") {
-		t.Errorf("control: before the fix legion_reader reads the private repository's pull request: %s", before)
-	}
-	t.Logf("control: before the fix legion_reader reads %s", before)
-
-	if applied := store.Migrate(t); len(applied) == 0 || applied[0] != namedRepositoryVersion {
-		t.Fatalf("the fix's run applied %v, want %d first", applied, namedRepositoryVersion)
-	}
-	insert(telemetrytest.Connect, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy-after", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker-after", true),
+	store.StartReader(t)
+	after := githubLaneRows(t, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy-after", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker-after", true),
 		ciCopyOf(t, "check_suite", "acme/public", "public-copy-after", false), ciCopyOf(t, "check_run", "acme/public", "public-marker-after", true))
+	if err := store.Client(telemetrytest.Connect).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+after); err != nil {
+		t.Fatalf("insert the rows as %s: %v", telemetrytest.Connect.User, err)
+	}
 
-	named := store.Query(t, telemetrytest.Admin, "SELECT event_id, repository, named_repository FROM events.github_deliveries FINAL ORDER BY event_id")
+	rows := store.Query(t, telemetrytest.Admin, "SELECT event_id, repository, named_repository FROM events.github_deliveries FINAL ORDER BY event_id")
 	want := strings.Join([]string{
 		"installation\t\t",
 		"private-copy\t\tacme/private", "private-copy-after\t\tacme/private",
@@ -135,10 +85,27 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 		"public-marker\t\tacme/public", "public-marker-after\t\tacme/public",
 		"public-pr\tacme/public\tacme/public",
 	}, "\n")
-	if named != want {
-		t.Errorf("events.github_deliveries holds (event, repository, named_repository):\n%s\nwant:\n%s", named, want)
+	if rows != want {
+		t.Errorf("events.github_deliveries holds (event, repository, named_repository):\n%s\nwant:\n%s", rows, want)
 	}
-	if after, want := seen(), "['public-copy','public-copy-after','public-marker','public-marker-after','public-pr']"; after != want {
-		t.Errorf("after the fix legion_reader reads %s, want the public repository's rows alone, %s", after, want)
+	seen := func() string {
+		t.Helper()
+		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
+	}
+	if got, want := seen(), "['public-copy','public-copy-after','public-marker','public-marker-after','public-pr']"; got != want {
+		t.Errorf("legion_reader reads %s, want the public repository's rows alone, %s", got, want)
+	}
+
+	if err := store.Client(telemetrytest.Admin).Exec(ctx, mainGithubDeliveriesPublic); err != nil {
+		t.Fatalf("control: make events.github_deliveries_public as it was before named_repository: %v", err)
+	}
+	leaking := seen()
+	for _, leaked := range []string{"'private-copy'", "'private-marker'", "'installation'"} {
+		if !strings.Contains(leaking, leaked) {
+			t.Errorf("control: through the view as it was before named_repository legion_reader reads %s, without %s, so the check cannot fail", leaking, leaked)
+		}
+	}
+	if strings.Contains(leaking, "'private-pr'") {
+		t.Errorf("control: through the view as it was before named_repository legion_reader reads the private repository's pull request: %s", leaking)
 	}
 }

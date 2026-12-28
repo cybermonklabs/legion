@@ -1,0 +1,5 @@
+kind: Fixed
+body: The tests of a private check result and of a private repository's deliveries that an old release stored no longer get slower with every ClickHouse migration, and new migrations are tested over rows of an older release again.
+time: 2026-12-28T14:00:00Z
+custom:
+  Issue: INFRA-9932
