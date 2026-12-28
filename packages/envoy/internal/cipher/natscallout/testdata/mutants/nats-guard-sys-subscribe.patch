@@ -3,17 +3,32 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/sys-subscribe
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
+<<<<<<< be01edcaff1a1025c8740438339db62f2df7abcd
 @@ -31,8 +31,9 @@
  	"encoding/base64"
+=======
+@@ -7,6 +7,7 @@
+>>>>>>> refs/up/13427now
  	"errors"
  	"fmt"
  	"log/slog"
+<<<<<<< be01edcaff1a1025c8740438339db62f2df7abcd
 +	"slices"
  	"strings"
  	"time"
  
  	"github.com/nats-io/jwt/v2"
 @@ -300,5 +301,7 @@
+=======
+ 	"slices"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/nats-io/jwt/v2"
+@@ -344,7 +345,9 @@
+ }
+ 
+>>>>>>> refs/up/13427now
  func guard(account string, d Decision) *Refusal {
 -	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
 +	judged := d.Grant

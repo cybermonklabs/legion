@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -251,9 +252,9 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 }
 
-// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
@@ -394,6 +395,23 @@ func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.O
 	return rigConnect(t, url, natscred.ClickHouseUser, append([]natsgo.Option{natsgo.UserInfo(natscred.ClickHouseUser, encoded)}, opts...)...)
 }
 
+<<<<<<< be01edcaff1a1025c8740438339db62f2df7abcd
+=======
+// The broker's answer about a session's token and the proof a session's client signs, as their wire
+// spells them (oauthwire's Introspection, ExchangeClientID, ProjectScopePerson,
+// ConnectionProofMethod and ConnectionProofTarget).
+const (
+	sessionClientID     = "dispatch-token-exchange"
+	sessionProjectScope = "person"
+	sessionProofMethod  = "CONNECT"
+	sessionProofTarget  = "nats:connect"
+)
+
+var sessionAuthority = native.TokenAnswer{Scope: sessionProjectScope, OnBehalfOf: "person:person@example.com"}
+
+// rigSessionsRoute is a stub of the broker's introspection route, which answers each session's
+// token the test made as that session's, and every other token not live.
+>>>>>>> refs/up/13427now
 type rigSessionsRoute struct {
 	url      string
 	mu       sync.Mutex
@@ -424,10 +442,18 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+<<<<<<< be01edcaff1a1025c8740438339db62f2df7abcd
 			answer = oauthwire.Introspection{
 				Active: true, Session: s.id, Person: "person@example.com",
 				ClientID: oauthwire.ExchangeClientID, ProjectScope: oauthwire.ProjectScopePerson,
 				Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
+=======
+			answer = map[string]any{
+				"active": true, "session": s.id, "person": "person@example.com",
+				"client_id": sessionClientID, "project_scope": sessionProjectScope,
+				"authority": sessionAuthority,
+				"jkt":       base64.RawURLEncoding.EncodeToString(sum), "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
+>>>>>>> refs/up/13427now
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")

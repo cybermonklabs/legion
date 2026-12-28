@@ -701,8 +701,12 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
+<<<<<<< be01edcaff1a1025c8740438339db62f2df7abcd
 	session, err := natsgrant.Session("s1")
 	require.NoError(t, err)
+=======
+	session := sessionAnswer(t, newSession(t, "ses_a", time.Hour))
+>>>>>>> refs/up/13427now
 	grants := map[string][]natsgrant.Permissions{natsgrant.KindClickHouse: {natsgrant.ClickHouse()}, natslayout.KindSession: {session}}
 	occupants := map[string]natslayout.Occupant{natsgrant.KindClickHouse: clickHouseOccupant, natslayout.KindSession: sessionOccupant}
 	for _, kind := range kinds {
