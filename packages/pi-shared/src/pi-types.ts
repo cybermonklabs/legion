@@ -5,6 +5,7 @@ export interface HostModel {
   readonly id: string;
   readonly identity?: { readonly class?: string };
   readonly api?: string;
+  readonly maxTokens?: number;
   readonly reasoning?: boolean;
   readonly thinking?: { readonly prefixBinding?: boolean };
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };

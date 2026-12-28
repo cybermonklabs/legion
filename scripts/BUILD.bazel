@@ -615,6 +615,7 @@ bun_test(
         "semantic-line-breaks.ts",
         ":architecture_guides",
         ":e2e_files",
+        "//:architecture_tree",
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",

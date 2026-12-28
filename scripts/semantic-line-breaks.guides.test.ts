@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   anchorOf,
@@ -59,9 +59,22 @@ function guideFiles() {
 
 const ROLLBACKS = "docs/rollbacks";
 
+const UNWALKED = new Set([".git", ".jj", ".lake", ".worktrees", "node_modules"]);
+
+function walkArchitectureFiles(directory = "."): string[] {
+  return readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
+    .flatMap((entry) => {
+      const path = directory === "." ? entry.name : `${directory}/${entry.name}`;
+      if (entry.isDirectory()) return UNWALKED.has(entry.name) ? [] : walkArchitectureFiles(path);
+      return entry.name === "ARCHITECTURE.md" ? [path] : [];
+    })
+    .sort();
+}
+
 function architectureFiles() {
   const manifest = resolve(import.meta.dir, "architecture-guides.json");
   if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, "utf8")) as string[];
+  if (!existsSync(resolve(REPO_ROOT, ".git"))) return walkArchitectureFiles();
 
   const result = Bun.spawnSync(["git", "ls-files", "-z", "--", ":(glob)**/ARCHITECTURE.md"], {
     cwd: REPO_ROOT,
