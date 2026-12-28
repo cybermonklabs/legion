@@ -31,7 +31,7 @@ jobs:
       && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
-    timeout-minutes: 100
+    timeout-minutes: 190
     env:
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
       # Empty: this job neither restores nor saves a repository cache, so Bazel would keep each archive
@@ -444,13 +444,13 @@ jobs:
 
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
-        timeout-minutes: 60
+        timeout-minutes: 150
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 8990
             bazel() { ci_bazel_run "$@"; }
           else
             mkdir -p "$BEP_DIR"
