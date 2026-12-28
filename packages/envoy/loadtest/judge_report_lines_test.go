@@ -532,3 +532,194 @@ func TestTheReportGivesEachMixChangeOnALine(t *testing.T) {
 		t.Errorf("a run with no change gives report.json %q and REPORT.md %q, want neither a change", rep.Run.MixChanges, lines)
 	}
 }
+
+// TestTheRunnersPeakWorkingSetIsReportedBesideItsLimit: runner.memory.peak gives the highest working
+// set (memory.current less inactive_file) of the runner container's good samples in the step's
+// cgroup.jsonl, which the sampler writes every 5 s across the run, in GiB beside that sample's
+// memory.max, with the time it was read. Another role's larger working set, a larger memory.current
+// that is mostly inactive files and a failed read do not make it. The line is reported, never gated;
+// with no cgroup.jsonl, or one holding no good sample of the runner, it is unmeasured with the reason.
+func TestTheRunnersPeakWorkingSetIsReportedBesideItsLimit(t *testing.T) {
+	t.Parallel()
+	const id = "runner.memory.peak"
+	const gib = int64(1) << 30
+	good := func(at time.Time, role, deployment, container string, current, inactive int64, limit string) string {
+		return fmt.Sprintf(`{"at":"%s","role":"%s","deployment":"%s","pod":"%s-7x9kq","container":"%s","usage_usec":5000000,"throttled_usec":0,"cpu_max":"800000 100000","memory_current":%d,"inactive_file":%d,"memory_max":"%s","diskstats":[],"error":""}`,
+			at.Format(time.RFC3339Nano), role, deployment, role, container, current, inactive, limit)
+	}
+	failed := func(at time.Time) string {
+		return fmt.Sprintf(`{"at":"%s","role":"runner","deployment":"","pod":"runner-7x9kq","container":"runner","usage_usec":null,"throttled_usec":null,"cpu_max":"","memory_current":null,"inactive_file":null,"memory_max":"","error":"the kubectl exec stream ended or went silent for 30 s: "}`,
+			at.Format(time.RFC3339Nano))
+	}
+	limit := fmt.Sprint(16 * gib)
+	writeSamples := func(dir string, lines ...string) {
+		if err := os.WriteFile(filepath.Join(dir, "cgroup.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := judgeInputFixture(t)
+	writeSamples(dir,
+		good(winStart.Add(-2*time.Hour), "runner", "", "runner", 6*gib, gib, limit),
+		good(winStart.Add(10*time.Minute), "dispatch", "dispatch", "envoy-dispatch", 30*gib, 0, fmt.Sprint(32*gib)),
+		good(winStart.Add(10*time.Minute), "runner", "", "runner", 12*gib, gib/2, limit),
+		good(winStart.Add(20*time.Minute), "runner", "", "runner", 13*gib, 4*gib, limit),
+		failed(winStart.Add(25*time.Minute)))
+	readAssembledInput(t, dir)
+	rep, md, _ := judgeStep(t, dir)
+	m := measureByID(t, rep.Measures, id)
+	if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 11.5 || m.Unit != unitGiB ||
+		m.Limit == nil || *m.Limit != 16 || m.Comparison != compareAtMost {
+		t.Errorf("%s is %+v (value %v, limit %v), want reported, pass, 11.5 GiB at most 16", id, m, shown(m.Value), shown(m.Limit))
+	}
+	if !strings.Contains(m.Reason, "2026-12-01T12:10:00Z") {
+		t.Errorf("%s's reason does not give the peak's time, 2026-12-01T12:10:00Z:\n%s", id, m.Reason)
+	}
+	if !strings.Contains(md, "| "+id+" | pass (reported) | 11.5 GiB | <= 16 |") {
+		t.Errorf("REPORT.md does not show %s as reported, 11.5 GiB at most 16:\n%s", id, md)
+	}
+	if _, named := reportExit(rep.Measures); slices.Contains(named, id) {
+		t.Errorf("the exit names %s among %v", id, named)
+	}
+
+	for _, c := range []struct {
+		name  string
+		lines []string
+	}{
+		{"no cgroup.jsonl", nil},
+		{"no good sample of the runner", []string{
+			good(winStart.Add(10*time.Minute), "dispatch", "dispatch", "envoy-dispatch", 30*gib, 0, fmt.Sprint(32*gib)),
+			failed(winStart.Add(25 * time.Minute))}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := judgeInputFixture(t)
+			if c.lines != nil {
+				writeSamples(dir, c.lines...)
+			}
+			readAssembledInput(t, dir)
+			rep, _, _ := judgeStep(t, dir)
+			m := measureByID(t, rep.Measures, id)
+			if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "cgroup.jsonl") {
+				t.Errorf("with %s, %s is %+v, want reported, unmeasured, naming cgroup.jsonl", c.name, id, m)
+			}
+		})
+	}
+}
+
+// TestTheTextTreeFillIsReportedAtTheWindowsStart: text_tree_fill.rows_left_at_start reads the
+// display tree fill's lines in the Dispatch pods' logs: 0 when the fill's finished line comes before
+// the window's start, else the rows left its last line before the start gives; its reason gives the
+// fill's start, end and rate, and the wait before the window. text_trees.rows_at_window_start and
+// _end give the rows of the fill's version that loadgen background read at each edge. The lines are
+// reported, never gated; with no pod logs, the fill line is unmeasured with the reason.
+func TestTheTextTreeFillIsReportedAtTheWindowsStart(t *testing.T) {
+	t.Parallel()
+	const id, startID, endID = "text_tree_fill.rows_left_at_start", "text_trees.rows_at_window_start", "text_trees.rows_at_window_end"
+	fill := func(at time.Time, msg, rest string) string {
+		return fmt.Sprintf("time=%s level=INFO msg=%q version=10 %s", at.Format(time.RFC3339Nano), msg, rest)
+	}
+	began := func(at time.Time, left int) string {
+		return fill(at, "dispatch: display tree fill began", fmt.Sprintf("through=2026-11-30T00:00:00Z kind=comment rows_left=%d", left))
+	}
+	progress := func(at time.Time, rows, seconds, left int) string {
+		return fill(at, "dispatch: display tree fill progress", fmt.Sprintf("rows=%d texts=%d batches=3 seconds=%d rows_per_second=%g rested_seconds=1 rows_left=%d left_seconds=9",
+			rows, rows, seconds, float64(rows)/float64(seconds), left))
+	}
+	finished := func(at time.Time, rows, seconds int) string {
+		return fill(at, "dispatch: display tree fill", fmt.Sprintf("rows=%d texts=%d batches=9 finished=true seconds=%d rested_seconds=1", rows, rows, seconds))
+	}
+	request := fmt.Sprintf(`time=%s level=INFO msg="http request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=12 bytes=10`, winStart.Add(time.Minute).Format(time.RFC3339Nano))
+	edges := func(dir string, start, end int64) {
+		for _, e := range []struct {
+			file string
+			at   time.Time
+			rows int64
+		}{{backgroundStartFile, winStart, start}, {backgroundEndFile, winStart.Add(30 * time.Minute), end}} {
+			writeJudgeStepJSON(t, dir, e.file, backgroundFile{Phase: "x", Multiple: 1, At: e.at, Loops: []backgroundLoop{{Loop: "outbox", Unit: "events", How: "counted"}},
+				TextTrees: &textTreeFillState{Version: 10, Rows: &e.rows, Done: e.rows >= 9000}})
+		}
+	}
+	writeLog := func(dir string, lines ...string) {
+		if err := os.WriteFile(filepath.Join(dir, "final-metrics-dispatch-7x9kq.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		lines   []string
+		edges   [2]int64
+		wait    *treeFillWait
+		want    float64
+		reasons []string
+	}{
+		{"finished before the window", []string{
+			began(winStart.Add(-2*time.Hour), 9000),
+			progress(winStart.Add(-110*time.Minute), 3000, 600, 6000),
+			finished(winStart.Add(-90*time.Minute), 9000, 1800),
+			request}, [2]int64{9000, 9000}, &treeFillWait{BoundSeconds: 3600, WaitedSeconds: 0, Ended: "finished"}, 0,
+			[]string{"began 2026-12-01T10:00:00Z with 9000 rows left", "finished 2026-12-01T10:30:00Z: 9000 rows in 1800 s, 5 rows/s", "ended finished after 0 s of its 3600 s bound"}},
+		{"rows left at the window's start", []string{
+			began(winStart.Add(-time.Hour), 90000),
+			progress(winStart.Add(-10*time.Minute), 15000, 3000, 75000),
+			finished(winStart.Add(20*time.Minute), 90000, 4800),
+			request}, [2]int64{15500, 90000}, &treeFillWait{BoundSeconds: 600, WaitedSeconds: 600, Ended: "bound", RowsLeft: new(int64(76000))}, 75000,
+			[]string{"began 2026-12-01T11:00:00Z with 90000 rows left", "at 2026-12-01T11:50:00Z: 15000 rows in 3000 s, 5 rows/s, 75000 left",
+				"finished 2026-12-01T12:20:00Z, in the window", "ended at its bound after 600 s of its 600 s bound with 76000 rows left"}},
+		{"finished in under a second", []string{
+			began(winStart.Add(-time.Hour), 4),
+			finished(winStart.Add(-time.Hour), 4, 0),
+			request}, [2]int64{9000, 9000}, &treeFillWait{BoundSeconds: 3600, WaitedSeconds: 0, Ended: "finished"}, 0,
+			[]string{"began 2026-12-01T11:00:00Z with 4 rows left", "finished 2026-12-01T11:00:00Z: 4 rows in under a second"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := judgeInputFixture(t)
+			writeLog(dir, c.lines...)
+			edges(dir, c.edges[0], c.edges[1])
+			if c.wait != nil {
+				writeJudgeStepJSON(t, dir, treeFillWaitFile, c.wait)
+			}
+			readAssembledInput(t, dir)
+			rep, md, _ := judgeStep(t, dir)
+			m := measureByID(t, rep.Measures, id)
+			if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != c.want || m.Unit != unitCount {
+				t.Errorf("%s is %+v (value %v), want reported, %g rows", id, m, shown(m.Value), c.want)
+			}
+			for _, r := range c.reasons {
+				if !strings.Contains(m.Reason, r) {
+					t.Errorf("%s's reason lacks %q:\n%s", id, r, m.Reason)
+				}
+			}
+			if strings.Contains(m.Reason, "Inf") || strings.Contains(m.Reason, "NaN") {
+				t.Errorf("%s's reason gives a rate that is no number:\n%s", id, m.Reason)
+			}
+			for i, edge := range []string{startID, endID} {
+				e := measureByID(t, rep.Measures, edge)
+				if e.Gated || e.State != measurePass || e.Value == nil || *e.Value != float64(c.edges[i]) || !strings.Contains(e.Reason, "version 10") {
+					t.Errorf("%s is %+v (value %v), want reported, %d rows of version 10", edge, e, shown(e.Value), c.edges[i])
+				}
+			}
+			if !strings.Contains(md, "| "+id+" | pass (reported) | ") {
+				t.Errorf("REPORT.md does not show %s as reported:\n%s", id, md)
+			}
+			if _, named := reportExit(rep.Measures); slices.Contains(named, id) || slices.Contains(named, startID) {
+				t.Errorf("the exit names the text tree fill's lines among %v", named)
+			}
+		})
+	}
+
+	t.Run("no pod logs", func(t *testing.T) {
+		dir := judgeInputFixture(t)
+		if err := os.Remove(filepath.Join(dir, "final-metrics-pod.log")); err != nil {
+			t.Fatal(err)
+		}
+		readAssembledInput(t, dir)
+		rep, _, _ := judgeStep(t, dir)
+		m := measureByID(t, rep.Measures, id)
+		if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "final-metrics-<pod>.log") {
+			t.Errorf("with no pod logs, %s is %+v, want reported, unmeasured, naming final-metrics-<pod>.log", id, m)
+		}
+		if e := measureByID(t, rep.Measures, startID); e.State != measureUnmeasured || !strings.Contains(e.Reason, backgroundStartFile) {
+			t.Errorf("with no background count, %s is %+v, want unmeasured naming %s", startID, e, backgroundStartFile)
+		}
+	})
+}

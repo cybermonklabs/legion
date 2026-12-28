@@ -8,6 +8,8 @@ CLUSTER_TEST_PARTS = [
     "waits",
     "rollout",
     "runner-job",
+    "runner-memory",
+    "tree-fill-wait",
     "cloudsql-up",
     "github-fake-up",
     "cloudsql-broker",

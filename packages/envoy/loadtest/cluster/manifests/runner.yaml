@@ -60,11 +60,11 @@ spec:
           resources:
             requests:
               cpu: "8"
-              memory: 16Gi
+              memory: __RUNNER_MEMORY__
               ephemeral-storage: 5Gi
             limits:
               cpu: "8"
-              memory: 16Gi
+              memory: __RUNNER_MEMORY__
               ephemeral-storage: 5Gi
           volumeMounts:
             - name: work

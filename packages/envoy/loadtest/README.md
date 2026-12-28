@@ -161,16 +161,16 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 
 `all` seeds the copy, runs the selected series, soak and replay, collects results and tears down.
 A runner pod drives load; separate pods run Postgres, listener and the three-node NATS hub.
-Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
+Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`; the runner's memory is `--runner-memory` (16Gi).
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 With `up --database cloudsql`, the run's database is outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy; pods carry a billing label under `LOADTEST_BILLING_LABEL_KEY` (`cluster.sh --help`).
 
-**The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start and roll (`cluster.sh --help`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
+**The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start and roll first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
 A failed Job stops the command, logging to `logs/migrate-<deployment>.log`.
 Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job; `--migrate-deadline` (1800 s) bounds it and the rank Job.
 
-**The layout.** `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
+**The layout.** `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-*` and `--worker-*`), saved in *state.json*.
 Load Services target only `api` pods; cgroup samples name each Deployment.
 Default `--layout all` runs one Deployment; `replay-prepare` and `all` require it, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
 `--grace-seconds` (35) and `--prestop-seconds` (5) set pod shutdown; both 0 disable production shutdown.
@@ -261,8 +261,8 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
    `replay-mix` writes Postgres pod CPU to *db-cpu.json* (`loadgen pod-cpu`).
    Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
-   Document reads couple owner/slug marginals over held pairs, not a recorded joint distribution. Plans and *summary.json.mix.documents* report feasible mass, deficit and offered/sent counts; unavailable pairs stay unsent.
-   `--create-project KEY` (`-mix-create-project KEY`) moves only creates to a prepared project; empty keeps `original`. Plans and *summary.json.mix* record `mix_mode`, `create_project` and `creates_by_project`.
+   Document reads couple owner/slug marginals over held pairs; *summary.json.mix.documents* reports feasible mass, deficit and offered/sent counts.
+   `--create-project KEY` (`-mix-create-project KEY`) moves only creates to a prepared project; empty keeps `original`. *summary.json.mix* records `mix_mode`, `create_project` and `creates_by_project`.
    Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` ([30 November's](webhook-rates-2026-11-30.json)) or `--webhook-no-record WHY`.
    Split layout's `--background-multiple M` (≤ copy multiple) adds the phase: steps 0 to 3 and 5 to 7, with no step 4, open-documents drive or receipt probe; any failed step stops it.
    Steps count covered background work at both window edges (`loadgen background`), giving reasons for excluded, inactive or unmeasured loops.
@@ -364,7 +364,7 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `family.<family>.<kind>.5xx_rate` | At most 1 failure in 1,000 per family and kind, gated: the server's 5xx plus, per route, the replay's unanswered sends and answered 5xx beyond them (both in the reason); with no replay entry, the server's 5xx alone. |
 | `route.<method> <pattern>.p95`, `.p99`, `.5xx_rate` | Its family and kind's limits and at most 1 answer in 1,000 a 5xx, alone, for each route but `GET /api/v1/projects/{key}/artifacts` the plan sends over 1,000 times on the named day, gated. |
 | `errors.all.5xx_rate` | At most 1 failure in 2,000 over every request the server timed, counted as in the family lines, gated. |
-| `live.<path>.p50`, `.p95`, `.p99`, `.before_start`; `live.client.p50`, `.p95`, `.p99` | Reported: the server's commit-to-delivery (p99 at most 1 s) on each path (`events.DeliveryPaths`: `socket`, a fresh live-socket frame; `bus`, a publish Envoy's bus acks), and deliveries with no commit stamp in 60 s. The client's, `created_at` to arrival on each replay socket, fresh or replayed after a reconnect, add the transaction's rest and commit, network and clock skew (offset in reason); its p99, at most 1 s, is gated. |
+| `live.<path>.p50`, `.p95`, `.p99`, `.before_start`; `live.client.p50`, `.p95`, `.p99` | Reported: the server's commit-to-delivery (p99 at most 1 s) on each path (`events.DeliveryPaths`: `socket`, a fresh live-socket frame; `bus`, a publish Envoy's bus acks), and deliveries with no commit stamp in 60 s. The client's, `created_at` to arrival on each replay socket, reconnects included, adds commit, network and clock skew; its p99, at most 1 s, is gated. |
 | `results.p95`, `.p99`, `.5xx_rate` | At most 0.3 s, 1 s and 1 answer in 1,000 a 5xx over the results family (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` together), reported, as is each route's p95 and p99; unmeasured under 1,000 requests. |
 | `results.github_requests_per_read` | At most 0 GitHub calls a results read (Dispatch's GitHub call counter, caller kind `results`), reported, in a run that names the fake. |
 | `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit; the busiest hour at most 80%; at most 40% (f349); the App's own calls an hour, with no limit. Reported. |
@@ -375,13 +375,16 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of offered lines reaches 3,340 requests/s, rounded up to one decimal (`loadgen replay-plan -source mix`'s `tenfold`), gated under `-floors tenfold`. |
 | `load.peak_offered_rps`, `.day_rps`, `.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured without either count. |
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent and of the scheduled live sessions held, gated under `-floors tenfold`. |
-| `db.cpu.p95_1m`, `.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and highest at most 0.85, from *db-cpu.json* (Postgres pod samples) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no CPU file or sample, or samples of under 90% of the window's minutes. |
-| `db.disk.<device>.writes_per_s`, `.bytes_per_s`, `.writes_per_s_peak_5s`, `.bytes_per_s_peak_5s` | Writes and bytes a second on each whole disk of the Postgres pod's node over the window, and their highest between two samples (*db-cpu.json*'s `disk`); reported, as every process on the node writes there. A left-out disk, or a `disk` with only a reason, is one unmeasured `db.disk.<device>.writes_per_s` or `db.disk.writes_per_s`. |
-| `db.connections.max` | The run's peak of connections to database `dispatch` (*summary.json* `resources.pg_conns_total.max`), at most Dispatch's share of production's max_connections, 1,453: 2,000 less the other databases' 544 and PostgreSQL's 3. The reason names the copy's own (*copy-meta.json*) and what the run used beyond the share. Reported in every layout; unmeasured without the peak. |
+| `db.cpu.p95_1m`, `.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and highest at most 0.85, from *db-cpu.json* (Postgres pod samples) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no sample, or samples of under 90% of the window's minutes. |
+| `db.disk.<device>.writes_per_s`, `.bytes_per_s`, `.writes_per_s_peak_5s`, `.bytes_per_s_peak_5s` | Writes and bytes a second on each whole disk of the Postgres pod's node over the window, and their highest between two samples (*db-cpu.json*'s `disk`); reported, as every process on the node writes there. A left-out disk, or a reason alone, is one unmeasured line. |
+| `db.connections.max` | The run's peak of connections to database `dispatch` (*summary.json* `resources.pg_conns_total.max`), at most Dispatch's share of production's max_connections, 1,453: 2,000 less the other databases' 544 and PostgreSQL's 3. The reason names the copy's own (*copy-meta.json*) and any use beyond it. Reported; unmeasured without the peak. |
+| `runner.memory.peak` | The runner's highest working set over the run (*cgroup.jsonl*), beside its memory.max. Reported; unmeasured without a sample. |
+| `text_tree_fill.rows_left_at_start` | The display tree fill's rows left at the window's start (0 once done), its start, end or progress and rate, from pod logs, and the wait: `seed-finish -skip-tree-fill`, then `--tree-fill-wait`. Reported. |
+| `text_trees.rows_at_window_start`, `_end` | Rows of the fill's version in *background-start.json*, *-end.json*. Reported. |
 | `db.wal.fsync_mean_ms.p95`, `.max` | The mean WAL fsync time of each window minute holding a fsync, from *pg-statements.json*'s `wal_fsync` (`pg_stat_io` object `wal`, `track_wal_io_timing` on). Reported; unmeasured without such a minute. |
 | `db.slow_commits`, `db.slow_writes.<insert\|update\|delete\|select\|other>` | Statements of 1 s or more ending in the window (*postgres.log*'s `log_min_duration_statement` lines): COMMITs, and the rest by first word, with the highest and the minutes. Reported; unmeasured without a UTC-stamped *postgres.log* (*postgres-window.json* says why). |
 | `copy.db.slow_*`, `seed.db.slow_*` | The same over the copy's and the seed's spans, from `postgres-<stage>.log` followed from start to end (`postgres-<stage>.json`); reported, unmeasured with its reason. |
-| `db.stall_minutes` | Window minutes with the database's CPU under 20% of the Postgres pod's cores (*db-cpu.json*), a mean WAL fsync above 50 ms and a COMMIT of 1 s or more. The reason lists them, names the pod's node, storage class and claim, and above 0 warns that write lines may carry disk stalls. Reported; unmeasured without one of the three readings. |
+| `db.stall_minutes` | Window minutes with the database's CPU under 20% of the Postgres pod's cores (*db-cpu.json*), a mean WAL fsync above 50 ms and a COMMIT of 1 s or more, listed with the node, storage class and claim. Reported; unmeasured without one of the three readings. |
 | `db.statement.<queryid>.time_share`; `route.GET /api/v1/issues.db_ms_share` | Top 10 statements' shares of all statements' window time (*pg-statements.json*'s edge readings) with query starts, partial on a dealloc rise; the list's `db_ms` share. Reported. |
 | `deploy.write.p95`, `.p99` | At most 0.5 s and 2 s over `POST /api/v1/deploys` and `POST /api/v2/deploys` together, reported; unmeasured under 100 writes. |
 | `deploy.open_checks.ratio` | The copy's open issues with a live production or graph result over the source's, at least the copy's multiple, gated. |
@@ -406,10 +409,10 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 Deploy lines appear when the mix holds a deploy write; hub lines, for a run with *merges.json*.
 The phase report separates replay offers from transport-confirmed sends and lists incomplete entries; neither proves committed writes.
 The harness's *phase.json* keeps M, T, N, the stub embedder's record and an empty `pods`, so the judge emits no stop or room line and `part.phase` reads it alone. One with cutoff, old UIDs, stop bounds and probes is judged as above; *phase/{summary,merges,webhooks}.json*, *phase-rooms.json* and *phase-legion.json* keep full receipt ledgers. The Legion publisher's unknown-receiver tail ends only after its transport closes.
-Such a record's stop and room lines need no base; its stops, probes and room bounds use the coordinator's `/proc/uptime`, not cross-host wall time. HTTP receipts need the server's `X-Dispatch-Process` header (an older build's name no receiver); broker acks and listener answers prove no old-pod receipt, and an unresolved send stays unmeasured unless a later confirmed send to the same UID strictly dominates it.
+Such a record's stop and room lines need no base; its stops, probes and room bounds use the coordinator's `/proc/uptime`, not cross-host wall time. HTTP receipts need the server's `X-Dispatch-Process` header; broker acks and listener answers prove no old-pod receipt, and an unresolved send stays unmeasured unless a later confirmed send to the same UID dominates it.
 A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves each line over its route unmeasured, `errors.all.5xx_rate` included.
-`requests.sent` and mix entry/minute sends count each completed logical transport write once; `requests.last_sent` is the latest such write. Lost replies count; failed dials and authentication setup do not.
+`requests.sent` and mix entry/minute sends count each completed transport write once; `requests.last_sent` is the latest. Lost replies count; failed dials and auth setup do not.
 `loadgen judge -h` gives its exit codes.
 The judge's other lines are reported: the count, p50 and 5xx count of each family and kind and each route over 1,000 requests a day, `GET /api/v1/projects/{key}/artifacts`'s p95, p99 and largest answer, each pool's acquire p99, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts per mix entry, and each family's p95 beside its request lines' p95.
 Histogram deltas retain boundary observations, with outside-count and collection-time bounds; only the guaranteed in-window population qualifies a sample floor. Request-line diagnostics use `[window_start, window_end)`.
@@ -419,7 +422,7 @@ Sizing joins pool gauges to acquire labels; legacy labels remain readable. `disp
 
 ## Command help
 
-The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus`, which Go runs directly, print theirs on stderr.
+The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus` print theirs on stderr.
 
 | Program or helper | From `packages/envoy/loadtest` |
 | --- | --- |
@@ -463,7 +466,7 @@ The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus`, w
 
 - `--github-fake` answers decoded shapes, not GitHub facts; without it, no App or seeded heads exist. `--merges-per-day` supplies missing copy delivery settings from agent-infra.
 
-- Outside services, the local stack's embedder included, are stand-ins, never production endpoints. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits and remain upper bounds on service time.
+- Outside services, the local stack's embedder included, are stand-ins. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits and remain upper bounds on service time.
   `--file-store-sample` uses request lines of routes that can call storage, which do not distinguish stored bytes from database-held bytes.
   Embedding queries use their sample; document batches, which have no per-call record, take the positive `--stub-embed-documents-latency`.
   Legion replays failed reads as failures and holds publishing during the stopped-worker phase except its M-fold step-3 schedule.

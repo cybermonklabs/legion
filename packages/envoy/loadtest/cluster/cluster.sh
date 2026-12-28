@@ -12,7 +12,7 @@
 #                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
 #                 [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
-#                 [--browsertype-commit SHA] [--dispatch-cpu 16] [--dispatch-memory 32Gi] [--attribute-spend]
+#                 [--browsertype-commit SHA] [--dispatch-cpu 16] [--dispatch-memory 32Gi] [--runner-memory 16Gi] [--attribute-spend]
 #                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--migrate-deadline 1800] [--bus-allow-batched]
 #                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
@@ -37,7 +37,7 @@
 #       beside the default hub claims),
 #       a --pg-cpu, --pg-memory or --pg-compute-class that is no CPU count, Gi or ComputeClass
 #       name, a --dispatch-cpu that is not whole cores from 1 to 99 or millicores, a --dispatch-memory
-#       that is not a whole number of Gi from 1 to 96, and a session id
+#       or --runner-memory that is not a whole number of Gi from 1 to 96, and a session id
 #       that is no Kubernetes label value (The session label, below).
 #       Refuses with exit 2 while the lock ConfigMap
 #       dispatch-loadtest-lock exists. Then takes the lock, mints the copy's own token issuer
@@ -48,7 +48,8 @@
 #       --dispatch-cpu, default 16, / --dispatch-memory, default 32Gi, which state.json keeps as its
 #       Deployment's cpu and as dispatch_memory for every later
 #       render, listener 500m / 512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner 8 /
-#       16Gi), checks that the
+#       --runner-memory, default 16Gi, which state.json keeps as runner_memory for every later
+#       render), checks that the
 #       listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
@@ -361,7 +362,9 @@
 #       (-write-targets-from, -write-targets-to), as tenfold's copy does, so the replay's upload
 #       routes draw file versions made on that day; a copy with no --mix has no write targets;
 #       (4) scale the copy's Dispatch up (one replica), wait until it serves,
-#       then loadgen copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy
+#       then loadgen copy -probe-projects through it and loadgen seed-finish -skip-tree-fill (the
+#       display tree fill may run for hours at a multiple; the run waits for it, --tree-fill-wait
+#       below); (5) loadgen copy
 #       -rank -rank-side copy through it, so copy.json is complete: it ends the copy's build and
 #       records the time the copy is ready, once (copy.json's ready_at). The copy's source is the
 #       restored dump, whose snapshot and build start (the restore's start) the copy reads, or, on
@@ -390,7 +393,7 @@
 #       finds them unmeasured with the span's reason.
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
-#                 [--create-project KEY] [--report-note TEXT]...
+#                 [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D]
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -475,6 +478,18 @@
 #       --report-note TEXT, repeatable, one line each, is kept in state.json (report_notes) and
 #       passed, in order, to loadgen judge-input -report-note, so the report states each as a line
 #       under REPORT.md's header and in report.json's notes; a note decides nothing.
+#       Before the Legion stand-in, the pull request subscribers and the pre-window phase start, the
+#       run waits for the copy's display tree fill to finish, so the window starts warm, as
+#       production's does: every 30 s it reads loadgen tree-fill (the fill at the display tree
+#       version of the build that started last done, through the copy's DSN) and the Dispatch pods'
+#       logs (the fill's finished line, else its rows_left and rows_per_second, which it logs). A
+#       copy whose fill finished returns at once. --tree-fill-wait D, a Go duration, bounds the
+#       wait; by default it is the copy's ready time (copy.json's ready_at) + 24 h, the most a run
+#       may start after it, less --duration and a slack of 1 h (the bound of loadgen background's
+#       count at the window's start, the longest step after the wait) plus --phase-duration with
+#       --background-multiple. At the bound the run starts anyway. The wait writes
+#       <step>/tree-fill-wait.json ({ended: finished|bound|none, waited_seconds, bound_seconds,
+#       rows_left, version}), which state.json keeps as tree_fill_waits.<NAME> and the report gives.
 #       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run, with its own
 #       probe, migrate step, setting and readiness (a failed step stops the run), and reports
 #       whether it serves (its /readyz or /healthz answer, or the refusal it logged). images.json
@@ -758,7 +773,7 @@
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
-#                  [--create-project KEY] [--report-note TEXT]...
+#                  [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D]
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
@@ -1433,6 +1448,7 @@ BASELINE_DOCUMENTS_DEFAULT=130089
 BASELINE_COMMENTS_DEFAULT=268870
 BASELINE_ASKS_DEFAULT=13293
 DISPATCH_MEMORY_DEFAULT=32Gi
+RUNNER_MEMORY_DEFAULT=16Gi
 DISPATCH_CPU_DEFAULT=16
 DISPATCH_WORKER=dispatch-worker
 POOL_SETTINGS=(DISPATCH_POOL_SIZE_SHARED DISPATCH_POOL_SIZE_ROOMS DISPATCH_POOL_SIZE_ROOM_APPENDS DISPATCH_POOL_SIZE_COMPACTION
@@ -1459,6 +1475,10 @@ READY_PROBE_READYZ=(2 5 2)
 READY_PROBE_HEALTHZ=(5 10 3)
 # shellcheck disable=SC2034 # standins.sh and prewindow.sh read it
 BACKGROUND_SECONDS=3600
+TREE_FILL_POLL_SECONDS=30
+TREE_FILL_SLACK_SECONDS=$BACKGROUND_SECONDS
+TREE_FILL_LOG_SINCE_SECONDS=600
+TREE_FILL_WAIT_FILE=tree-fill-wait.json
 BACKGROUND_BASE_FILE=background-base.json
 WEBHOOKS_FILE=webhooks.json
 ATTRIBUTION_STAGE_ROWS=120
@@ -1864,7 +1884,7 @@ declare -A PLACEHOLDER_KIND=(
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
   [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix [DUMP_STAGE_GIB]=dump_stage_gib
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [MIGRATE_COMMAND]=command
-  [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
+  [DISPATCH_MEMORY]=dispatch_memory [RUNNER_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
@@ -2003,7 +2023,7 @@ manifest_values() {
     "GRACE_SECONDS=\(.grace_seconds // $grace)", "PRESTOP_SECONDS=\(.prestop_seconds // $prestop)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "PG_EXTENSIONS_IMAGE=\(.images.postgres_extensions // $pg_extensions)",
-    "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
+    "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)", "RUNNER_MEMORY=\(.runner_memory // $runner_memory)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
     "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi",
@@ -2050,7 +2070,8 @@ manifest_values() {
        "STUB_EMBED_DEPLOYMENT=\(.stub_embed_deployment)", "STUB_EMBED_IP=\(.stub_embed_ip)" else empty end)' \
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
     --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" \
-    --arg pg_extensions "$PG_EXTENSIONS_IMAGE" --argjson readyz "$readyz" --argjson healthz "$healthz" --arg billing_key "$billing_key"
+    --arg pg_extensions "$PG_EXTENSIONS_IMAGE" --argjson readyz "$readyz" --argjson healthz "$healthz" --arg billing_key "$billing_key" \
+    --arg runner_memory "$RUNNER_MEMORY_DEFAULT"
 }
 
 require_own_issuer() {
@@ -3666,7 +3687,7 @@ copy_detached() {
 
 seed_finish_script() {
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m\n' "$1" "$COPY_DSN_ENV_PREFIX"
+  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m -skip-tree-fill\n' "$1" "$COPY_DSN_ENV_PREFIX"
 }
 
 copy_rank_clone_done() {
@@ -5915,9 +5936,9 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note tree-fill-wait"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -6016,6 +6037,7 @@ up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
   local so_source=${OPT[stored-order-source]:-} so_checker=${OPT[stored-order-checker-commit]:-} bt_commit=${OPT[browsertype-commit]:-}
   local pg_volume=${OPT[pg-volume]:-$PG_VOLUME_DEFAULT} dispatch_memory=${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}
+  local runner_memory=${OPT[runner-memory]:-$RUNNER_MEMORY_DEFAULT}
   local pg_cpu=${OPT[pg-cpu]:-$PG_CPU_DEFAULT} pg_memory=${OPT[pg-memory]:-$PG_MEMORY_DEFAULT}
   local pg_class=${OPT[pg-compute-class]:-$PG_COMPUTE_CLASS_DEFAULT}
   [ "$pg_class" != none ] || pg_class=""
@@ -6056,6 +6078,8 @@ up_run() {
   valid dispatch_memory "$dispatch_memory" ||
     die "up: --dispatch-memory '$dispatch_memory' is not a whole number of Gi from 1 to 96 (for example 21Gi; default $DISPATCH_MEMORY_DEFAULT): Dispatch's memory request and limit"
   layout_opts "$dispatch_memory"
+  valid dispatch_memory "$runner_memory" ||
+    die "up: --runner-memory '$runner_memory' is not a whole number of Gi from 1 to 96 (for example 40Gi; default $RUNNER_MEMORY_DEFAULT): the runner's memory request and limit"
   local grace=${OPT[grace-seconds]:-$GRACE_SECONDS_DEFAULT} prestop=${OPT[prestop-seconds]:-$PRESTOP_SECONDS_DEFAULT}
   valid seconds "$grace" || die "up: --grace-seconds '$grace' is not a whole number of seconds from 0 to 9999 (default $GRACE_SECONDS_DEFAULT, production's)"
   valid seconds "$prestop" || die "up: --prestop-seconds '$prestop' is not a whole number of seconds from 0 to 9999 (default $PRESTOP_SECONDS_DEFAULT, production's)"
@@ -6203,7 +6227,7 @@ up_run() {
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg incluster "$IN_CLUSTER" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
-    --arg session "$RUN_SESSION" --arg billing_key "$RUN_BILLING_LABEL_KEY" --arg dispatch_memory "$dispatch_memory" --arg database "$DATABASE" \
+    --arg session "$RUN_SESSION" --arg billing_key "$RUN_BILLING_LABEL_KEY" --arg dispatch_memory "$dispatch_memory" --arg runner_memory "$runner_memory" --arg database "$DATABASE" \
     --arg layout "$LAYOUT" --argjson deployments "$LAYOUT_DEPLOYMENTS" --argjson grace "$grace" --argjson prestop "$prestop" \
     --arg no_migrate_job "${OPT[no-migrate-job]:-}" --arg seed_image "${OPT[seed-image]:-}" --arg bus_allow_batched "${OPT[bus-allow-batched]:-}" \
     --argjson migrate_deadline "${OPT[migrate-deadline]:-$MIGRATE_DEADLINE_SECONDS}" \
@@ -6223,7 +6247,7 @@ up_run() {
       cloudsql: (if $database == "cloudsql" then {host: $csh, port: $csp, instance: $csi, login_secret: $csl,
         prod_address: $csa, instance_prefix: $csx} else null end),
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, postgres_extensions: $pg_ext, socat: $socat, runner: $runner} + $nats),
-      image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
+      image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, runner_memory: $runner_memory, stored_order: $stored_order, browsertype: null,
       layout: $layout, deployments: $deployments, grace_seconds: $grace, prestop_seconds: $prestop,
       migrate_job: ($no_migrate_job == ""), migrate_deadline_seconds: $migrate_deadline, migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
       bus_allow_batched: ($bus_allow_batched != ""),
@@ -6561,6 +6585,10 @@ replay_mix_check_opts() {
   fi
   ci_lane_check_opts "$cmd"
   prewindow_check_opts "$cmd"
+  if [ -n "${OPT[tree-fill-wait]+set}" ]; then
+    go_duration_seconds "${OPT[tree-fill-wait]}" >/dev/null ||
+      die "$cmd: --tree-fill-wait '${OPT[tree-fill-wait]}' is not a Go duration of 0 or more (for example 90m or 2h30m): how long the run waits for the display tree fill before its window"
+  fi
   stub_embed_check_opts "$cmd"
   named_day_check "$cmd" "$mix" embed-sample webhook-rates
 }
@@ -6712,8 +6740,12 @@ cmd_replay_mix() {
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
 
-go_duration_positive() {
+go_duration_seconds() {
   local d=${1#+}
+  if [ "$d" = 0 ]; then
+    echo 0
+    return 0
+  fi
   [[ $d =~ ^(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$ ]] || return 1
   awk -v d="$d" 'BEGIN {
     f["ns"] = 1e-9; f["us"] = 1e-6; f["µs"] = 1e-6; f["μs"] = 1e-6; f["ms"] = 1e-3; f["s"] = 1; f["m"] = 60; f["h"] = 3600
@@ -6724,8 +6756,14 @@ go_duration_positive() {
       total += n * f[substr(d, 1, RLENGTH)]
       d = substr(d, RLENGTH + 1)
     }
-    exit !(total > 0 && total <= 9223372036.854775807)
+    if (total > 9223372036.854775807) exit 1
+    printf "%.9f\n", total
   }'
+}
+
+go_duration_positive() {
+  local s
+  s=$(go_duration_seconds "$1") && awk -v s="$s" 'BEGIN { exit !(s > 0) }'
 }
 
 replay_mix_validate_arms() {
@@ -7394,6 +7432,92 @@ replay_images_json() {
     note "replay-mix $name: loadgen fleet-peers failed; the report carries no fleet section"
 }
 
+tree_fill_read() {
+  local script
+  # shellcheck disable=SC2016 # $f is the runner's sh variable, composed from its secretKeyRef env
+  script=$(printf '%s\n/work/loadgen tree-fill -pg-file "$f"\n' "$COPY_DSN_ENV_PREFIX")
+  runner_exec -i sh -c "$script" sh
+}
+
+tree_fill_last_line() {
+  local since=$1 pod
+  while IFS='|' read -r pod _; do
+    [ -z "$pod" ] || kube_read logs "$pod" -c envoy-dispatch --timestamps --since-time="$since" 2>/dev/null |
+      grep -F 'msg="dispatch: display tree fill' || true
+  done < <(replay_dispatch_pods) | sort | tail -n 1
+}
+
+tree_fill_bound() {
+  local name=$1 duration=$2 t0=$3 copy ready ready_s slack=$TREE_FILL_SLACK_SECONDS
+  if [ -n "${OPT[tree-fill-wait]+set}" ]; then
+    TREE_FILL_BOUND=$(go_duration_seconds "${OPT[tree-fill-wait]}") || die "replay-mix $name: --tree-fill-wait '${OPT[tree-fill-wait]}' is not a Go duration"
+    TREE_FILL_BOUND=${TREE_FILL_BOUND%.*}
+    return 0
+  fi
+  copy=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json") ||
+    die "replay-mix $name: reading $COPY_DIR/copy.json in the runner failed, so the wait for the display tree fill has no default bound; give --tree-fill-wait"
+  ready=$(jq -r '.ready_at // empty' <<<"$copy" 2>/dev/null)
+  [ -n "$ready" ] && ready_s=$(date -u -d "$ready" +%s 2>/dev/null) ||
+    die "replay-mix $name: $COPY_DIR/copy.json holds no ready_at time, so the wait for the display tree fill has no default bound (the copy's ready time + 24 h - --duration - the slack); give --tree-fill-wait"
+  [ -z "${OPT[background-multiple]:-}" ] || slack=$((slack + $(duration_seconds "${OPT[phase-duration]}")))
+  TREE_FILL_BOUND=$((ready_s + 86400 - $(duration_seconds "$duration") - slack - t0))
+  ((TREE_FILL_BOUND > 0)) || TREE_FILL_BOUND=0
+  note "replay-mix $name: the wait for the display tree fill is bounded at $TREE_FILL_BOUND s: the copy's ready time $ready + 24 h, less the window's $duration and $slack s for the steps after the wait"
+}
+
+replay_tree_fill_wait() {
+  local name=$1 dir=$2 duration=$3 t0 since answer line ended="" left="" rate="" version="" waited record
+  TREE_FILL_BOUND=""
+  t0=$(now)
+  since=$(date -u -d "@$((t0 - TREE_FILL_LOG_SINCE_SECONDS))" +%Y-%m-%dT%H:%M:%SZ)
+  note "replay-mix $name: waiting for the copy's display tree fill to finish before the window (loadgen tree-fill and the Dispatch pods' logs, every $TREE_FILL_POLL_SECONDS s)"
+  while :; do
+    answer=$(tree_fill_read 2>/dev/null) || {
+      note "replay-mix $name: loadgen tree-fill failed, so this poll reads the fill from the Dispatch pods' logs alone"
+      answer=""
+    }
+    if [ "$(jq -r '.done // false' <<<"$answer" 2>/dev/null)" = true ]; then
+      ended=finished left=0 version=$(jq -r '.version // empty' <<<"$answer")
+      break
+    fi
+    if [ -n "$(jq -r '.unmeasured // empty' <<<"$answer" 2>/dev/null)" ]; then
+      ended=none
+      note "replay-mix $name: no display tree fill to wait for: $(jq -r .unmeasured <<<"$answer")"
+      break
+    fi
+    version=$(jq -r '.version // empty' <<<"$answer" 2>/dev/null) || version=""
+    line=$(tree_fill_last_line "$since")
+    if [[ $line == *'msg="dispatch: display tree fill" '* && $line == *' finished=true'* ]]; then
+      ended=finished left=0
+      break
+    fi
+    [[ ! $line =~ \ rows_left=([0-9]+) ]] || left=${BASH_REMATCH[1]}
+    [[ ! $line =~ \ rows_per_second=([0-9.e+-]+) ]] || rate=${BASH_REMATCH[1]}
+    [ -n "$TREE_FILL_BOUND" ] || tree_fill_bound "$name" "$duration" "$t0"
+    waited=$(($(now) - t0))
+    if ((waited >= TREE_FILL_BOUND)); then
+      ended=bound
+      break
+    fi
+    note "replay-mix $name: the display tree fill${version:+ of version $version} has ${left:-an unknown number of} rows left${rate:+ at $rate rows/s}; waited $waited s of $TREE_FILL_BOUND s"
+    sleep "$TREE_FILL_POLL_SECONDS"
+  done
+  waited=$(($(now) - t0))
+  record=$(jq -nc --arg e "$ended" --argjson w "$waited" --arg b "$TREE_FILL_BOUND" --arg l "$left" --arg v "$version" '
+    def num: if . == "" then null else tonumber end;
+    {ended: $e, waited_seconds: $w, bound_seconds: ($b | num), rows_left: ($l | num), version: ($v | num)}') ||
+    die "replay-mix $name: writing the wait for the display tree fill's record failed"
+  printf '%s\n' "$record" >"$dir/$TREE_FILL_WAIT_FILE" || die "replay-mix $name: writing $dir/$TREE_FILL_WAIT_FILE failed"
+  runner_put "$dir/$TREE_FILL_WAIT_FILE" "/work/steps/$name/$TREE_FILL_WAIT_FILE" ||
+    die "replay-mix $name: putting $TREE_FILL_WAIT_FILE into the runner's step failed"
+  # shellcheck disable=SC2016 # $n and $r are jq's
+  state_set '.tree_fill_waits[$n] = $r' --arg n "$name" --argjson r "$record"
+  case $ended in
+    finished) note "replay-mix $name: the display tree fill is done after $waited s; the window starts warm" ;;
+    bound) note "replay-mix $name: the wait for the display tree fill reached its $TREE_FILL_BOUND s bound with ${left:-an unknown number of} rows left; the run starts anyway" ;;
+  esac
+}
+
 replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
@@ -7473,6 +7597,7 @@ replay_mix_run() {
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
   stub_embed_resolves "replay-mix $name"
   file_store_rewrite "$name"
+  replay_tree_fill_wait "$name" "$dir" "$duration"
   stub_legion_start "$name" "$rate"
   [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour"
@@ -7767,7 +7892,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds migrate-deadline chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds migrate-deadline chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-} why
   case ${OPT[profile]:-} in

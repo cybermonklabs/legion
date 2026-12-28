@@ -126,6 +126,39 @@ func TestSeedFinishWaitsForTheDisplayTreeFillThenPasses(t *testing.T) {
 	}
 }
 
+// TestSeedFinishLeavesTheDisplayTreeFillToTheRunWhenTold: with -skip-tree-fill, a display tree fill
+// (text_tree_rebuild) still owed past the bound neither holds nor fails seed-finish, which logs that
+// it left the fill to the run's wait before its window; without it, the same fill fails at the bound.
+func TestSeedFinishLeavesTheDisplayTreeFillToTheRunWhenTold(t *testing.T) {
+	t.Parallel()
+	work, _ := bootWorkNamed("text_tree_rebuild")
+	db := newOneWorkDB(work)
+	db.reads = []int64{1}
+	var logged logtest.Buffer
+	f, clock := fakeFinisher(10*time.Second, &logged)
+	f.skipTreeFill = true
+	start := *clock
+	if err := f.finish(context.Background(), db); err != nil {
+		t.Fatalf("seed-finish -skip-tree-fill refused an unfinished display tree fill: %v", err)
+	}
+	if waited := clock.Sub(start); waited != 0 {
+		t.Errorf("seed-finish -skip-tree-fill waited %s, want none", waited)
+	}
+	if !strings.Contains(logged.String(), "not waiting for Dispatch's text_tree_rebuild") {
+		t.Errorf("the log does not say the display tree fill was left to the run:\n%s", logged.String())
+	}
+	if count(db.ran, sqlVacuumAnalyze) != 1 {
+		t.Errorf("seed-finish -skip-tree-fill did not go on to vacuum: %q", db.ran)
+	}
+
+	db = newOneWorkDB(work)
+	db.reads = []int64{1}
+	f, _ = fakeFinisher(10*time.Second, &logtest.Buffer{})
+	if err := f.finish(context.Background(), db); err == nil || !strings.Contains(err.Error(), "text_tree_rebuild (1)") {
+		t.Errorf("without -skip-tree-fill, an unfinished display tree fill gave %v, want it refused at the bound", err)
+	}
+}
+
 // TestSeedFinishRefusesABootWorkStillOwedAfterTheBound: once it has waited -timeout and a Work is
 // still owed, seed-finish fails naming the Work and how much of it, and nothing after it runs.
 func TestSeedFinishRefusesABootWorkStillOwedAfterTheBound(t *testing.T) {
