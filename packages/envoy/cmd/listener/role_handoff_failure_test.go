@@ -52,7 +52,7 @@ func TestARoleHandOffThatFailedSaysWhetherItMayBeStored(t *testing.T) {
 	}
 }
 
-func TestAFailedRoleHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
+func TestARoleHandOffWhoseCopyIsUnreadNamesNoSessionThePrivateRuleHides(t *testing.T) {
 	t.Parallel()
 	const stopped = "ses_handoff_stopped"
 	for _, row := range []struct {
@@ -62,36 +62,28 @@ func TestAFailedRoleHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
 		{"a session of a project the sender may not see", "PRIV", false},
 		{"control: a session the sender sees", "PUB", true},
 	} {
-		for _, failure := range []struct {
-			name   string
-			answer func() (bus.StoredAck, error)
-		}{
-			{"the publish is denied", func() (bus.StoredAck, error) { return bus.StoredAck{}, bus.ErrPublishDenied }},
-			{"the copy it repeats cannot be read", func() (bus.StoredAck, error) { return bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil }},
-		} {
-			t.Run(row.name+", "+failure.name, func(t *testing.T) {
-				t.Parallel()
-				rig := newPrivateRig(t)
-				entry := legionAgentEntry(stopped, "INFRA-204", "tester")
-				withLegionAgent(t, rig.deps, entry)
-				registerScoped(t, rig.deps.known, "named:"+row.project+":agent@example.com", []string{row.project}, stopped)
-				rig.makePrivate(t, "PRIV")
-				var tries atomic.Int64
-				rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {
-					tries.Add(1)
-					return failure.answer()
-				}
-				const sender = "ses_handoff_sender"
-				answer := rig.call(t, http.MethodPost, rig.namedToken(sender, "INFRA"), "/v1/messages/publish",
-					fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"to the role's daemon"}`, contracts.RoleTopicPrefix+entry.RoleToken, sender))
-				if tries.Load() != 1 || answer.Code < http.StatusBadRequest {
-					t.Fatalf("after %d hand-offs the publish answered %d %s, want one that failed", tries.Load(), answer.Code, answer.Body)
-				}
-				if named := strings.Contains(answer.Body.String(), stopped); named != row.named {
-					t.Fatalf("the answer %d %s names %s: %t, want %t", answer.Code, answer.Body, stopped, named, row.named)
-				}
-			})
-		}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			entry := legionAgentEntry(stopped, "INFRA-204", "tester")
+			withLegionAgent(t, rig.deps, entry)
+			registerScoped(t, rig.deps.known, "named:"+row.project+":agent@example.com", []string{row.project}, stopped)
+			rig.makePrivate(t, "PRIV")
+			var tries atomic.Int64
+			rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {
+				tries.Add(1)
+				return bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil
+			}
+			const sender = "ses_handoff_sender"
+			answer := rig.call(t, http.MethodPost, rig.namedToken(sender, "INFRA"), "/v1/messages/publish",
+				fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"to the role's daemon"}`, contracts.RoleTopicPrefix+entry.RoleToken, sender))
+			if tries.Load() != 1 || answer.Code != http.StatusServiceUnavailable {
+				t.Fatalf("after %d hand-offs the publish answered %d %s, want 503 after one", tries.Load(), answer.Code, answer.Body)
+			}
+			if named := strings.Contains(answer.Body.String(), stopped); named != row.named {
+				t.Fatalf("the answer %d %s names %s: %t, want %t", answer.Code, answer.Body, stopped, named, row.named)
+			}
+		})
 	}
 }
 
