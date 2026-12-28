@@ -340,7 +340,7 @@ const claimAnswerStart = `select ` + answerStart + ` from ci_receipt_debts
 // releaseLapsedClaim releases a lapsed claim's receipts: each of them but those that hold a lease of
 // the claim that has not lapsed, as when the claim's read ended its lease after the search. A
 // released receipt keeps no time of the claim.
-const releaseLapsedClaim = `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null, answer_after = null
+const releaseLapsedClaim = `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null
 	where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 		and stream_epoch = $7 and raw_stream = $8 and claimed_through = $9 and claimed_through > answered_through
 		and (lease_through is distinct from claimed_through or claimed_at is null
