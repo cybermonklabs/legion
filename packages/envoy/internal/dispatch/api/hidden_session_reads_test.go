@@ -438,8 +438,9 @@ func TestADirectThreadRefusesAHiddenParticipantAsAnUnknownOne(t *testing.T) {
 	}
 }
 
-// TestAnIDWithoutARowIsReadAsItWasSent: once the fill has ended, a session that wrote has a row, so a limited member no
-// longer reads it. An id that only an old message names has none, and each reader still reads that message.
+// TestAnIDWithoutARowIsReadAsItWasSent: a session that wrote has no row before the fill and one without a project after it.
+// A limited member sees Dispatch as its writer both times, so its id finds them nothing. An id that only an old message
+// names never has a row, and each reader still reads that message.
 func TestAnIDWithoutARowIsReadAsItWasSent(t *testing.T) {
 	t.Parallel()
 	rig, f := newHiddenReadsRig(t)
@@ -459,7 +460,8 @@ func TestAnIDWithoutARowIsReadAsItWasSent(t *testing.T) {
 		}
 	}
 	for _, reader := range followerReaders {
-		require("before the fill", reader, "/api/v1/asks/open?author_session="+ended, question, true)
+		require("before the fill", reader, "/api/v1/asks/"+question, ended, reader.kind == "full")
+		require("before the fill", reader, "/api/v1/asks/open?author_session="+ended, question, reader.kind == "full")
 	}
 	if err := rig.database.FillKeys(t.Context(), testServerLogger(t)); err != nil {
 		t.Fatal(err)
@@ -472,6 +474,7 @@ func TestAnIDWithoutARowIsReadAsItWasSent(t *testing.T) {
 		t.Fatalf("the fill made %d rows of the two sessions, want one for the session that wrote", rows)
 	}
 	for _, reader := range followerReaders {
+		require("after the fill", reader, "/api/v1/asks/"+question, ended, reader.kind == "full")
 		require("after the fill", reader, "/api/v1/asks/open?author_session="+ended, question, reader.kind == "full")
 		for _, version := range []string{"v1", "v2"} {
 			require("after the fill", reader, "/api/"+version+"/agents/"+addressed+"/messages", message, true)
