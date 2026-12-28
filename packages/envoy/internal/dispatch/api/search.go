@@ -180,7 +180,8 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
   -- with the answer read from the ask's node (askSearchTextOf, which says why the vector is the
-  -- row's).
+  -- row's). Its offset 0 and src's hold Postgres to one read of the text for each hit: without them
+  -- it copies the expression into every place that names the text, and plans and runs each copy.
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
@@ -189,7 +190,7 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
-  ) txt on true
+  offset 0) txt on true
 `
 
 const (
@@ -277,7 +278,7 @@ func searchSnippetLaterals(texts string, seen int) string {
   left join lateral (
     select search_text(substr(txt.text, source_start.window_start, %[5]d)) as text,
            source_start.window_start
-  ) src on true
+  offset 0) src on true
 %[3]s
 %[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's

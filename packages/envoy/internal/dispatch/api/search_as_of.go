@@ -311,7 +311,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
-  ) txt on true
+  offset 0) txt on true
 `
 
 const searchAsOfRankedPage = "ranked_page"

@@ -64,11 +64,13 @@ func relatedKeywordMatches(seen int) string {
 `
 }
 
+// relatedKeywordCoordination looks each term up on its own, as duplicateScoreQuery does.
 func relatedKeywordCoordination() string {
 	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
       from term_weights w
-      join search_items s on s.search @@ w.tq
-     where ` + searchOneProject.of("s.project_key") + relatedRawStatusCommentExclusion + `
+     cross join lateral (select s.kind, s.id, s.written_at, s.node_kind, s.node_id from search_items s
+                          where s.search @@ w.tq and ` + searchOneProject.of("s.project_key") + relatedRawStatusCommentExclusion + `
+                         offset 0) s
      group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
     union all
     select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
