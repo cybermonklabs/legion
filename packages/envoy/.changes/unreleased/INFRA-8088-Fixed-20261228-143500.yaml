@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Three tests of a token trade whose Dispatch or issuer does not answer no longer fail on a slow
+  machine. They check the limit that each read was given, and no longer how long the trade took.
+time: 2026-12-28T14:35:00Z
+custom:
+  Issue: INFRA-8088
