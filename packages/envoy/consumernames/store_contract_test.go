@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Every store keeps the one contract (consumernamestest.StoreContract): the store in memory the
-// protocol's rows run on, and KVStore over a real NATS bucket. (The Postgres store's run is
-// consumernames/pgstore's row of this name.)
 func TestEachStoreKeepsTheRecordContract(t *testing.T) {
 	t.Run("memStore", func(t *testing.T) {
 		consumernamestest.StoreContract(t, func(*testing.T) consumernamestest.Subject {

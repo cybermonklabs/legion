@@ -3,24 +3,14 @@ package main
 import (
 	"context"
 	"io"
-	"time"
 
 	"github.com/sjawhar/envoy/tlstimeout"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-)
-
-var (
-	tlsTimeoutCurl     string
-	tlsTimeoutStampDir string
-	tlsTimeoutBound    time.Duration
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
 func ghTLSTimeouts(stderr io.Writer) *tlstimeout.Recorder {
-	return &tlstimeout.Recorder{
-		Client: "legion-gh", Stderr: stderr, Start: procgroup.NoReaper,
-		Curl: tlsTimeoutCurl, StampDir: tlsTimeoutStampDir, Bound: tlsTimeoutBound,
-	}
+	return clicmd.TLSTimeoutRecorder("legion-gh", stderr)
 }
 
 type guardTLSTimeout struct {

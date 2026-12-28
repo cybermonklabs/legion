@@ -11,6 +11,7 @@ import type {
   IssueCollaborators,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -20,7 +21,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import { Timestamp } from "../refs/Timestamp";
 
 export interface CollaboratorSections {
   readonly legion: readonly {
@@ -75,8 +75,6 @@ function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNod
   );
 }
 
-/** How a collaborator worked the issue - `assignee`, `claimed`, `posted`, `answered` - and when
- *  they last did. */
 function Worked({
   lastAt,
   reasons,
@@ -84,7 +82,6 @@ function Worked({
   lastAt: string | null;
   reasons: IssueCollaboratorPerson["reasons"];
 }): ReactNode {
-  // The document types every list as nullable, though this handler always sends `[]`.
   const worked = reasons ?? [];
   return (
     <>

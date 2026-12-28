@@ -444,26 +444,26 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 			map[string]any{"kind": "review", "action": "submitted", "author": "alice", "review_id": "12", "state": "approved", "commit_id": "h1", "head_sha": "h1", "submitted_at": "2026-01-01T00:00:00Z"}, true,
 			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
 		{"a settlement at h1",
-			map[string]any{"kind": "checks", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}, "cancelled": map[string]any{"checks": []string{"lint"}}, "statuses": []any{map[string]any{"context": "legacy", "state": "error"}, map[string]any{"context": "fine", "state": "success"}}}, false,
-			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
+			map[string]any{"kind": "checks", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}, "cancelled": map[string]any{"checks": []string{"lint"}}, "statuses": []any{map[string]any{"context": "legacy", "state": "error"}, map[string]any{"context": "fine", "state": "success"}}}, true,
+			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
 		{"an enqueue",
 			map[string]any{"kind": "pr", "action": "enqueued", "head_sha": "h1", "base_ref": "main", "draft": "false"}, true,
-			"facts head=h1 draft=false queued=false request=1 failed=[] checks= stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=false queued=false request=1 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
 		{"a dequeue",
 			map[string]any{"kind": "pr", "action": "dequeued", "head_sha": "h1", "base_ref": "main", "draft": "false"}, true,
-			"facts head=h1 draft=false queued=false request=2 failed=[] checks= stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=false queued=false request=2 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
 		{"a push to h2 that read the stack",
 			map[string]any{"kind": "pr", "action": "synchronize", "head_sha": "h2", "base_ref": "feature-base", "draft": "false", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main"}, true,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"the settlement of h2",
-			map[string]any{"kind": "checks", "sha": "h2"}, false,
-			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+			map[string]any{"kind": "checks", "sha": "h2"}, true,
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"a merge group asked checks of",
 			map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "gh-readonly-queue/main/pr-7", "base_sha": "base"}, true,
-			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
 		{"the merge group destroyed",
 			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"}, true,
-			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
 	}
 	for _, step := range steps {
 		step.payload["repo"], step.payload["number"] = "acme/widgets", "7"
@@ -492,7 +492,7 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	for _, repos := range [][]string{nil, {"acme/widgets"}} {
-		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: repos}
+		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: repos, heldDurable: heldDurable{tuning: tuningFor(t)}}
 		for _, payload := range []string{
 			`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"h1","author":"alice","review_id":"12","state":"approved","commit_id":"h1","submitted_at":"2026-01-01T00:00:00Z"}`,
 			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`,
@@ -504,7 +504,7 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 		}
 		want := ""
 		if repos != nil {
-			want = "facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
+			want = "facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok] checks=h1 stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
 		}
 		if got := windowRows(t, ctx, pool); got != want {
 			t.Fatalf("the window's rows with window repositories %v:\n%s\nwant\n%s", repos, got, want)

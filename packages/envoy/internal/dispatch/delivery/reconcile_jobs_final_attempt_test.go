@@ -15,7 +15,7 @@ func TestAReplicaUsingLegacyJobWritesCannotAuthorizeASkip(t *testing.T) {
 	const runID = 1000
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-	if err := UpsertRun(ctx, pool, runningDeployRun(runID, 1, "2024-01-01T02:00:00Z")); err != nil {
+	if err := UpsertRun(ctx, pool, runningCheckRun(runID, 1, "2024-01-01T02:00:00Z")); err != nil {
 		t.Fatalf("store the running run: %v", err)
 	}
 
@@ -63,7 +63,7 @@ func TestALegacyNextAttemptWriteCannotReuseFinalJobProof(t *testing.T) {
 	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionFailure, "2024-01-01T02:09:00Z")
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 1)
 
-	run := runningDeployRun(runID, 2, "2024-01-01T02:20:00Z")
+	run := runningCheckRun(runID, 2, "2024-01-01T02:20:00Z")
 	if _, err := pool.Exec(ctx, `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
@@ -114,7 +114,7 @@ func TestAnAbsentAttemptDoesNotMatchMissingFinalJobProof(t *testing.T) {
 	const runID = 1002
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-	run := runningDeployRun(runID, 0, "2024-01-01T02:00:00Z")
+	run := runningCheckRun(runID, 0, "2024-01-01T02:00:00Z")
 	run.RunAttempt = nil
 	run.CompletedAt = ptrTime("2024-01-01T02:10:00Z")
 	conclusion := DeliveryRunConclusionSuccess
@@ -155,7 +155,7 @@ func TestAFinalJobListingProofAloneLogsNoDeliveryChange(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const runID = 1003
-	run := runningDeployRun(runID, 1, "2024-01-01T02:00:00Z")
+	run := runningCheckRun(runID, 1, "2024-01-01T02:00:00Z")
 	run.CompletedAt = ptrTime("2024-01-01T02:10:00Z")
 	conclusion := DeliveryRunConclusionSuccess
 	run.Conclusion = &conclusion

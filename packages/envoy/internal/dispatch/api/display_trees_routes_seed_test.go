@@ -24,8 +24,6 @@ import (
 func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
-	fillPriorityMembers(t, world.raw)
-	fillIssueResolved(t, world.raw)
 	world.seed(t)
 	world.seedStoredTexts(t)
 	awaitSettledDocuments(t, world.raw)
@@ -291,8 +289,9 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	w.values["riskRef"] = url.QueryEscape(risk.Address)
 	w.values["constraintRef"] = url.QueryEscape(standard.Address)
 
-	write("the priority's description, edited once to cite the lens", http.MethodPatch, "/api/v1/priorities/"+w.values["priority"],
-		map[string]any{"description": "Every read row is driven, and each **tree** read, as " + lens.Address + " decides."}, http.StatusOK)
+	write("the priority's description, edited once to cite the lens and a pinned block of the spec", http.MethodPatch, "/api/v1/priorities/"+w.values["priority"],
+		map[string]any{"description": "Every read row is driven, and each **tree** read, as " + lens.Address +
+			" decides, from dispatch://" + issue + "/spec#b-r1@v1."}, http.StatusOK)
 
 	write("the primary document's approval-gate reason", http.MethodPost,
 		"/api/v1/artifacts/"+w.values["spec"]+"/reviews",

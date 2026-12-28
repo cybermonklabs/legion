@@ -6,6 +6,7 @@ import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
+  issueCommentsKey,
   issueCoverageQuery,
   issueResultsQuery,
   referenceTargetsQuery,
@@ -109,7 +110,7 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
 
 export const issueCommentsQuery = (key: string) =>
   queryOptions({
-    queryKey: ["comments", key],
+    queryKey: issueCommentsKey(key),
     queryFn: () => api.listComments(key),
   });
 

@@ -15,8 +15,8 @@ import (
 	"unsafe"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -299,6 +299,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	})
 	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {
 		d := registered(t)
+		subscribed(t, d, "notifications.team.example")
 		raceInterestWrites(t, d.registry, 0)
 		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), store.ErrInterestTopicsNotMerged)
 	})

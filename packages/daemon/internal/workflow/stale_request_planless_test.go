@@ -11,19 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func walkTodaysLineTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, at phase.Phase) {
+func walkTodaysLineToAccepting(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	firstStep(t, pool, engine, key)
 	move(t, pool, engine, key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
-	if at == phase.Held {
-		holdFrom(t, pool, key, phase.Implementing)
-	} else {
-		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	}
-	if got := issueOf(t, pool, engine, key); got.Phase != at {
-		t.Fatalf("premise: %s stands in %s after its walk, want %s", key, got.Phase, at)
+	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	if got := issueOf(t, pool, engine, key); got.Phase != phase.Accepting {
+		t.Fatalf("premise: %s stands in %s after its walk, want accepting", key, got.Phase)
 	}
 }
 
@@ -38,46 +34,37 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 	codes := map[string]struct{ generation, entry string }{
 		"sign_off":              {"SIGNOFF_STALE_GENERATION", "SIGNOFF_STALE_ENTRY"},
 		"request_backward_move": {"BACKWARD_STALE_GENERATION", "BACKWARD_STALE_ENTRY"},
-		"retry_or_escalate":     {generation: "RETRY_STALE_GENERATION"},
 	}
 	for _, request := range architectsRequests {
 		windows := []window{
 			{name: "control: the request of the record its route read"},
 			{"the root left and was admitted again, and its work came back to the same place", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				readmitRoot(t, pool, engine, "LEGION-208")
-				walkTodaysLineTo(t, pool, engine, "LEGION-208", request.at)
+				walkTodaysLineToAccepting(t, pool, engine, "LEGION-208")
 			}, codes[request.name].generation, func(fact intake.Fact, now record.Issue, _ record.StepEntry) *intake.Refusal {
 				return staleGenerationOf(fact, now.Generation)
 			}},
-		}
-		if request.at == phase.Accepting {
-			windows = append(windows, window{"a move back sent the work back and accepting started again in the same generation", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+			{"a move back sent the work back and accepting started again in the same generation", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				move(t, pool, engine, "LEGION-208", TriggerBackward, stepPlace(2), record.PhaseRow{})
 				move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 				move(t, pool, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			}, codes[request.name].entry, func(fact intake.Fact, _ record.Issue, nowEntry record.StepEntry) *intake.Refusal {
 				return staleEntryOf(fact, nowEntry)
-			}})
+			}},
 		}
 		for _, window := range windows {
 			t.Run(request.name+": "+window.name, func(t *testing.T) {
 				pool := migratedPool(t)
 				engine := stepEngine(nil)
-				if request.at == phase.Accepting {
-					seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
-					rollForwardWithoutPlan(t, pool, "LEGION-208")
-					move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-				} else {
-					seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
-					holdFrom(t, pool, "LEGION-208", phase.Implementing)
-					rollForwardWithoutPlan(t, pool, "LEGION-208")
-				}
+				seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
+				rollForwardWithoutPlan(t, pool, "LEGION-208")
+				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 				by, _, readEntry := treeArchitectsRead(t, pool, engine, "LEGION-208")
 				read := issueOf(t, pool, engine, "LEGION-208")
-				if rows := planRowsOf(t, pool, read.Key); read.Phase != request.at || read.Generation != 1 || rows != [3]int{1, 1, len(record.TodaysSteps)} {
-					t.Fatalf("premise: the route read %s in %s at generation %d with plan rows %v, want %s at generation 1 on the upgraded default plan",
-						read.Key, read.Phase, read.Generation, rows, request.at)
+				if rows := planRowsOf(t, pool, read.Key); read.Phase != phase.Accepting || read.Generation != 1 || rows != [3]int{1, 1, len(record.TodaysSteps)} {
+					t.Fatalf("premise: the route read %s in %s at generation %d with plan rows %v, want accepting at generation 1 on the upgraded default plan",
+						read.Key, read.Phase, read.Generation, rows)
 				}
 				fact := request.fact(by, read, readEntry)
 				if window.between != nil {

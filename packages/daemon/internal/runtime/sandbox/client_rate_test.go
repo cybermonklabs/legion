@@ -68,12 +68,12 @@ func (l *fakeLimiter) Wait(ctx context.Context) error {
 	now := l.now()
 	slot := max(now, l.next)
 	wait := slot - now
-	if deadline, ok := ctx.Deadline(); ok && wait > time.Until(deadline) {
+	hold := time.Duration(float64(wait) / l.speedup)
+	if deadline, ok := ctx.Deadline(); ok && hold > time.Until(deadline) {
 		l.mu.Unlock()
 		return errors.New("rate: Wait(n=1) would exceed context deadline")
 	}
 	l.next = slot + time.Duration(float64(time.Second)/l.qps)
-	hold := time.Duration(float64(wait) / l.speedup)
 	l.held = hold
 	l.mu.Unlock()
 	timer := time.NewTimer(hold)
@@ -529,8 +529,8 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	informerDyn, informerKube := newDynamic(t), kubefake.NewClientset()
-	requestDyn, requestKube := newDynamic(t), kubefake.NewClientset()
+	informerDyn, informerKube := newDynamic(t), kubefake.NewSimpleClientset()
+	requestDyn, requestKube := newDynamic(t), kubefake.NewSimpleClientset()
 	opts := testOptions()
 	opts.MarkClient = markClientOver(t, newMarkTransport(requestDyn))
 	r, err := configure(opts)

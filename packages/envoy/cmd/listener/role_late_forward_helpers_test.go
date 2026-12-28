@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -63,6 +64,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	holdDeliveryBounds(&cfg)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
 	return holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
 		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)})
@@ -159,11 +161,11 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
 	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
-		frame, err := readRoleFrame(stored.Data)
+		frame, err := roleframe.Read(stored.Data)
 		if err != nil {
 			return false
 		}
-		item := frame.envelope()
+		item := frame.Envelope()
 		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
 	})
 }

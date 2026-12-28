@@ -24,7 +24,7 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 		github.beforeJobs(nil)
 		github.endAttempt2WithReleaseSucceeded(runID)
 		storedNewer <- func() error {
-			run := runningDeployRun(runID, 2, "2024-01-01T02:20:00Z")
+			run := runningCheckRun(runID, 2, "2024-01-01T02:20:00Z")
 			run.CompletedAt = ptrTime("2024-01-01T02:30:00Z")
 			conclusion := DeliveryRunConclusionSuccess
 			run.Conclusion = &conclusion

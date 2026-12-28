@@ -30,6 +30,26 @@ func QueueBacklinkCounts(ctx context.Context, batch *pgx.Batch, who model.Actor)
 	return nil
 }
 
+// BatchQueryer is the store's Queryer that also sends a pipeline.
+type BatchQueryer interface {
+	store.Queryer
+}
+
+// ReferencedBy reads what references a node for a viewer, through a BatchQueryer.
+func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, key string) error { // allowed: a viewer read through a BatchQueryer the census records
+	return nil
+}
+
+// QueueOwedThrough reads what the index owes through a BatchQueryer and takes no acting person.
+func QueueOwedThrough(ctx context.Context, q BatchQueryer) error { // want `^storereads: QueueOwedThrough reads the store and takes no acting person`
+	return nil
+}
+
+// ClosureThrough reads a closure for a viewer through a BatchQueryer, and the census never calls it.
+func ClosureThrough(ctx context.Context, q BatchQueryer, who model.Actor, key string) error { // want `^storereads: ClosureThrough reads the graph for a viewer and the census records no call of it`
+	return nil
+}
+
 // Closure reads the closure of an issue for a viewer, and the census never calls it.
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, key string) error { // want `^storereads: Closure reads the graph for a viewer and the census records no call of it \(a record call of graphReads\), so no statement it issues is checked$`
 	return nil

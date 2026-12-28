@@ -27,7 +27,6 @@ func owedIdleSince() time.Time { return stepClock.Add(-time.Hour) }
 func engineAt(now time.Time) *Engine {
 	engine := stepEngine(nil)
 	engine.cfg.Clock = func() time.Time { return now }
-	engine.cfg.WorkerSilence = owedBound
 	return engine
 }
 
@@ -119,8 +118,6 @@ func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.OwnerStepPending(ctx, tx, issue, step)
 }
 
-// A notice can finish between the first read of the run and the read of the queue. The
-// owner backstop uses the reread run's notice end to measure its bound, not the old run.
 func TestTheOwedReadSeesANoticeThatJustFinished(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -289,7 +286,7 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned 
 	}
 	seedAt(t, pool, child, phase.Accepting)
 	seedChildPR(t, pool, record.PullRequestOpen)
-	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed, "")
+	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed)
 	execSQL(t, pool, `update claims set session = $1 where issue = 'LEGION-209' and role = 'architect'`, session)
 }
 

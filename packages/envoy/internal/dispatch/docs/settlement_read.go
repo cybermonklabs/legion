@@ -83,7 +83,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if s.afterSettleTreeRead != nil {
 		s.afterSettleTreeRead(room, st.read)
 	}
-	credit, err := settlementCredit(ctx, tx, state, room, first)
+	credit, err := s.settlementCredit(ctx, tx, state, room, first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}

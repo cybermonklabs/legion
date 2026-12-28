@@ -50,8 +50,8 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 
 				pr := recordedPR(t, pool, "LEGION-208")
-				if got := pr; got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
-					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and no merge-forward ask", got.HeadSHA, got.Base, got.MergeForward)
+				if pr.HeadSHA != "rebased" || pr.Base != "main" {
+					t.Fatalf("after the rebase the pull request is at %q on %q, want rebased on main", pr.HeadSHA, pr.Base)
 				}
 				if read := pr.ForwardRead; at.phase == phase.Merging {
 					if read == nil || read.ID == "" || read.Head != "rebased" || read.Answer != nil {

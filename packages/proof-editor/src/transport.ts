@@ -6,34 +6,60 @@ import {
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts/dispatch-api-limits";
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
-import { openPendingEdits, type RowWriter } from "./pending-edits";
+import { showUnsavedInput } from "./editing-session";
+import { openPendingEdits } from "./pending-edits";
+import type { RowWriter } from "./pending-rows";
 import {
   NOTHING_DROPPED,
   type PendingState,
   type PendingSync,
   type RefusalOutcome,
+  type SaveOutcome,
   startPendingSync,
+  unsavedEntriesOfRows,
 } from "./pending-sync";
+import type { UnloadRow } from "./unload-fallback";
 
-export { type KeptEntry, keptEntries } from "./kept-text";
+export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string | undefined): void {
+  const byDocument = new Map<string, UnloadRow[]>();
+  for (const row of rows) {
+    if (row.login !== undefined && row.login !== login) continue;
+    byDocument.set(row.artifactId, [...(byDocument.get(row.artifactId) ?? []), row]);
+  }
+  for (const [artifactId, kept] of byDocument) {
+    showUnsavedInput(artifactId, unsavedEntriesOfRows(kept));
+  }
+}
+
+export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
+export { openPendingEdits } from "./pending-edits";
 export {
-  openPendingEdits,
   type PendingEdits,
   type PendingKey,
   type RestoredEdit,
   type RowWriter,
-} from "./pending-edits";
+} from "./pending-rows";
 export {
   type PendingState,
   type PendingSync,
   type PendingSyncOptions,
   type RefusalOutcome,
+  type SaveOutcome,
   startPendingSync,
+  type UnsavedEntry,
 } from "./pending-sync";
+
+declare global {
+  interface Window {
+    __dispatchHoldSocketSends?: boolean;
+  }
+}
 
 export type ConnectionStatus = "connecting" | "connected" | "offline";
 
@@ -42,6 +68,9 @@ export interface DocumentConnection {
   readonly doc: Doc;
   destroy(): void;
   readmit(): void;
+  saved(): Promise<SaveOutcome>;
+  onUnsavedChanged(listener: () => void): () => void;
+  unsavedRows(): UnloadRow[];
 }
 
 export interface ConnectionCallbacks {
@@ -51,6 +80,7 @@ export interface ConnectionCallbacks {
   onAdmission(readOnly: boolean): void;
   onOutsideSchema(): void;
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
+  readUnreadInput?(): void;
   onDeletedSinceOpened(): void;
   onStatus(state: ConnectionStatus): void;
   onPending(state: PendingState): void;
@@ -125,6 +155,9 @@ export function createDocumentConnection({
     }
 
     override send(data: Parameters<WebSocket["send"]>[0]): void {
+      if (typeof window !== "undefined" && window.__dispatchHoldSocketSends === true) {
+        return;
+      }
       if (!(data instanceof Uint8Array)) {
         super.send(data);
         return;
@@ -144,6 +177,7 @@ export function createDocumentConnection({
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
+      [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
     },
     url,
   });
@@ -187,6 +221,7 @@ export function createDocumentConnection({
     onClose: ({ event }) => {
       if (isUpdateRefusedClose(event)) {
         provider.disconnect();
+        callbacks.readUnreadInput?.();
         callbacks.onUpdateRefused(sync?.refused() ?? Promise.resolve(NOTHING_DROPPED));
         return;
       }
@@ -234,10 +269,14 @@ export function createDocumentConnection({
     doc.destroy();
     throw new Error("Dispatch document provider did not create awareness.");
   }
+  const unsavedListeners = new Set<() => void>();
   sync = startPendingSync({
     artifactId,
     doc,
-    onChange: callbacks.onPending,
+    onChange: (state) => {
+      callbacks.onPending(state);
+      for (const listener of [...unsavedListeners]) listener();
+    },
     remoteOrigin: provider,
     send: (update) => provider.documentUpdateHandler(update, sync),
     deleteCount: callbacks.deleteCount,
@@ -270,6 +309,24 @@ export function createDocumentConnection({
       if (admitted.readOnly) {
         socket.close();
       }
+    },
+    onUnsavedChanged(listener: () => void) {
+      unsavedListeners.add(listener);
+      return () => unsavedListeners.delete(listener);
+    },
+    saved() {
+      return sync?.saved() ?? Promise.resolve({ unsaved: [] });
+    },
+    unsavedRows() {
+      return (sync?.unconfirmed() ?? []).map(({ at, update }) => ({
+        artifactId,
+        at,
+        clientId: doc.clientID,
+        deletes: callbacks.deleteCount,
+        document: callbacks.writer.document,
+        login: callbacks.writer.login,
+        update,
+      }));
     },
   };
 }

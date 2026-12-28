@@ -29,14 +29,26 @@ That document says what each of those inputs means, and this run reads them the 
 The run's work directory is under `TMPDIR` too, and the daemon's tmux server listens on a socket there, whose path holds at most 107 bytes:
 `prerequisites` refuses a `TMPDIR` too deep for it, naming the path, so give the run a short one.
 
+Postgres is a private cluster of the checkout's `packages/daemon/docker/legion-testpg`, on a socket in the run's work directory alone (with `psql`, which creates its `dispatch` database and reads the daemon's database there), and NATS is the nats-server `packages/envoy/go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log.
+Neither is a container: a test must not publish a host port that Docker chooses.
+`prerequisites` refuses, by name, a host where `legion-testpg check` finds no PostgreSQL server, no `en_US.UTF-8` locale, no pgvector or no pg_textsearch.
+Without `PGBIN`, `legion-testpg` looks under `/usr/lib/postgresql`, where a Legion pod has PostgreSQL.
+Elsewhere, set `PGBIN` to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched `//bazel/postgres:bin_postgres`.
+
 ## The release under test
 
 `MULTI_TASK_RELEASE_TREE` names a git checkout of the release under test: a published tag's commit or any other.
 Unset, it is this checkout.
 `prerequisites` refuses a tree that is no git checkout, one whose tracked files have changes, and one that holds no `.omp-pin`, no `scripts/e2e/lib/install-plugin-profile.sh` and no daemon, Dispatch or listener command.
-The run builds `legion`, the listener, Dispatch (with `-tags testhooks`) and `fixturebuckets` from that tree, packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh`, runs the Oh My Pi build its `.omp-pin` names, and notes the commit, every tag at it and the build stamps of `legion`, the listener and Dispatch ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)), which the evidence keeps as `release.txt`.
-This checkout's script and libraries drive it, so one harness judges every release by the same checks: main, the release before the one that carries a feature, and that release.
-Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, as a project's move to the release that carries the parent-status rule lists it; a release that reads no such setting ignores it.
+The run builds `legion` and, if the release has `cmd/legiond`, builds `legiond` beside it.
+An older release starts its daemon in `legion` itself.
+The run also builds the listener, Dispatch (with `-tags testhooks`) and `fixturebuckets` from that tree.
+It packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh` and runs the Oh My Pi build its `.omp-pin` names.
+The evidence keeps the release commit, its tags and the verified build stamps of `legion`, `legiond` when built, the listener and Dispatch in `release.txt` ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)).
+This checkout's script and libraries drive it, so one harness judges every release by the same checks:
+main, the release before the one that carries a feature, and that release.
+Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, as a project's move to the release that carries the parent-status rule lists it;
+a release that reads no such setting ignores it.
 
 ## GitHub's deliveries: a stand-in
 
@@ -138,5 +150,5 @@ The leases the daemon takes from its token command end before the nested grant e
 ## Evidence and teardown
 
 The evidence directory holds `transcript.log`, the run's own output; `release.txt`; `issues.txt`, the run's four keys; `outcomes.txt`, each check and what it came to; `checks/<check>/`, every read a check judged, as it read it; `github-deliveries.log` and `github-relay-errors.log`, the stand-in's deliveries and failed reads; `logs/`, the daemon's, Dispatch's, the listener's, Postgres's, NATS's and the builds'; `model-gateway/`, each model call's record; and `transcripts/`, every Oh My Pi session of the run's profile.
-The `EXIT` trap stops every process and container, sweeps the run's marked processes, copies the transcripts, closes the run's open pull requests on the smoke repository and deletes every branch of the run's project there.
+The `EXIT` trap stops every process, sweeps the run's marked processes, copies the transcripts, closes the run's open pull requests on the smoke repository and deletes every branch of the run's project there.
 A merged pull request stays merged: its files are under `multi-task/<key>/` on the smoke repository's `main`, which no later run reads.

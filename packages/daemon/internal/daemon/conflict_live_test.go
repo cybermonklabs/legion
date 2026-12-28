@@ -28,8 +28,6 @@ const (
 const (
 	conflictFirstReadLine  = "workflow: a conflict read waits for a second read"
 	conflictSecondReadLine = "outbox conflict confirm: GitHub answered; the workflow decides on the answer"
-	conflictAskedLine      = "workflow: merge forward asked"
-	conflictNoMergeLine    = "workflow: a confirmed conflict needs no merge yet"
 )
 
 const conflictSecondReadBound = 3 * time.Minute
@@ -47,6 +45,7 @@ func (r *conflictLive) bootLogged() {
 	r.notices.refuseUnheldRoles()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.outboxSweep = time.Second
 	o.githubAPI = r.github.url
 	r.logged = newRecordingLog(r.log())
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
@@ -135,8 +134,14 @@ func (r *conflictLive) architectNoticesSince() []record.Notice {
 
 func (r *conflictLive) published(issue string) {
 	r.t.Helper()
-	kinds := []string{string(record.OutboxKindNotice), string(record.OutboxKindRoleMessage), string(record.OutboxKindHookPrompt),
-		string(record.OutboxKindMergeForward)}
+	var kinds []string
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if kind.WaitsForRole() {
+				kinds = append(kinds, string(kind))
+			}
+		}
+	}
 	testwait.Eventually(r.t, "the outbox to publish every message of "+issue+" it holds", func() bool {
 		var rows int
 		if err := r.st.Pool().QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = any($2)",
@@ -147,10 +152,48 @@ func (r *conflictLive) published(issue string) {
 	})
 }
 
-func (r *conflictLive) mergeForwardsLogged(issue string) []loggedRecord {
-	return r.logged.matching(func(kept loggedRecord) bool {
-		return strings.HasPrefix(kept.Message, "outbox merge-forward message") && kept.Attrs["issue"] == issue
+func (r *conflictLive) bringConfirmationDue() {
+	r.t.Helper()
+	ctx := r.t.Context()
+	r.write("bring the scheduled confirmation due", func(tx pgx.Tx) error {
+		pr, err := r.records.PullRequestOnBranch(ctx, tx, r.key, claim.IssueBranch(r.key))
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.ConflictRead == nil || pr.ConflictingHead != "" {
+			return fmt.Errorf("pull request %+v does not hold an unconfirmed first read", pr)
+		}
+		var id int64
+		var due time.Time
+		var body []byte
+		if err := tx.QueryRow(ctx, `select id, next_at, payload from outbox
+			where issue = $1 and kind = 'conflict_confirm'`, r.key).Scan(&id, &due, &body); err != nil {
+			return err
+		}
+		var confirmation record.ConflictConfirm
+		if err := json.Unmarshal(body, &confirmation); err != nil {
+			return err
+		}
+		first := pr.ConflictRead.At
+		if confirmation.Head != pr.HeadSHA || confirmation.Number != pr.Number ||
+			!confirmation.FirstReadAt.Equal(first) || !due.Equal(first.Truncate(time.Microsecond).Add(time.Minute)) {
+			return fmt.Errorf("confirmation %+v due %s, want #%d at %s one minute after %s", confirmation, due, pr.Number, pr.HeadSHA, first)
+		}
+		pr.ConflictRead.At = first.Add(-time.Minute).Truncate(time.Microsecond)
+		if err := r.records.PutPullRequest(ctx, tx, *pr); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update outbox set next_at = $2, payload = jsonb_set(payload, '{firstReadAt}', to_jsonb($3::timestamptz))
+			where id = $1 and lease_until is null`, id, pr.ConflictRead.At.Add(time.Minute), pr.ConflictRead.At)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("confirmation row %d was not available to make due", id)
+		}
+		return nil
 	})
+	r.note("the scheduled second read was due a minute after the first; moved both timestamps back a minute")
 }
 
 func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
@@ -165,17 +208,4 @@ func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
 		r.t.Fatalf("the store records no pull request for %s", issue)
 	}
 	return *pr
-}
-
-func conflictRulesFor(base string, strict bool) map[string]any {
-	return map[string]any{
-		"/rules/branches/" + base: []map[string]any{
-			{"type": "pull_request"},
-			{"type": "required_status_checks", "parameters": map[string]any{
-				"required_status_checks":               []map[string]string{{"context": conflictRequiredCheck}},
-				"strict_required_status_checks_policy": strict,
-			}},
-		},
-		"/branches/" + base: map[string]any{"name": base, "protected": false},
-	}
 }

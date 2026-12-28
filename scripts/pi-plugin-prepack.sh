@@ -14,7 +14,7 @@ plugin() {
   @sjawhar/pi-envoy)
     entry=envoy
     skills=(
-      agent-secrets asd-ste100 asking-well dispatch-first dispatch-writing-specs
+      agent-secrets asd-ste100 asking-well dispatch-decision-support dispatch-first dispatch-writing-specs
       envoy plain-words spec-statement-review thermonuclear-code-quality
       thermonuclear-deep-review using-dispatch
     )
@@ -69,7 +69,7 @@ mapfile -d '' -t bundled <"$metafiles/bundled"
 notice_inputs=()
 for dir in "${bundled[@]}"; do notice_inputs+=(--input "$dir/package.json"); done
 if [ "$name" = "@sjawhar/pi-envoy" ]; then
-  bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
+  bun build extensions/envoy.ts --outdir dist --target bun --format esm --minify-whitespace --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
 else

@@ -1,7 +1,4 @@
-/** These rows read the versions Dispatch saves after live table edits, including edits made
- *  offline by different readers. A recording cannot answer a new write or relay it to a peer.
- *
- *  @stack real each row saves a table edit and reads the version the server stores, some after
+/** @stack real each row saves a table edit and reads the version the server stores, some after
  *  a second reader's offline edit */
 import { readFile } from "node:fs/promises";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
