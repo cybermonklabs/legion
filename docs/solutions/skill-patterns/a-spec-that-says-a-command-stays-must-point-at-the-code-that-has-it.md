@@ -20,7 +20,7 @@ related_issues:
 ## What happened
 
 The LEGION-20 spec inherited, from an earlier design note
-(`docs/superpowers/specs/2026-09-10-legion-dispatch-lifecycle-design.md`, the line listing
+([the lifecycle design](https://github.com/cybermonklabs/legion/blob/f59dc1e24506816aba29b447e6a9e231f7a5f0c1/docs/superpowers/specs/2026-09-10-legion-dispatch-lifecycle-design.md), the line listing
 `legion admit`/`legion backlog`/`legion approve` as a CLI vocabulary), the statement that an
 operator command `legion approve <issue>` exists and *stays* as the non-human way past the
 design gate. The planner's grep of `packages/daemon/src/cli/index.ts` found no such command: it

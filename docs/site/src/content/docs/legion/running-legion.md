@@ -783,8 +783,9 @@ Dispatch read them, delete the files, then install every App from
   raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That
   disk is the pod's own: Kubernetes creates its claim with the pod, names it `<pod>-issue`, and
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
-  and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
-  conversation, which the session database holds.
+  and no longer. What outlives a pod is what was pushed to the issue's branch and each Oh My Pi or
+  Claude Code agent's conversation, which the session database holds. A Codex role's session home
+  is on the issue's disk, so it outlives the pod only where that disk does.
   Ordinary issue teardown can delete the pod without reading its workspace.
   A separate cleanup pass for a departed child's pod still standing while its tree runs on requires a clean workspace read or, when no path can read the disk, a valid recorded confirmation for that exact pod, subject to the close's pod and turn checks.
   The daemon saves and restores no workspace.
@@ -793,6 +794,9 @@ Dispatch read them, delete the files, then install every App from
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
   container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
+  but no launch deletes it; the same page says what a changed storage class or size does instead,
+  and a person's reset deletes it as it deletes any kept volume.
 - **Pod Security.** Pods run under the `restricted` profile: user 1000, no privilege escalation, all
   capabilities dropped, the `RuntimeDefault` seccomp profile, and no automounted API token.
 - **A ServiceAccount for the agents' pods**, named in `runtime.kubernetes.pod.service_account`
@@ -2691,7 +2695,7 @@ the controller does through its `legion` tool's `set_status`. Read the issue fir
 reading, and pass its `last_seq` as `--sequence`:
 
 ```sh
-dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
+dispatch api --path '/api/v1/issues/WIDGETS-12?referenced_by_count=none' | jq '{status, last_seq}'
 legion issue status WIDGETS-12 backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
 ```
 
