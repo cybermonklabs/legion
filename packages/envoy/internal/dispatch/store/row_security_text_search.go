@@ -50,6 +50,7 @@ grant execute on function public.%[1]s(%[3]s) to dispatch_app;
 
 // textSearchSQL renders the search of one table. Beside its key each row has its place in the table, item, by which the
 // statement that calls the function reads the row again without an index: under one snapshot a row keeps its place.
+// A limit gives any rows that match, so the search stops at it and does not read every match of a common word.
 func textSearchSQL(classes RowSecurityList, search textSearch) (string, error) {
 	predicate, err := RowSecurityPredicate(classes, search.table, "t", requestRowViewer)
 	if err != nil {
@@ -64,13 +65,12 @@ func textSearchSQL(classes RowSecurityList, search textSearch) (string, error) {
 		readable += "\n     and not (" + partlyHiddenStatusComment + ")"
 	}
 	return requestReadSQL(search.function, "condition tsquery, project text, most integer", textSearchArguments,
-		"table ("+strings.Join(returned, ", ")+", rank real, item tid)", "\nset enable_seqscan = off", fmt.Sprintf(
-			`  select %s, case when most is not null then ts_rank_cd(t.search, condition, 32) end as rank, t.ctid
+		"table ("+strings.Join(returned, ", ")+", item tid)", "\nset enable_seqscan = off", fmt.Sprintf(
+			`  select %s, t.ctid
     from public.%s t
    where t.search @@ condition
      and (project is null or t.%s = project or (%s))
      and %s
-   order by rank desc
    limit most`, strings.Join(columns, ", "), search.table, classes[search.table].KeyColumn(),
 			classes.unfilledRow(search.table, "t"), readable)), nil
 }
