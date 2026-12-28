@@ -170,7 +170,6 @@ _TEST_MEMBERSHIP = {
         "bm25_move",
         "bm25_ranker",
         "alone",
-        "append_cost",
         "builtin_hidden_rows",
         "builtin_ranker",
         "architecture_notes",
@@ -188,6 +187,7 @@ _TEST_MEMBERSHIP = {
         "issue_list_stream",
         "issue_list_totals",
         "norace",
+        "on_request",
         "pg_stat",
         "reads_rest_on",
         "references_access",
@@ -217,7 +217,6 @@ go_test(
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
-            _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
@@ -231,6 +230,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
             _TEST_MEMBERSHIP["issue_list_stream"] +
+            _TEST_MEMBERSHIP["on_request"] +
             _TEST_MEMBERSHIP["reads_rest_on"] +
             _TEST_MEMBERSHIP["references_access"] +
             _TEST_MEMBERSHIP["references_access_backlinks"] +
@@ -766,7 +766,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(
-            _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["norace"] +
             _TEST_MEMBERSHIP["issue_list_scale"],
         ),
@@ -986,6 +985,35 @@ go_test_part(
     services = ["postgres_pg_stat"],
     shared = True,
     tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_on_request_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["on_request"]),
+    ],
+    deadline = 60,
+    env = _API_ENV,
+    env_inherit = [
+        "DISPATCH_APPEND_COST",
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_BENCH_TIMING",
+        "DISPATCH_READS_ANALYZED",
+        "DISPATCH_READS_QUERY_SALT",
+        "DISPATCH_RECORD_BASE",
+        "DISPATCH_RECORD_GOLDENS",
+        "DISPATCH_SEARCH_WORKERS_MEASURE",
+    ],
+    shared = True,
+    tags = _API_PART_TAGS + [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # keep

@@ -25,7 +25,6 @@ _PLUGIN_SOURCES = glob(
 
 _PLUGIN_FIXTURES = glob(
     [
-        "scripts/forward-count/**",
         "test/**",
     ],
     exclude = ["**/*.test.ts"],
