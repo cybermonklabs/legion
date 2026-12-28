@@ -748,8 +748,8 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 // of its own: the session the request names, where the server accepts it for that credential
 // (api's actingPersonOf for its session parameter, actSessionFromBody and the unchanged repeat of a
 // v2 answer or decline for its body's actor, and readableThreadAs for the reader of a direct
-// conversation), or, for any replay of a keyed request, the session its first run was charged to,
-// which the keyed layer stored with its key (ActingSession). For a token that
+// conversation), or, for the replay of a keyed request's stored answer, the session its first run
+// was charged to, which the keyed layer stored with its key (ActingSession). For a token that
 // NoteToken noted, the access line writes caller_kind=session caller=<session>
 // credential=<kind>:<id> (token:<owner> or service:<subject>) and Shares charges the session, while
 // Caller keeps returning the token's kind and id, so a search record and a command run's origin

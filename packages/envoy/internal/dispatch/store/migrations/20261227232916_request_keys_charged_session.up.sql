@@ -4,11 +4,11 @@
 -- or form's actor). The keyed layer stores it with the key in the run's own transaction as it
 -- commits a write (api/request_keys.go, markRequestKeyCommitted) and again with the run's answer
 -- (settleRequestKey), and when a credential of the kind that ran the request repeats it, the replay
--- of its answer, a stored success or refusal, or the success rebuilt where the run's process ended
--- before it stored its answer, is charged to it (accesslog.NoteActingSession), as the run was,
--- whatever route it took and whatever the repeated request carries. It is null where the run was
--- charged to its credential, and on every key a release before this one stored, whose replay is
--- charged to its credential.
+-- of its stored answer, a success or a refusal, is charged to it (accesslog.NoteActingSession), as
+-- the run was, whatever route it took and whatever the repeated request carries, also where the
+-- run's process ended before it stored its answer. It is null where the run was charged to its
+-- credential, and on every key a release before this one stored, whose replay is charged to its
+-- credential as it was before.
 --
 -- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
 -- request_keys ACCESS EXCLUSIVE for milliseconds. The release before this one neither reads nor

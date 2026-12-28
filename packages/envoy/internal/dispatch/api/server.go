@@ -2563,22 +2563,13 @@ func serviceCaller(issuer, subject string) string {
 }
 
 func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	actor, noted, err := resolveRecordedActor(r, caller, present, supplied)
-	if err == nil && noted != "" {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+	if !present {
+		var err error
+		if caller, err = bearerSessionActor(r, caller, supplied); err != nil {
+			return model.Actor{}, err
+		}
 	}
-	return actor, err
-}
-
-func resolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
-	if present {
-		return caller.Recorded(), "", nil
-	}
-	actor, noted, err := resolveBearerSession(r, caller, supplied)
-	if err != nil {
-		return model.Actor{}, "", err
-	}
-	return actor.Recorded(), noted, nil
+	return caller.Recorded(), nil
 }
 
 // credentialProvesSession is whether the request's credential proved a session of its own - a
@@ -2627,20 +2618,8 @@ func actScopes(credential *model.Credential) []string {
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
 // service-account token — keeps the rule above exactly. A delegated token's line names, and its
 // time is charged to, the session that acts for its subject (brokerTokenActor), while the actor it
-// resolves stays that subject. It notes that session on the request's access-log line, so call it
-// only where its answer becomes the request's actor: a probe whose answer may be discarded calls
-// resolveBearerSession, which decides alone and notes nothing, and notes the session it returns
-// on the branch that proceeds as it. A caller gate before the keyed layer notes nothing
-// (resolveRecordedActor, resolveRequestWriter): the handler notes the session when it runs.
+// resolves stays that subject.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
-	actor, noted, err := resolveBearerSession(r, authenticated, supplied)
-	if err == nil {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
-	}
-	return actor, err
-}
-
-func resolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2650,7 +2629,7 @@ func resolveBearerSession(r *http.Request, authenticated model.Actor, supplied *
 		// anything else than that same session is the mismatch.
 		named := actorNamesWriter(supplied)
 		if named && (supplied.Kind != "session" || strings.TrimSpace(supplied.ID) != authenticated.ID) {
-			return model.Actor{}, "", errorf(apicode.ActorSessionMismatch,
+			return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 				"this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session")
 		}
 		// Recorded: the actor a handler writes and compares carries no credential, as a stored
@@ -2687,19 +2666,21 @@ func resolveBearerSession(r *http.Request, authenticated model.Actor, supplied *
 				Scopes:        actScopes(authenticated.Credential),
 			}
 		}
-		return actor, notedSession(actor.ID, authenticated.Credential), nil
+		accesslog.Note(r.Context(), accesslog.KindSession, notedSession(actor.ID, authenticated.Credential))
+		return actor, nil
 	}
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
-		return model.Actor{}, "", errorf(apicode.ActorKind, "bearer callers require actor.kind session")
+		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
 	warnOfALoneCR(r, "actor.id", supplied.ID)
+	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
 		Kind:    "session",
 		ID:      supplied.ID,
 		Origin:  supplied.Origin,
 		Owner:   authenticated.Owner,
 		Service: authenticated.Service,
-	}, supplied.ID, nil
+	}, nil
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -81,27 +80,19 @@ type issueWriter struct {
 }
 
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
-	writer, noted, err := s.resolveRequestWriter(r, supplied)
-	if err == nil && noted != "" {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
-	}
-	return writer, err
-}
-
-func (s *server) resolveRequestWriter(r *http.Request, supplied *model.Actor) (issueWriter, string, error) {
 	caller, human, ok := admittedCallerOf(r)
 	if !ok {
-		return issueWriter{}, "", errNoAdmittedCaller
+		return issueWriter{}, errNoAdmittedCaller
 	}
-	actor, noted, err := resolveRecordedActor(r, caller, human, supplied)
+	actor, err := recordedActor(r, caller, human, supplied)
 	if err != nil {
-		return issueWriter{}, "", err
+		return issueWriter{}, err
 	}
 	callerProject, _, err := s.callerProject(r)
 	if err != nil {
-		return issueWriter{}, "", err
+		return issueWriter{}, err
 	}
-	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, noted, nil
+	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, nil
 }
 
 func parentStatusRuleWriter() issueWriter {
