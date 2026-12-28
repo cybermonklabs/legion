@@ -1,0 +1,9 @@
+compile	compile.sh	-
+part-5a-cases/plans	part-5a-cases-run-plans.tsv	-
+part-5a-cases/control-no-index	part-5a-cases-run-control.tsv	part-5a-cases-control-no-index-for-a-new-issue.diff
+part-5a-cases/cmd	part-5a-cases-cmd.tsv	-
+part-5a-cases/outbox-1	part-5a-cases-outbox.tsv	-
+part-5a-cases/outbox-2	part-5a-cases-outbox.tsv	-
+part-5a-cases/outbox-3	part-5a-cases-outbox.tsv	-
+part-5a-cases/outbox-4	part-5a-cases-outbox.tsv	-
+part-5a-cases/outbox-5	part-5a-cases-outbox.tsv	-
