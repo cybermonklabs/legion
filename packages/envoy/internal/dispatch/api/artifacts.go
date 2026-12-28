@@ -703,10 +703,8 @@ func (s *server) storeArtifact(
 		}
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
-	if kind == "doc" && s.deps.TestHooksEnabled {
-		if found, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name); err == nil {
-			s.pauseContentWrite(r.Context(), found.ID)
-		}
+	if kind == "doc" {
+		s.pauseUploadWrite(r.Context(), target, input.name)
 	}
 	if target.IssueKey != nil {
 		if err := s.refuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
@@ -3003,8 +3001,4 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 			return candidate, nil
 		}
 	}
-}
-
-func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
-	s.runTestHookEverywhere(w, r, testHookCall{Hook: hookQuiesceDocuments})
 }

@@ -82,7 +82,7 @@ func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route apiRout
 }
 
 func readOnlyTable() []apiRoute {
-	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	return (&server{deps: everyRouteDeps()}).routes()
 }
 
 type readOnlyWalkToken struct {
@@ -227,9 +227,10 @@ func declaredClass(route apiRoute) readEntry {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
 	}
 	name := route.Method + " " + route.Pattern
+	hooked := &server{deps: everyRouteDeps()}
 	for _, declaration := range packageRegistries().declarations() {
 		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+testHookV2Pattern(declaration.Pattern) == name) {
+			(declaration.TestHook && slices.ContainsFunc(hooked.testHookRoutesOf(declaration), func(hook apiRoute) bool { return hook.Method+" "+hook.Pattern == name })) {
 			return declaration.Read
 		}
 	}

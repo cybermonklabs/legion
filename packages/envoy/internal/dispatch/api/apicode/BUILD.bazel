@@ -25,6 +25,9 @@ go_library(
 go_test(
     name = "apicode_test",
     size = "small",
-    srcs = ["codes_test.go"],
+    srcs = [
+        "codes_hooks_test.go",
+        "codes_test.go",
+    ],
     embed = [":apicode"],
 )
