@@ -9,17 +9,16 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 const (
-	modelVisibleComment = "model-visible-comment-mallow"
-	modelHiddenComment  = "model-hidden-comment-juniper"
-	modelVisibleMessage = "model-visible-message-cedar"
-	modelHiddenMessage  = "model-hidden-message-larch"
+	modelVisibleComment       = "model-visible-comment-mallow"
+	modelVisibleMessage       = "model-visible-message-cedar"
+	modelHiddenProjectMessage = "model-hidden-project-message-juniper"
+	modelHiddenPartyMessage   = "model-hidden-party-message-larch"
 )
 
 func modelRecordRig(t *testing.T, restricted bool) (*rewriteRig, string) {
@@ -47,16 +46,14 @@ func modelRecordRig(t *testing.T, restricted bool) (*rewriteRig, string) {
 		hiddenProjects = []string{"MRSOURCE"}
 		hiddenParties = []string{"person:alice"}
 	}
-	seedExec(t, rig.database, "the writer's visible and protected comments", `insert into comments
-		(issue_key, ask_id, author, body, copied_project_keys) values
-		($1, $2, jsonb_build_object('kind', 'session', 'id', $3::text), $4, '{}'),
-		($1, $2, jsonb_build_object('kind', 'session', 'id', $3::text), $5, coalesce($6::text[], '{}'))`,
-		rig.issue, ask, askWriter, modelVisibleComment, modelHiddenComment, hiddenProjects)
+	seedExec(t, rig.database, "the writer's visible comment", `insert into comments (issue_key, ask_id, author, body) values
+		($1, $2, jsonb_build_object('kind', 'session', 'id', $3::text), $4)`, rig.issue, ask, askWriter, modelVisibleComment)
 	seedExec(t, rig.database, "the writer's visible and protected messages", `insert into messages
-		(issue_key, author, body, copied_owner_required, copied_parties) values
-		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $3, false, '{}'),
-		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $4, $5, coalesce($6::text[], '{}'))`,
-		rig.issue, askWriter, modelVisibleMessage, modelHiddenMessage, restricted, hiddenParties)
+		(issue_key, author, body, copied_project_keys, copied_owner_required, copied_parties) values
+		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $3, '{}', false, '{}'),
+		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $4, coalesce($5::text[], '{}'), false, '{}'),
+		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $6, '{}', $7, coalesce($8::text[], '{}'))`,
+		rig.issue, askWriter, modelVisibleMessage, modelHiddenProjectMessage, hiddenProjects, modelHiddenPartyMessage, restricted, hiddenParties)
 	return rig, ask
 }
 
@@ -73,7 +70,7 @@ func requireModelRecordText(t *testing.T, input string, hidden bool) {
 			t.Errorf("model input omits visible control %q", visible)
 		}
 	}
-	for _, protected := range []string{modelHiddenComment, modelHiddenMessage} {
+	for _, protected := range []string{modelHiddenProjectMessage, modelHiddenPartyMessage} {
 		if got := strings.Contains(input, protected); got != hidden {
 			t.Errorf("model input contains protected text %q = %t, want %t", protected, got, hidden)
 		}
@@ -125,9 +122,9 @@ func TestModelRecordRewriteFiltersForEveryProjectReader(t *testing.T) {
 		t.Fatalf("the second person must read the ask: %v", err)
 	}
 	var hidden int
-	if err := rig.served.deps.Store.Pool.QueryRow(other, `select count(*) from comments where ask_id = $1 and body = $2`,
-		ask, modelHiddenComment).Scan(&hidden); err != nil || hidden != 0 {
-		t.Fatalf("the second person reads %d protected comments (%v), want none", hidden, err)
+	if err := rig.served.deps.Store.Pool.QueryRow(other, `select count(*) from messages where body = $1`,
+		modelHiddenProjectMessage).Scan(&hidden); err != nil || hidden != 0 {
+		t.Fatalf("the second person reads %d protected messages (%v), want none", hidden, err)
 	}
 	before := len(modelRecordRequests(rig, rewriteMarker))
 	rig.rewrite(ask)
@@ -284,30 +281,44 @@ func TestModelRecordBackgroundWordsStayInSubjectProject(t *testing.T) {
 	}
 }
 
-func TestModelRecordDefinitionFirstAttemptKeepsCallerAccess(t *testing.T) {
+// TestADefinitionIsMadeWithTheEarlierWordsOfItsOwnProject: everybody who sees the project may read the stored meaning, so
+// once something is hidden from anyone, the model does not get the words that the person asked about elsewhere.
+func TestADefinitionIsMadeWithTheEarlierWordsOfItsOwnProject(t *testing.T) {
 	t.Parallel()
-	rig, ask := modelRecordRig(t, true)
-	viewer, err := access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor("alice"))
-	if err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name     string
+		restrict func(t *testing.T, rig *rewriteRig)
+		holds    bool
+	}{
+		{"everything is public", func(*testing.T, *rewriteRig) {}, true},
+		{"the other project is private", func(t *testing.T, rig *rewriteRig) {
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, "VAULT", "alice")
+		}, false},
+		{"a limited member sees one of the two", func(t *testing.T, rig *rewriteRig) {
+			seedMember(t, rig.database, rig.served.deps, "carol", "restricted", "RWD")
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, nil)
+			elsewhere := rig.askAt("/api/v1/issues/"+createInteractionIssue(t, rig.handler, "VAULT", "Another project", "A spec.\n").Key+"/asks", nil)
+			here := rig.ask(rewriteQuestion)
+			row.restrict(t, rig)
+			rig.define("alice", map[string]any{"ask_id": elsewhere, "words": []string{"store"}})
+			rig.define("alice", map[string]any{"ask_id": here, "words": []string{"node"}})
+			rig.define("alice", map[string]any{"ask_id": here, "words": []string{"lane"}})
+			requests := modelRecordRequests(rig, defineMarker)
+			if len(requests) != 3 {
+				t.Fatalf("three Defines made %d model calls, want 3", len(requests))
+			}
+			if !strings.Contains(requests[2].Text, "- node") {
+				t.Errorf("the model lacks the word asked about before in the same project:\n%s", requests[2].Text)
+			}
+			if got := strings.Contains(requests[2].Text, "- store"); got != row.holds {
+				t.Errorf("the model gets the word asked about in another project = %t, want %t:\n%s", got, row.holds, requests[2].Text)
+			}
+		})
 	}
-	ctx := rig.served.requestContext(withHeldViewer(rig.served.postContext(), viewer))
-	subject, err := reviewer.AskSubject(ctx, rig.served.deps.Store, ask)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject.Reader = "alice"
-	record, err := reviewer.BuildRecord(ctx, rig.served.deps.Store, subject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := modelPendingDefinition(t, rig, ask, "alice")
-	rig.served.runDefinition(run, &record, model.BrowserActor("alice"))
-	requests := modelRecordRequests(rig, defineMarker)
-	if len(requests) != 1 {
-		t.Fatalf("first definition model calls = %d, want one", len(requests))
-	}
-	requireModelRecordText(t, requests[0].Text, true)
 }
 
 func TestModelRecordRecoveredDocumentUsesItsSubjectProject(t *testing.T) {

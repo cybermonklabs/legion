@@ -408,8 +408,8 @@ func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead,
 // whatever it says, and Index answers what they found only where it says a block-aware build
 // indexed the item, as ReadItemIndex reads them only then: an item never indexed holds no block
 // and no mention, so for it they are two statements of the batch that find nothing. Once the
-// caller has sent b, Index reads nothing more.
-func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+// caller has sent b on tx, Index reads nothing more.
+func QueueWholeItemIndex(ctx context.Context, tx pgx.Tx, b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
 	read, err := QueueItemIndex(b, kind, itemID)
 	if err != nil {
 		return nil, err
@@ -423,13 +423,15 @@ func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndex
 		return nil
 	})
 	query, args, refsRead := heldItemBlockLinksQuery(kind, itemID)
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		var err error
-		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
-			return err
-		}
-		read.index.refsRead = refsRead
-		return nil
+	err = store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
+		b.Queue(query, args...).Query(func(rows pgx.Rows) error {
+			var err error
+			if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+				return err
+			}
+			read.index.refsRead = refsRead
+			return nil
+		})
 	})
 	return read, nil
 }

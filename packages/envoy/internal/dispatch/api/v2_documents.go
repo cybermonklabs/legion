@@ -187,8 +187,7 @@ func artifactIncludeOf(include []string) artifactV2Include {
 	return artifactV2Include{text: slices.Contains(include, "text"), blocks: slices.Contains(include, "blocks")}
 }
 
-func newArtifactV2(ctx context.Context, artifact model.Artifact, head artifactHead) artifactV2 {
-	artifact = visibleArtifactAttribution(ctx, artifact)
+func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
 	row := artifactV2{
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
@@ -210,7 +209,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	}
 	for index := range artifacts {
 		row := &rows[index]
-		*row = newArtifactV2(ctx, artifacts[index], heads[artifacts[index].ID])
+		*row = newArtifactV2(artifacts[index], heads[artifacts[index].ID])
 		if row.Kind != "doc" || row.DeletedAt != nil {
 			continue
 		}
@@ -362,19 +361,22 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
 	if query.Slug == "" {
-		if _, ok := s.actingPerson(w, r); !ok {
+		if _, ok := s.actingPersonWithCredential(w, r); !ok {
 			return
 		}
-	} else if !s.requireAuthenticated(w, r) {
-		return
 	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	shown, err := conversationFilesSQL(r.Context(), s.deps.Store.Pool, session, "artifacts.id")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var list artifactList
-	list.where("session_id = " + list.argument(session))
+	list.where("session_id = " + list.argument(session) + shown)
 	if query.Slug != "" {
 		list.where("slug = " + list.argument(query.Slug))
 	}
@@ -382,9 +384,6 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[artifactListV2Query](r)
 	var shape readShape
 	shape.list("include", query.Include)
@@ -406,9 +405,6 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[projectArtifactsV2Query](r)
 	var shape readShape
 	shape.list("include", query.Include)
@@ -452,9 +448,6 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	include := v2Query[artifactReadV2Query](r).Include
 	var shape readShape
 	shape.list("include", include)
@@ -502,7 +495,7 @@ func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireArtifactV2(w, r, r.PathValue("id")) {
+	if !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
@@ -574,9 +567,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
@@ -595,9 +585,6 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -670,7 +657,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(r.Context(), newPage(reads, listed.Total, query))
+	encoded, err := s.encodeListAnswer(r.Context(), newPage(reads, listed.Total, query))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -679,9 +666,6 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
@@ -690,9 +674,6 @@ func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.applyEdits(w, r, v2Body[editArtifactInput](r), v2BodyBytes(r))
 }
 
@@ -726,9 +707,6 @@ type artifactReferenceV2 struct {
 }
 
 func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -758,7 +736,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
 			if edge.Artifact != nil {
-				row := newArtifactV2(r.Context(), *edge.Artifact, heads[edge.Artifact.ID])
+				row := newArtifactV2(*edge.Artifact, heads[edge.Artifact.ID])
 				items[index].Artifact = &row
 			}
 		}
@@ -791,9 +769,6 @@ type artifactReviewsV2Query struct {
 }
 
 func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -807,7 +782,7 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[artifactReviewsV2Query](r).pageQuery
 	listed := pageOf(reviews, query)
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReviewReads(r.Context(), artifact.Project, listed.Items, reader)
+	reads := artifactReviewReads(listed.Items, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, newPage(reads, listed.Total, query))
 }
@@ -851,7 +826,6 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
 	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return
@@ -869,12 +843,18 @@ type artifactVersionsV2Query struct {
 }
 
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	var total int
-	artifact, err := liveArtifact(loadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), model.KeptVersionCount, &total))
+	artifact, err := liveArtifact(loadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), visibleArtifactVersionCount, &total))
+	if id, parseErr := parseArtifactID(r.PathValue("id")); parseErr == nil && isArtifactNotFound(err) {
+		var newest int
+		if readErr := pool.QueryRow(ctx, `select coalesce(max(number), 0), count(*) from artifact_versions where artifact_id = $1`,
+			id).Scan(&newest, &total); readErr != nil {
+			err = readErr
+		} else if newest > 0 {
+			artifact, err = s.artifactVersionAddress(ctx, pool, r, newest)
+		}
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -904,15 +884,12 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
 		return
 	}
-	for i := range versions {
-		versions[i].Authors = visibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
-	}
 	model.StateFileTokens(artifact.Kind, versions)
 	WriteJSON(w, http.StatusOK, newPage(versions, total, query.pageQuery))
 }
 
 func (s *server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireArtifactV2(w, r, r.PathValue("id")) {
+	if !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.nameVersion(w, r, v2Body[createVersionInput](r))
@@ -925,22 +902,19 @@ type artifactVersionV2Query struct {
 }
 
 func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[artifactVersionV2Query](r)
 	var shape readShape
 	shape.flag("download", query.Download)
 	shape.list("include", query.Include)
 	shape.flag("task-identities", query.TaskIdentities)
 	noteReadShape(r.Context(), shape)
-	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	number, valid := parseVersionNumber(r.PathValue("number"))
+	artifact, err := s.artifactVersionAddress(r.Context(), s.deps.Store.Pool, r, number)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	missing := errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
-	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
 		s.writeHandlerError(w, r, missing)
 		return
@@ -981,9 +955,6 @@ func (s *server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -993,9 +964,6 @@ func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1061,7 +1029,6 @@ func (s *server) uploadRowV2(ctx context.Context, q queryer, r *http.Request, ar
 	if err != nil {
 		return nil, err
 	}
-	version.Authors = visibleVersionAuthors(ctx, artifact.Project, version.Authors)
 	return artifactUploadV2{Artifact: rows[0], Version: version}, nil
 }
 

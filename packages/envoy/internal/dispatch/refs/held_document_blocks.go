@@ -32,7 +32,11 @@ func heldBlockParentDifferences(
 		       array_agg(current.to_kind) filter (where not current.wanted),
 		       array_agg(current.to_id) filter (where not current.wanted),
 		       coalesce(bool_or(current.wanted), false)
-		from unnest($1::text[], $2::text[], $8::text[]) with ordinality as block (id, parent, ask)
+		from (
+			select named.*, $7 || '#' || named.id as node_id
+			from unnest($1::text[], $2::text[], $8::text[]) with ordinality as named (id, parent, ask)
+			offset 0
+		) block
 		left join lateral (
 			select held.to_kind, held.to_id,
 			       held.to_kind = case when block.ask is not null then $9 when block.parent is null then $6 else $3 end
@@ -41,7 +45,7 @@ func heldBlockParentDifferences(
 			         as wanted
 			from (
 				`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = $3 and t.from_id = $7 || '#' || block.id and t.kind = $4
+		`t.from_kind = $3 and t.from_id = block.node_id and t.kind = $4
 				  and t.to_kind <> $5`)+`
 			) held
 			where held.asserted

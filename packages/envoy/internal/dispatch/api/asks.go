@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -155,9 +154,6 @@ type createAskInput struct {
 }
 
 func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owner) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createAskInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -169,7 +165,7 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	WriteJSON(w, http.StatusCreated, withSuggestions(askMentionResponse{
-		shapedAsk: newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)), People: people,
+		shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people,
 	}, advice, suggestions))
 }
 
@@ -314,11 +310,6 @@ func (s *server) openAsk(
 			return model.Ask{}, nil, nil, false
 		}
 	}
-	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
 	var anchorArtifact *string
 	if anchor != nil {
 		anchorArtifact = &anchor.ArtifactID
@@ -328,7 +319,19 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
+	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, places.Fit())
+	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	if askedOf != nil {
+		if err := s.requireAskRecipientReadsProject(r.Context(), tx, *input.AskedOf, *askedOf, project); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+	}
+	nodes, facts, _ := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
 	nodes[0] = graphstore.Created(nodes[0])
 	askNode := graphstore.PlanUncaused(nodes, facts)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -338,7 +341,6 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
 	if err := queueExec(ledger, `
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
@@ -447,9 +449,6 @@ type editAskInput struct {
 }
 
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input editAskInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -459,7 +458,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
@@ -508,7 +507,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	holdsPerson := s.callerHoldsScope(r, model.ScopePerson)
 	var asThePerson *model.Actor
-	if actsAsPerson(r, holdsPerson) {
+	if actsAsPerson(r) {
 		person, held := s.personWithAgent(w, r, input.Actor)
 		if !held {
 			return model.Ask{}, false
@@ -590,9 +589,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, true
 }
 
-// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
-func actsAsPerson(r *http.Request, holdsPerson bool) bool {
-	return holdsPerson && !personPodRequest(r)
+func actsAsPerson(r *http.Request) bool {
+	caller, _, ok := admittedCallerOf(r)
+	return ok && caller.Credential.IsPerson()
 }
 
 func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -660,7 +659,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	if err := queueExec(ledger, `
+	if _, err := tx.Exec(ctx, `
 		update asks
 		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
 		where id = $1
@@ -668,11 +667,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	// The ask's own references are read from the text its refs rows hold, before the edit and
-	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
-	// nothing for one a block holds, whose text this edit wrote into the document itself
-	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
-	// read from the document's block index (refs.AskBlockHeld).
 	held, err := refs.AskBlockHeld(ctx, tx, ask)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
@@ -810,9 +804,6 @@ type openAsksResponse struct {
 }
 
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sessionID := strings.TrimSpace(r.URL.Query().Get("author_session"))
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 	if sessionID == "" && project == "" {
@@ -837,29 +828,41 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
-	credential, err := s.requestCredentialArgument(r)
+	author, err := s.sessionToRead(r.Context(), sessionID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project, credential}
+	clock, args := `statement_timestamp()`, []any{author, since, project}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
-		clock, args = `$5::timestamptz`, append(args, cut.Time())
+		clock, args = `$4::timestamptz`, append(args, cut.Time())
+	}
+	ctx := r.Context()
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
-	err = s.deps.Store.Pool.QueryRow(r.Context(), `
-		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), mine as (
+	err = tx.QueryRow(ctx, priorityStatement(ctx, `
+		with recursive mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxsql.InboxAskVisible(inboxViewer)+`
-				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
+			-- An ask's own project_key stays empty until the key fill reaches it, so its owner names the project.
+			-- At a cut an ask can stand before the first state its issue has, and is then not listed.
+			where (a.issue_key is null or i.key is not null)
+				and (($1 <> '' and a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found)))
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
@@ -904,8 +907,12 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			`+clock+`,
 			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
 			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
-	`, args...).Scan(&asOf, &openedSince, &rawAsks)
+	`), args...).Scan(&asOf, &openedSince, &rawAsks)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -933,8 +940,11 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response.Count = len(response.Asks)
-	openAsksAtTheCut(r.Context(), asks)
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	if err := s.openAsksAtTheCut(ctx, asks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range asks {
 		reader.text(&asks[index].QuestionTree, asks[index].Question)
 	}
@@ -950,7 +960,7 @@ type issueAskRow struct {
 
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
+	if refuseThreadPageAtCut(w, r) {
 		return
 	}
 	state, err := parseAskListState(r)
@@ -1149,9 +1159,12 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
-	projectApprovalThread(r.Context(), ask, &read.askThread)
+	if err := s.projectAskThreads(r.Context(), projectionViewer(r.Context()), []model.Ask{ask}, []*askThread{&read.askThread}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	read.Ask.Ask = ask
-	read.Ask.shape(r.Context(), reader)
+	read.Ask.shape(reader)
 	reader.resolve()
 	if atCut {
 		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
@@ -1197,7 +1210,8 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 		with answer_events as materialized (
 			select e.id, e.payload, e.actor
 			from events e
-			where e.type = 'ask.answered' and e.payload->>'id' = any($1::text[])
+			where e.type = 'ask.answered'
+			  and e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
 		)
 		select distinct on (` + answerEventKey + `) ` + columns + `
 		from answer_events e

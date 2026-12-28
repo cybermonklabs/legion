@@ -1,0 +1,430 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// projectRule is one text of the policies that compare a row with the reader's projects, the policies that hold it, the
+// protection columns that it names, and those of them that no table of these policies leaves null.
+type projectRule struct {
+	installed string
+	policies  []string
+	columns   []RowSecurityColumn
+	required  []string
+	plain     string
+}
+
+// projectRulesOf reads every installed rule of the request role that compares a row with the reader's projects, and
+// writes each beside itself with the plain comparison: one array, and no word of what is public.
+func projectRulesOf(t *testing.T, database *Store) []projectRule {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select installed, array_agg(tablename || ' ' || policyname order by tablename, policyname)
+		from (select tablename::text, policyname::text, rule as installed from pg_policies cross join lateral (values (qual), (with_check)) held(rule)
+			where schemaname = 'public' and roles = array['dispatch_app']::name[] and rule ~ 'dispatch_viewer_projects'
+			group by tablename, policyname, rule) held
+		group by installed order by min(tablename)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectRule, error) {
+		var rule projectRule
+		return rule, row.Scan(&rule.installed, &rule.policies)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) == 0 {
+		t.Fatal("no policy compares a row with the reader's projects")
+	}
+	for index := range rules {
+		rule := &rules[index]
+		table, name, _ := strings.Cut(rule.policies[0], " ")
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(metadata.Policies, func(policy RowSecurityPolicy) bool { return policy.Name == name })
+		if at < 0 {
+			t.Fatalf("the registry holds no policy %s of %s", name, table)
+		}
+		rule.columns, rule.plain = metadata.Columns, plainRule(t, metadata.Policies[at].Using, metadata.Columns)
+		if err := database.Pool.QueryRow(t.Context(), `select array(select a.attname::text from unnest($1::text[]) policy
+			join pg_attribute a on a.attrelid = ('public.' || split_part(policy, ' ', 1))::regclass and a.attnotnull
+			group by a.attname having count(*) = cardinality($1))`, rule.policies).Scan(&rule.required); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rules
+}
+
+func plainRule(t *testing.T, rule string, columns []RowSecurityColumn) string {
+	t.Helper()
+	const list = "(select public.dispatch_viewer_projects())::text[]"
+	plain := strings.ReplaceAll(rule, requestRowViewer.AllPublic+" or project_key in (select unnest("+requestRowViewer.Projects+"))", "project_key = any("+list+")")
+	for _, column := range columns {
+		name := pgx.Identifier{column.Name}.Sanitize()
+		plain = strings.ReplaceAll(plain, requestRowViewer.seesProject(name), name+" = any("+list+")")
+		plain = strings.ReplaceAll(plain, requestRowViewer.seesProjects(name), name+" <@ "+list)
+	}
+	if plain == rule || strings.Contains(plain, "dispatch_privacy_active") || strings.Contains(plain, "unnest(") {
+		t.Fatalf("the rule is not made of the known comparisons:\n%s\nis left as\n%s", rule, plain)
+	}
+	return plain
+}
+
+func namesAProject(column RowSecurityColumn) bool {
+	return column.Type == "text" && (strings.HasSuffix(column.Name, "project_key") || slices.Contains([]string{"key", "project", "subject_project"}, column.Name))
+}
+
+// protectionValues are the values of one protection column, as SQL literals. SEEN and OTHER are projects, and GONE and
+// the marker for every project are names that no project has.
+func protectionValues(t *testing.T, column RowSecurityColumn) []string {
+	t.Helper()
+	switch {
+	case column.Type == "boolean":
+		return []string{"null", "true", "false"}
+	case column.Type == "text[]" && strings.HasSuffix(column.Name, "parties"):
+		return []string{"null", "'{}'", "'{person:reader}'", "'{person:writer}'"}
+	case column.Type == "text[]" && strings.HasSuffix(column.Name, "project_keys"):
+		return []string{"null", "'{}'", "'{SEEN}'", "'{OTHER}'", "'{SEEN,OTHER}'", "'{NULL}'", "'{SEEN,NULL}'", "'{*}'", "'{SEEN,*}'", "'{GONE}'", "'{SEEN,GONE}'"}
+	case column.Name == "owner":
+		return []string{"null", "'person:writer'"}
+	case column.Name == "maker_key":
+		return []string{"null", "'person:reader'", "'person:writer'", "'session:reader-session'", "'deployment'"}
+	case column.Name == "target_project_key":
+		return []string{"null", "''", "'SEEN'", "'OTHER'", "'*'", "'GONE'"}
+	case namesAProject(column):
+		return []string{"null", "'SEEN'", "'OTHER'", "'GONE'"}
+	}
+	t.Fatalf("no values for the protection column %s %s", column.Name, column.Type)
+	return nil
+}
+
+// protectedRows is a row for each combination of the values that the columns of a rule can hold, and whether a row holds
+// only projects that exist.
+func protectedRows(t *testing.T, rule projectRule) (rows, known string) {
+	t.Helper()
+	var values, unknown []string
+	for index, column := range rule.columns {
+		var literals []string
+		for _, literal := range protectionValues(t, column) {
+			if literal != "null" || !slices.Contains(rule.required, column.Name) {
+				literals = append(literals, "("+literal+"::"+column.Type+")")
+			}
+		}
+		name := pgx.Identifier{column.Name}.Sanitize()
+		values = append(values, fmt.Sprintf("(values %s) held%d(%s)", strings.Join(literals, ", "), index, name))
+		switch {
+		case strings.HasSuffix(column.Name, "project_keys"):
+			unknown = append(unknown, "coalesce("+name+" && '{GONE,*}' or array_position("+name+", null) is not null, false)")
+		case namesAProject(column):
+			unknown = append(unknown, "coalesce("+name+" in ('GONE', '*'), false)")
+		}
+	}
+	return "select * from " + strings.Join(values, " cross join "), "not (" + strings.Join(unknown, " or ") + ")"
+}
+
+type ruleReading struct {
+	Rows, Admitted                           int
+	Gained, Lost, UnknownGained, UnknownLost int
+	Example                                  *string
+}
+
+func readRuleBesidePlain(ctx context.Context, tx pgx.Tx, rows, known, rule, plain string) (reading ruleReading, err error) {
+	err = tx.QueryRow(ctx, `with held as materialized (`+rows+`), judged as (
+			select held, `+known+` as known, coalesce((`+rule+`), false) as admits, coalesce((`+plain+`), false) as plain from held)
+		select count(*), count(*) filter (where plain),
+			count(*) filter (where admits and not plain and known), count(*) filter (where plain and not admits and known),
+			count(*) filter (where admits and not plain and not known), count(*) filter (where plain and not admits and not known),
+			(array_agg(held::text) filter (where admits <> plain))[1]
+		from judged`).Scan(&reading.Rows, &reading.Admitted, &reading.Gained, &reading.Lost, &reading.UnknownGained, &reading.UnknownLost, &reading.Example)
+	return reading, err
+}
+
+type formReader struct {
+	name     string
+	changes  []string
+	settings *Viewer
+	// everythingPublic is whether the reader is a full member while no project is private.
+	everythingPublic bool
+}
+
+func formReaders() []formReader {
+	const (
+		private  = `update projects set visibility = 'private' where key = 'OTHER'`
+		prepared = `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('OTHER', 1, 'preparing', 'alice@example.com', now())`
+		noAnswer = `create or replace function public.dispatch_privacy_active() returns boolean language sql stable security definer as $$ select null::boolean $$`
+	)
+	full := &Viewer{Person: "reader", Sees: []string{"SEEN"}, Open: true}
+	limited := &Viewer{Person: "reader", Sees: []string{"SEEN"}}
+	return []formReader{
+		{"a full member with everything public", nil, &Viewer{Person: "reader", Sees: []string{"SEEN", "OTHER"}, Open: true}, true},
+		{"a full member whose grants are older than a project", nil, full, true},
+		{"a full member while a project is being prepared", []string{prepared}, full, false},
+		{"a full member outside a private project", []string{private}, full, false},
+		{"a full member of the private project", []string{private}, &Viewer{Person: "reader", Sees: []string{"SEEN", "OTHER"}, Open: true}, false},
+		{"a full member where nothing says what is private", []string{noAnswer}, full, false},
+		{"a limited member with everything public", nil, limited, false},
+		{"a limited member outside a private project", []string{private}, limited, false},
+		{"a limited member with no project", nil, &Viewer{Person: "reader"}, false},
+		{"a session with no person", nil, &Viewer{Session: "reader-session", Sees: []string{"SEEN"}}, false},
+		{"no reader", nil, nil, false},
+	}
+}
+
+func asFormReader(t *testing.T, database *Store, reader formReader, read func(tx pgx.Tx)) {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	for _, statement := range append(slices.Clone(reader.changes), "set local role "+RequestRole) {
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if reader.settings != nil {
+		if err := SetViewer(t.Context(), tx, *reader.settings); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(tx)
+}
+
+func openPolicyFormStore(t *testing.T) *Store {
+	t.Helper()
+	database := openTestStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice@example.com'), ('OTHER', 'Other', 'alice@example.com')`)
+	return database
+}
+
+// TestEveryPolicyAdmitsTheRowsOfThePlainComparison holds every installed policy that asks for the reader's projects
+// beside the same rule with one array to compare with. A policy may differ for a full member while everything is public
+// alone, and only by admitting a row with an unknown project: a name that no project has, or a null in a list.
+func TestEveryPolicyAdmitsTheRowsOfThePlainComparison(t *testing.T) {
+	t.Parallel()
+	database := openPolicyFormStore(t)
+	rules := projectRulesOf(t, database)
+	policies := 0
+	for _, rule := range rules {
+		policies += len(rule.policies)
+	}
+	t.Logf("%d policies hold %d different rules", policies, len(rules))
+	for _, reader := range formReaders() {
+		t.Run(reader.name, func(t *testing.T) {
+			asFormReader(t, database, reader, func(tx pgx.Tx) {
+				for _, rule := range rules {
+					rows, known := protectedRows(t, rule)
+					reading, err := readRuleBesidePlain(t.Context(), tx, rows, known, rule.installed, rule.plain)
+					if err != nil {
+						t.Fatalf("%v: %v", rule.policies, err)
+					}
+					if reading.Gained+reading.Lost+reading.UnknownLost != 0 || !reader.everythingPublic && reading.UnknownGained != 0 {
+						t.Errorf("%v: beside the plain comparison %+v, such as %s", rule.policies, reading, stringOf(reading.Example))
+					}
+					if reader.everythingPublic && reading.UnknownGained == 0 {
+						t.Errorf("%v admits no row with an unknown project, so the rule was not reached: %+v", rule.policies, reading)
+					}
+					if reader.settings != nil && len(reader.settings.Sees) != 0 && (reading.Admitted == 0 || reading.Admitted == reading.Rows) {
+						t.Errorf("%v: the plain comparison admits %d of %d rows, so the rows tell nothing", rule.policies, reading.Admitted, reading.Rows)
+					}
+				}
+			})
+		})
+	}
+}
+
+func stringOf(text *string) string {
+	if text == nil {
+		return "no row"
+	}
+	return *text
+}
+
+// TestThePlainComparisonFindsAWrongForm changes one part of the form at a time, and each change shows as rows that the
+// plain comparison does not admit.
+func TestThePlainComparisonFindsAWrongForm(t *testing.T) {
+	t.Parallel()
+	database := openPolicyFormStore(t)
+	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := metadata.Policies[0].Using
+	plain := plainRule(t, rule, metadata.Columns)
+	rows, known := protectedRows(t, projectRule{columns: metadata.Columns})
+	readers := map[string]formReader{}
+	for _, reader := range formReaders() {
+		readers[reader.name] = reader
+	}
+	for _, control := range []struct{ name, old, new, reader string }{
+		{"the arm without what is private", " and not coalesce(public.dispatch_privacy_active(), true)", "", "a full member outside a private project"},
+		{"the arm without its answer for no answer", "not coalesce(public.dispatch_privacy_active(), true)", "public.dispatch_privacy_active() is not true", "a full member where nothing says what is private"},
+		{"the arm without the full member", "public.dispatch_viewer_open() and not coalesce", "not coalesce", "a limited member with everything public"},
+		{"the lookup without the null", ` and array_position("target_project_keys", null) is null`, "", "a full member outside a private project"},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			wrong := strings.ReplaceAll(rule, control.old, control.new)
+			if wrong == rule {
+				t.Fatalf("the rule does not hold %q:\n%s", control.old, rule)
+			}
+			asFormReader(t, database, readers[control.reader], func(tx pgx.Tx) {
+				for name, tried := range map[string]string{"the rule": rule, "the control": wrong} {
+					reading, err := readRuleBesidePlain(t.Context(), tx, rows, known, tried, plain)
+					if err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+					if gained := reading.Gained + reading.UnknownGained; (gained != 0) != (tried == wrong) {
+						t.Errorf("%s gains %d rows for %s, want some: %t", name, gained, control.reader, tried == wrong)
+					}
+				}
+			})
+		})
+	}
+}
+
+// countedReader makes each function that a rule asks about its reader count its own calls in a sequence. They answer the
+// readers of formReaders as the functions that they replace.
+const countedReader = `
+	create sequence public.asked_projects;
+	create sequence public.asked_open;
+	create sequence public.asked_private;
+	create or replace function public.dispatch_viewer_projects() returns text[] language plpgsql stable security definer as $$
+	begin
+		perform nextval('public.asked_projects');
+		return string_to_array(current_setting('dispatch.viewer_sees', true), ',');
+	end $$;
+	create or replace function public.dispatch_viewer_open() returns boolean language plpgsql stable security definer as $$
+	begin
+		perform nextval('public.asked_open');
+		return coalesce(current_setting('dispatch.viewer_open', true) = 'true', false);
+	end $$;
+	create or replace function public.dispatch_privacy_active() returns boolean language plpgsql stable security definer as $$
+	begin
+		perform nextval('public.asked_private');
+		return exists (select from public.projects where visibility = 'private');
+	end $$`
+
+// TestEveryPolicyAsksForItsReaderOnceAStatement counts what each rule asks while it judges thousands of rows: at most
+// once for each place in its text.
+func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
+	t.Parallel()
+	database := openPolicyFormStore(t)
+	const bare = `"project_key" = any(public.dispatch_viewer_projects())`
+	rules := append(projectRulesOf(t, database), projectRule{installed: bare, policies: []string{"control"}, columns: []RowSecurityColumn{{"project_key", "text"}}})
+	for _, reader := range formReaders() {
+		if reader.name != "a full member with everything public" && reader.name != "a full member outside a private project" && reader.name != "a limited member outside a private project" {
+			continue
+		}
+		reader.changes = append(slices.Clone(reader.changes), countedReader)
+		t.Run(reader.name, func(t *testing.T) {
+			for _, rule := range rules {
+				asFormReader(t, database, reader, func(tx pgx.Tx) {
+					rows, _ := protectedRows(t, rule)
+					var judged, admitted int
+					if err := tx.QueryRow(t.Context(), `with kinds as materialized (`+rows+`), held as materialized (
+							select kinds.* from kinds cross join generate_series(1, 3000 / (select count(*)::integer from kinds) + 1))
+						select count(*), count(*) filter (where `+rule.installed+`) from held`).Scan(&judged, &admitted); err != nil {
+						t.Fatalf("%v: %v", rule.policies, err)
+					}
+					if _, err := tx.Exec(t.Context(), "reset role"); err != nil {
+						t.Fatal(err)
+					}
+					asked := map[string]int{"dispatch_viewer_projects": 0, "dispatch_viewer_open": 0, "dispatch_privacy_active": 0}
+					again := false
+					for function, sequence := range map[string]string{
+						"dispatch_viewer_projects": "asked_projects", "dispatch_viewer_open": "asked_open", "dispatch_privacy_active": "asked_private",
+					} {
+						var calls int
+						if err := tx.QueryRow(t.Context(), `select case when is_called then last_value else 0 end from public.`+sequence).Scan(&calls); err != nil {
+							t.Fatal(err)
+						}
+						asked[function] = calls
+						again = again || calls > strings.Count(rule.installed, function+"(")
+					}
+					if again != (rule.installed == bare) || judged < 3000 || admitted == 0 {
+						t.Errorf("%v judges %d rows, admits %d and asks %v", rule.policies, judged, admitted, asked)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestEveryPolicyTakesTheProjectsFromASubquery: PostgreSQL calls a function that is the argument of unnest while it
+// plans, once for each place that reads the table.
+func TestEveryPolicyTakesTheProjectsFromASubquery(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const bare = `select tablename || ' ' || policyname from pg_policies where schemaname = 'public'
+		and concat(qual, with_check) ~ 'unnest\((public\.)?dispatch_viewer_projects\(\)\)' order by 1`
+	if got := readNames(t, database.Pool, bare); len(got) != 0 {
+		t.Errorf("policies that hand unnest the bare function: %v", got)
+	}
+	changeRow(t, database, `create policy calls_while_planning on events using (project_key in (select unnest(public.dispatch_viewer_projects())))`)
+	if got := readNames(t, database.Pool, bare); !slices.Contains(got, "events calls_while_planning") {
+		t.Errorf("the catalogue read finds no policy with the bare function: %v", got)
+	}
+}
+
+// TestNoPolicyReadsItsOwnRowInASubquery: the server copies the policies of a partitioned table onto its partitions, and
+// PostgreSQL refuses the copy of a policy in which a subquery names a column of the table.
+func TestNoPolicyReadsItsOwnRowInASubquery(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	read := func() []string {
+		t.Helper()
+		return readNames(t, database.Pool, `select c.relname || ' ' || p.polname from pg_policy p join pg_class c on c.oid = p.polrelid
+			where c.relnamespace = 'public'::regnamespace and concat(p.polqual::text, p.polwithcheck::text) ~ ':varlevelsup [1-9]' order by 1`)
+	}
+	// A post asks for its run, and the insert of an opened hit for the search that the hit names. Neither table has a
+	// partition.
+	unpartitioned := []string{"going_request_posts dispatch_row_security", "search_opened_hits dispatch_search_opened_hits_insert"}
+	if got := read(); !slices.Equal(got, unpartitioned) {
+		t.Errorf("policies that name a column of their own table in a subquery: %v, want %v", got, unpartitioned)
+	}
+	changeRow(t, database, `create policy reads_its_row on events using (exists (select from projects p where p.key = project_key))`)
+	if got := read(); !slices.Contains(got, "events reads_its_row") {
+		t.Errorf("the catalogue read finds no policy that reads its own row: %v", got)
+	}
+}
+
+// TestOnlyARuleForRequestsAsksWhatIsPublic: every login can set dispatch.viewer_open for itself, so a rule or a function
+// of another login that asks for it would open every row to that login.
+func TestOnlyARuleForRequestsAsksWhatIsPublic(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if got := readNames(t, database.Pool, `select tablename || ' ' || policyname from pg_policies where schemaname = 'public'
+		and roles <> array['dispatch_app']::name[] and concat(qual, with_check) ~ 'dispatch_viewer_|dispatch_privacy_active' order by 1`); len(got) != 0 {
+		t.Errorf("rules of other logins that ask for the reader of a request: %v", got)
+	}
+	const held = `select proname::text from pg_proc where pronamespace = 'public'::regnamespace
+		and prosrc ~ 'dispatch_viewer_open\(\) and not coalesce\(public.dispatch_privacy_active' `
+	if got := readNames(t, database.Pool, held+`order by 1`); len(got) == 0 {
+		t.Error("no function holds the rule of a policy, so the next check finds nothing")
+	}
+	if got := readNames(t, database.Pool, held+`and has_function_privilege('dispatch_row_limited', oid, 'execute') order by 1`); len(got) != 0 {
+		t.Errorf("functions with the open arm that a login without the request role may run: %v", got)
+	}
+	other := requestRowViewer
+	other.Projects, other.AllPublic = "array(select key from public.projects where visibility = 'public')", ""
+	for name := range RowSecurityClasses {
+		if table := RowSecurityClasses[name]; table.TargetOnly || len(table.CustomKeyColumns) != 0 && name != "search_records" && name != "search_opened_hits" {
+			continue
+		}
+		rule, err := RowSecurityPredicate(RowSecurityClasses, name, "", other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(rule, "dispatch_privacy_active") {
+			t.Errorf("the rule of %s asks what is private though its reader names no such question: %s", name, rule)
+		}
+	}
+}

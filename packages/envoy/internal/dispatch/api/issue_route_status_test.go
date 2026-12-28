@@ -535,6 +535,33 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 			t.Errorf("%s: holder_state/last_seen/takeable_at = %s, want %s", tc.name, got, tc.want)
 		}
 	}
+	outside := roster
+	outside.hides = func(holder model.Actor) bool { return holder.Project != nil && *holder.Project != "PUB" }
+	outside.shown = map[string]bool{"ses-live": true}
+	placed := func(id, project string) *model.IssueClaim {
+		held := claim("session", id)
+		held.Actor.Project = &project
+		return held
+	}
+	late := time.UnixMilli(lastSeen).Add(21 * time.Minute).UTC()
+	for _, tc := range []struct {
+		name  string
+		claim *model.IssueClaim
+		at    time.Time
+		want  string
+	}{
+		{"a live holder of a hidden project", placed("ses-live", "PRIV"), now, "unknown null null"},
+		{"an unresponsive holder of a hidden project", placed("ses-stalled", "PRIV"), now, "unknown null null"},
+		{"the same once its claim can be taken", placed("ses-stalled", "PRIV"), late, "unknown null " + late.Format(time.RFC3339)},
+		{"an ended holder of a hidden project", placed("ses-ended", "PRIV"), now, "unknown null " + now.Format(time.RFC3339)},
+		{"a hidden session whose claim names no project", claim("session", "ses-stalled"), now, "unknown null null"},
+		{"a visible holder", placed("ses-live", "PUB"), now, "live " + seen + " null"},
+		{"an ended holder whose claim names no project", claim("session", "ses-ended"), now, "gone null " + now.Format(time.RFC3339)},
+	} {
+		if got := text(outside.claimLiveness(tc.claim, tc.at)); got != tc.want {
+			t.Errorf("%s, to a reader outside its project: %s, want %s", tc.name, got, tc.want)
+		}
+	}
 	silent := routeRoster{reason: model.RouteReasonUnreachable}
 	if got := text(silent.claimLiveness(claim("session", "ses-live"), now)); got != "unknown null null" {
 		t.Fatalf("with no list to judge by: %s, want unknown null null", got)
@@ -618,7 +645,7 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 	t.Helper()
 	deps := served.deps
 	deps.System = storetest.SecondProcess(t, served.deps.System)
-	deps.Store = storetest.Request(t, deps.System)
+	deps.Store = storetest.RequestAsReleased(t, deps.System)
 	deps.Notices = nil
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)
@@ -767,7 +794,7 @@ const (
 	hiddenHolderStalledSession = "session:" + interruptTestSession
 )
 
-type hiddenHolderRig struct {
+type hiddenRouteRig struct {
 	handler    http.Handler
 	database   *store.Store
 	served     *server
@@ -777,7 +804,7 @@ type hiddenHolderRig struct {
 	restrict   func()
 }
 
-func newHiddenHolderRig(t *testing.T) *hiddenHolderRig {
+func newHiddenRouteRig(t *testing.T) *hiddenRouteRig {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
@@ -791,7 +818,7 @@ func newHiddenHolderRig(t *testing.T) *hiddenHolderRig {
 		})
 	}))
 	testcleanup.Add(t, listener.Close)
-	rig := &hiddenHolderRig{statements: &statementCounter{}, issues: map[string]string{}, asks: map[string]string{}}
+	rig := &hiddenRouteRig{statements: &statementCounter{}, issues: map[string]string{}, asks: map[string]string{}}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clocktest.Held(), tracer: rig.statements,
 	})
@@ -830,7 +857,7 @@ func newHiddenHolderRig(t *testing.T) *hiddenHolderRig {
 	return rig
 }
 
-func (rig *hiddenHolderRig) visibilityReads(since int) int {
+func (rig *hiddenRouteRig) visibilityReads(since int) int {
 	rig.statements.mu.Lock()
 	defer rig.statements.mu.Unlock()
 	reads := 0
@@ -881,7 +908,7 @@ func routeReaches(t *testing.T, body []byte) map[string]string {
 
 func TestARouteHeldByAHiddenSessionReachesNobody(t *testing.T) {
 	t.Parallel()
-	rig := newHiddenHolderRig(t)
+	rig := newHiddenRouteRig(t)
 	const nobody = "no_holder null"
 	held := map[string]string{
 		hiddenHolderLiveRole:       "live " + plannerSessionID,
@@ -957,7 +984,7 @@ func TestARouteHeldByAHiddenSessionReachesNobody(t *testing.T) {
 
 func TestARouteStatusFilterJudgesAHiddenHolderAsNobody(t *testing.T) {
 	t.Parallel()
-	rig := newHiddenHolderRig(t)
+	rig := newHiddenRouteRig(t)
 	rig.restrict()
 	for login, want := range map[string]map[string][]string{
 		"alice": {
@@ -1013,7 +1040,7 @@ func TestARouteStatusFilterJudgesAHiddenHolderAsNobody(t *testing.T) {
 
 func TestARouteRosterResolvesAnUnreadRequestViewer(t *testing.T) {
 	t.Parallel()
-	rig := newHiddenHolderRig(t)
+	rig := newHiddenRouteRig(t)
 	rig.restrict()
 	rig.served.deps.ListenerRosterUncached = true
 	reach := func(ctx context.Context) string {

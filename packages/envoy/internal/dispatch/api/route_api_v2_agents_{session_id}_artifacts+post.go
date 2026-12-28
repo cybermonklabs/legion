@@ -1,15 +1,17 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerAllocatesArtifactAddress, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Auth: authAny, Versions: onlyV2,
-		Sight: sightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerAllocatesArtifactAddress, store.OwnerNumbersArtifactVersion, store.OwnerStatesDerivedGraph},
+		Method:     http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerOwnSession}, Versions: onlyV2,
+		Sight: sightFiltered,
 		Description: "Upload a file or image to an agent's conversation: ref_key agent/<session_id>/<slug>, addressed " +
 			"dispatch://agent/<session_id>/artifact/<slug>. " + artifactUploadText + " A conversation holds files and " +
 			"images only. " + fileUploadPreconditionText + " " +
@@ -17,10 +19,10 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactUploadRefusals(", a markdown document, as JSON content or a text/markdown file") +
 			" No event is appended. A caller whose credential proves a session of its own uploads only into that " +
 			"session: any other session_id is 403 SESSION_SCOPE; a session_id that is no session id is 400 " +
-			"INVALID_SESSION_ID, for a caller that sees every row, and a caller that does not gets the 404 of a " +
-			"conversation it may not read first, whatever the session_id's shape. A hidden same-name file is not " +
-			"replaced: the upload creates the caller's own file at the next free slug and returns none of the " +
-			"hidden file's versions.",
+			"INVALID_SESSION_ID. A limited member who names a session that they may not see gets 404 NOT_FOUND, as for " +
+			"one that does not exist, before the file is read. Each version belongs to its own writer, and the current file belongs to the " +
+			"latest version's writer. A hidden same-name file is not replaced: the upload creates the caller's " +
+			"own file at the next free slug and returns none of the hidden file's versions.",
 		Handler:  s.uploadAgentArtifactV2,
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonAgentArtifactUpload{}},
@@ -29,7 +31,8 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeSession, SessionPath: "session_id",
-		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
-		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal),
+		Replay: replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
+		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal,
+			apicode.Refusal{Condition: apicode.ConversationOutOfReach, Code: apicode.NotFound}),
 	}
 })

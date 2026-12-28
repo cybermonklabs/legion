@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -229,7 +228,7 @@ func TestAgentReadsKeepUnplacedIdentityIndependentOfPodLabels(t *testing.T) {
 		seedExec(t, f.rig.database, "record the second session's sole person",
 			`insert into agent_sessions (id, person) values ($1, $2)`, byStoredOwner, sightControl)
 	})
-	check := func(t *testing.T, controlRestricted bool, controlWant []string) {
+	check := func(t *testing.T, controlWant []string) {
 		t.Helper()
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
@@ -238,22 +237,15 @@ func TestAgentReadsKeepUnplacedIdentityIndependentOfPodLabels(t *testing.T) {
 					target += "?id=" + byOwnerLabel + "&id=" + byStoredOwner
 				}
 				for _, viewer := range []struct {
-					login      string
-					restricted bool
-					want       []string
+					login string
+					want  []string
 				}{
-					{sightControl, controlRestricted, controlWant},
-					{sightOutsider, false, []string{byOwnerLabel, byStoredOwner}},
-					{foreignOwner, false, []string{byOwnerLabel, byStoredOwner}},
-					{sightRestricted, true, nil},
+					{sightControl, controlWant},
+					{sightOutsider, []string{byOwnerLabel, byStoredOwner}},
+					{foreignOwner, []string{byOwnerLabel, byStoredOwner}},
+					{sightRestricted, nil},
 				} {
 					response := dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, viewer.login)
-					if viewer.restricted {
-						if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
-							t.Errorf("GET %s as restricted %s: %d %s, want 403 %s", target, viewer.login, response.Code, response.Body.String(), apicode.RestrictedMember.Name())
-						}
-						continue
-					}
 					if response.Code != http.StatusOK {
 						t.Fatalf("GET %s as %s: %d %s", target, viewer.login, response.Code, response.Body.String())
 					}
@@ -281,32 +273,16 @@ func TestAgentReadsKeepUnplacedIdentityIndependentOfPodLabels(t *testing.T) {
 			}
 		}
 	}
-	checkRosterSQL := func(t *testing.T, login string, sees []string, want []string) {
-		t.Helper()
-		ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: sees})
-		seen, err := visibleSessions(ctx, f.rig.database.Pool, []string{byOwnerLabel, byStoredOwner}, model.Viewer{
-			Person: login, Sees: sees, Restricted: true, AnyPrivate: true,
-		})
-		if err != nil {
-			t.Fatalf("visibleSessions for restricted %s: %v", login, err)
-		}
-		var got []string
-		for id := range seen {
-			got = append(got, id)
-		}
-		slices.Sort(got)
-		if !slices.Equal(got, want) {
-			t.Errorf("visibleSessions for restricted %s: %q, want %q", login, got, want)
-		}
-	}
 	t.Run("full members", func(t *testing.T) {
-		check(t, false, []string{byOwnerLabel, byStoredOwner})
-		checkRosterSQL(t, sightRestricted, []string{sightSeen}, nil)
+		check(t, []string{byOwnerLabel, byStoredOwner})
 	})
 	seedMember(t, f.rig.database, f.rig.deps, sightControl, "restricted", sightHidden)
+	t.Run("limited sole person of an incomplete history", func(t *testing.T) {
+		check(t, nil)
+	})
+	storetest.CompleteSessionHistory(t, f.rig.database)
 	t.Run("limited sole person", func(t *testing.T) {
-		check(t, true, []string{byStoredOwner})
-		checkRosterSQL(t, sightControl, []string{sightHidden}, []string{byStoredOwner})
+		check(t, []string{byStoredOwner})
 	})
 }
 
@@ -564,4 +540,101 @@ func agentPodDemandReader(t *testing.T, world *driveWorld) *podview.Reader {
 		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
 		MonitoringAPI: monitor.URL, BigQueryAPI: monitor.URL, SpendTable: "example-project.spend.why",
 	}, monitor.Client(), time.Now, world.rig.database.Pool)
+}
+
+type podMetricsRuleControl struct {
+	PodReader
+	t       *testing.T
+	metrics *podview.Reader
+	denied  bool
+}
+
+func (r *podMetricsRuleControl) Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error) {
+	if r.denied {
+		ctx = store.WithOwnerRules(expectRuleRefusal(r.t, ctx, store.OwnerReadsPodMetrics), "GET /pods without its owner declaration", nil)
+	}
+	return r.metrics.Read(ctx, sessions)
+}
+
+func TestAgentPodsReadsServerMetricsOnlyForVisibleSessions(t *testing.T) {
+	const visible = "session-of-SEEN-metrics"
+	listener := agentPodTestServer(t, `[{"session_id":"`+visible+`"},{"session_id":"`+sightHiddenSession+`"}]`)
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.URL}), func(f *sightFixture) {
+		seedExec(t, f.rig.database, "place the visible metric session",
+			`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
+				values ($1, 'SEEN', true, '{SEEN}')`, visible)
+	})
+	bindings := agentPodTestReader(t, []map[string]string{
+		agentPodBinding(visible, "example-visible-pod", "outsider"),
+		agentPodBinding(sightHiddenSession, "example-hidden-pod", "control"),
+	}, nil)
+	var hiddenSeries atomic.Int32
+	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if strings.Contains(r.PostForm.Get("query"), "example-hidden-pod") {
+			hiddenSeries.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	testcleanup.Add(t, monitor.Close)
+	seedExec(t, f.rig.database, "store visible and hidden metric figures", `
+		insert into podview_metric_cache (metric, session_id, asked_at, source, read_at, spend_usd)
+		values ('spend', $1, now() - interval '1 day', 'example-project.spend.why', now(), 804.28),
+			('spend', $2, now() - interval '1 day', 'example-project.spend.why', now(), 9000)`, visible, sightHiddenSession)
+	seedExec(t, f.rig.database, "hold metric refreshes",
+		`update podview_metric_refreshes set attempted_at = now(), held_until = now() + interval '1 hour'`)
+	reader := &podMetricsRuleControl{PodReader: bindings, t: t}
+	f.rig.served.deps.PodView = reader
+	read := func(prefix, login, query string) []agentPodRow {
+		t.Helper()
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, prefix+"/agents/pods"+query, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("pods as %s = %d %s", login, response.Code, response.Body.String())
+		}
+		return decodeBody[page[agentPodRow]](t, response).Items
+	}
+	demand := func(session string) bool {
+		t.Helper()
+		var fresh bool
+		if err := f.rig.database.Pool.QueryRow(t.Context(),
+			`select asked_at > now() - interval '1 minute' from podview_metric_cache where session_id = $1`, session).Scan(&fresh); err != nil {
+			t.Fatal(err)
+		}
+		return fresh
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix, func(t *testing.T) {
+			reader.metrics = podview.New(t.Context(), podview.Config{
+				Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
+				MonitoringAPI: monitor.URL, SpendTable: "example-project.spend.why",
+			}, monitor.Client(), time.Now, f.rig.served.deps.Store.Pool)
+			seedExec(t, f.rig.database, "age demand", `update podview_metric_cache set asked_at = now() - interval '1 day'`)
+			reader.denied = true
+			rows := read(prefix, sightOutsider, "?id="+visible)
+			if len(rows) != 1 || rows[0].SpendUSD != nil || rows[0].SpendReadAt != nil || demand(visible) {
+				t.Fatalf("undeclared owner operation = %+v, want missing figures and no demand", rows)
+			}
+			reader.denied = false
+			rows = read(prefix, sightOutsider, "?id="+visible+"&id="+sightHiddenSession)
+			if len(rows) != 1 || rows[0].SessionID != visible || rows[0].SpendUSD == nil ||
+				*rows[0].SpendUSD != 804.28 || rows[0].SpendReadAt == nil || !demand(visible) {
+				t.Fatalf("visible metrics = %+v, want saved figures and demand", rows)
+			}
+			if demand(sightHiddenSession) || hiddenSeries.Load() != 0 {
+				t.Fatal("hidden session was read or recorded as demand")
+			}
+			if rows := read(prefix, sightOutsider, "?id=missing-session"); len(rows) != 0 {
+				t.Fatalf("missing session returned %+v", rows)
+			}
+			rows = read(prefix, sightControl, "?id="+sightHiddenSession)
+			if len(rows) != 1 || rows[0].SpendUSD == nil || *rows[0].SpendUSD != 9000 ||
+				!demand(sightHiddenSession) || hiddenSeries.Load() == 0 {
+				t.Fatalf("authorized hidden-session control = %+v, want its figures, series read and demand", rows)
+			}
+			hiddenSeries.Store(0)
+		})
+	}
 }

@@ -20,8 +20,8 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 	first := seedLiveNote(t, database)
 	var second int64
 	if err := database.Pool.QueryRow(ctx, `insert into events
-		(issue_key, type, actor, payload, notify, seq, copied_project_keys, copied_reader_people)
-		values ('HOME-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 2, '{SOURCE}', '{carol}')
+		(issue_key, type, actor, payload, notify, seq, copied_project_keys)
+		values ('HOME-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 2, '{SOURCE}')
 		returning id`).Scan(&second); err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +29,10 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 		(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
 		values ($1, 'reviewer', 'HOME-1', 'comment.created', 1, 'expired', now())`, second)
 	const message = "61616161-6161-4161-8161-616161616161"
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, copied_project_keys, copied_reader_people)
-		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'earlier summary', '{MOVED}', '{carol}')`, message)
+	changeRow(t, database, `insert into messages (id, issue_key, author, body, copied_project_keys)
+		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'earlier summary', '{MOVED}')`, message)
+	changeRow(t, database, `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
+		values ('carol', $1, 'message', 'HOME', 'HOME-1', now())`, message)
 	changeRow(t, database, `insert into messages (issue_key, author, body)
 		values ('HOME-1', '{"kind":"user","id":"carol"}', 'ordinary positive control')`)
 	if err := database.FillKeys(ctx, discardLog); err != nil {
@@ -61,8 +63,7 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 			"issue_key": "HOME-1", "type": kind, "actor": map[string]any{"kind": "system", "id": "dispatch-outbox"},
 			"payload": payload, "seq": index + 3, "notify": false, "subject_project": "HOME",
 			"copied_project_keys": "{MOVED}", "copied_owner_required": false, "copied_parties": "{}",
-			"copied_reader_people": "{carol}", "target_project_keys": "{MOVED}",
-			"target_owner_required": false, "target_parties": "{}", "reader_person": "carol",
+			"target_project_keys": "{MOVED}", "target_owner_required": false, "target_parties": "{}",
 		})
 	}
 	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $1, posted_at = now()
@@ -77,28 +78,28 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 		Scan(&role, &ids); err != nil || role != "reviewer" || !slices.Equal(ids, []int64{first, second}) {
 		t.Fatalf("repaired identity role=%s ids=%v (%v)", role, ids, err)
 	}
-	rows, err := database.Pool.Query(ctx, `select target_project_keys, reader_person from messages where id = $1
-		union all select target_project_keys, reader_person from events
-		where type like 'message.%' or type = 'role.undelivered'`, message)
+	rows, err := database.Pool.Query(ctx, `select target_project_keys from messages where id = $1
+		union all select target_project_keys from events
+		where type like 'message.%' or type = 'role.undelivered'
+		union all select target_project_keys from user_threads where thread_id = $1`, message)
 	if err != nil {
 		t.Fatal(err)
 	}
 	count := 0
 	for rows.Next() {
 		var projects []string
-		var reader *string
-		if err := rows.Scan(&projects, &reader); err != nil {
+		if err := rows.Scan(&projects); err != nil {
 			rows.Close()
 			t.Fatal(err)
 		}
-		if !slices.Equal(projects, []string{"HOME", "MOVED", "SOURCE"}) || reader == nil || *reader != "carol" {
-			t.Errorf("copied protection projects=%v reader=%v, want [HOME MOVED SOURCE] carol", projects, reader)
+		if !slices.Equal(projects, []string{"HOME", "MOVED", "SOURCE"}) {
+			t.Errorf("copied protection projects=%v, want [HOME MOVED SOURCE]", projects)
 		}
 		count++
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil || count != 5 {
-		t.Fatalf("read %d repaired rows (%v), want the message and four events", count, err)
+	if err := rows.Err(); err != nil || count != 6 {
+		t.Fatalf("read %d repaired rows (%v), want the message, four events and the thread", count, err)
 	}
 	var ordinaryAfter, fillsAfter string
 	if err := database.Pool.QueryRow(ctx, `select to_jsonb(t)::text from messages t
@@ -225,6 +226,11 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 			}); err != nil {
 				t.Fatal(err)
 			}
+			const reply = "67676767-6767-4767-8767-676767676767"
+			changeRow(t, database, `insert into messages (id, issue_key, target, author, body, in_reply_to, replies_to_quote)
+				select $1, issue_key, target, '{"kind":"user","id":"dave"}', 'a reply', id, 'unverified summary' from messages where id = $2`, reply, message)
+			changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
+				select issue_key, 'message.created', author, jsonb_build_object('id', id), false, 7 from messages where id = $1`, message)
 			changeRow(t, database, `insert into live_undelivered_marks_owed (message_id)
 				select $1::uuid from generate_series(1, $2::integer)`, message, UndeliveredMarksBatch)
 			const retained = `select
@@ -278,12 +284,82 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 				if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != UndeliveredMarksBatch || repaired != 1 {
 					t.Fatalf("resolved source took=%d repaired=%d (%v), want a retried repair", taken, repaired, err)
 				}
+				return
+			}
+
+			age := func() {
+				changeRow(t, database, `update live_undelivered_marks_owed set next_attempt_at = '-infinity', created_at = now() - $1::interval`, undeliveredMarkPatience)
+			}
+			everybody := []string{"HOME", "SOURCE", "MOVED", EveryProjectTarget}
+			if got := readableUndelivered(t, database, everybody...); got != 3 {
+				t.Fatalf("an all-public deployment shows %d of the summary, its reply and its event before the mark ends", got)
+			}
+			age()
+			if problem.name != "pending-note" {
+				changeRow(t, database, `insert into live_undelivered_marks_owed (message_id, next_attempt_at) values ($1, 'infinity')`, message)
+				if _, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || repaired != 0 {
+					t.Fatalf("drain beside a new mark repaired=%d (%v), want the message kept for a write that explains it", repaired, err)
+				}
+				age()
+			}
+			for {
+				taken, _, err := database.DrainUndeliveredMarks(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if taken == 0 {
+					break
+				}
+			}
+			if err := database.Pool.QueryRow(ctx, `select count(*) from live_undelivered_marks_owed`).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			if problem.cause == "" {
+				if pending == 0 {
+					t.Fatal("a mark ended while a key of its source was still owed")
+				}
+				return
+			}
+			if pending != 0 {
+				t.Fatalf("%d marks outlived %s", pending, undeliveredMarkPatience)
+			}
+			if got := readableUndelivered(t, database, everybody...); got != 3 {
+				t.Fatalf("an all-public deployment shows %d of the summary, its reply and its event once the mark ended", got)
+			}
+			if err := database.FillKeys(ctx, discardLog); err != nil {
+				t.Fatal(err)
+			}
+			changeRow(t, database, `update messages set body = body || ' edited' where id = $1`, message)
+			changeRow(t, database, `update projects set visibility = 'private' where key = 'MOVED'`)
+			if got := readableUndelivered(t, database, "HOME", "SOURCE", "MOVED"); got != 0 {
+				t.Errorf("a member who may not read every project reads %d of the summary, its reply and its event", got)
+			}
+			if got := readableUndelivered(t, database, everybody...); got != 3 {
+				t.Errorf("a member of every project reads %d of the summary, its reply and its event", got)
 			}
 		})
 	}
 }
 
 //nolint:paralleltest // It captures the process-wide default logger through logtest.SetDefault.
+func readableUndelivered(t *testing.T, database *Store, sees ...string) int {
+	t.Helper()
+	var readable int
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local role dispatch_app`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_person', 'dave', true),
+			set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_sees', $1, true)`, strings.Join(sees, ",")); err != nil {
+			return err
+		}
+		return tx.QueryRow(t.Context(), `select (select count(*) from messages) + (select count(*) from events where type = 'message.created')`).Scan(&readable)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return readable
+}
+
 func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 	database := openTestStore(t)
 	ctx := t.Context()
@@ -323,6 +399,18 @@ func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 }
 
 //nolint:paralleltest // It captures the process-wide default logger through logtest.SetDefault.
+func TestUndeliveredMarksOfAMissingMessageEnd(t *testing.T) {
+	database := openTestStore(t)
+	changeRow(t, database, `insert into live_undelivered_marks_owed (message_id) values (gen_random_uuid())`)
+	if taken, repaired, err := database.DrainUndeliveredMarks(t.Context()); err != nil || taken != 1 || repaired != 0 {
+		t.Fatalf("drain took=%d repaired=%d (%v), want the mark taken with nothing to repair", taken, repaired, err)
+	}
+	var pending int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from live_undelivered_marks_owed`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("%d marks of a missing message remain (%v)", pending, err)
+	}
+}
+
 func TestUndeliveredMarksDeferAnOwnerWithoutLockingItsMessage(t *testing.T) {
 	database := openTestStore(t)
 	ctx := t.Context()
@@ -330,8 +418,8 @@ func TestUndeliveredMarksDeferAnOwnerWithoutLockingItsMessage(t *testing.T) {
 	plant(t, database, "issues", map[string]any{"key": "HOME-2", "project_key": "HOME", "number": 2})
 	var nextEvent int64
 	if err := database.Pool.QueryRow(ctx, `insert into events
-		(issue_key, type, actor, payload, notify, seq, copied_project_keys, copied_reader_people)
-		values ('HOME-2', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 1, '{SOURCE}', '{carol}')
+		(issue_key, type, actor, payload, notify, seq, copied_project_keys)
+		values ('HOME-2', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 1, '{SOURCE}')
 		returning id`).Scan(&nextEvent); err != nil {
 		t.Fatal(err)
 	}

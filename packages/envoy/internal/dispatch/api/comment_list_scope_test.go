@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -50,11 +49,52 @@ func (r *listReadStatements) take() []listReadStatement {
 	return sent
 }
 
+type listReadNode struct {
+	NodeType         string         `json:"Node Type"`
+	Schema           string         `json:"Schema"`
+	RelationName     string         `json:"Relation Name"`
+	Rows             float64        `json:"Actual Rows"`
+	Loops            float64        `json:"Actual Loops"`
+	RemovedByFilter  float64        `json:"Rows Removed by Filter"`
+	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck"`
+	Hit              int64          `json:"Shared Hit Blocks"`
+	Read             int64          `json:"Shared Read Blocks"`
+	Plans            []listReadNode `json:"Plans"`
+}
+
+func (node listReadNode) rowsExamined() float64 {
+	rows := 0.0
+	if node.RelationName != "" && strings.HasSuffix(node.NodeType, " Scan") &&
+		node.Schema != "pg_catalog" && node.Schema != "information_schema" && node.Schema != "pg_toast" {
+		rows = (node.Rows + node.RemovedByFilter + node.RemovedByRecheck) * node.Loops
+	}
+	for _, child := range node.Plans {
+		rows += child.rowsExamined()
+	}
+	return rows
+}
+
+type listReadCost struct {
+	buffers int64
+	rows    float64
+}
+
 func readBuffers(t *testing.T, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, sent []listReadStatement) int64 {
 	t.Helper()
-	var buffers int64
+	return readListWork(t, pool, sent, false).buffers
+}
+
+func readListWork(t *testing.T, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, sent []listReadStatement, examineRows bool) listReadCost {
+	t.Helper()
+	explain := "explain (analyze, buffers, format json) "
+	if examineRows {
+		explain = "explain (analyze, buffers, verbose, format json) "
+	}
+	var cost listReadCost
 	reads := 0
 	for _, statement := range sent {
 		head := strings.ToLower(strings.TrimSpace(statement.sql))
@@ -63,24 +103,24 @@ func readBuffers(t *testing.T, pool interface {
 		}
 		reads++
 		var planJSON []byte
-		if err := pool.QueryRow(context.Background(), "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&planJSON); err != nil {
+		if err := pool.QueryRow(context.Background(), explain+statement.sql, statement.args...).Scan(&planJSON); err != nil {
 			t.Fatalf("explain %s: %v", statement.sql, err)
 		}
 		var plans []struct {
-			Plan struct {
-				Hit  int64 `json:"Shared Hit Blocks"`
-				Read int64 `json:"Shared Read Blocks"`
-			} `json:"Plan"`
+			Plan listReadNode `json:"Plan"`
 		}
 		if err := json.Unmarshal(planJSON, &plans); err != nil || len(plans) != 1 {
 			t.Fatalf("decode the plan of %s: %v (%s)", statement.sql, err, planJSON)
 		}
-		buffers += plans[0].Plan.Hit + plans[0].Plan.Read
+		cost.buffers += plans[0].Plan.Hit + plans[0].Plan.Read
+		if examineRows {
+			cost.rows += plans[0].Plan.rowsExamined()
+		}
 	}
 	if reads == 0 {
 		t.Fatalf("the read sent no statement that reads (%d sent), so nothing of it was counted", len(sent))
 	}
-	return buffers
+	return cost
 }
 
 type longCommentList struct {
@@ -141,12 +181,26 @@ func (list *longCommentList) grow(t *testing.T, n int) {
 // 304 and a read after one comment is posted each touch the same buffers, give or take a page of an
 // index grown deeper, whether the issue holds 60 comments or 480: what a reader polling a large issue
 // pays does not grow with it. Each read is counted on the statements it sends, each run again under
-// EXPLAIN (readBuffers), so the count does not hang on the machine's load.
+// EXPLAIN (readListWork), so the count does not hang on the machine's load. Each statement counts at
+// its second run on one connection, since the first also reads catalogue pages for the names in it.
+// The rows examined are held as well: a read of every comment of a compact list fits in the buffers
+// allowed.
 func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) {
 	t.Parallel()
 	list := newLongCommentList(t, "COSTL")
-	pool, target := list.database.Pool, list.target
-	type cost struct{ conditional, update int64 }
+	target := list.target
+	type cost struct{ conditional, update listReadCost }
+	work := func() listReadCost {
+		t.Helper()
+		sent := list.recorder.take()
+		connection, err := list.database.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatalf("take a connection to explain the read on: %v", err)
+		}
+		defer connection.Release()
+		readListWork(t, connection, sent, true)
+		return readListWork(t, connection, sent, true)
+	}
 	measure := func(n int) cost {
 		t.Helper()
 		list.grow(t, n)
@@ -157,7 +211,7 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 			t.Fatalf("GET %s of %d comments with the validator just given: status=%d, want 304", target, list.held, conditional.Code)
 		}
 		var measured cost
-		measured.conditional = readBuffers(t, pool, list.recorder.take())
+		measured.conditional = work()
 		list.world.comment(t, map[string]any{"body": "One more."})
 		list.held++
 		list.world.settle(t)
@@ -168,18 +222,29 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true}) == nil {
 			t.Fatalf("GET %s of %d comments kept no list, so no update was measured", target, list.held)
 		}
-		measured.update = readBuffers(t, pool, list.recorder.take())
+		measured.update = work()
 		return measured
 	}
 	short, long := measure(60), measure(480)
 	const slack = 64
-	if long.conditional > short.conditional+slack {
-		t.Errorf("a 304 reads %d buffers of a list of %d comments and %d of one of about 60: the validator reads the comments", long.conditional, list.held, short.conditional)
+	if long.conditional.buffers > short.conditional.buffers+slack {
+		t.Errorf("a 304 reads %d buffers of a list of %d comments and %d of one of about 60: the validator reads the comments", long.conditional.buffers, list.held, short.conditional.buffers)
 	}
-	if long.update > short.update+slack {
-		t.Errorf("an update after one comment reads %d buffers of a list of %d comments and %d of one of about 60: the update reads comments no mark names", long.update, list.held, short.update)
+	if long.update.buffers > short.update.buffers+slack {
+		t.Errorf("an update after one comment reads %d buffers of a list of %d comments and %d of one of about 60: the update reads comments no mark names", long.update.buffers, list.held, short.update.buffers)
 	}
-	t.Logf("buffers: 304 %d (about 60 comments) and %d (%d); update %d and %d", short.conditional, long.conditional, list.held, short.update, long.update)
+	if long.conditional.rows > short.conditional.rows+slack {
+		t.Errorf("a 304 examines %.0f rows of a list of %d comments and %.0f of one of about 60: the validator reads the comments",
+			long.conditional.rows, list.held, short.conditional.rows)
+	}
+	if long.update.rows > short.update.rows+slack {
+		t.Errorf("an update after one comment examines %.0f rows of a list of %d comments and %.0f of one of about 60: the update reads comments no mark names",
+			long.update.rows, list.held, short.update.rows)
+	}
+	t.Logf("rows examined: 304 %.0f (about 60 comments) and %.0f (%d); update %.0f and %.0f",
+		short.conditional.rows, long.conditional.rows, list.held, short.update.rows, long.update.rows)
+	t.Logf("buffers: 304 %d (about 60 comments) and %d (%d); update %d and %d",
+		short.conditional.buffers, long.conditional.buffers, list.held, short.update.buffers, long.update.buffers)
 }
 
 // A whole build of a comment list - a read with no list kept, the first after a server starts and
@@ -291,12 +356,16 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	quoted := map[string]string{"alice": `"` + private.Artifact.ID + `"`, "bob": "null"}
 
-	basis, err := served.readCommentListBasis(store.WithSystemWork(context.Background()), issueOwner(world.issue))
+	everybody := served.commentListWarmReader(served.lifetime)
+	basis, err := served.readCommentListBasis(everybody, issueOwner(world.issue))
 	if err != nil {
 		t.Fatalf("read the list's basis: %v", err)
 	}
-	if _, err := served.commentListAnswer(store.WithSystemWork(context.Background()), everyReader, issueOwner(world.issue), "", world.issue, true, basis); err != nil {
+	if _, err := served.commentListAnswer(everybody, everyReader, issueOwner(world.issue), "", world.issue, true, basis); err != nil {
 		t.Fatalf("warm the list as every reader: %v", err)
+	}
+	if served.commentLists.get(commentListKey{owner: world.issue, trees: true}) == nil {
+		t.Fatal("the warmed list is not the one that everybody shares")
 	}
 	etags := map[string]string{}
 	for index, login := range []string{"alice", "bob", "alice", "bob", "bob", "alice"} {
@@ -324,53 +393,4 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	if got := replyBlockDocumentOf(t, answer, reply, "bob's read once the document opened to him"); got != `"`+private.Artifact.ID+`"` {
 		t.Fatalf("bob's read once the document opened to him: the reply's block names %s, want the document", got)
 	}
-}
-
-func TestACommentListRechecksOwnerWarmedRowsForRequestReadersAndCopiedParties(t *testing.T) {
-	t.Parallel()
-	const author, reader = "alice@example.com", "bob@example.com"
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t)})
-	seedPeople(t, database, author, reader)
-	issue := createTestIssue(t, handler, "WARMP", "An owner-warmed list with protected sources")
-	ordinary := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "An ordinary comment."}, author)).ID
-	authorOnly := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The source author's private comment."}, author)).ID
-	parties := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A comment retaining copied source parties."}, author)).ID
-	seedExec(t, database, "the comment's source-only reader", `update comments set reader_person = $2 where id = $1::uuid`, authorOnly, author)
-	seedExec(t, database, "the comment's copied source parties", `update comments set copied_project_keys = '{}', copied_owner_required = true, copied_parties = array['person:' || $2::text] where id = $1::uuid`, parties, author)
-	awaitBackgroundWrites(t, served)
-	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
-	key := commentListKey{owner: issue, trees: true}
-	warmed := served.commentLists.get(key)
-	if warmed == nil || len(warmed.rows) != 3 {
-		t.Fatal("the owner warmed no complete list of the three comments")
-	}
-	read := func(login string, want []string) {
-		t.Helper()
-		served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
-		body := commentListBody(t, listRead(t, handler, commentListOf(issue), listReadOptions{login: login, trees: true}), login+" reads the owner-warmed list")
-		var comments []model.Comment
-		if err := json.Unmarshal(body, &comments); err != nil {
-			t.Fatal(err)
-		}
-		ids := make([]string, len(comments))
-		for index, comment := range comments {
-			ids[index] = comment.ID
-		}
-		slices.Sort(ids)
-		want = slices.Sorted(slices.Values(want))
-		if !slices.Equal(ids, want) {
-			t.Fatalf("%s reads comments %v, want %v", login, ids, want)
-		}
-	}
-	read(reader, []string{ordinary, parties})
-	read(author, []string{ordinary, authorOnly, parties})
-	read(reader, []string{ordinary, parties})
-	for _, login := range []string{author, reader} {
-		seedMember(t, database, deps, login, "restricted", "WARMP")
-	}
-	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
-	read(author, []string{ordinary, authorOnly, parties})
-	read(reader, []string{ordinary})
-	read(author, []string{ordinary, authorOnly, parties})
-	read(reader, []string{ordinary})
 }

@@ -90,7 +90,8 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		select x.answer, x.answer->>'at', a.state, a.answer, `+asks.NodeAnswerColumn("a")+`
 		from asks a
 		left join (
-			`+answerEventsQuery(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
+			`+answerEventsQuery(`e.id as event_id, e.payload->'answer' as answer`, `events e`,
+		`e.id = any(array(select found.id from public.dispatch_ask_event_keys(array[$2::text]) found))`)+`
 		) x on x.event_id = $3
 		where a.id = $1
 	`, []any{askID, askID, eventID}, &markedAnswer, &markedAt, &askState, &askAnswer, &nodeAnswer)
@@ -260,6 +261,10 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
 			order by g.agreed_at desc, g.answer_event_id desc
 			limit $3 offset $4
+		), answers as materialized (
+			`+answerEventsQuery(`e.payload->>'id' as ask_id, e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at, e.actor as actor`,
+		`events e`, `e.id = any(array(select found.id
+				from public.dispatch_ask_event_keys(array(select g.ask_id::text from page g)) found))`)+`
 		)
 		select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 		       a.state, a.answer, `+asks.NodeAnswerColumn("a")+`,
@@ -270,11 +275,8 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 		left join agent_tokens token on token.id::text = g.token_id
 		left join lateral (
 			select x.event_id, x.at, x.actor
-			from (
-				`+answerEventsQuery(`e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at, e.actor as actor`,
-		`events e`, `e.payload->>'id' = g.ask_id::text`)+`
-			) x
-			where x.at > g.answer_at
+			from answers x
+			where x.ask_id = g.ask_id::text and x.at > g.answer_at
 			order by x.at, x.event_id
 			limit 1
 		) change on true

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -100,26 +101,49 @@ type undeliveredNote struct {
 	documentID string
 }
 
+// undeliveredWindowsQuery reads each window that is due a message. A window holds the notes of one issue and role that
+// the same readers may read: a message has the protection of every event it names, so an event of a private project,
+// or of one being made private, goes into a message of its own.
 const undeliveredWindowsQuery = `
 	with hold as (
 		select exists (select 1 from duty_holds where name = $3 and holder = $4 and expires_at > now()) as mine
-	), due as (
-		select issue_key, role, window_opened_at
+	), restricted as materialized (
+		select p.key from projects p
+		where p.visibility is distinct from 'public' or exists (
+			select from (
+				select state from project_privacy_preparations
+				where project_key = p.key order by revision desc limit 1
+			) newest
+			where newest.state is distinct from 'cancelled')
+	), waiting as materialized (
+		select issue_key, role, window_opened_at, event_id, event_type, keeps, reason,
+		       coalesce(item_ref, '') as item_ref, coalesce(artifact_id::text, '') as document_id, attempt_count,
+		       next_attempt_at is null or next_attempt_at <= now() as due,
+		       array(
+		           select key from restricted where key = any(target_project_keys)
+		           union all
+		           select '` + store.EveryProjectTarget + `'
+		           where '` + store.EveryProjectTarget + `' = any(target_project_keys) and exists (select from restricted)
+		           order by 1
+		       ) as restricted_keys,
+		       coalesce(target_owner_required, false) as owner_required
 		from outbox_role_undelivered_notes
 		where posted_at is null and window_opened_at <= now() - $1::interval
-		  and (next_attempt_at is null or next_attempt_at <= now())
 		  and (select mine from hold)
-		group by issue_key, role, window_opened_at
-		order by window_opened_at, issue_key, role
+	), due as (
+		select issue_key, role, window_opened_at, restricted_keys, owner_required,
+		       row_number() over (order by window_opened_at, issue_key, role, restricted_keys, owner_required) as place
+		from waiting
+		where due
+		group by issue_key, role, window_opened_at, restricted_keys, owner_required
+		order by place
 		limit $2
 	)
-	select n.issue_key, n.role, n.window_opened_at, n.event_id, n.event_type, n.keeps, n.reason,
-	       coalesce(n.item_ref, ''), coalesce(n.artifact_id::text, ''), n.attempt_count
+	select d.place, n.issue_key, n.role, n.window_opened_at, n.event_id, n.event_type, n.keeps, n.reason,
+	       n.item_ref, n.document_id, n.attempt_count
 	from due d
-	join outbox_role_undelivered_notes n
-	  on n.issue_key = d.issue_key and n.role = d.role and n.window_opened_at = d.window_opened_at
-	where n.posted_at is null
-	order by n.window_opened_at, n.issue_key, n.role, n.event_id
+	join waiting n using (issue_key, role, window_opened_at, restricted_keys, owner_required)
+	order by d.place, n.event_id
 `
 
 var undeliveredMessageNamespace = uuid.MustParse("6d3f4b2e-9a0c-5e1f-8b7a-2c4d6e8f0a1b")
@@ -184,17 +208,17 @@ func dueUndeliveredWindows(ctx context.Context, deps Deps, instance uuid.UUID) (
 		return nil, err
 	}
 	var windows []undeliveredWindow
+	var place int64
 	var issueKey, role string
 	var openedAt time.Time
 	var note undeliveredNote
 	var failures int
-	if _, err := pgx.ForEachRow(rows, []any{&issueKey, &role, &openedAt, &note.eventID, &note.eventType, &note.keeps,
+	if _, err := pgx.ForEachRow(rows, []any{&place, &issueKey, &role, &openedAt, &note.eventID, &note.eventType, &note.keeps,
 		&note.reason, &note.itemRef, &note.documentID, &failures}, func() error {
-		last := len(windows) - 1
-		if last < 0 || windows[last].issueKey != issueKey || windows[last].role != role || !windows[last].openedAt.Equal(openedAt) {
+		if place > int64(len(windows)) {
 			windows = append(windows, undeliveredWindow{issueKey: issueKey, role: role, openedAt: openedAt})
-			last++
 		}
+		last := len(windows) - 1
 		windows[last].notes = append(windows[last].notes, note)
 		windows[last].failures = max(windows[last].failures, failures)
 		return nil

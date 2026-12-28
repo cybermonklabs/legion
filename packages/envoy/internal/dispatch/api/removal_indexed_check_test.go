@@ -2,10 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -65,7 +69,8 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 func TestARemovalBlockedByTheReadTableEndsAtItsTransactionBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	trace := &statementTrace{}
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
 
 	createTestProject(t, handler, "TEST")
 	issue := titleIssue(t, handler, "A document removed behind a held lock")
@@ -101,6 +106,7 @@ func TestARemovalBlockedByTheReadTableEndsAtItsTransactionBound(t *testing.T) {
 		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 503 TRANSACTION_TIMEOUT: %s",
 			refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	}
+	requireRemovalLockTimeoutRefusal(t, trace.recorded(), pid)
 	testwait.Until(t, "the timed-out removal to release its write lock on artifacts", func() (bool, bool) {
 		var holdsWriteLock bool
 		if err := database.Pool.QueryRow(ctx, `
@@ -132,4 +138,37 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 		t.Fatalf("read whether the document's row stands: %v", err)
 	}
 	return stands
+}
+
+func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent, pid uint32) {
+	t.Helper()
+	const bound = `set_config('transaction_timeout', $1::text, true)`
+	const deleteArtifact = `delete from artifacts where id = $1`
+	bounded, refusals := false, 0
+	for _, event := range events {
+		if event.pid != pid || !event.ended {
+			continue
+		}
+		switch {
+		case removalTransactionBegins(event.sql):
+			bounded = false
+		case strings.Contains(event.sql, bound):
+			bounded = event.err == nil
+		case event.sql == deleteArtifact:
+			state := store.ReadSQLState(event.err)
+			if !bounded || !(errors.Is(event.err, context.DeadlineExceeded) ||
+				state.Is("25P04") || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
+				t.Fatalf("the removal's DELETE did not stop at the transaction bound (bound set: %t): %v", bounded, event.err)
+			}
+			refusals++
+		}
+	}
+	if refusals != 1 {
+		t.Fatalf("the removal's backend %d ran %d artifact DELETEs that stopped at the bound, want 1; statements: %v", pid, refusals, events)
+	}
+}
+
+func removalTransactionBegins(sql string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(sql))
+	return normalized == "begin" || strings.HasPrefix(normalized, "begin ") || strings.HasPrefix(normalized, "start transaction")
 }

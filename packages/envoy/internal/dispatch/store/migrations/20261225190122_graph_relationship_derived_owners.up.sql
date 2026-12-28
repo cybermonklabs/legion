@@ -47,7 +47,7 @@ as $$
     and not exists (
       select 1
       from public.projects p
-      where not (p.key = any(public.dispatch_viewer_projects()))
+      where not (p.key = any((select public.dispatch_viewer_projects())::text[]))
     )
 $$;
 
@@ -135,4 +135,3 @@ $$;
 
 revoke all on function public.dispatch_graph_node_recorded(text, text) from public;
 grant execute on function public.dispatch_graph_node_recorded(text, text) to dispatch_app;
-

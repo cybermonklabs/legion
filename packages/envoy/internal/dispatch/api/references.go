@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -65,32 +65,28 @@ func hiddenApprovalReferenceRequesters(ctx context.Context, q queryer, ids []str
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		select a.id::text, a.author, coalesce(i.project_key, ar.project_key, '')
+		select a.id::text, a.author
 		from asks a
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
-		where a.id::text = any($1::text[]) and a.kind = 'approval'
+		where a.id = `+canonicalIDs("$1")+` and a.kind = 'approval'
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read approval reference attribution: %w", err)
 	}
-	defer rows.Close()
-	var hidden map[string]model.Actor
-	sees := referenceSeen(ctx)
-	for rows.Next() {
-		var id, source string
-		var author model.Actor
-		if err := rows.Scan(&id, &author, &source); err != nil {
-			return nil, err
-		}
-		if hidesDispatchActor(author, source, sees) {
-			if hidden == nil {
-				hidden = make(map[string]model.Actor)
-			}
-			hidden[id] = author
-		}
+	requesters := make(map[string]model.Actor)
+	var id string
+	var author model.Actor
+	if _, err := pgx.ForEachRow(rows, []any{&id, &author}, func() error {
+		requesters[id], author = author, model.Actor{}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read approval reference attribution: %w", err)
 	}
-	return hidden, rows.Err()
+	hides, err := hiddenActorsOf(ctx, q, slices.Collect(maps.Values(requesters))...)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(requesters, func(_ string, requester model.Actor) bool { return !hides(requester) })
+	return requesters, nil
 }
 
 func projectApprovalReferenceNodes(ctx context.Context, q queryer, nodes []*model.GraphNode) error {
@@ -142,9 +138,8 @@ func projectApprovalReferenceLinks(ctx context.Context, q queryer, links []model
 const referencesSinceWait = time.Second
 
 func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	values, undecodable := url.ParseQuery(r.URL.RawQuery)
@@ -260,7 +255,17 @@ func (s *server) readReferences(
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
 			}
-			node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in")
+			if query.Kind == graphstore.KindInteraction {
+				err = s.inShortCardRead(nodeCtx, s.deps.Store.Pool, who, func(ctx context.Context, tx pgx.Tx, reader model.Actor) error {
+					var err error
+					node, found, err = refs.Node(ctx, tx, reader, query.Kind, query.ID, query.Direction == "in")
+					r = r.WithContext(ctx)
+					who = reader
+					return err
+				})
+			} else {
+				node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in")
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
@@ -536,10 +541,16 @@ const sourceQuestionsCacheControl = "private, max-age=60"
 
 const sourceQuestionsVary = "Cookie"
 
+func setQuestionMapCacheHeaders(w http.ResponseWriter, kind string) {
+	if kind != "artifact" {
+		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
+		w.Header().Add("Vary", sourceQuestionsVary)
+	}
+}
+
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -564,7 +575,8 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	r = requestWithViewer(r, actor)
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
-		aad = s.questionMapAAD(trees, kind, canonicalID, who)
+		sight := questionMapSight(r.Context())
+		aad = s.questionMapAAD(trees, kind, canonicalID, who, sight)
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)
@@ -572,52 +584,53 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		}
 		if notModified {
 			w.Header().Set("ETag", matchedETag)
-			if kind != "artifact" {
-				w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
-				w.Header().Add("Vary", sourceQuestionsVary)
-			}
+			setQuestionMapCacheHeaders(w, kind)
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 	}
-	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
+	answer, validator, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
 	if !ok {
 		return
 	}
-	if tagState != nil && aad != nil {
-		if etag, sealErr := s.questionMapSeal.seal(aad, *tagState); sealErr == nil {
+	if validator.hashBody && aad != nil {
+		s.writeBodyTaggedQuestionMap(w, r, kind, answer)
+		return
+	}
+	if validator.sealed != nil && aad != nil {
+		sealAAD := s.questionMapAAD(trees, kind, canonicalID, who, validator.sight)
+		if etag, sealErr := s.questionMapSeal.seal(sealAAD, *validator.sealed); sealErr == nil {
 			w.Header().Set("ETag", etag)
 		}
 	}
-	if kind != "artifact" {
-		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
-		w.Header().Add("Vary", sourceQuestionsVary)
-	}
+	setQuestionMapCacheHeaders(w, kind)
 	WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) readQuestionMapWithTag(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
-) (referenceQuestions, *questionMapTagState, bool) {
+) (referenceQuestions, questionMapValidator, bool) {
 	isPrefix := mentions.IsIDPrefix(id)
 	id, ok := s.questionSourceID(w, r, caller, kind, id, human)
 	if !ok {
-		return referenceQuestions{}, nil, false
+		return referenceQuestions{}, questionMapValidator{}, false
 	}
-	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
+	scope, mapMeta, snapCtx, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, nil, false
+		return referenceQuestions{}, questionMapValidator{}, false
 	}
 	answer, err := answerQuestionMap(kind, id, scope, mapMeta)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, nil, false
+		return referenceQuestions{}, questionMapValidator{}, false
 	}
 	if isPrefix {
-		return answer, nil, true
+		return answer, questionMapValidator{}, true
 	}
-	return answer, questionMapTag(kind, scope, mapMeta), true
+	sight := questionMapSight(snapCtx)
+	sealed, hashBody := questionMapTag(kind, scope, mapMeta)
+	return answer, questionMapValidator{sealed: sealed, hashBody: hashBody, sight: sight}, true
 }
 
 func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
@@ -682,27 +695,27 @@ func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, m
 	return scope, refs.QuestionMapMeta{}
 }
 
-func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, context.Context, error) {
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, ctx, nil
 		}
 		scope := refs.ScopeMeta{Document: parsed.String()}
 		mapMeta, err := refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
 		if err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, ctx, err
 		}
 		if !mapMeta.HasPendingCopies() {
 			if mapMeta.ProjectKey == "" {
-				return scope, mapMeta, nil
+				return scope, mapMeta, ctx, nil
 			}
 			viewer, err := s.requestViewer(ctx)
 			if err != nil {
-				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, ctx, err
 			}
 			scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
-			return scope, mapMeta, nil
+			return scope, mapMeta, ctx, nil
 		}
 		if hooks := s.questionMapHooks; hooks != nil && hooks.beforeCopySnapshot != nil {
 			hooks.beforeCopySnapshot()
@@ -710,18 +723,18 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, ctx, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, ctx, err
 	}
 	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
 	if err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, ctx, err
 	}
-	return scope, mapMeta, tx.Commit(ctx)
+	return scope, mapMeta, ctx, tx.Commit(ctx)
 }
 
 func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
@@ -758,23 +771,28 @@ func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewe
 	return scope, mapMeta, nil
 }
 
-func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) *questionMapTagState {
+func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (*questionMapTagState, bool) {
 	if !mapMeta.Stored || !mapMeta.Visible || scope.CrossedOwner || mapMeta.NoTagOpeningLineOnly || mapMeta.NoTagUnbackedCopy {
-		return nil
+		return nil, false
+	}
+	ownEvery := mapMeta.OwnsEveryQuestion()
+	if !ownEvery && !mapMeta.SeesEveryProject {
+		return nil, true
 	}
 	state := &questionMapTagState{
-		DocID:      scope.Document,
-		DocRev:     mapMeta.DocumentRev,
-		ProjectKey: mapMeta.ProjectKey,
-		ProjectRev: mapMeta.ProjectRev,
-		CopyDocs:   copySourceDocsToTag(mapMeta.CopySourceDocs),
+		DocID:        scope.Document,
+		DocRev:       mapMeta.DocumentRev,
+		ProjectKey:   mapMeta.ProjectKey,
+		ProjectRev:   mapMeta.ProjectRev,
+		CopyDocs:     copySourceDocsToTag(mapMeta.CopySourceDocs),
+		OwnQuestions: ownEvery,
 	}
 	if kind == "artifact" {
 		state.OwnerIssueKey, state.OwnerArtifactID, state.OwnerRev = mapMeta.OwnerIssueKey, mapMeta.OwnerArtifactID, mapMeta.OwnerRev
 	} else {
 		state.OwnerIssueKey, state.OwnerArtifactID, state.OwnerRev = scope.OwnerIssueKey, scope.OwnerArtifactID, scope.OwnerRev
 	}
-	return state
+	return state, false
 }
 
 func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
@@ -1168,12 +1186,6 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
-		if viewerHidesRows(ctx) {
-			list.edges, err = s.visibleApprovalFollowerEdges(ctx, tx, query, list.edges)
-			if err != nil {
-				return err
-			}
-		}
 		if query.Direction == "in" {
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
@@ -1189,53 +1201,56 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		}
 		return err
 	})
+	if err != nil || !viewerHidesRows(ctx) {
+		return list, err
+	}
+	list.edges, err = s.visibleFollowerEdges(ctx, s.deps.Store.Pool, query, list.edges)
 	return list, err
 }
 
-func (s *server) visibleApprovalFollowerEdges(ctx context.Context, q queryer, query refs.Query, edges []refs.Edge) ([]refs.Edge, error) {
-	if !slices.ContainsFunc(edges, func(edge refs.Edge) bool { return edge.Kind == "followed_by" }) {
+func (s *server) visibleFollowerEdges(ctx context.Context, q queryer, query refs.Query, edges []refs.Edge) ([]refs.Edge, error) {
+	type membership struct{ ask, session string }
+	membershipOf := func(edge refs.Edge) membership {
+		if query.Direction == "in" {
+			return membership{edge.Node.ID, query.ID}
+		}
+		return membership{query.ID, edge.Node.ID}
+	}
+	var ids []string
+	for _, edge := range edges {
+		if edge.Kind == "followed_by" {
+			ids = append(ids, membershipOf(edge).ask)
+		}
+	}
+	if len(ids) == 0 {
 		return edges, nil
 	}
-	type membership struct{ ask, session string }
-	hidden := make(map[membership]bool)
-	ids := make(map[string]bool)
-	for _, edge := range edges {
-		if edge.Kind != "followed_by" {
-			continue
-		}
-		id := query.ID
-		if query.Direction == "in" {
-			id = edge.Node.ID
-		}
-		ids[id] = true
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	followers, err := s.loadInboxAskFollowers(ctx, q, ids)
+	if err != nil {
+		return nil, err
 	}
-	for id := range ids {
+	lists := make([]askFollowerList, len(ids))
+	for index, id := range ids {
 		ask, err := s.loadAsk(ctx, q, id)
 		if err != nil {
 			return nil, err
 		}
-		if ask.Kind != "approval" {
-			continue
-		}
-		followers, err := asks.Followers(ctx, q, id)
-		if err != nil {
-			return nil, err
-		}
-		for _, follower := range followers {
-			if hiddenApprovalFollower(follower, approvalAskSource(ask), referenceSeen(ctx)) {
-				hidden[membership{id, follower.SessionID}] = true
-			}
+		listed := followers[id]
+		lists[index] = askFollowerList{ask: ask, followers: &listed}
+	}
+	if err := s.projectAskFollowers(ctx, projectionViewer(ctx), lists); err != nil {
+		return nil, err
+	}
+	visible := make(map[membership]bool)
+	for _, list := range lists {
+		for _, follower := range *list.followers {
+			visible[membership{list.ask.ID, follower.SessionID}] = true
 		}
 	}
 	return slices.DeleteFunc(edges, func(edge refs.Edge) bool {
-		if edge.Kind != "followed_by" {
-			return false
-		}
-		key := membership{query.ID, edge.Node.ID}
-		if query.Direction == "in" {
-			key = membership{edge.Node.ID, query.ID}
-		}
-		return hidden[key]
+		return edge.Kind == "followed_by" && !visible[membershipOf(edge)]
 	}), nil
 }
 
@@ -1299,12 +1314,6 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	answer := artifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
 		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
-	}
-	for i := range answer.Outgoing {
-		if artifact := answer.Outgoing[i].Artifact; artifact != nil {
-			projected := visibleArtifactAttribution(r.Context(), *artifact)
-			answer.Outgoing[i].Artifact = &projected
-		}
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)

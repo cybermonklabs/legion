@@ -411,7 +411,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	started := fakeClockEpoch.Add(-time.Second)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answer, _ := srv.runRelatedCheck(withHeldViewer(request, everyProjectViewer), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
+		answer, _ := srv.runRelatedCheck(withHeldViewer(request, serverViewerOf("MSLOW")), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
 		answered <- answer
 	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
@@ -458,7 +458,7 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 
 func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), input) }()
+	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, serverViewerOf(input.project)), input) }()
 	return answered
 }
 
@@ -703,8 +703,9 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
+	editing := srv.requestContext(withRequestViewer(t.Context(), model.BrowserActor("alice")))
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+		answered <- srv.decisionBlockChecks(editing, artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
 			return srv.viewerOf(ctx, model.BrowserActor("alice"))
 		})
 	}()
@@ -796,8 +797,10 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 
 func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *displaymodel.Suggestions {
 	t.Helper()
-	database := srv.deps.Store
-	answered := checkOnTheSide(srv, t.Context(), input)
+	database := srv.deps.System
+	checking := srv.requestContext(withRequestViewer(t.Context(), model.BrowserActor("alice")))
+	answered := make(chan *displaymodel.Suggestions, 1)
+	go func() { answered <- srv.relatedCheck(checking, input) }()
 	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	recordEnd := checkEnd.Add(relatedRecordTimeout)

@@ -36,15 +36,12 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
-	reads := shapedAsks(r.Context(), asks, reader)
+	reads := shapedAsks(asks, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
 
 func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
@@ -65,9 +62,6 @@ func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return

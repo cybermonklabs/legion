@@ -237,28 +237,52 @@ func TestAFirstUseAndATieFinishAfterTheOtherRollsBack(t *testing.T) {
 	requireOtherSessionsUnchanged(t, ctx, database)
 }
 
+// TestARowThatWaitedForAFirstUseHoldsBackTheSessionsPlacement: a placement looks for rows that name the session before
+// its wait and after it, and only the second look can find this one.
 func TestARowThatWaitedForAFirstUseHoldsBackTheSessionsPlacement(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openFirstUseStore(t)
-	const session = "a session placed later"
-	use := beginSessionWriter(t, ctx, database, "the first use, of no project", useSession(SessionUse{Session: session, Person: "erin"}))
-	suggestion := beginSessionWriter(t, ctx, database, "the suggestion", suggestItem("session", session, nil))
-	placement := beginSessionWriter(t, ctx, database, "the use that places the session", useSession(brokerUseOf(session)))
-	use.writeNow(t, ctx)
-	finish := suggestion.writeBehind(t, ctx, database, use)
-	use.commit(t, ctx)
-	finish()
-	if _, held := rowsNamingSession(t, ctx, suggestion.tx, session); held != suggestionOfErinSession {
-		t.Errorf("the suggestion that waited holds %q, want %q", held, suggestionOfErinSession)
-	}
+	for _, row := range []struct {
+		name      string
+		write     func(string) sessionWrite
+		rowBefore sessionRecord
+		rowAfter  sessionRecord
+	}{
+		{
+			name:      "tie",
+			write:     func(session string) sessionWrite { return tieSessionTo(session, "carol") },
+			rowBefore: sessionRecord{ties: "carol - session:tie placed later {person:erin}", suggestions: "none"},
+			rowAfter:  sessionRecord{row: "ALPHA broker - {ALPHA}", ties: "carol ALPHA - -", suggestions: "none"},
+		},
+		{
+			name:      "suggestion",
+			write:     func(session string) sessionWrite { return suggestItem("session", session, nil) },
+			rowBefore: sessionRecord{ties: "none", suggestions: suggestionOfErinSession},
+			rowAfter:  sessionRecord{row: "ALPHA broker - {ALPHA}", ties: "none", suggestions: suggestionOfAlpha},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			session := row.name + " placed later"
+			use := beginSessionWriter(t, ctx, database, "the first use, of no project", useSession(SessionUse{Session: session, Person: "erin"}))
+			child := beginSessionWriter(t, ctx, database, "the "+row.name, row.write(session))
+			placement := beginSessionWriter(t, ctx, database, "the use that places the session", useSession(brokerUseOf(session)))
+			use.writeNow(t, ctx)
+			finish := child.writeBehind(t, ctx, database, use)
+			use.commit(t, ctx)
+			finish()
+			ties, suggestions := rowsNamingSession(t, ctx, child.tx, session)
+			if held := (sessionRecord{ties: ties, suggestions: suggestions}); held != row.rowBefore {
+				t.Errorf("the %s that waited holds %+v, want %+v", row.name, held, row.rowBefore)
+			}
 
-	// The look before the wait found no row to lock, so only the look after it can hold the placement back.
-	placed := placement.writeBehind(t, ctx, database, suggestion)
-	suggestion.commit(t, ctx)
-	placed()
-	placement.commit(t, ctx)
-	requireSession(t, ctx, database, session, sessionRecord{row: "ALPHA broker - {ALPHA}", ties: "none", suggestions: suggestionOfAlpha})
+			placed := placement.writeBehind(t, ctx, database, child)
+			child.commit(t, ctx)
+			placed()
+			placement.commit(t, ctx)
+			requireSession(t, ctx, database, session, row.rowAfter)
+		})
+	}
 	requireOtherSessionsUnchanged(t, ctx, database)
 }
 

@@ -1,6 +1,5 @@
 -- Nullable graph endpoint columns on refs preserve earlier writers.
-set local lock_timeout = '500ms';
-lock table only public.refs in access exclusive mode nowait;
+set local lock_timeout = '3s';
 alter table public.refs
   add column project_key text,
   add column owner text,

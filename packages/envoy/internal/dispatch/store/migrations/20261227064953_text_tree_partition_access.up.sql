@@ -6,8 +6,10 @@
 -- The comment on dispatch_row_security holds what the partition had before, because the down file
 -- must give back that and no more.
 --
--- Row security and a policy take ACCESS EXCLUSIVE, so lock_timeout bounds the queue behind a read.
+-- Row security and a policy take ACCESS EXCLUSIVE. The lock on text_trees takes its partitions with it, and a detached one
+-- is locked alone. Neither lock waits, since a wait would hold the tables that are locked already.
 set local lock_timeout = '500ms';
+lock table public.text_trees in access exclusive mode nowait;
 
 do $partitions$
 declare
@@ -33,6 +35,7 @@ begin
     where not (secured and closed and others) or cardinality(rights) > 0
     order by relname
   loop
+    execute format('lock table only %s in access exclusive mode nowait', part.name);
     if not part.secured then
       execute format('alter table only %s enable row level security', part.name);
     end if;
@@ -40,7 +43,7 @@ begin
       execute format('create policy dispatch_row_security on %s to dispatch_app using (false) with check (false)', part.name);
     end if;
     if not part.others then
-      execute format('create policy dispatch_other_roles on %s using (not (select public.dispatch_request_role()))', part.name);
+      execute format('create policy dispatch_other_roles on %s using (not (select public.dispatch_request_role() or current_user = ''dispatch_open''))', part.name);
     end if;
     execute format('revoke select, insert, update, delete on %s from dispatch_app', part.name);
     execute format('comment on policy dispatch_row_security on %s is %L', part.name,

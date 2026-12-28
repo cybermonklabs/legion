@@ -27,7 +27,7 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	if kind != "header" || login != "alice" || token != nil {
 		t.Fatalf("grant = %q, %q, %v; want Alice's header identity and no token", kind, login, token)
 	}
-	caller, err := served.goingGrantCaller(ctx, run, time.Now().Add(time.Hour))
+	caller, err := served.goingGrantCallerOn(ctx, served.deps.Store.Pool, run, time.Now().Add(time.Hour), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	run := decodeBody[struct{ ID string }](t, res).ID
 	budgetEnds := time.Now().Add(time.Hour)
 	ctx := store.WithSystemWork(t.Context())
-	caller, err := served.goingGrantCaller(ctx, run, budgetEnds)
+	caller, err := served.goingGrantCallerOn(ctx, served.deps.Store.Pool, run, budgetEnds, false)
 	if err != nil || caller.actor.Credential == nil || caller.actor.Credential.TokenID != token.ID {
 		t.Fatalf("live token grant did not resolve the run's credential: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, err = served.goingGrantCaller(ctx, run, budgetEnds)
+	_, err = served.goingGrantCallerOn(ctx, served.deps.Store.Pool, run, budgetEnds, false)
 	var ended goingGrantEnded
 	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)

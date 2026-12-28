@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func setSearchReader(t testing.TB, ctx context.Context, tx pgx.Tx, viewer model.Viewer) {
@@ -55,22 +57,17 @@ func TestKeywordSearchKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := store.WithViewer(ctx, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true})
-	for what, read := range map[string]struct {
-		sql  string
-		want []string
-	}{
-		"candidates": {`select id from dispatch_search_items('body', 'astrolabium', ''::tsquery, '{}'::text[], array['issue'], '', '', null, null, 'search_items_bm25_issue', 100, null, null, null)`, []string{visible}},
-		"the table":  {`select id from search_items`, []string{}},
-	} {
-		rows, err := requests.Pool.Query(reader, read.sql)
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(ids, read.want) {
-			t.Fatalf("%s under the request role: %v (%v), want %v", what, ids, err, read.want)
-		}
+	reader, _ := storetest.WithOwnRequestStatements(store.WithViewer(ctx, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true}))
+	rows, err := requests.Pool.Query(reader, `select id from dispatch_search_items('body', 'astrolabium', ''::tsquery, '{}'::text[], array['issue'], '', '', null, null, 'search_items_bm25_issue', 100, null, null, null)`)
+	if err != nil {
+		t.Fatalf("read the candidates under the request role: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(ids, []string{visible}) {
+		t.Fatalf("candidates under the request role: %v (%v), want %s alone", ids, err, visible)
+	}
+	if _, err := requests.Pool.Exec(reader, `select from search_items`); !store.ReadSQLState(err).Is("42501") {
+		t.Fatalf("a request's read of search_items returned %v, want it refused with SQLSTATE 42501", err)
 	}
 
 	tx, err := f.database.Pool.Begin(ctx)
@@ -105,5 +102,147 @@ func TestKeywordSearchKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	}
 	if got := plan(); strings.Contains(got, `"Index Name": "search_items_bm25_issue"`) {
 		t.Fatalf("the control still reads the keyword index, so the check proves nothing: %s", got)
+	}
+	requireKeywordProtectionRows(t, requests, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true}, "issue", []string{visible})
+	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true}, "issue")
+}
+
+const keywordProtectionWord = "astrolabium"
+
+func requireKeywordProtectionRows(t *testing.T, requests *store.Store, viewer store.Viewer, kind string, want []string) {
+	t.Helper()
+	ctx := store.WithViewer(t.Context(), viewer)
+	tx, err := requests.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var role string
+	if err := tx.QueryRow(ctx, `select current_user`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("keyword reader role %q: %v, want %s", role, err, store.RequestRole)
+	}
+	requireClosedToRequest(t, ctx, tx, "search_items")
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		t.Fatal(err)
+	}
+	require := func(name, statement string, args ...any) {
+		t.Helper()
+		rows, err := tx.Query(ctx, statement, args...)
+		if err != nil {
+			t.Fatalf("%s candidates: %v", name, err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s candidates %v: %v; want %v", name, got, err, want)
+		}
+	}
+	for _, scan := range []struct {
+		mode, index string
+	}{
+		{"body", searchBM25KindIndex(kind)},
+		{"body", searchBM25Index},
+		{"title", searchBM25KindNameIndex(kind)},
+		{"names", ""},
+		{"words", ""},
+	} {
+		if (scan.mode == "title" || scan.mode == "names") && !searchBM25Named(kind) {
+			continue
+		}
+		statement := `select s.id from public.dispatch_search_items($1, $2, ''::tsquery, '{}'::text[], array[$3]::text[],
+			'', '', null, null, $4, 100, null::tid[], array[$2]::text[], null::jsonb) s order by s.id`
+		args := []any{scan.mode, keywordProtectionWord, kind, scan.index}
+		if scan.mode == "words" {
+			var count int
+			if err := tx.QueryRow(ctx, `select count(*) from public.dispatch_search_condition_words(
+				plainto_tsquery('english', $1), 100, `+searchConditionWordsBudgetLiteral+`, null::jsonb) where kind = $2`, keywordProtectionWord, kind).Scan(&count); err != nil || count != len(want) {
+				t.Errorf("request-role GIN candidates %d: %v; want %d", count, err, len(want))
+			}
+			statement = `select s.id from public.dispatch_search_items('keyed', '', ''::tsquery, '{}'::text[], array[$2]::text[],
+				'', '', null, null, '', 100,
+				array(select w.item from public.dispatch_search_condition_words(plainto_tsquery('english', $1), 100, ` + searchConditionWordsBudgetLiteral + `, null::jsonb) w),
+				null::text[], null::jsonb) s order by s.id`
+			args = []any{keywordProtectionWord, kind}
+		}
+		require(scan.mode+" "+scan.index, statement, args...)
+	}
+	require("built-in", `select c.id from public.dispatch_search_builtin_candidates($1, $1, ''::tsquery, '{}'::text[], array[$2]::text[],
+		'', '', null, null, null::jsonb) c order by c.id`, keywordProtectionWord, kind)
+	kinds, ok := parseSearchKinds([]string{kind})
+	if !ok {
+		t.Fatalf("invalid keyword fixture kind %q", kind)
+	}
+	parameters := searchParameters{text: keywordProtectionWord, kinds: kinds, who: model.BrowserActor(viewer.Person),
+		viewer: model.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open, HeldTo: viewer.HeldTo}}
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, parameters.bm25Count(), searchBM25CountArguments(parameters, engine)...).Scan(&count); err != nil || count != len(want) {
+		t.Errorf("request-role keyword count %d: %v; want %d", count, err, len(want))
+	}
+}
+
+func requireKeywordProtectionIndexes(t *testing.T, database *store.Store, viewer model.Viewer, kind string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setSearchReader(t, ctx, tx, viewer)
+	for _, scan := range []struct {
+		mode, index string
+	}{
+		{"body", searchBM25KindIndex(kind)},
+		{"body", searchBM25Index},
+		{"title", searchBM25KindNameIndex(kind)},
+		{"condition_words", searchBM25CountIndex},
+		{"condition", searchBM25CountIndex},
+	} {
+		if scan.mode == "title" && !searchBM25Named(kind) {
+			continue
+		}
+		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+			t.Fatal(err)
+		}
+		index := scan.index
+		if scan.index == searchBM25CountIndex {
+			index = ""
+			if _, err := tx.Exec(ctx, `set local enable_bitmapscan = on; set local work_mem = '16MB'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var statement string
+		if err := tx.QueryRow(ctx, `select public.dispatch_search_items_statement($1, $2, false, false)`, scan.mode, index).Scan(&statement); err != nil {
+			t.Fatal(err)
+		}
+		parameters := []string{
+			store.QuoteLiteral(keywordProtectionWord), `plainto_tsquery('english', ` + store.QuoteLiteral(keywordProtectionWord) + `)`,
+			`'{}'::text[]`, `array[` + store.QuoteLiteral(kind) + `]::text[]`, `''::text`, `''::text`,
+			`null::timestamptz`, `null::timestamptz`, `null::tid[]`, `array[` + store.QuoteLiteral(keywordProtectionWord) + `]::text[]`, `null::jsonb`, `100`,
+		}
+		if scan.mode == "condition_words" {
+			parameters[0], parameters[3] = `''::text`, `'{}'::text[]`
+		}
+		statement = bindSearchStatement(statement, parameters)
+		var raw []byte
+		if err := tx.QueryRow(ctx, `explain (analyze, format json) `+statement).Scan(&raw); err != nil {
+			t.Fatalf("explain %s %s: %v", scan.mode, scan.index, err)
+		}
+		plan := explaintest.OnePlan(t, raw)
+		used := false
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Index == scan.index && node.Loops > 0 && node.Rows > 0 {
+				used = true
+			}
+		}
+		if !used {
+			t.Errorf("%s did not execute %s with rows:\n%s", scan.mode, scan.index, raw)
+		}
 	}
 }

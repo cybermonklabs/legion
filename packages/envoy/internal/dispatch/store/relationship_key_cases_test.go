@@ -45,7 +45,7 @@ func relationshipKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
 	if RowSecurityClasses["repo_projects"].Activated {
 		cases = append(cases, relationshipRepositoryMappingKeyCase())
 	}
-	return cases
+	return append(cases, issueListAndRunKeyCases()...)
 }
 
 func relationshipKeySeed(t *testing.T, database *Store) {

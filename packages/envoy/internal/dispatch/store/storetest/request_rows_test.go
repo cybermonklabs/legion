@@ -38,7 +38,7 @@ func prepared(t *testing.T, ctx context.Context, conn *pgx.Conn) (pgx.Tx, checkC
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
-	catalog, err := prepareTables(ctx, tx)
+	catalog, err := prepareTables(ctx, tx, nil)
 	if err != nil {
 		t.Fatalf("prepare the tables: %v", err)
 	}
@@ -89,6 +89,21 @@ func TestTheIndexCheckSeedsEveryProtectedTableWithItsSchemaInPlace(t *testing.T)
 	}
 	if large != 1 || inflated != 0 {
 		t.Errorf("the planner is told that issues (%d) and %d tables of one row are large, want issues alone", large, inflated)
+	}
+}
+
+func TestTheIndexCheckSeedsRouteRosterSessionsAsAJSONArray(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	tx, _ := prepared(t, ctx, conn)
+
+	var kind string
+	var count int
+	if err := tx.QueryRow(ctx, `select jsonb_typeof(sessions), (select count(*) from jsonb_array_elements(sessions)) from public.route_roster`).Scan(&kind, &count); err != nil {
+		t.Fatalf("read seeded route_roster.sessions as array: %v", err)
+	}
+	if kind != "array" || count != 0 {
+		t.Errorf("seeded route_roster.sessions has typeof=%q and %d elements, want array with 0 elements", kind, count)
 	}
 }
 
@@ -149,7 +164,7 @@ func TestTheIndexCheckTakesATableOfOneRowFromItsSchema(t *testing.T) {
 		{sql: "select f.note from one_flag f, one_number n where lower(f.note) = $1 and lower(n.note) = $1", place: "the reads of one row"},
 		{sql: "select m.note from one_flag f, many_rows m where lower(f.note) = $1 and lower(m.note) = $1", place: "a read beside many rows"},
 		{sql: "select note from small_today where lower(note) = $1", place: "the small table"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +224,8 @@ func TestTheIndexCheckNamesEachDirectUseOfATableOfTheServer(t *testing.T) {
 		{sql: "insert into server_probe (word) values ($1)", place: "a write"},
 		{sql: "select word from server_revoked_probe where word = $1", place: "a revoked closed read"},
 		{sql: "select word from open_revoked_probe where word = $1", place: "a revoked open read"},
-		{sql: "select server_probe_word($1)", place: "a call"},
-	})
+		{sql: "select server_probe_word($1)", place: "a call", args: []any{"S1"}, kept: true},
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +280,7 @@ func TestTheIndexCheckJudgesNothingWhereAControlAnswersOtherwise(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, "drop index issues_search")
 
-	report, err := checkStatements(ctx, conn, []requestStatement{{sql: "select key from issues where key = $1", place: "a sound read"}})
+	report, err := checkStatements(ctx, conn, []requestStatement{{sql: "select key from issues where key = $1", place: "a sound read"}}, nil)
 
 	if err == nil || !strings.Contains(err.Error(), "4 text search, a GIN index: must be LOST") {
 		t.Errorf("the check answered %v, want the control that lost its index", err)
@@ -278,20 +293,17 @@ func TestTheIndexCheckJudgesNothingWhereAControlAnswersOtherwise(t *testing.T) {
 func TestTheIndexCheckNamesAControlThatIsNotApplicable(t *testing.T) {
 	t.Parallel()
 	read := []requestStatement{{sql: "select key from issues where key = $1", place: "a sound read"}}
-	t.Run("no policy on two tables of the controls", func(t *testing.T) {
+	t.Run("no policy on one table of the controls", func(t *testing.T) {
 		t.Parallel()
-		ctx, conn := checkConnection(t, dropPolicies("graph_tuples"), dropPolicies("search_items"))
-		report, err := checkStatements(ctx, conn, read)
+		ctx, conn := checkConnection(t, dropPolicies("graph_tuples"))
+		report, err := checkStatements(ctx, conn, read, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		of := map[string]int{}
-		for _, line := range report.notApplicable {
-			_, table, _ := strings.Cut(line, "not applicable here: no policy on ")
-			of[table]++
-		}
-		if !maps.Equal(of, map[string]int{"graph_tuples": 3, "search_items": 2}) {
-			t.Errorf("the check names %q, want the three controls of graph_tuples and the two of search_items", report.notApplicable)
+		if len(report.notApplicable) != 3 || slices.ContainsFunc(report.notApplicable, func(line string) bool {
+			return !strings.Contains(line, "not applicable here: no policy on graph_tuples")
+		}) {
+			t.Errorf("the check names %q, want the three controls of graph_tuples", report.notApplicable)
 		}
 		if len(report.faults) != 0 {
 			t.Errorf("the check answered %v, want no fault of the sound read", report.faults)
@@ -300,8 +312,39 @@ func TestTheIndexCheckNamesAControlThatIsNotApplicable(t *testing.T) {
 	t.Run("no policy on any", func(t *testing.T) {
 		t.Parallel()
 		ctx, conn := checkConnection(t, dropPolicies("graph_tuples"), dropPolicies("issues"), dropPolicies("search_items"))
-		if _, err := checkStatements(ctx, conn, read); err == nil || !strings.Contains(err.Error(), "proves nothing") {
+		if _, err := checkStatements(ctx, conn, read, nil); err == nil || !strings.Contains(err.Error(), "proves nothing") {
 			t.Errorf("the check answered %v, want a failure: no control proves it", err)
 		}
 	})
+}
+
+func TestAFunctionReachesATableThatALiteralNamesOnlyWhereItBuildsSQL(t *testing.T) {
+	t.Parallel()
+	catalog := checkCatalog{
+		protected: map[string]tableRows{"asks": {}, "issues": {}},
+		bodies: map[string]catalogBody{
+			"names_it":        {Text: `select to_regclass('asks'), to_regprocedure('reads_it(text, text[])')`},
+			"reads_it":        {Text: `select i.key from public.issues i where i.key = $1`},
+			"names_and_reads": {Text: `select to_regclass('asks') from public.asks a where a.state = 'open'`},
+			"calls_a_reader":  {Text: `select to_regclass('asks'), public.reads_it($1)`},
+			"builds_it":       {Text: `begin execute format('select from %i', 'asks'); end`},
+			"calls_a_builder": {Text: `select public.builds_any('asks')`},
+			"builds_any":      {Text: `begin execute format('select from %i', $1); end`},
+		},
+	}
+	for function, want := range map[string]struct {
+		tables  []string
+		dynamic bool
+	}{
+		"names_it":        {nil, false},
+		"reads_it":        {[]string{"issues"}, false},
+		"names_and_reads": {[]string{"asks"}, false},
+		"calls_a_reader":  {[]string{"issues"}, false},
+		"builds_it":       {[]string{"asks"}, true},
+		"calls_a_builder": {[]string{"asks"}, true},
+	} {
+		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want.tables) || dynamic != want.dynamic {
+			t.Errorf("%s reaches %v and builds SQL %t, want %v and %t", function, tables, dynamic, want.tables, want.dynamic)
+		}
+	}
 }

@@ -8,24 +8,6 @@ set local lock_timeout = '500ms';
 
 
 
-alter table public.workflow_nodes
-  add column project_key text,
-  add column owner text,
-  add column parties text[];
-alter table public.workflow_tuples
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_keys text[];
-alter table public.priority_nodes
-  add column project_key text,
-  add column owner text,
-  add column parties text[];
-alter table public.priority_tuples
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_keys text[];
 alter table public.issue_resolved add column project_key text;
 
 create or replace function public.dispatch_priority_members_for_viewer(p_priorities text[])
@@ -63,7 +45,7 @@ as $$
   )
   select m.key, m.priority, bool_or(m.depth = 0), bool_or(m.depth > 0)
   from spread m join public.issues i on i.key = m.key
-  where i.project_key = any(public.dispatch_viewer_projects())
+  where i.project_key = any((select public.dispatch_viewer_projects())::text[])
   group by m.key, m.priority
 $$;
 

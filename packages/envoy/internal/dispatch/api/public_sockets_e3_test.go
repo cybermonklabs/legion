@@ -30,23 +30,17 @@ import (
 
 func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	t.Parallel()
-	socketsSendWhatMainSends(t, func(t *testing.T) *store.Store { return storetest.Open(t) })
-	t.Run("rows_with_empty_keys_and_the_fill_paused", func(t *testing.T) {
-		socketsSendWhatMainSends(t, openStoreWithEmptyRowKeys)
+	states := append(slices.Clone(publicStates[:2]), publicState{
+		name: "as released, with rows of the build before",
+		enter: func(t testing.TB, database *store.Store) {
+			storetest.AsReleased(t, database)
+			storetest.LeaveRowKeysEmpty(t, database)
+		},
+		role: store.OpenRole,
 	})
-}
-
-func openStoreWithEmptyRowKeys(t *testing.T) *store.Store {
-	t.Helper()
-	database := storetest.Open(t)
-	storetest.LeaveRowKeysEmpty(t, database)
-	return database
-}
-
-func socketsSendWhatMainSends(t *testing.T, open func(*testing.T) *store.Store) {
-	for _, state := range []struct {
-		name string
-		run  func(*testing.T, *store.Store)
+	for _, row := range []struct {
+		name  string
+		sends func(*testing.T, *store.Store) *server
 	}{
 		{"L7_all_public_frames_as_on_main_with_no_per_batch_read", publicEventsUseSharedRead},
 		{"D7_all_public_stays_open_with_no_room_read", publicRoomKeepsExistingReadPace},
@@ -54,8 +48,25 @@ func socketsSendWhatMainSends(t *testing.T, open func(*testing.T) *store.Store) 
 		{"V3_all_public_one_shared_view", publicDeliveryUsesOneView},
 		{"P1_all_public_push_as_on_main", publicPushReachesItsReader},
 	} {
-		t.Run(state.name, func(t *testing.T) { state.run(t, open(t)) })
+		t.Run(row.name, func(t *testing.T) {
+			for _, state := range states {
+				t.Run(state.name, func(t *testing.T) {
+					database := storetest.Open(t)
+					state.enter(t, database)
+					storetest.RequireRoleOf(t, storetest.RequestAsReleased(t, database), state.name+", before the frames", state.role)
+					served := row.sends(t, database)
+					storetest.RequireRoleOf(t, served.deps.Store, state.name+", after the frames", state.role)
+				})
+			}
+		})
 	}
+}
+
+func openStoreWithEmptyRowKeys(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	storetest.LeaveRowKeysEmpty(t, database)
+	return database
 }
 
 func publicSocketStore(t *testing.T, database *store.Store) (*store.Store, *storetest.StatementRecorder) {
@@ -81,7 +92,7 @@ func countSocketStatements(statements []string, contains string) int {
 	return count
 }
 
-func publicEventsUseSharedRead(t *testing.T, database *store.Store) {
+func publicEventsUseSharedRead(t *testing.T, database *store.Store) *server {
 	seedPeople(t, database, "alice@example.com", "bob@example.com")
 	recorder := &publicSocketBatchRecorder{}
 	database = tracePublicSocketStore(t, database, recorder)
@@ -215,6 +226,7 @@ func publicEventsUseSharedRead(t *testing.T, database *store.Store) {
 		}
 	}
 	t.Logf("workload: %d live sockets, six warm-up events, %d measured public events, one replay", len(rig.sockets(t, 2)), len(frames))
+	return rig.served
 }
 
 type publicSocketBatchSeed struct{}
@@ -333,7 +345,7 @@ const publicSocketBatchPersistenceSQL = `
 		or not exists (select 1 from public.events e where e.id = event_horizon.safe and e.created_at = event_horizon.safe_at)
 `
 
-func publicRoomKeepsExistingReadPace(t *testing.T, opened *store.Store) {
+func publicRoomKeepsExistingReadPace(t *testing.T, opened *store.Store) *server {
 	database, recorder := publicSocketStore(t, opened)
 	notices := newNoticeHub(database)
 	clock := clocktest.New(time.Now())
@@ -359,9 +371,10 @@ func publicRoomKeepsExistingReadPace(t *testing.T, opened *store.Store) {
 	if n := countSocketStatements(recorder.Statements()[before:], "coalesce(a.project_key, ''), coalesce(p.visibility"); n != 1 {
 		t.Errorf("the public socket read the room's project %d times, want just the existing upgrade guard", n)
 	}
+	return rig.served
 }
 
-func publicAgentViewDoesNotReadSession(t *testing.T, opened *store.Store) {
+func publicAgentViewDoesNotReadSession(t *testing.T, opened *store.Store) *server {
 	database, recorder := publicSocketStore(t, opened)
 	source := agentstream.NewMemory()
 	const replay = `{"v":1,"kind":"replay","from":"the session's history"}`
@@ -394,9 +407,10 @@ func publicAgentViewDoesNotReadSession(t *testing.T, opened *store.Store) {
 	for _, version := range []string{"v1", "v2"} {
 		requireHistoryPage(t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+agentHistoryPath+"?before=cursor", nil, "bob@example.com"), page)
 	}
+	return rig.served
 }
 
-func publicDeliveryUsesOneView(t *testing.T, opened *store.Store) {
+func publicDeliveryUsesOneView(t *testing.T, opened *store.Store) *server {
 	database, _ := publicSocketStore(t, opened)
 	rig := newLiveSocketRig(t, testServerOptions{store: database}, nil)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
@@ -425,6 +439,7 @@ func publicDeliveryUsesOneView(t *testing.T, opened *store.Store) {
 	}
 	requireSameBody(t, "two public subscribers to one timeline", first.Body, second.Body)
 	requireSameBody(t, "the shared timeline snapshot", second.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, second.Body, ""))
+	return rig.served
 }
 
 func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {

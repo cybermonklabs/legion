@@ -14,14 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// redactHiddenActors replaces each session actor of a project that ctx's viewer does not see with
-// the system actor that names nothing. The answer's own rows need no exception: a row the viewer
-// reads belongs to a project the viewer sees. A viewer who sees every row keeps encoded itself.
-func redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, error) {
+func (s *server) redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, error) {
 	if !viewerHidesRows(ctx) {
 		return encoded, false, nil
 	}
-	return contracts.RedactDispatchActors(encoded, "", referenceSeen(ctx))
+	agents, err := contracts.FindDispatchAgents(encoded)
+	if err != nil {
+		return nil, false, err
+	}
+	viewer, _ := viewerFrom(ctx)
+	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents.Named())
+	if err != nil {
+		return nil, false, err
+	}
+	redacted, changed := agents.Hide(hides)
+	return redacted, changed, nil
 }
 
 // hideClaimHolders replaces the holder of each claim in encoded whose session ctx's viewer may not see. An actor names
@@ -53,6 +60,8 @@ func (s *server) hideClaimHolders(ctx context.Context, encoded []byte) ([]byte, 
 // that carries an actor or a claim is covered without a call of its own.
 func (s *server) hideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{})
+		r = r.WithContext(context.WithValue(ctx, askedAgentsKey{}, &askedAgents{}))
 		answer := &actorAnswer{ResponseWriter: w, server: s, request: r}
 		next(answer, r)
 		answer.finish()
@@ -70,8 +79,6 @@ type actorAnswer struct {
 	held         *bytes.Buffer
 }
 
-// decide holds a JSON body for finish. A file a person uploaded goes out as it is stored, even one
-// whose type is JSON, and so does an answer already compressed: both name themselves in a header.
 func (w *actorAnswer) decide(status int) {
 	w.decided = true
 	header := w.Header()
@@ -79,8 +86,8 @@ func (w *actorAnswer) decide(status int) {
 		header.Get("Content-Encoding") != "" || header.Get("Content-Disposition") != "" {
 		return
 	}
-	lazy, carried := w.request.Context().Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || lazy.read.Load() && lazy.err == nil && viewerSeesEveryRow(lazy.viewer) {
+	lazy, carried := requestViewerIn(w.request.Context())
+	if !carried || lazy.hidesNothing() {
 		return
 	}
 	w.status = status
@@ -151,13 +158,24 @@ func (w *actorAnswer) finish() {
 	if w.held == nil {
 		return
 	}
-	ctx := w.request.Context()
-	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && !lazy.read.Load() &&
-		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || contracts.MayNameDispatchClaimant(w.held.Bytes())) {
-		// A failed resolution leaves a viewer who sees no project, so the answer still hides.
+	ctx := withAnswerViewer(w.request.Context())
+	if lazy, carried := requestViewerIn(ctx); carried && !lazy.read.Load() &&
+		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || len(namedPosts(w.held.Bytes())) > 0 ||
+		contracts.MayNameDispatchClaimant(w.held.Bytes())) {
 		_, _ = w.server.requestViewer(ctx)
 	}
-	redacted, changed, err := redactHiddenActors(ctx, w.held.Bytes())
+	redacted, changed, err := w.server.redactHiddenActors(ctx, w.held.Bytes())
+	if err != nil && w.status >= http.StatusBadRequest {
+		var agents contracts.DispatchAgents
+		if agents, err = contracts.FindDispatchAgents(w.held.Bytes()); err == nil {
+			redacted, changed = agents.Hide(namesAgent)
+		}
+	}
+	if err == nil {
+		var blanked bool
+		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)
+		changed = changed || blanked
+	}
 	if err == nil && !w.claimsJudged {
 		var hidden bool
 		redacted, hidden = w.server.hideClaimHolders(ctx, redacted)
@@ -188,8 +206,6 @@ func (w *actorAnswer) finish() {
 	w.held = nil
 }
 
-// retagged replaces the tag that the handler took of the body before the actors were hidden, and
-// reports whether the reader already holds the body that remains.
 func (w *actorAnswer) retagged(redacted []byte) bool {
 	header := w.Header()
 	header.Del("Content-Length")
@@ -203,8 +219,6 @@ func (w *actorAnswer) retagged(redacted []byte) bool {
 	return false
 }
 
-// passProjectedAnswer tells the actorAnswer below w that the body to come has its actors hidden
-// already, so finish does not parse a kept list again.
 func passProjectedAnswer(w http.ResponseWriter) {
 	if answer := actorAnswerBelow(w); answer != nil {
 		answer.projected = true

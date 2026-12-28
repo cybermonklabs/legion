@@ -555,25 +555,15 @@ func (s *server) relatedMeaningSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	filled := false
-	if project != "" {
-		if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-			return displaymodel.SearchResponse{}, err
-		}
-	}
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded, trees,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project), project, viewer, picked, excluded, trees,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
-func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
-	switch {
-	case project == "":
+func relatedMeaningStatementFor(project string) relatedStatement {
+	if project == "" {
 		return relatedMeaningStatement
-	case filled:
-		return relatedMeaningScopedStatement
-	default:
-		return relatedMeaningJoinedStatement
 	}
+	return relatedMeaningScopedStatement
 }
 
 func (s *server) relatedSearch(
@@ -694,7 +684,9 @@ func (s *server) resolveSuggestionProject(ctx context.Context, source suggestion
 	var err error
 	switch {
 	case source.issueKey != "":
-		err = s.deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, source.issueKey).Scan(&project)
+		err = s.readIssueWritePreflight(ctx, func(q queryer) error {
+			return q.QueryRow(ctx, `select project_key from issues where key = $1`, source.issueKey).Scan(&project)
+		})
 	case source.artifactID != "":
 		err = s.deps.Store.Pool.QueryRow(ctx, `select coalesce(project_key, '') from artifacts where id = $1`, source.artifactID).Scan(&project)
 	}
@@ -894,11 +886,11 @@ func (s *server) persistSuggestions(ctx context.Context, source suggestionSource
 		batch.Queue(`
 			insert into write_suggestions
 				(source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
-				 role, rank, suggested_kind, suggested_id, suggested_issue_key)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+				 role, rank, suggested_kind, suggested_id, suggested_issue_key, suggested_project_key)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		`,
 			source.kind, nullableText(source.issueKey), nullableText(source.artifactID), nullableText(source.askID),
-			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item),
+			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item), nullableText(r.item.Owner.Project),
 		)
 	}
 	results := s.deps.Store.Pool.SendBatch(ctx, batch)

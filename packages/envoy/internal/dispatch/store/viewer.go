@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,16 @@ import (
 
 // RequestRole owns no relation and cannot bypass row security.
 const RequestRole = "dispatch_app"
+
+// OpenRole has the rights of RequestRole, and no policy hides a row from it. A request works as it only while the database
+// holds nothing that a reader may not see (public.dispatch_role_for_build).
+const OpenRole = "dispatch_open"
+
+var requestRoles = []string{RequestRole, OpenRole}
+
+// IsRequestRole reports whether role, the current_user of a statement, is one that a request works as, and so neither the
+// tables' owner nor another login.
+func IsRequestRole(role string) bool { return slices.Contains(requestRoles, role) }
 
 // LimitedReaderRole identifies the read login without granting it additional privileges.
 const LimitedReaderRole = "dispatch_row_limited"
@@ -123,6 +134,20 @@ func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
 }
 
+// ViewerPerson answers the person whose viewer a statement sent under ctx runs under, empty for a credential of no
+// person. It reports false under the server's own work and where ctx carries no viewer.
+func ViewerPerson(ctx context.Context) (person string, carried bool, err error) {
+	held, _ := ctx.Value(scopeKey{}).(*scope)
+	if held == nil || held.viewer == nil {
+		return "", false, nil
+	}
+	prepared, err := held.viewer(ctx)
+	if err != nil || prepared == nil {
+		return "", false, err
+	}
+	return prepared.settings[settingPerson], true, nil
+}
+
 // SetViewer replaces all five transaction-local settings without changing the transaction's role.
 func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 	prepared, err := Prepare(viewer)
@@ -159,6 +184,19 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
 	`set_config('dispatch.viewer_open', $5, true)`
 
+const buildStep = "2"
+
+// requestRoleSQL asks the database which role this transaction gets, and keeps the answer in the transaction. It stands
+// after the viewer's settings, since the answer depends on them.
+const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', ` +
+	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
+
+// keptRoleSQL takes the role that the transaction got. It does not ask again: a second answer could differ from the first,
+// and each question costs a read of the stored switch. A later release's function answers none, the
+// tables' owner, for this build's step while that release rolls out. Whatever else stands there gives the role that hides.
+const keptRoleSQL = `set_config('role', case current_setting('dispatch.request_role', true) ` +
+	`when '` + OpenRole + `' then '` + OpenRole + `' when 'none' then 'none' else '` + RequestRole + `' end, true)`
+
 type settingsForm int
 
 const (
@@ -168,7 +206,7 @@ const (
 )
 
 var settingsSQL = [...]string{
-	asRequestRole:  `select set_config('role', '` + RequestRole + `', true), ` + viewerSettingsSQL,
+	asRequestRole:  `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
 	asOwner:        `select set_config('role', 'none', true), ` + viewerSettingsSQL,
 	asOwnerForTest: `select ` + viewerSettingsSQL,
 }

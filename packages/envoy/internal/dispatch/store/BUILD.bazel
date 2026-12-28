@@ -8,6 +8,39 @@ ISOLATED = {
 }
 
 # keep
+ISSUE_POLICY = [
+    "TestARequestIsRefusedWhereItsRoleCannotBeTaken",
+    "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
+    "TestAStatementUnderAViewerCostsOneRoundTrip",
+    "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
+    "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
+    "TestEveryViewReadsAsItsCaller",
+    "TestIndependentTransactionViewersAndImportedSnapshots",
+    "TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects",
+    "TestIssuePolicyEnforcesUnfilteredReadsAndWrites",
+    "TestIssuePolicyKeepsOwnerLoginSQLWorkingBesideRequestRole",
+    "TestNoOwnerRunFunctionIsOpenToTheReadLogin",
+    "TestOpenRequestPoolAcceptsPrivilegesThatRowSecurityHolds",
+    "TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges",
+    "TestOwnerReadProviderPreservesTransactionDecorator",
+    "TestRequestPoolKeepsUTCAndCancellation",
+    "TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed",
+    "TestRequestPriorityWritesKeepHiddenMemberships",
+    "TestRequestViewerObserverReadsActualDatabaseState",
+    "TestRequestWritesResolveHiddenAncestorsAndDescendants",
+    "TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement",
+    "TestThePrivacyConditionSeesAPrivateProjectAPolicyHides",
+    "TestInheritedValuesReadTheSameInAParallelWorker",
+    "TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone",
+    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
+    "TestTheRolesHoldWhatTheMigrationGives",
+    "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
+    "TestTheViewerFunctionsReadTheViewerAndFailClosed",
+    "TestTransactionViewerFailureRollsBackBeforeReturning",
+    "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
+]
+
+# keep
 ROW_KEYS = [
     "TestACopiedKeyReachesARowThatAnotherTransactionWasKeying",
     "TestABlockWalkKeepsItsPlaceWhenCommitFails",
@@ -51,7 +84,7 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    embedsrcs = glob(["migrations/**"]),  # keep
+    embedsrcs = glob(["migrations/**"]) + ["busy_tables.txt"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -60,6 +93,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/githubauthority",
@@ -99,18 +133,16 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + ROW_KEYS + [
+        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS + [
             test
             for _, tests in RANKERS.values()
             for test in tests
         ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
-    data = glob([
-        "testdata/**",
-        "migrations/**",
-    ]) + [
+    data = glob(["testdata/**"]) + [
         ":reader_grant_postgres_locale",  # keep
+        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
@@ -147,6 +179,7 @@ go_test(
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -178,6 +211,7 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/lint/roworders",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
@@ -226,6 +260,21 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_issue_policy_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_POLICY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
+)
 
 # keep
 go_test_part(

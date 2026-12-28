@@ -1,4 +1,5 @@
-// Package privacyanswer orders restrictive database writes with the hub's stored privacy answer.
+// Package privacyanswer reads whether the database requires recipient checks, and orders restrictive
+// database writes with the hub's stored privacy answer.
 package privacyanswer
 
 import (

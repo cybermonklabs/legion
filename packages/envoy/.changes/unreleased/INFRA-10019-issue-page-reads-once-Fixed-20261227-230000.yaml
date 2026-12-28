@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The new issue page asks the server once for the issue and once for its coverage. It asked twice, since its Dashboard and its header sent a second, shorter read beside the full one that the page already had.
+time: 2026-12-27T23:00:00Z
+custom:
+  Issue: INFRA-10019

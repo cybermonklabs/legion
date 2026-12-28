@@ -7,16 +7,16 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// refusalItem names a row that a refusal can quote. Kind is for a table whose key has two parts,
-// where one id can name two rows, and is empty for every other table.
 type refusalItem struct {
-	Table string `json:"table"`
-	Kind  string `json:"kind,omitempty"`
-	ID    string `json:"id"`
+	Table string                          `json:"table"`
+	Kind  string                          `json:"kind,omitempty"`
+	ID    string                          `json:"id"`
+	Agent contracts.DispatchWorkflowActor `json:"agent,omitzero"`
 }
 
 type refusalItemsKey struct{}
@@ -40,38 +40,37 @@ func (noted *refusalItems) list() []refusalItem {
 	return slices.Clone(noted.items)
 }
 
-// withRefusalItems also takes the documents that package docs resolves a block pointer to, since
-// docs cannot call noteRefusalItem.
 func withRefusalItems(ctx context.Context, noted *refusalItems) context.Context {
 	return docs.WithPointerTargets(context.WithValue(ctx, refusalItemsKey{}, noted), func(artifactID string) {
 		noted.add(refusalItem{Table: "artifacts", ID: artifactID})
 	})
 }
 
-// noteRefusalItem keeps item with the refusal that the keyed request of ctx can end in, so that a
-// repeat gives the refusal back only to a caller who can still read item. Call it once, where a
-// handler has resolved a row outside its path and the caller may see it: an item that the caller
-// never saw withholds every repeat.
 func noteRefusalItem(ctx context.Context, item refusalItem) {
 	if noted, keyed := ctx.Value(refusalItemsKey{}).(*refusalItems); keyed {
 		noted.add(item)
 	}
 }
 
-// noteActorProjects notes each project that decides whether a reader sees actor.
-func noteActorProjects(ctx context.Context, actor model.Actor) {
-	hidesDispatchActor(actor, "", func(project string) bool {
-		noteRefusalItem(ctx, refusalItem{Table: "projects", ID: project})
-		return true
-	})
+func (s *server) namedActor(ctx context.Context, actor model.Actor) (model.Actor, error) {
+	if !viewerHidesRows(ctx) {
+		return namedActorOn(ctx, nil, actor)
+	}
+	return namedActorOn(ctx, s.deps.Store.Pool, actor)
 }
 
-// namedActor is actor for the text of a refusal. The JSON of an answer has its session actors hidden
-// where it is sent, which no text passes through.
-func namedActor(ctx context.Context, actor model.Actor) model.Actor {
-	actor = visibleArtifactActor(ctx, "", actor)
-	noteActorProjects(ctx, actor)
-	return actor
+func namedActorOn(ctx context.Context, q queryer, actor model.Actor) (model.Actor, error) {
+	hides, err := hiddenActorsOf(ctx, q, actor)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if hides(actor) {
+		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, nil
+	}
+	if actor.Kind == "session" {
+		noteRefusalItem(ctx, refusalItem{Table: "agents", ID: actor.ID, Agent: workflowActor(actor)})
+	}
+	return actor, nil
 }
 
 const storedRefusalItems = storedSuccessorValue + "refusal items"
@@ -88,8 +87,6 @@ func storeRefusalItems(headers http.Header, items []refusalItem) error {
 	return nil
 }
 
-// takeStoredRefusalItems answers a list that this build cannot decode as one item of no table, which
-// nobody can read.
 func takeStoredRefusalItems(headers http.Header) []refusalItem {
 	values, stored := headers[storedRefusalItems]
 	if !stored {
@@ -103,12 +100,25 @@ func takeStoredRefusalItems(headers http.Header) []refusalItem {
 	return items
 }
 
-// refusalItemJudges holds an existing sight rule for each table whose row, read under the request's
-// role, does not decide who may read the item.
-var refusalItemJudges = map[string]func(s *server, ctx context.Context, item refusalItem) (bool, error){}
+var refusalItemJudges = map[string]func(s *server, ctx context.Context, item refusalItem) (bool, error){
+	"session_titles": func(s *server, ctx context.Context, item refusalItem) (bool, error) {
+		titles, err := s.visibleSessionTitles(ctx, []string{item.ID})
+		if err != nil {
+			return false, err
+		}
+		title, decided := titles[item.ID]
+		return !decided || title != "", nil
+	},
+	"agents": func(s *server, ctx context.Context, item refusalItem) (bool, error) {
+		viewer, err := s.requestViewer(ctx)
+		if err != nil {
+			return false, err
+		}
+		hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, []contracts.DispatchWorkflowActor{item.Agent})
+		return err == nil && !hides(item.Agent), err
+	},
+}
 
-// readsRefusalItems reports whether the caller can read every item. An item that no rule here knows
-// is not readable, so one that an older or a newer build stored withholds its refusal.
 func (s *server) readsRefusalItems(ctx context.Context, items []refusalItem) (bool, error) {
 	if len(items) == 0 {
 		return true, nil
@@ -147,9 +157,6 @@ type withheldRefusal struct {
 	Changed json.RawMessage `json:"changed,omitempty"`
 }
 
-// withholdRefusal is the answer in place of a saved refusal that names something its caller cannot
-// read now. body has passed the projections of a kept answer: the receipt of a status change says
-// which writes stand, so it is kept, and it can name what they take out.
 func withholdRefusal(ctx context.Context, status int, body []byte) ([]byte, error) {
 	withheld := withheldRefusal{Code: keptRefusalCode(body), Error: keptRefusalWithheld}
 	if route, mounted := mountedRoute(ctx); mounted {

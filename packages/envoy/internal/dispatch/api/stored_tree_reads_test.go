@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -199,8 +198,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
-	trips, batched := counter.takeBatched()
-	counted := slices.Concat(trips, batched)
+	counted := callersStatements(counter.takeBatched())
 	var reads, writes int
 	for _, statement := range counted {
 		switch {

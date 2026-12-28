@@ -235,11 +235,12 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.sequence = &issue.LastSeq
 	}
+	workerCtx := ctx
 	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		current, refused := a.authorizeCallOn(ctx, tx, request, true)
+		current, refused := a.authorizeCallOn(workerCtx, tx, request, true)
 		if refused != nil {
 			return refused
 		}
@@ -280,7 +281,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	documentConflict := row.Class == goingtools.DocumentEdit &&
 		(code == apicode.PreconditionFailed.Name() || code == apicode.EditLostToConcurrentChange.Name())
 	if answer.Status == http.StatusConflict && (code == apicode.IssueChanged.Name() || documentConflict) {
-		reader, err := a.s.goingPlanReader(ctx, guard, caller.actor)
+		reader, err := a.s.goingPlanBackend(ctx, guard, caller.actor)
 		if err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -440,7 +441,7 @@ func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, cal
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.goingWrites.ServeHTTP(out, r)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
+	return out.answer()
 }
 
 func goingWriteRoute(method, pattern string) bool {

@@ -1,0 +1,332 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+// closedByAnotherIssue names the relations whose class declares no request and on which requests still hold rights, by
+// the issue that takes the rights away.
+var closedByAnotherIssue = map[string][]string{
+	"INFRA-10020": {
+		"merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_staging_claims", "merge_bot_tree_claims",
+		"merge_window_passes", "pull_request_texts",
+	},
+	"INFRA-10022": {
+		"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered", "delivery_owed_envelopes",
+		"issue_resolved_fill", "merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_group_cancel_calls",
+		"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed", "merge_window_decision_inputs",
+		"merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions", "merge_window_file_failures",
+		"merge_window_mergeable_attempts", "merge_window_post_attempts", "merge_window_readiness_check_runs",
+		"merge_window_readiness_policy_fences", "merge_window_reconcile_attempts", "merge_window_repairs",
+		"merge_window_verdicts", "priority_members_fields_fill", "priority_members_fill", "priority_members_order_fill",
+		"pull_request_closes", "refs_one_source_seed_cursor",
+	},
+}
+
+// openRoleRules are the policies that reach dispatch_open, by name or as a member of dispatch_app.
+const openRoleRules = withClosedRelations + `, reached as (
+	select c.oid, c.relname::text as name, rule.polname::text as rule, rule.polpermissive as permissive,
+		pg_get_expr(rule.polqual, rule.polrelid) as using_rule, pg_get_expr(rule.polwithcheck, rule.polrelid) as check_rule,
+		to_regrole('dispatch_open')::oid = any(rule.polroles) as by_name,
+		rule.polpermissive and rule.polcmd = '*' and rule.polroles = array[to_regrole('dispatch_open')::oid]
+			and pg_get_expr(rule.polqual, rule.polrelid) = 'true' and pg_get_expr(rule.polwithcheck, rule.polrelid) = 'true' as opens
+	from pg_catalog.pg_class c join pg_catalog.pg_policy rule on rule.polrelid = c.oid
+	where c.relnamespace = 'public'::regnamespace and exists (select from unnest(rule.polroles) held
+		where case held when 0 then true else pg_has_role('dispatch_open', held, 'USAGE') end)
+)`
+
+const openRoleFaultsSQL = openRoleRules + `
+	select c.relname::text || ' lacks the policy that opens it' from pg_catalog.pg_class c
+	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
+		and c.oid not in (select closed.oid from closed)
+		and has_any_column_privilege('dispatch_app', c.oid, 'SELECT, INSERT, UPDATE') and not exists (select from reached where reached.oid = c.oid and opens)
+	union all
+	select name || ' is closed, and ' || rule || ' names dispatch_open' from reached join closed using (oid) where by_name
+	union all
+	select name || ' keeps rows from dispatch_open by ' || rule from reached
+	where not permissive and (coalesce(using_rule, 'true') <> 'true' or coalesce(check_rule, 'true') <> 'true')
+	union all
+	select 'dispatch_open has a right of its own on ' || pg_describe_object(held.classid, held.objid, held.objsubid)
+	from pg_catalog.pg_shdepend held
+	where held.refclassid = 'pg_catalog.pg_authid'::regclass and held.refobjid = to_regrole('dispatch_open')::oid and held.deptype in ('a', 'o')
+		and held.dbid = (select oid from pg_catalog.pg_database where datname = current_database())
+	union all
+	select 'the roles differ on ' || c.relname || '/' || held.privilege from pg_catalog.pg_class c
+	cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) held(privilege)
+	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm')
+		and has_table_privilege('dispatch_app', c.oid, held.privilege) <> has_table_privilege('dispatch_open', c.oid, held.privilege)
+	union all
+	select 'the roles differ on ' || p.oid::regprocedure from pg_catalog.pg_proc p
+	where p.pronamespace = 'public'::regnamespace
+		and has_function_privilege('dispatch_app', p.oid, 'EXECUTE') <> has_function_privilege('dispatch_open', p.oid, 'EXECUTE')`
+
+// openRoleFaults lists where the catalog lets dispatch_open do more than a request may, or hides a row from it.
+func openRoleFaults(t *testing.T, tx pgx.Tx) []string {
+	t.Helper()
+	faults := readNames(t, tx, openRoleFaultsSQL)
+
+	held := readNames(t, tx, withClosedRelations+`
+		select c.relname::text from pg_catalog.pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v')
+			and (has_any_column_privilege('dispatch_app', c.oid, 'SELECT, INSERT, UPDATE') or has_table_privilege('dispatch_app', c.oid, 'DELETE')
+				or has_any_column_privilege('dispatch_open', c.oid, 'SELECT, INSERT, UPDATE') or has_table_privilege('dispatch_open', c.oid, 'DELETE'))`)
+	closed := closedRelations(t, tx)
+	named := slices.Concat(slices.Collect(maps.Values(closedByAnotherIssue))...)
+	for _, name := range held {
+		class := RowSecurityClasses[name]
+		if class.Class == RowSecurityServer && !class.Requests && !slices.Contains(named, name) {
+			faults = append(faults, name+" keeps a right that its class does not declare")
+		}
+	}
+	for _, name := range named {
+		if !slices.Contains(held, name) || slices.Contains(closed, name) {
+			faults = append(faults, name+" is closed by now, and closedByAnotherIssue still names it")
+		}
+	}
+
+	shown, err := tx.Query(t.Context(), openRoleRules+`
+		select using_rule, array_agg(name || ' shows its rows to dispatch_open by ' || rule) from reached join closed using (oid)
+		where permissive and using_rule <> 'false' group by using_rule`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := map[string][]string{}
+	var rule string
+	var names []string
+	if _, err := pgx.ForEachRow(shown, []any{&rule, &names}, func() error {
+		rules[rule] = slices.Clone(names)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for rule, names := range rules {
+		var passes bool
+		if err := pgx.BeginFunc(t.Context(), tx, func(asked pgx.Tx) error {
+			if _, err := asked.Exec(t.Context(), `set local role dispatch_open`); err != nil {
+				return err
+			}
+			if err := asked.QueryRow(t.Context(), `select coalesce((`+rule+`), false)`).Scan(&passes); err != nil {
+				return err
+			}
+			return errRolledBack
+		}); !errors.Is(err, errRolledBack) {
+			t.Fatalf("ask %s as dispatch_open: %v", rule, err)
+		}
+		if passes {
+			faults = append(faults, names...)
+		}
+	}
+	slices.Sort(faults)
+	return faults
+}
+
+var errRolledBack = errors.New("rolled back")
+
+// TestTheOpenRoleReachesWhatARequestMayAndNoMore reads the catalog for the role in which a request works while nothing is
+// hidden from anybody: each table that requests use shows it every row, each closed one none, and it has the rights of
+// dispatch_app alone.
+func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	inRollback := func(t *testing.T, change string) []string {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		if change != "" {
+			if _, err := tx.Exec(t.Context(), change); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return openRoleFaults(t, tx)
+	}
+	if faults := inRollback(t, ""); len(faults) != 0 {
+		t.Fatalf("the catalog holds %d faults of dispatch_open:\n%s", len(faults), strings.Join(faults, "\n"))
+	}
+	for _, control := range []struct {
+		name, change string
+		want         []string
+	}{
+		{"a table without the open policy", `drop policy dispatch_open_role on public.comments`,
+			[]string{"comments lacks the policy that opens it"}},
+		{"an open policy with a condition", `alter policy dispatch_open_role on public.issues using (project_key is not null)`,
+			[]string{"issues lacks the policy that opens it"}},
+		{"a closed table with the open policy", `create policy dispatch_open_role on public.key_fills to dispatch_open using (true) with check (true)`,
+			[]string{"key_fills is closed, and dispatch_open_role names dispatch_open", "key_fills shows its rows to dispatch_open by dispatch_open_role"}},
+		{"a closed table that knows dispatch_app alone", `alter policy dispatch_other_roles on public.key_fills using (not (select public.dispatch_request_role()))`,
+			[]string{"key_fills shows its rows to dispatch_open by dispatch_other_roles"}},
+		{"a restrictive policy", `create policy narrow on public.going_events as restrictive for select to dispatch_app using (not (select public.dispatch_request_role()) or name <> 'item')`,
+			[]string{"going_events keeps rows from dispatch_open by narrow"}},
+		{"a right left on a closed table", `grant select on public.session_tuple_marks to dispatch_app`,
+			[]string{"session_tuple_marks keeps a right that its class does not declare"}},
+		{"a table that its issue has closed by now", `revoke all on public.merge_window_verdicts from dispatch_app`,
+			[]string{"merge_window_verdicts is closed by now, and closedByAnotherIssue still names it"}},
+		{"a right that dispatch_open alone has", `grant select on public.session_tuple_marks to dispatch_open`,
+			[]string{"dispatch_open has a right of its own on table session_tuple_marks", "session_tuple_marks keeps a right that its class does not declare", "the roles differ on session_tuple_marks/SELECT"}},
+		{"a function that dispatch_open alone may run", `grant execute on function public.dispatch_issue_inheritance(text[], timestamptz) to dispatch_open`,
+			[]string{"dispatch_open has a right of its own on function dispatch_issue_inheritance(text[],timestamp with time zone)", "the roles differ on dispatch_issue_inheritance(text[],timestamp with time zone)"}},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			if got := inRollback(t, control.change); !slices.Equal(got, control.want) {
+				t.Errorf("the catalog read finds %q, want %q", got, control.want)
+			}
+		})
+	}
+}
+
+// TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole: the conditions of a run's evidence stand in policies that PostgreSQL
+// can drop for dispatch_open. main has no index on lower(name), so the test adds one.
+func TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `set session_replication_role = replica;
+		insert into going_events (request_id, sequence, name, data) select gen_random_uuid(), n, 'name' || n, '{}' from generate_series(1, 5000) n;
+		create index going_events_lower_name on going_events (lower(name)); analyze going_events; reset session_replication_role`)
+	plan := func(role, change string) string {
+		t.Helper()
+		var lines []string
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), change+`; set local role `+role); err != nil {
+				return err
+			}
+			if err := SetViewer(t.Context(), tx, Viewer{Person: "carol", Open: true}); err != nil {
+				return err
+			}
+			lines = readNames(t, tx, `explain (costs off) select from going_events where lower(name) = 'name7'`)
+			return errRolledBack
+		}); !errors.Is(err, errRolledBack) {
+			t.Fatal(err)
+		}
+		return strings.Join(lines, "\n")
+	}
+	const search = "Index Cond: (lower(name) = 'name7'::text)"
+	if got := plan(OpenRole, `select`); !strings.Contains(got, search) || strings.Contains(got, "Filter") {
+		t.Errorf("dispatch_open plans\n%s\nwant a search of the index with no condition beside it", got)
+	}
+	for name, got := range map[string]string{
+		"dispatch_app": plan(RequestRole, `select`),
+		"dispatch_open under a restrictive policy": plan(OpenRole, `create policy narrow on going_events as restrictive for select to dispatch_app
+			using (not (select public.dispatch_request_role()) or name <> 'item')`),
+	} {
+		if strings.Contains(got, search) {
+			t.Errorf("control: %s searches the index too, so the plan above shows nothing about the policies:\n%s", name, got)
+		}
+	}
+}
+
+// TestTheReleaseStopsWhereItsLoginMayNotMakeTheOpenRole: on such a server the first file of the release changes nothing
+// and names an administrator's statements, and it runs through once they have run.
+func TestTheReleaseStopsWhereItsLoginMayNotMakeTheOpenRole(t *testing.T) {
+	t.Parallel()
+	const first = "20261225163006_open_role.up.sql"
+	narrows := regexp.MustCompile(`(?mi)^\s*(create policy|revoke [^;]* from [^;]*dispatch_app)`)
+	paths, err := fs.Glob(migrationFiles, "migrations/*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if path < "migrations/"+first && narrows.MatchString(heldMigration(t, path)) {
+			t.Errorf("%s adds a policy or takes a right from requests before %s can stop the release", path, first)
+		}
+	}
+
+	ctx := context.Background()
+	database := openTestStore(t)
+	for _, login := range []struct{ name, right string }{
+		{"a login that may make no role", "nocreaterole"},
+		{"a login that may make a role and not grant dispatch_app", "createrole"},
+	} {
+		t.Run(login.name, func(t *testing.T) {
+			conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(ctx)
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			service, open := "open_role_login_"+randomDatabaseSuffix(t), "open_role_"+randomDatabaseSuffix(t)
+			release := strings.ReplaceAll(heldMigration(t, "migrations/"+first), OpenRole, open)
+			run := func(as, statement string) error {
+				return pgx.BeginFunc(ctx, tx, func(step pgx.Tx) error {
+					_, err := step.Exec(ctx, `set local role `+as+`; `+statement+`; set local role none`)
+					return err
+				})
+			}
+			for _, statement := range []string{
+				`create role ` + service + ` nologin ` + login.right,
+				`grant dispatch_app to ` + service + ` with set true, inherit false`,
+				`grant ` + service + ` to current_user with set true, inherit false`,
+			} {
+				if err := run("none", statement); ReadSQLState(err).Is("42501") {
+					testdb.SkipOutsideCI(t, "the test's login may not make a login: %v", err)
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			refused := run(service, release)
+			if !ReadSQLState(refused).Is("42501") || !strings.Contains(refused.Error(), "stopped before it changed anything") {
+				t.Fatalf("the release returned %v, want it to stop with SQLSTATE 42501", refused)
+			}
+			if made := readNames(t, tx, `select rolname::text from pg_catalog.pg_roles where rolname = '`+open+`'`); len(made) != 0 {
+				t.Errorf("the release stopped and left the role %q", made)
+			}
+			steps := regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(refused.Error(), -1)
+			if len(steps) != 3 {
+				t.Fatalf("the refusal names %d statements, want three: %v", len(steps), refused)
+			}
+			for _, step := range steps {
+				if err := run("none", step[1]); err != nil {
+					t.Fatalf("the administrator's %s: %v", step[1], err)
+				}
+			}
+			if err := run(service, release); err != nil {
+				t.Fatalf("after the administrator's step the release returned %v", err)
+			}
+			var rights string
+			if err := tx.QueryRow(ctx, `select format('%s %s %s %s', pg_has_role($1, $2, 'SET'), pg_has_role($1, $2, 'USAGE'),
+				pg_has_role($2, 'dispatch_app', 'USAGE'), pg_has_role($2, 'dispatch_app', 'SET'))`, service, open).Scan(&rights); err != nil || rights != "t f t f" {
+				t.Errorf("the login may take the role, inherits it, and the role inherits dispatch_app and may take it: %s (%v), want t f t f", rights, err)
+			}
+		})
+	}
+}
+
+// TestTheSwitchKeepsItsRow: a missing row makes every request work under the policies, so no statement but a restore's
+// takes it away.
+func TestTheSwitchKeepsItsRow(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	contentWant(t, database, `select format('%s row, on at %s, seen at %s', count(*), min(turned_on_at), min(seen_at)) from row_security_switch`, "1 row, on at , seen at ")
+	for _, refused := range []struct{ statement, says string }{
+		{`delete from row_security_switch`, "keeps its row"},
+		{`truncate row_security_switch`, "keeps its row"},
+		{`insert into row_security_switch default values`, "row_security_switch_pkey"},
+		{`insert into row_security_switch (singleton) values (false)`, "row_security_switch_singleton_check"},
+		{`update row_security_switch set seen_at = now()`, "row_security_switch_check"},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), refused.statement); err == nil || !strings.Contains(fmt.Sprint(err), refused.says) {
+			t.Errorf("%s returned %v, want a refusal that names %q", refused.statement, err, refused.says)
+		}
+	}
+	changeRow(t, database, `update row_security_switch set turned_on_at = now(), seen_at = now()`)
+	changeRow(t, database, `update row_security_switch set turned_on_at = null, seen_at = null`)
+	contentWant(t, database, `select count(*)::text from row_security_switch`, "1")
+}

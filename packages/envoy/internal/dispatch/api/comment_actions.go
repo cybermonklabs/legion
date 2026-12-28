@@ -42,9 +42,8 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 }
 
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	if !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson) {
@@ -62,7 +61,7 @@ func (s *server) lockedCommentForCorrection(
 		return model.Comment{}, false
 	}
 	if !comment.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
+		s.refuseNotTheAuthor(w, r, tx, "comment", verb, comment.Author, actor)
 		return model.Comment{}, false
 	}
 	if comment.DeletedAt != nil {
@@ -72,10 +71,15 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
-func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
+func (s *server) refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, tx pgx.Tx, kind, verb string, author, writer model.Actor) {
+	author, err := namedActorOn(r.Context(), tx, author)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
-		kind, verb, writerNamed(namedActor(r.Context(), author)), writerNamed(writer)))
+		kind, verb, writerNamed(author), writerNamed(writer)))
 }
 
 func writerNamed(actor model.Actor) string {
@@ -284,15 +288,24 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, `
-		update comments
-		set body = $2, edited_at = $3
-		where id = $1
-	`, comment.ID, input.Body, editedAt); err != nil {
+	previousBody := comment.Body
+	history, err := postBodyHistoryStep(refs.ItemComment, comment.ID, previousBody, actor)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	previousBody := comment.Body
+	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		if err := history(b); err != nil {
+			return err
+		}
+		b.Queue("", `
+			update comments set body = $2, edited_at = $3 where id = $1
+		`, comment.ID, input.Body, editedAt)
+		return nil
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	comment.Body = input.Body
 	comment.EditedAt = timestampPtr(&editedAt)
 	comment.Mentions = allMentions
@@ -309,10 +322,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
 	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
@@ -496,7 +505,10 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	if action == "accept" {
-		r = s.withDocumentWriter(r)
+		var ok bool
+		if r, ok = s.withDocumentWriter(w, r); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {

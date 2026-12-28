@@ -15,14 +15,6 @@ import (
 
 func TestAskUpdateAndEmbeddingClaimFinishWithCurrentProtection(t *testing.T) {
 	t.Parallel()
-	runAskClaimLockCases(t, false)
-	t.Run("key_change", func(t *testing.T) {
-		runAskClaimLockCases(t, true)
-	})
-}
-
-func runAskClaimLockCases(t *testing.T, keyChanging bool) {
-	t.Helper()
 	for _, filled := range []bool{true, false} {
 		for _, embeddingFirst := range []bool{true, false} {
 			name := fmt.Sprintf("filled=%t/embedding_first=%t", filled, embeddingFirst)
@@ -31,9 +23,6 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 				ctx, cancel := context.WithCancel(testwait.Context(t))
 				t.Cleanup(cancel)
 				seedIssue(t, database, "ASKLOCK", "ASKLOCK-1", "Public issue")
-				if keyChanging {
-					seedIssue(t, database, "ASKNEXT", "ASKNEXT-1", "Next public issue")
-				}
 				var askID string
 				if err := database.Pool.QueryRow(ctx, `
 					insert into asks (issue_key, author, question, options, urgency)
@@ -50,8 +39,7 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 					withTableTriggersOff(t, database, "embeddings", func(q querier) {
 						mustExec(t, q, `update embeddings set project_key = null, owner = null, parties = null,
 							target_project_keys = null, target_owner_required = null, target_parties = null,
-							reader_person = null, copied_project_keys = null, copied_owner_required = null,
-							copied_parties = null, copied_reader_people = null
+							copied_project_keys = null, copied_owner_required = null, copied_parties = null
 							where kind = 'ask_part' and id = $1`, embeddingID)
 					})
 				}
@@ -72,7 +60,7 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 					for each row when (new.kind = 'ask_part') execute function hold_row_security_claim()`)
 				mustExec(t, database.Pool, `create function hold_row_security_ask() returns trigger language plpgsql as $$
 					begin perform pg_advisory_xact_lock(10021, 2); return new; end $$`)
-				mustExec(t, database.Pool, `create trigger a_hold_row_security_ask before update of urgency, issue_key on asks
+				mustExec(t, database.Pool, `create trigger a_hold_row_security_ask before update of urgency on asks
 					for each row execute function hold_row_security_ask()`)
 				begin := func() pgx.Tx {
 					t.Helper()
@@ -114,12 +102,8 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 				if isolation != "read committed" {
 					t.Fatalf("scanPending isolation = %q, want read committed", isolation)
 				}
-				askSQL := `update asks set urgency = 'high' where id = $1`
-				wantProject, wantIssue, wantUrgency := "ASKLOCK", "ASKLOCK-1", "high"
-				if keyChanging {
-					askSQL = `update asks set issue_key = 'ASKNEXT-1' where id = $1`
-					wantProject, wantIssue, wantUrgency = "ASKNEXT", "ASKNEXT-1", "med"
-				}
+				const askSQL = `update asks set urgency = 'high' where id = $1`
+				const wantProject, wantIssue, wantUrgency = "ASKLOCK", "ASKLOCK-1", "high"
 				t.Logf("ask SQL: %s; args: [%s]; follower SQL: %s; args: [%s %s]; embedding: ask_part/%s; claim gate: pg_advisory_xact_lock(10021, 1); ask gate: pg_advisory_xact_lock(10021, 2); follower holder=%d gate holder=%d ask writer=%d scanner=%d",
 					askSQL, askID, followerSQL, askID, follower, embeddingID, followerPID, gatePID, writerPID, scanPID)
 				logLocks := func(stage string) {
@@ -260,15 +244,11 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 					select a.project_key = $3 and a.issue_key = $4 and a.urgency = $5
 					       and e.project_key = $3
 					       and e.project_key is not distinct from a.project_key
-					       and e.owner is not distinct from a.owner
-					       and e.parties is not distinct from a.parties
-					       and e.reader_person is not distinct from a.reader_person
 					       and e.target_project_keys = '{}'::text[]
 					       and e.target_owner_required = false and e.target_parties = '{}'::text[],
-					       jsonb_build_object('ask', jsonb_build_object('project', a.project_key, 'owner', a.owner,
-					           'parties', a.parties, 'reader', a.reader_person, 'urgency', a.urgency, 'issue', a.issue_key),
+					       jsonb_build_object('ask', jsonb_build_object('project', a.project_key, 'urgency', a.urgency, 'issue', a.issue_key),
 					           'embedding', jsonb_build_object('project', e.project_key, 'owner', e.owner,
-					           'parties', e.parties, 'reader', e.reader_person, 'target_projects', e.target_project_keys,
+					           'parties', e.parties, 'target_projects', e.target_project_keys,
 					           'target_owner_required', e.target_owner_required, 'target_parties', e.target_parties))::text
 					from asks a join embeddings e on e.kind = 'ask_part' and e.id = $2 where a.id = $1`,
 					askID, embeddingID, wantProject, wantIssue, wantUrgency).Scan(&current, &protection); err != nil {

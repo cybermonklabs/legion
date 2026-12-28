@@ -52,8 +52,8 @@ On a route of kind answers it reads the database's `now()` once, and refuses a c
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
 The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
-The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
+Each statement that the request pool or the system pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
+The database holds each of them to reading too: both pools run every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
 The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
@@ -69,7 +69,7 @@ The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`,
 A version that stores the empty markdown reads as the empty document it is.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 A [search at a cut](/legion/dispatch/server/search/) still stores its record.
-It removes the cut from the context for that write (`asof.WithoutCut`), since the shared pool refuses writes at a cut.
+It removes the cut from the context for that write (`asof.WithoutCut`), since both pools refuse writes at a cut.
 The search record stores the cut as its `as_of` filter.
 
 **The headers of an answer at a cut.**

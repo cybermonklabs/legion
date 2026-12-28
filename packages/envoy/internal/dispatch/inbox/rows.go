@@ -20,8 +20,9 @@ const (
 	StateInbox  = "inbox"
 	StateUnread = "unread"
 
-	WaitingOnMe     = "me"
-	WaitingOnAnyone = "anyone"
+	// A canonical login holds no capital letter, so neither word can be the login of a person.
+	WaitingOnMe     = "ME"
+	WaitingOnAnyone = "ANYONE"
 
 	TypeQuestion = "question"
 	TypeDecision = "decision"
@@ -58,9 +59,15 @@ type Request struct {
 	// conversation has no owner.
 	Issue    string
 	Artifact string
+	// AskIDs, where it is not nil, holds every ask the read may answer or count, so an empty one
+	// answers no ask. It is for a reader who may not learn that the request matches any other ask:
+	// no entry, total, count, thread or gate is read from one.
+	AskIDs []string
 	// CountsOnly answers the counts alone, by two statements that build no entry and answer no
 	// total; otherwise the read answers every entry the request keeps and their total.
 	CountsOnly bool
+	// HidesRows is a reader who may not see every issue (refs.ReadPastHiddenParents).
+	HidesRows bool
 	// Trees reads the stored display trees of the page's texts.
 	Trees bool
 	// RewriteBound is how long an ask's rewrite reads as running (package api's
@@ -116,9 +123,9 @@ type Gates struct {
 	Reviews, Requests, Versions []Record
 }
 
-// Counts are the reader's whole Inbox, whatever the request narrows: the asks that wait on them,
-// whose turn it is and that they have not snoozed past now, the unread threads, agent
-// conversations included, their sum, and that sum by type.
+// Counts are the reader's whole Inbox, whatever the request narrows except AskIDs: the asks that
+// wait on them, whose turn it is and that they have not snoozed past now, the unread threads,
+// agent conversations included, their sum, and that sum by type.
 type Counts struct {
 	AsksWaiting, ThreadsUnread, NeedsYou int
 	ByType                               map[string]int

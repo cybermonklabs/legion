@@ -43,10 +43,11 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a plan")
+	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
+	key := r.PathValue("key")
 	if unchanged != nil {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			held, found, err := workflowstore.PlanOfIssue(r.Context(), s.deps.Store.Pool, key, id.String())
@@ -82,12 +83,13 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		ID: r.PathValue("id"), Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: input.document(), Tasks: tasks,
 	}, actor, time.Now())
+	var other *workflowstore.OtherIssueError
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
 		writeError(w, r, apicode.PlanInput, err.Error())
 		return
-	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
-		writeError(w, r, apicode.PlanOtherIssue, err.Error())
+	case errors.As(err, &other):
+		s.writeOtherIssueError(w, r, tx, apicode.PlanOtherIssue, other)
 		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -97,6 +99,22 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	s.commitRecordWrite(w, r, tx, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
 	}, record)
+}
+
+func (s *server) writeOtherIssueError(w http.ResponseWriter, r *http.Request, q queryer, code apicode.Code, other *workflowstore.OtherIssueError) {
+	if viewerHidesRows(r.Context()) {
+		seen, err := keyedSourceExists(r.Context(), q, "issues", other.Issue)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !seen {
+			writeError(w, r, code, other.Message(hiddenIssueHolder))
+			return
+		}
+	}
+	noteRefusalItem(r.Context(), refusalItem{Table: "issues", ID: other.Issue})
+	writeError(w, r, code, other.Error())
 }
 
 func (input planRecordInput) document() workflowstore.PlanDocument {
@@ -111,9 +129,6 @@ func (input planRecordInput) document() workflowstore.PlanDocument {
 }
 
 func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	window, err := parsePlansWindow(query)
 	if err != nil {

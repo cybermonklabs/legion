@@ -104,9 +104,8 @@ type meV2 struct {
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	r, viewer, resolved, err := s.requestViewerOf(r)
@@ -131,7 +130,12 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, me.SignInRequired = s.signInRequired(r)
+	_, required, err := s.signInRequired(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	me.SignInRequired = required
 	WriteJSON(w, http.StatusOK, me)
 }
 
@@ -337,12 +341,20 @@ func markTargetID(kind, id string) string {
 	return id
 }
 
+func threadRootExists(id string) string {
+	return `exists (select 1 from public.asks where id = ` + id + `)
+		or exists (select 1 from public.comments where id = ` + id + ` and ask_id is null and reply_to is null)
+		or exists (select 1 from public.messages where id = ` + id + ` and in_reply_to is null)`
+}
+
+var threadExistsStatement = `select ` + threadRootExists("$1")
+
+func threadNotFoundV2(id string) *apiError {
+	return errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id)
+}
+
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "thread", `
-		select exists (select 1 from asks where id = $1)
-		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+	return s.requireHeldV2(w, r, id, "thread", threadExistsStatement, threadNotFoundV2(id))
 }
 
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -694,7 +706,7 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	if r.PathValue("kind") != "" {
 		return r, nil
 	}
-	var documents, asks []string
+	var documents, threads []string
 	for _, write := range writes {
 		canonical, ok := postgresUUID(write.id)
 		switch {
@@ -702,10 +714,10 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 		case write.kind == "document":
 			documents = append(documents, canonical)
 		case write.kind == "ask", write.kind == "thread":
-			asks = append(asks, canonical)
+			threads = append(threads, canonical)
 		}
 	}
-	return s.markHiddenTargets(r, documents, asks)
+	return s.markHiddenTargets(r, documents, threads)
 }
 
 func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {

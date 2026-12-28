@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -1365,8 +1364,10 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 // TestAServiceOnlyBrokerTokenIsRefusedEveryWrite: the refusal is at the one chokepoint register
 // wraps every mutating row in, so it covers every write class — a project's object, the
 // deployment's own rows, a write whose project its body names, and a session's own rows — and
-// the rows below are one of each. Each refusal names the command that makes the write possible,
-// and nothing lands.
+// the rows below are one of each. It comes before every part of the route's caller rule but the
+// scopes it implies, so a route whose rule refuses the token for another session, for a bearer's
+// or a browser's credential gives it the same refusal. Each refusal names the command that makes
+// the write possible, and nothing lands.
 func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1376,29 +1377,47 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	own := seedProject(t, rig, brokerTestProject, "Broker")
 
 	writes := map[string]struct {
-		path string
-		body any
+		method, path string
+		body         any
 	}{
 		"a comment on its own project's issue": {
-			"/api/v1/issues/" + own.issue + "/comments",
+			http.MethodPost, "/api/v1/issues/" + own.issue + "/comments",
 			map[string]any{"body": "Written by nobody."},
 		},
 		"an issue whose body names the project": {
-			"/api/v1/issues",
+			http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": brokerTestProject, "title": "Filed by nobody", "spec": "# Spec"},
 		},
 		"a project of the deployment's own": {
-			"/api/v1/projects",
+			http.MethodPost, "/api/v1/projects",
 			map[string]any{"key": "NEW", "name": "New"},
 		},
 		"an artifact of its own session": {
-			"/api/v1/agents/" + brokerTestSession + "/artifacts",
+			http.MethodPost, "/api/v1/agents/" + brokerTestSession + "/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"an artifact of another session": {
+			http.MethodPost, "/api/v1/agents/ses_other_0001/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"an artifact of another session at /api/v2": {
+			http.MethodPost, "/api/v2/agents/ses_other_0001/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"the unlink of a GitHub account, a browser's route": {
+			http.MethodDelete, "/api/v1/me/github-account", nil,
+		},
+		"the unlink of a GitHub account at /api/v2": {
+			http.MethodDelete, "/api/v2/me/github-account", nil,
+		},
+		"a reply, a bearer's route": {
+			http.MethodPost, "/api/v1/comments/00000000-0000-0000-0000-000000000000/reply",
+			map[string]any{"body": "Replied by nobody."},
 		},
 	}
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
-			response := rig.serve(caller.presenting(t, http.MethodPost, write.path, token, write.body))
+			response := rig.serve(caller.presenting(t, write.method, write.path, token, write.body))
 			refusal := decodeBody[refusalAnswer](t, response)
 			if response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchSignInRequired {
 				t.Fatalf("status=%d refusal=%+v, want 403 %s", response.Code, refusal, contracts.DispatchSignInRequired)
@@ -2226,7 +2245,7 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 }
 
 // TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie: a session's first request ties
-// it to its person (recordSessionToken), and that tie waits on the person's session-owner lock
+// it to its person (recordSessionToken), and that tie waits on the table session_owners
 // (access.TieSession), which the test holds. A tie held to the deadline of the answer the request
 // was decided on has the broker asked once more before anything is admitted: a token revoked
 // during the hold is refused, a whoami and a live socket's upgrade alike, and a token still live is
@@ -2260,6 +2279,11 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			answer := liveNamedTokenAt(caller.jkt, fake.Now())
 			sent := fake.Now()
 			rig.broker.Says(token, answer)
+			if _, err := store.RecordSessionUse(t.Context(), rig.database.Pool, store.SessionUse{
+				Session: answer.Session, Person: answer.Person, Project: brokerTestProject, Projects: answer.Projects, Broker: true,
+			}); err != nil {
+				t.Fatalf("record the session's use before holding its tie: %v", err)
+			}
 
 			hold, err := rig.database.Pool.Begin(t.Context())
 			if err != nil {
@@ -2270,9 +2294,8 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 				t.Fatalf("read the holding backend: %v", err)
 			}
-			if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
-				accessrule.SessionOwnerLock, brokerTestPerson); err != nil {
-				t.Fatalf("take the person's session-owner lock: %v", err)
+			if _, err := hold.Exec(t.Context(), `lock table public.session_owners in share mode`); err != nil {
+				t.Fatalf("hold inserts of a session's tie to its person: %v", err)
 			}
 
 			path, handler := "/api/v1/whoami", rig.handler
@@ -2291,12 +2314,13 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 				handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			testwait.UntilBeforeAnswer(t, "the request's tie waits on the person's session-owner lock", "the request", answered, func() (bool, bool) {
+			testwait.UntilBeforeAnswer(t, "the request's tie waits on the held session_owners table", "the request", answered, func() (bool, bool) {
 				var waits bool
 				err := hold.QueryRow(t.Context(), `
 					select exists (
 						select 1 from pg_locks
-						where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))
+						where locktype = 'relation' and relation = 'public.session_owners'::regclass
+							and mode = 'RowExclusiveLock' and not granted and $1 = any(pg_blocking_pids(pid))
 					)`, holder).Scan(&waits)
 				return waits, err == nil && waits
 			})
@@ -2309,7 +2333,7 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 				rig.broker.Says(token, liveNamedTokenAt(caller.jkt, released))
 			}
 			if err := hold.Rollback(t.Context()); err != nil {
-				t.Fatalf("release the person's session-owner lock: %v", err)
+				t.Fatalf("release the hold on session ties: %v", err)
 			}
 			response := <-answered
 

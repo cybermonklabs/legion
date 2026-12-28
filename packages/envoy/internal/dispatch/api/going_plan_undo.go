@@ -12,11 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
@@ -36,13 +38,15 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	var lines []struct{ Plan, Row int32 }
 	if json.Unmarshal(body, &held) != nil || json.Unmarshal(held["run"], &heldRun) != nil || heldRun != id ||
 		json.Unmarshal(held["lines"], &lines) != nil || lines == nil {
+		w.Header().Del(contracts.IdempotencyKeyHeader)
 		writeGoingRunNotFound(w, r)
 		return false
 	}
 	for key := range held {
 		switch key {
-		case "run", "lines", "write_recipients":
+		case "run", "lines", "unavailable", "write_recipients":
 		default:
+			w.Header().Del(contracts.IdempotencyKeyHeader)
 			writeGoingRunNotFound(w, r)
 			return false
 		}
@@ -60,6 +64,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	if !visible {
+		w.Header().Del(contracts.IdempotencyKeyHeader)
 		writeGoingRunNotFound(w, r)
 		return false
 	}
@@ -67,17 +72,21 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
-	rows, err := reader.q.Query(ctx, `select plan, row, effect, reversal
-		from going_plan_landings where run_id = $1::uuid and (plan, row) in
-		(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
-		order by plan desc, row desc`, run, plans, rowNumbers)
-	if err != nil {
-		return false, err
-	}
-	landings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (goingplan.Landing, error) {
-		var l goingplan.Landing
-		err := row.Scan(&l.Plan, &l.Row, &l.Effect, &l.Reversal)
-		return l, err
+	var landings []goingplan.Landing
+	err := store.AsOwnerIn(ctx, reader.q, store.OwnerReversesOwnRun, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select plan, row, effect, reversal
+			from going_plan_landings where run_id = $1::uuid and (plan, row) in
+			(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
+			order by plan desc, row desc`, run, plans, rowNumbers)
+		if err != nil {
+			return err
+		}
+		landings, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (goingplan.Landing, error) {
+			var l goingplan.Landing
+			err := row.Scan(&l.Plan, &l.Row, &l.Effect, &l.Reversal)
+			return l, err
+		})
+		return err
 	})
 	if err != nil || len(landings) != len(plans) {
 		return false, err
@@ -94,6 +103,11 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 	}
 	if !goingplan.SameValue(held, goingValue(receipts)) {
 		return false, nil
+	}
+	writers := undoWriters(receipts)
+	hides, err := reader.hidesSession(ctx, writers)
+	if err != nil || slices.ContainsFunc(writers, hides) {
+		return false, err
 	}
 	visible, err := reader.visibleIssues(ctx, keys)
 	if err != nil {
@@ -112,9 +126,20 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 }
 
 func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goingplan.UndoLine) ([]string, bool) {
-	effect := l.Effect
-	if effect == nil || effect.Item == "" || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row ||
-		len(effect.Fields) == 0 || len(receipt.Fields) != len(effect.Fields) {
+	targets, ok := goingReversalTargets(l.Effect)
+	if !ok || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row || len(receipt.Fields) != len(l.Effect.Fields) {
+		return nil, false
+	}
+	for i, field := range l.Effect.Fields {
+		if receipt.Fields[i].Field != field {
+			return nil, false
+		}
+	}
+	return append(keys, targets...), true
+}
+
+func goingReversalTargets(effect *goingplan.Effect) ([]string, bool) {
+	if effect == nil || effect.Item == "" || len(effect.Fields) == 0 {
 		return nil, false
 	}
 	switch effect.Kind {
@@ -126,11 +151,8 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 	default:
 		return nil, false
 	}
-	keys = append(keys, effect.Item)
-	for i, field := range effect.Fields {
-		if receipt.Fields[i].Field != field {
-			return nil, false
-		}
+	keys := []string{effect.Item}
+	for _, field := range effect.Fields {
 		switch field {
 		case "parent":
 			for _, value := range [...]json.RawMessage{effect.Before[field], effect.After[field]} {
@@ -201,8 +223,12 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if !goingrun.Ended(run.State) {
 		return out, errorf(apicode.GoingRunNotEnded, "finish or stop the run before reversing it")
 	}
-	landings, err := goingplan.Landings(ctx, pool, id)
-	if err != nil {
+	var landings []goingplan.Landing
+	if err := store.AsOwnerIn(ctx, pool, store.OwnerReversesOwnRun, func(q store.Queryer) error {
+		var err error
+		landings, err = goingplan.Landings(ctx, q, id)
+		return err
+	}); err != nil {
 		return out, err
 	}
 	var keys []string
@@ -220,23 +246,29 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		if err != nil {
 			return out, err
 		}
+		next, shown := keys, false
 		if visible {
-			next, ok := appendGoingReversalTargets(keys, l, &line)
-			if ok {
-				keys = next
-				targets = append(targets, reversalTargets{end: len(keys), effect: l.Effect})
-				out.Lines = append(out.Lines, line)
-			}
+			next, shown = appendGoingReversalTargets(keys, l, &line)
 		}
+		if !shown {
+			out.Unavailable++
+			continue
+		}
+		keys = next
+		targets = append(targets, reversalTargets{end: len(keys), effect: l.Effect})
+		out.Lines = append(out.Lines, line)
 	}
 	if err := s.confirmGoingSignInOn(ctx, pool, signIn); err != nil {
 		return out, err
 	}
+	if len(out.Lines) == 0 && out.Unavailable == 0 {
+		return out, nil
+	}
+	reader, err := s.goingPlanReader(ctx, pool, person)
+	if err != nil {
+		return out, err
+	}
 	if len(keys) != 0 {
-		reader, err := s.goingPlanReader(ctx, pool, person)
-		if err != nil {
-			return out, err
-		}
 		visible, err := reader.visibleIssues(ctx, keys)
 		if err != nil {
 			return out, err
@@ -245,18 +277,30 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		start := 0
 		for i, line := range out.Lines {
 			end := targets[i].end
-			if goingReversalTargetsVisible(visible, keys[start:end]) {
-				stillVisible, err := goingReversalArtifactVisible(ctx, reader, targets[i].effect)
-				if err != nil {
+			stillVisible := goingReversalTargetsVisible(visible, keys[start:end])
+			if stillVisible {
+				if stillVisible, err = goingReversalArtifactVisible(ctx, reader, targets[i].effect); err != nil {
 					return out, err
 				}
-				if stillVisible {
-					lines = append(lines, line)
-				}
+			}
+			if stillVisible {
+				lines = append(lines, line)
+			} else {
+				out.Unavailable++
 			}
 			start = end
 		}
 		out.Lines = lines
+	}
+	if err := reader.hideWriters(ctx, out.Lines); err != nil {
+		return out, err
+	}
+	switch {
+	case viewerSeesEveryRow(reader.viewer):
+		out.Unavailable = 0
+	case len(out.Lines) == 0 && out.Unavailable != 0:
+		return out, errorf(apicode.GoingPlanChanged,
+			"this run has no change left to reverse: what it changed does not exist or is not available to this person")
 	}
 	return out, nil
 }
@@ -264,17 +308,20 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Actor, signIn goingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	pool := s.deps.Store.Pool
-	receipt := func(ctx context.Context, q queryer) (*goingplan.UndoLine, error) {
+	undo := ctx
+	receipt := func(q queryer) (*goingplan.UndoLine, error) {
 		var saved *goingplan.UndoLine
-		err := q.QueryRow(ctx, `select reversal from going_plan_landings where run_id = $1::uuid and plan = $2 and row = $3`,
-			id, l.Plan, l.Row).Scan(&saved)
+		err := store.AsOwnerIn(undo, q, store.OwnerReversesOwnRun, func(q store.Queryer) error {
+			return q.QueryRow(undo, `select reversal from going_plan_landings where run_id = $1::uuid and plan = $2 and row = $3`,
+				id, l.Plan, l.Row).Scan(&saved)
+		})
 		return saved, err
 	}
 	prepare := func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockGoingWrites(ctx, tx, id); err != nil {
 			return err
 		}
-		saved, err := receipt(ctx, tx)
+		saved, err := receipt(tx)
 		if err != nil {
 			return err
 		}
@@ -300,6 +347,15 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if l.Reversal != nil {
 			return *l.Reversal, true, nil
 		}
+		if linked, _ := goingReversalTargets(l.Effect); len(linked) > 1 && !viewerSeesEveryRow(reader.viewer) {
+			visible, err := reader.visibleIssues(ctx, linked)
+			if err != nil {
+				return line, false, err
+			}
+			if !goingReversalTargetsVisible(visible, linked) {
+				return line, false, nil
+			}
+		}
 		var targets []string
 		call, mutation, err := s.prepareGoingUndo(ctx, reader, id, l.Effect, &line, &targets)
 		if err != nil {
@@ -314,7 +370,9 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if !goingrun.Ended(state) {
 				return errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
-			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
+			if err := store.AsOwner(undo, tx, store.OwnerReversesOwnRun, func(tx pgx.Tx) error {
+				return goingplan.KeepReversal(ctx, tx, id, l, line)
+			}); err != nil {
 				return err
 			}
 			if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
@@ -360,7 +418,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			}
 		}
-		l.Reversal, err = receipt(ctx, pool)
+		l.Reversal, err = receipt(pool)
 		if err != nil {
 			return line, false, err
 		}
@@ -471,7 +529,7 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 	}
 	body := map[string]json.RawMessage{}
 	for _, field := range effect.Fields {
-		writer, newer, err := goingLaterWriter(ctx, reader.q, issue.Key, run, field, effect.Sequence, effect.Kind == "create")
+		writer, newer, err := goingLaterWriter(ctx, reader, issue.Key, run, field, effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
@@ -571,24 +629,65 @@ func undoneGoingField(field string) goingplan.UndoField {
 	return goingplan.UndoField{Field: field, OK: true, Message: "reversed"}
 }
 
-func goingLaterWriter(ctx context.Context, q queryer, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
-	var who goingplan.UndoWriter
-	err := q.QueryRow(ctx, `select coalesce(actor->>'kind', ''), coalesce(actor->>'id', '') from events
-		where issue_key = $1 and seq > $2 and actor->'act'->>'run' is distinct from $3
-		and ((type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(payload->'changed', '[]'::jsonb) ? $4)
-		or ($4 = 'claim' and type in ('issue.claimed', 'issue.released'))
-		or ($5 and actor->>'kind' in ('user', 'session') and
-		  (type like 'ask.%' or type like 'message.%' or type like 'comment.%'
-		    or type in ('issue.updated', 'issue.closed', 'issue.claimed', 'issue.released'))))
-		order by seq desc limit 1`, issue, after, run, field, created).Scan(&who.Kind, &who.ID)
+func undoWriters(lines []goingplan.UndoLine) []model.Actor {
+	var writers []model.Actor
+	for _, line := range lines {
+		for _, field := range line.Fields {
+			if field.By != nil {
+				writers = append(writers, model.Actor{Kind: field.By.Kind, ID: field.By.ID})
+			}
+		}
+	}
+	return writers
+}
+
+func (b *planBackend) hideWriters(ctx context.Context, lines []goingplan.UndoLine) error {
+	hides, err := b.hidesSession(ctx, undoWriters(lines))
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		for i := range line.Fields {
+			if by := line.Fields[i].By; by != nil && hides(model.Actor{Kind: by.Kind, ID: by.ID}) {
+				line.Fields[i].By = nil
+			}
+		}
+	}
+	return nil
+}
+
+func goingLaterWriter(ctx context.Context, reader *planBackend, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
+	var event int64
+	err := store.AsOwnerIn(ctx, reader.q, store.OwnerReadsGoingLaterWrites, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select id from events
+			where issue_key = $1 and seq > $2 and actor->'act'->>'run' is distinct from $3
+			and ((type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(payload->'changed', '[]'::jsonb) ? $4)
+			or ($4 = 'claim' and type in ('issue.claimed', 'issue.released'))
+			or ($5 and actor->>'kind' in ('user', 'session') and
+			  (type like 'ask.%' or type like 'message.%' or type like 'comment.%'
+			    or type in ('issue.updated', 'issue.closed', 'issue.claimed', 'issue.released'))))
+			order by seq desc limit 1`, issue, after, run, field, created).Scan(&event)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	if who.ID == "" {
+	var who model.Actor
+	err = reader.q.QueryRow(ctx, `select actor from events where id = $1`, event).Scan(&who)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, true, nil
 	}
-	return &who, true, nil
+	if err != nil {
+		return nil, false, err
+	}
+	hides, err := reader.hidesSession(ctx, []model.Actor{who})
+	if err != nil {
+		return nil, false, err
+	}
+	if who.ID == "" || hides(who) {
+		return nil, true, nil
+	}
+	return &goingplan.UndoWriter{Kind: who.Kind, ID: who.ID}, true, nil
 }

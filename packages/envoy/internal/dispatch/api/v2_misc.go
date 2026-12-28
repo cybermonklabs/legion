@@ -26,7 +26,6 @@ var (
 	searchAuthorInvalidRefusal      = apicode.Refusal{Condition: apicode.SearchAuthorInvalid, Code: apicode.InvalidAuthor}
 	numberProjectMalformedRefusal   = apicode.Refusal{Condition: apicode.NumberProjectMalformed, Code: apicode.InvalidNumberProject}
 	searchCoverageTimedOutRefusal   = apicode.Refusal{Condition: apicode.SearchCoverageTimedOut, Code: apicode.SearchCoverageTimeout}
-	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
 	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
@@ -63,9 +62,8 @@ type sessionAnswersV2 struct {
 }
 
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	session, err := requestSessionID(r)
@@ -74,7 +72,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[sessionAnswersV2Query](r)
-	now := time.Now().UTC()
+	now := s.clock().Now().UTC()
 	from := now.Add(-sessionAnswersWindow)
 	if query.From != nil {
 		if from, err = sessionAnswersStart("from", *query.From, now); err != nil {
@@ -91,7 +89,12 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
+	read, err := s.sessionToRead(r.Context(), session)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, read, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -125,9 +128,8 @@ type blockLinksV2 struct {
 }
 
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[blockLinksV2Query](r)
@@ -150,9 +152,8 @@ type referenceTargetsV2Query struct {
 }
 
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[referenceTargetsV2Query](r)
@@ -164,7 +165,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees.resolve()
 	answer := pageOf(targets, query.pageQuery)
-	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {
+	if answerNotModified(w, r, sightedTag(r.Context(), referenceTargetsV2ETag(answer))) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -204,7 +205,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
-	"item was last written. filters echoes project, [] for none. "+
+	"item was last written. "+hiddenAuthorReadScope+"filters echoes project, [] for none. "+
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
@@ -346,14 +347,11 @@ type goingActionsV2Query struct {
 }
 
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, pageOf(s.goingV2.actionsV2, v2Query[goingActionsV2Query](r).pageQuery))
 }
 
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
+	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -365,9 +363,6 @@ type usersV2Query struct {
 }
 
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	users, err := s.signedInUsers(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -386,9 +381,6 @@ type dashboardBuildV2 struct {
 }
 
 func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	entries, err := s.liveDashboardEntries(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -402,16 +394,10 @@ func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerMarkdownRoundTrip(w, r, v2Body[markdownRoundTripInput](r))
 }
 
 func (s *server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerFileRoundTrip(w, r, v2Body[fileRoundTripInput](r))
 }
 
@@ -422,9 +408,6 @@ type ciReconcilePassesV2Query struct {
 }
 
 func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[ciReconcilePassesV2Query](r)
 	from := query.From
 	if from == nil && query.To != nil {

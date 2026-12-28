@@ -45,7 +45,7 @@ func (s *server) lockedMessageForCorrection(
 		}
 	}
 	if !message.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "message", verb, message.Author, actor)
+		s.refuseNotTheAuthor(w, r, tx, "message", verb, message.Author, actor)
 		return model.Message{}, time.Time{}, false
 	}
 	if message.IssueKey == nil {

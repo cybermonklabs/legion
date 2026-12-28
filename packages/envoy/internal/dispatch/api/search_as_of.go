@@ -118,8 +118,6 @@ func searchAsOfBoundedPosts(seen int) string {
 	undeleted := func(table string) string {
 		return `exists (select from public.` + table + ` d where d.id = item.id and d.deleted_at is null and ` + searchStoredReadable(table, "d") + `)`
 	}
-	// An ask on an issue of a readable project is hidden only where it is kept for one reader. Without such an ask,
-	// a private project or a limited member, no ask needs a read of its row.
 	shownAsk := `(case when (select public.dispatch_every_search_item_readable()) then true
        else ` + searchAsOfSourceReadable("asks", "item") + ` end)`
 	bound := func(kind string) string {
@@ -474,9 +472,6 @@ func searchAsOfHiddenNode(kind string, seen int) string {
                       and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
 }
 
-// searchAsOfWindowShown tests a window's post against the hidden posts that searchAsOfPostWindows
-// holds in a step of their own. Read inside the walk, their cost is part of every index path of the
-// windows and hides the difference between them, so the planner may walk every window of the model.
 func searchAsOfWindowShown(kind string) string {
 	return windowItemUUIDOf("x") + `::text not in (select hidden.id from hidden_` + kind + ` hidden)`
 }
@@ -521,7 +516,7 @@ func searchAsOfAskWindowProject(cut string, scope meaningProjectScope) string {
 }
 
 func searchAsOfIssueProject(key string) string {
-	return "(select present_issue.project_key from public.issues present_issue where present_issue.key = " + key + ")"
+	return "(select present_issue.project_key from " + asof.PresentIssueOf(key) + ")"
 }
 
 var searchSeesEveryProject = `(select ` + access.ViewerFlag(searchViewer, "all") + ` or
@@ -561,7 +556,7 @@ func searchAsOfIssueStatus(present, cut string) string {
 
 func searchAsOfIssueStatusOf(key, cut string) string {
 	return "(select " + searchAsOfIssueStatus("present_issue", cut) +
-		" from public.issues present_issue where present_issue.key = " + key + ")"
+		" from " + asof.PresentIssueOf(key) + ")"
 }
 
 func searchAsOfPostFilters(table, cut string) string {

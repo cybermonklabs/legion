@@ -64,7 +64,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	message := w.message(t, "The mast needs new rope.")
 	w.embedPost(t, "message", message, angledVector(0.8, 6))
 	processAllPending(t, w.database, w.embedder)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 
 	parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, viewer: everyProjectViewer}
@@ -86,7 +85,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 		name, target, shape string
 	}{
 		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery},
-		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
+		{"one project", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
 		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined},
 		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped},
 		{"several projects, narrowed by an author", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "author": {"alice"}}), searchShapeMeaningJoined},
@@ -592,7 +591,24 @@ func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *plan
 	return problems, tested, owned
 }
 
-var ownWindowKey = regexp.MustCompile(`split_part\(id, '#'::text, 1\) = .*\bl(_[0-9]+)?\.id\b`)
+const ownWindowKeysFunction = "dispatch_embedding_window_keys"
+
+var ownWindowKeys = regexp.MustCompile(`\((?:[a-z0-9_]+\.)?id = ANY \(\((InitPlan [0-9]+)\)\.col1\)\)`)
+
+func ownWindowKeysOf(tree searchPlanTree, scan explaintest.Node) bool {
+	keys := ownWindowKeys.FindStringSubmatch(scan.IndexCond)
+	if scan.Index != "embeddings_pkey" || keys == nil {
+		return false
+	}
+	for at, node := range tree.nodes {
+		if node.SubplanName == keys[1] {
+			return slices.ContainsFunc(explaintest.Subtree(tree.nodes, at), func(under int) bool {
+				return tree.nodes[under].FunctionName == ownWindowKeysFunction
+			})
+		}
+	}
+	return false
+}
 
 func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 	if len(kinds) != 1 || (kinds[0] != refs.DocumentWindowKind && kinds[0] != refs.ItemComment.WindowKind()) {
@@ -614,8 +630,8 @@ func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 		return "it reads through no index"
 	}
 	for _, scan := range keyed {
-		if scan.Index != "embeddings_window_owner" || !ownWindowKey.MatchString(scan.IndexCond) {
-			return fmt.Sprintf("%s is not embeddings_window_owner keyed on a keyword candidate's owner key", scan)
+		if !ownWindowKeysOf(tree, scan) {
+			return fmt.Sprintf("%s is not embeddings_pkey under the ids that %s gives", scan, ownWindowKeysFunction)
 		}
 	}
 	loop := node.Parent
@@ -720,6 +736,16 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
 					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 			}
+			for _, own := range searchOwnWindowKinds {
+				if !slices.Contains(owns, own.windowKind) {
+					continue
+				}
+				calls := strings.Count(statement.text, ownWindowKeysFunction+"('"+own.windowKind+"'")
+				candidates := strings.Count(statement.text, ownWindowKeysFunction+"('"+own.windowKind+"', array["+own.ownerKey+"])")
+				if calls == 0 || candidates != calls || !strings.Contains(own.ownerKey, "l.id") {
+					t.Errorf("%s finds %s windows in %d reads, %d of them by a keyword candidate's own key %q, want each", statement.name, own.windowKind, calls, candidates, own.ownerKey)
+				}
+			}
 			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
 				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 				for _, problem := range problems {
@@ -810,14 +836,12 @@ func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
 	for _, related := range []presentMeaningStatement{
 		{"relatedMeaningQuery", relatedMeaningQuery, 0, 0, presentMeaningRelated},
 		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, 0, 0, presentMeaningRelatedScoped},
-		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, 0, 0, presentMeaningRelatedScoped},
 		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, 0, 0, presentMeaningRelatedExcluding},
 		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, 0, 0, presentMeaningRelatedScopedExcluding},
-		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, 0, 0, presentMeaningRelatedScopedExcluding},
 	} {
 		add(related)
 	}
-	if want := (len(searchStatementsByKinds)-3)*7 + 3*4 + 6; len(statements) != want {
+	if want := (len(searchStatementsByKinds)-3)*7 + 3*4 + 4; len(statements) != want {
 		t.Fatalf("the present has %d distinct meaning statements, want %d: two forms share a text, or a form is missing", len(statements), want)
 	}
 	return statements
@@ -846,8 +870,8 @@ func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 }
 
 func ownWindowScanControl(statement string) string {
-	for _, key := range []string{"l.id", "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id"} {
-		statement = strings.ReplaceAll(statement, "split_part(e.id, '#', 1) = "+key+"\n", "e.id like "+key+" || '#%'\n")
+	for _, own := range searchOwnWindowKinds {
+		statement = strings.ReplaceAll(statement, searchOwnWindowsOf(own, "e"), "e.id like "+own.ownerKey+" || '#%'")
 	}
 	return statement
 }

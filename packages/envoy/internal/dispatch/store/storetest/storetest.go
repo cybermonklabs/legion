@@ -280,6 +280,10 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
+		// A Fill's requests are sent before any clone of its template opens.
+		if err := learnOwnerRunFunctions(ctx, key, opened.Pool); err != nil {
+			return err
+		}
 		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
 			closed.record(connection.Conn())
 			connection.Release()
@@ -544,6 +548,9 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
+	if err := learnOwnerRunFunctions(context.Background(), template, database.Pool); err != nil {
+		t.Fatal(err)
+	}
 	return withTestDeadline(t, database)
 }
 

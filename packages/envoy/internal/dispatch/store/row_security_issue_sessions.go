@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const issueSessionsParentHeader = "-- Deferred event maintenance cannot create a pair after its live issue has disappeared.\n"
+const issueSessionsParentHeader = "-- Deferred event maintenance cannot create a pair after its live issue has disappeared.\nset local lock_timeout = '3s';\n"
 
 const issueSessionsParentFunctionsSQL = `create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -79,18 +79,14 @@ func RowSecurityIssueSessionsSQL(classes RowSecurityList) (string, error) {
 	return issueSessionsParentHeader + issueSessionsParentFunctionsSQL + stamp, nil
 }
 
-// RowSecurityIssueSessionsDownSQL restores the preceding owner-run functions and unguarded stamper.
+// RowSecurityIssueSessionsDownSQL drops the stamper and restores the preceding owner-run functions.
 func RowSecurityIssueSessionsDownSQL() (string, error) {
-	stamp, err := contentSQLRegistry().stampSQL("issue_sessions")
-	if err != nil {
-		return "", err
-	}
 	source, err := migrationFiles.ReadFile("migrations/20261204124951_events_issue_sessions.up.sql")
 	if err != nil {
 		return "", err
 	}
 	var sql strings.Builder
-	sql.WriteString(stamp)
+	sql.WriteString(dropStampSQL("issue_sessions"))
 	for _, function := range []struct{ name, arguments string }{
 		{"recompute_issue_session", "text, text"},
 		{"events_issue_sessions_inserted", ""},

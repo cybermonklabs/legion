@@ -23,8 +23,8 @@ var legionBoardColumnsText = func() string {
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
-		Method:     http.MethodGet, Pattern: "/projects/{key}/legion/board", Auth: authAny,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance, store.OwnerFiltersIssueKeys},
+		Method:     http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon, with the flow numbers of the telemetry store's views. " +
@@ -44,6 +44,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The header gives slots in use, the slot cap, queue length, and the last daemon read and its error. " +
 			"The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. " +
 			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
+			"For a caller who may not see every project, slots_in_use and p0_holders count only the holders that they may see. " +
 			"telemetry carries every flow number, each a row of a telemetry store view as the store answered it; Dispatch computes none. " +
 			"segments and stages are the rows of events.issue_segment_figures and events.issue_stage_figures for each card's issue, " +
 			"read one project at a time and only for the projects the caller sees. stage_stats and type_summaries are the rows of " +

@@ -21,6 +21,7 @@ const (
 	graphCrossingSession      = "graph-crossing-session"
 	graphCrossingFile         = "99000000-0000-4000-8000-000000000001"
 	graphCrossingLinkedFile   = "99000000-0000-4000-8000-000000000002"
+	graphCrossingAskFile      = "99000000-0000-4000-8000-000000000004"
 	graphCrossingAsk          = "99000000-0000-4000-8000-000000000003"
 	graphCrossingEarlierReply = "99000000-0000-4000-8000-000000000011"
 	graphCrossingReply        = "99000000-0000-4000-8000-000000000012"
@@ -222,16 +223,13 @@ func graphCrossingRequest(name, project, statement string, args ...any) graphCro
 	}}
 }
 
-func graphCrossingEdit(item graphCrossingItem, project string) graphCrossingWriter {
-	name := "the edit of the " + item.kind + " " + item.id
-	if item.kind == "ask" {
-		return graphCrossingRequest(name, project, `update asks
-			set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = now()
-			where id = $1`, item.id, "edited for "+project, "[]", false, "med")
-	}
-	return graphCrossingRequest(name, project, `update comments
-		set body = $2, edited_at = now()
-		where id = $1`, item.id, "edited for "+project)
+// graphCrossingVersion stores a new version of a conversation file. The file belongs to its last writer, and each post on
+// it takes the file's project, so the version moves them all.
+func graphCrossingVersion(file, project string) graphCrossingWriter {
+	return graphCrossingRequest("the new version of the file "+file, project,
+		`insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors, named, summary, created_at)
+			values ($1, 2, null, 'text/plain', 6, 'second', jsonb_build_array($2::jsonb), false, null, now())`,
+		file, `{"kind":"user","id":"carol","project":"`+project+`"}`)
 }
 
 func requireGraphCrossingText(t *testing.T, database *Store, want, query string, args ...any) {
@@ -467,9 +465,8 @@ func TestGraphCrossingTuplesOfTwoNodesAndKeyFill(t *testing.T) {
 	}
 }
 
-// seedGraphCrossingThread stores a comment or an ask on a conversation file, where a post belongs to its last writer,
-// with two replies. The root and the later reply each have a reference row that no other writer takes, to stop an edit
-// at.
+// seedGraphCrossingThread stores a comment or an ask on a conversation file, with two replies. The root and the later
+// reply each have a reference row that no graph write takes, to stop the file's new version at.
 func seedGraphCrossingThread(t *testing.T, database *Store, kind string) graphCrossingItem {
 	t.Helper()
 	graphCrossingExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
@@ -505,7 +502,7 @@ func graphCrossingHeldComment(id string) graphCrossingHold {
 	return graphCrossingHold{`select from comments where id = $1 for update`, []any{id}}
 }
 
-func TestGraphCrossingTuplesOfTwoBlocksAndEditOfTheirComment(t *testing.T) {
+func TestGraphCrossingTuplesOfTwoBlocksAndNewVersionOfTheirFile(t *testing.T) {
 	t.Parallel()
 	eachGraphCrossing(t, func(t *testing.T, prelock, tuplesFirst bool) {
 		ctx := testwait.Context(t)
@@ -515,7 +512,7 @@ func TestGraphCrossingTuplesOfTwoBlocksAndEditOfTheirComment(t *testing.T) {
 		for _, block := range []graphCrossingItem{one, two} {
 			graphCrossingExec(t, database, graphCrossingInsertNode, block.kind, block.id, nil)
 		}
-		tuples, edit := graphCrossingTuples(prelock, two, one), graphCrossingEdit(comment, "BETA")
+		tuples, version := graphCrossingTuples(prelock, two, one), graphCrossingVersion(graphCrossingFile, "BETA")
 		if tuplesFirst {
 			reached := two
 			if prelock {
@@ -523,9 +520,9 @@ func TestGraphCrossingTuplesOfTwoBlocksAndEditOfTheirComment(t *testing.T) {
 			}
 			runGraphCrossing(t, ctx, database, graphCrossingHold{
 				`select from graph_nodes where kind = $1 and id = $2 for update`, []any{reached.kind, reached.id},
-			}, tuples, edit)
+			}, tuples, version)
 		} else {
-			runGraphCrossing(t, ctx, database, graphCrossingOwnReference(comment), edit, tuples)
+			runGraphCrossing(t, ctx, database, graphCrossingOwnReference(comment), version, tuples)
 		}
 		requireGraphCrossingText(t, database, "BETA", `select project_key from comments where id = $1`, comment.id)
 		requireGraphCrossingText(t, database, "BETA BETA", `select string_agg(subject_project, ' ') from graph_nodes where kind = 'comment_block'`)
@@ -534,9 +531,9 @@ func TestGraphCrossingTuplesOfTwoBlocksAndEditOfTheirComment(t *testing.T) {
 	})
 }
 
-// runGraphCrossingOfRootEdit writes the reply's tuple before its root's. Only the locks that a graph write takes for
-// all its tuples together can put those in order, because a stamp knows one tuple.
-func runGraphCrossingOfRootEdit(t *testing.T, kind string) {
+// runGraphCrossingOfThread writes the reply's tuple before its root's. Only the locks that a graph write takes for all
+// its tuples together can put those in order, because a stamp knows one tuple.
+func runGraphCrossingOfThread(t *testing.T, kind string) {
 	t.Helper()
 	for _, tuplesFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "tuples_first", false: "tuples_second"}[tuplesFirst], func(t *testing.T) {
@@ -544,17 +541,16 @@ func runGraphCrossingOfRootEdit(t *testing.T, kind string) {
 			ctx := testwait.Context(t)
 			database := openGraphCrossingStore(t)
 			root := seedGraphCrossingThread(t, database, kind)
-			tuples, edit := graphCrossingTuples(true, graphCrossingItem{"comment", graphCrossingReply}, root), graphCrossingEdit(root, "BETA")
+			tuples, version := graphCrossingTuples(true, graphCrossingItem{"comment", graphCrossingReply}, root), graphCrossingVersion(graphCrossingFile, "BETA")
 			if tuplesFirst {
-				runGraphCrossing(t, ctx, database, graphCrossingHeldComment(graphCrossingReply), tuples, edit)
+				runGraphCrossing(t, ctx, database, graphCrossingHeldComment(graphCrossingReply), tuples, version)
 			} else {
-				// The edit takes the replies in the order of their age, so it stops with the root and without the later reply.
-				runGraphCrossing(t, ctx, database, graphCrossingHeldComment(graphCrossingEarlierReply), edit, tuples)
+				runGraphCrossing(t, ctx, database, graphCrossingOwnReference(root), version, tuples)
 			}
 			requireGraphCrossingText(t, database, "BETA", `select project_key from `+kind+`s where id = $1`, root.id)
-			for _, named := range []struct{ id, want string }{{root.id, "{BETA}"}, {graphCrossingReply, "{ALPHA}"}} {
-				requireGraphCrossingText(t, database, named.want, `select target_project_keys from graph_tuples
-					where from_kind = 'person' and from_id = 'carol' and to_id = $1`, named.id)
+			for _, named := range []string{root.id, graphCrossingReply} {
+				requireGraphCrossingText(t, database, "{BETA}", `select target_project_keys from graph_tuples
+					where from_kind = 'person' and from_id = 'carol' and to_id = $1`, named)
 			}
 			requireGraphCrossingKeys(t, database, "comments", "refs", "graph_nodes", "graph_tuples")
 			if kind == "ask" {
@@ -564,58 +560,23 @@ func runGraphCrossingOfRootEdit(t *testing.T, kind string) {
 	}
 }
 
-func TestGraphCrossingTuplesOfAnAskAndItsAnswerAndEditOfTheAsk(t *testing.T) {
+func TestGraphCrossingTuplesOfAnAskAndItsAnswerAndNewVersionOfTheirFile(t *testing.T) {
 	t.Parallel()
-	runGraphCrossingOfRootEdit(t, "ask")
+	runGraphCrossingOfThread(t, "ask")
 }
 
-func TestGraphCrossingTuplesOfACommentAndItsReplyAndEditOfTheComment(t *testing.T) {
+func TestGraphCrossingTuplesOfACommentAndItsReplyAndNewVersionOfTheirFile(t *testing.T) {
 	t.Parallel()
-	runGraphCrossingOfRootEdit(t, "comment")
-}
-
-func runGraphCrossingOfThreadEdits(t *testing.T, kind string) {
-	t.Helper()
-	for _, rootFirst := range []bool{true, false} {
-		t.Run(map[bool]string{true: kind + "_first", false: "reply_first"}[rootFirst], func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			database := openGraphCrossingStore(t)
-			root, reply := seedGraphCrossingThread(t, database, kind), graphCrossingItem{"comment", graphCrossingReply}
-			first, second := root, reply
-			firstProject, secondProject := "BETA", "GAMMA"
-			if !rootFirst {
-				first, second, firstProject, secondProject = second, first, secondProject, firstProject
-			}
-			runGraphCrossing(t, ctx, database, graphCrossingOwnReference(first), graphCrossingEdit(first, firstProject), graphCrossingEdit(second, secondProject))
-			requireGraphCrossingText(t, database, "BETA", `select project_key from `+kind+`s where id = $1`, root.id)
-			requireGraphCrossingText(t, database, "GAMMA", `select project_key from comments where id = $1`, reply.id)
-			requireGraphCrossingText(t, database, "GAMMA {BETA}", `select project_key || ' ' || target_project_keys::text from graph_tuples
-				where from_kind = 'comment' and from_id = $1 and to_id = $2`, reply.id, root.id)
-			requireGraphCrossingKeys(t, database, "comments", "refs", "graph_nodes", "graph_tuples")
-			if kind == "ask" {
-				requireGraphCrossingKeys(t, database, "asks")
-			}
-		})
-	}
-}
-
-func TestGraphCrossingEditsOfACommentAndItsReply(t *testing.T) {
-	t.Parallel()
-	runGraphCrossingOfThreadEdits(t, "comment")
-}
-
-func TestGraphCrossingEditsOfAnAskAndItsAnswer(t *testing.T) {
-	t.Parallel()
-	runGraphCrossingOfThreadEdits(t, "ask")
+	runGraphCrossingOfThread(t, "comment")
 }
 
 // seedGraphCrossingLink links a comment to linked. The two are on different files, so that the link's rows are the only
-// ones that both writers take. The block's node is stored before the comment's: a propagation that took the nodes first
+// ones that a new version of each file takes. The ask that links to linked too is on a third file, which gets no new
+// version. The block's node is stored before the comment's: a propagation that took the nodes first
 // would then reach the link's tuple before its row of refs, and the other writer the reverse.
 func seedGraphCrossingLink(t *testing.T, database *Store, linked graphCrossingItem) {
 	t.Helper()
-	for _, file := range []string{graphCrossingFile, graphCrossingLinkedFile} {
+	for _, file := range []string{graphCrossingFile, graphCrossingLinkedFile, graphCrossingAskFile} {
 		graphCrossingExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 			values ($1::uuid, 'writer', $1::uuid::text, 'File', 'file', $2)`, file, graphCrossingAuthor)
 	}
@@ -624,7 +585,7 @@ func seedGraphCrossingLink(t *testing.T, database *Store, linked graphCrossingIt
 	graphCrossingExec(t, database, `insert into comments (id, artifact_id, author, body) values ($1, $2, $5, 'first'), ($3, $4, $5, 'first')`,
 		graphCrossingComment, graphCrossingFile, graphCrossingLinked, graphCrossingLinkedFile, graphCrossingAuthor)
 	graphCrossingExec(t, database, `insert into asks (id, artifact_id, author, question) values ($1, $2, $3, 'first')`,
-		graphCrossingAsk, graphCrossingFile, graphCrossingAuthor)
+		graphCrossingAsk, graphCrossingAskFile, graphCrossingAuthor)
 	const block = graphCrossingBlock + "1"
 	for _, node := range []graphCrossingItem{{"comment_block", block}, {"comment", graphCrossingComment}, linked} {
 		graphCrossingExec(t, database, graphCrossingInsertNode, node.kind, node.id, nil)
@@ -638,26 +599,26 @@ func seedGraphCrossingLink(t *testing.T, database *Store, linked graphCrossingIt
 	graphCrossingExec(t, database, graphCrossingInsertTuple, "comment_block", block, "person", "carol")
 }
 
-func runGraphCrossingOfLinkEdits(t *testing.T, linked graphCrossingItem, other graphCrossingWriter, tables ...string) {
+func runGraphCrossingOfLinkedFiles(t *testing.T, linked graphCrossingItem) {
 	t.Helper()
-	for _, commentFirst := range []bool{true, false} {
-		t.Run(map[bool]string{true: "linking_comment_first", false: "linking_comment_second"}[commentFirst], func(t *testing.T) {
+	for _, linkingFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "linking_file_first", false: "linking_file_second"}[linkingFirst], func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openGraphCrossingStore(t)
 			seedGraphCrossingLink(t, database, linked)
-			edit := graphCrossingEdit(graphCrossingItem{"comment", graphCrossingComment}, "BETA")
-			if commentFirst {
+			linking, other := graphCrossingVersion(graphCrossingFile, "BETA"), graphCrossingVersion(graphCrossingLinkedFile, "GAMMA")
+			if linkingFirst {
 				// The other tuple of the block comes right after the link's, and the other writer never takes it.
 				runGraphCrossing(t, ctx, database, graphCrossingHold{
 					`select from graph_tuples where from_kind = 'comment_block' and from_id = $1 and to_kind = 'person' for update`,
 					[]any{graphCrossingBlock + "1"},
-				}, edit, other)
+				}, linking, other)
 			} else {
-				// The ask's reference to the linked item comes right after the link's row of refs, and the edit never takes it.
+				// The ask's reference to the linked item comes right after the link's row of refs, and the linking file never takes it.
 				runGraphCrossing(t, ctx, database, graphCrossingHold{
 					`select from ask_block_refs where to_kind = $1 and to_id = $2 for update`, []any{linked.kind, linked.id},
-				}, other, edit)
+				}, other, linking)
 			}
 			for _, table := range []struct{ name, target string }{
 				{"refs", "target_project_keys"},
@@ -667,21 +628,17 @@ func runGraphCrossingOfLinkEdits(t *testing.T, linked graphCrossingItem, other g
 				requireGraphCrossingText(t, database, "BETA {GAMMA}", `select project_key || ' ' || (`+table.target+`)::text from `+table.name+`
 					where to_kind = $1 and to_id = $2`, linked.kind, linked.id)
 			}
-			requireGraphCrossingKeys(t, database, append([]string{"comments", "refs", "ask_block_refs", "comment_block_refs", "graph_nodes", "graph_tuples"}, tables...)...)
+			requireGraphCrossingKeys(t, database, "artifact_versions", "artifacts", "comments", "refs", "ask_block_refs", "comment_block_refs", "graph_nodes", "graph_tuples")
 		})
 	}
 }
 
-func TestGraphCrossingEditsOfTwoLinkedComments(t *testing.T) {
+func TestGraphCrossingNewVersionsOfTwoFilesWhoseCommentsLink(t *testing.T) {
 	t.Parallel()
-	linked := graphCrossingItem{"comment", graphCrossingLinked}
-	runGraphCrossingOfLinkEdits(t, linked, graphCrossingEdit(linked, "GAMMA"))
+	runGraphCrossingOfLinkedFiles(t, graphCrossingItem{"comment", graphCrossingLinked})
 }
 
-func TestGraphCrossingNewVersionOfAFileAndEditOfACommentThatLinksToIt(t *testing.T) {
+func TestGraphCrossingNewVersionsOfAFileAndOfOneThatItsCommentLinksTo(t *testing.T) {
 	t.Parallel()
-	runGraphCrossingOfLinkEdits(t, graphCrossingItem{"artifact", graphCrossingLinkedFile}, graphCrossingRequest("the new version of the file", "GAMMA",
-		`insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors, named, summary, created_at)
-			values ($1, 2, null, 'text/plain', 6, 'second', jsonb_build_array($2::jsonb), false, null, now())`,
-		graphCrossingLinkedFile, `{"kind":"user","id":"carol","project":"GAMMA"}`), "artifacts", "artifact_versions")
+	runGraphCrossingOfLinkedFiles(t, graphCrossingItem{"artifact", graphCrossingLinkedFile})
 }

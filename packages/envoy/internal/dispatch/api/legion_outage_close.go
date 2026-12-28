@@ -44,7 +44,7 @@ func (o *outageEndWrite) queue(ctx context.Context, b *store.WriteBatch) error {
 
 func (s *server) outageEnd(w http.ResponseWriter, r *http.Request, project string, input legionOutageInput, writer issueWriter) {
 	ctx := r.Context()
-	issue, _, found, err := readOutageItem(ctx, s.deps.Store.Pool, project, input.Item)
+	issue, _, found, err := s.readOutageWriteItem(ctx, project, input.Item)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

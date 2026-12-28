@@ -174,7 +174,7 @@ func (rig *edgeReportRig) titleForALimitedMember(t *testing.T, ctx context.Conte
 	if err != nil {
 		t.Fatal(err)
 	}
-	titles, err := rig.served.visibleSessionTitles(ctx, pool, ids)
+	titles, err := rig.served.visibleSessionTitlesOn(ctx, pool, ids)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -135,6 +135,14 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 	}
 
 	if _, err := pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select project || '-' || n, project, n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'a' || n
+		from unnest(array['FACTSONLY', 'FACTSNULL', 'ALLTHREE', 'SETFACTS', 'OBSFACTS']) as project,
+		     generate_series(1, 3) as n
+	`); err != nil {
+		t.Fatalf("seed issues: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
 		insert into issue_facts (project_key, issue_key, opened_at)
 		select project, project || '-' || n, $1::timestamptz - make_interval(hours => n)
 		from unnest(array['FACTSONLY', 'FACTSNULL', 'ALLTHREE', 'SETFACTS', 'OBSFACTS']) as project,
@@ -249,12 +257,18 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed legion_observations: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
-		insert into issue_facts (project_key, issue_key, opened_at)
-		select project, project || '-' || n, $1::timestamptz - make_interval(mins => n)
-		from unnest(array['P04', 'P05']) as project,
-		     generate_series(1, 10000) as n
-	`, now); err != nil {
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			insert into issue_facts (project_key, issue_key, opened_at)
+			select project, project || '-' || n, $1::timestamptz - make_interval(mins => n)
+			from unnest(array['P04', 'P05']) as project,
+			     generate_series(1, 10000) as n
+		`, now)
+		return err
+	}); err != nil {
 		t.Fatalf("seed issue_facts: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `

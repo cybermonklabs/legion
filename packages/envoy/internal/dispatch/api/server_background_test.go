@@ -90,6 +90,7 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedHubSettings(t, database)
+	seedPeople(t, database, "alice")
 	conn := newFakeLiveConn()
 	if !served.deliveryHub.Subscribe(conn, subscribeFrame(t, served.deliveryHub, "p", presetView(deliveryLiveTimeline, 7, ""))) {
 		t.Fatal("the hub refused the view")

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -813,12 +811,7 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 }
 
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
-	credential := refs.VisibilityArg(parameters.who)
-	if encoded, ok := credential.([]byte); ok {
-		credential = string(encoded)
-	}
-	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
-		credential, string(access.VisibilityArgument(parameters.viewer)))
+	arguments := searchBM25CountArguments(parameters, engine)
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}
@@ -844,11 +837,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	}
 	read := searchBM25Read{engine: engine, path: candidates.path}
 	if candidates.statement != "" {
-		if err := candidates.ranked(ctx, tx, func(tx pgx.Tx) error {
-			var err error
-			read, err = candidates.read(ctx, tx)
-			return err
-		}); err != nil {
+		if read, err = candidates.ranked(ctx, tx); err != nil {
 			return searchBM25Read{path: candidates.path}, err
 		}
 	}
@@ -874,9 +863,7 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 		return searchBM25Read{path: first.path}, err
 	}
 	read := first
-	// AsOwner rolls back a transaction that it cannot give back, so a read that ends at its bound is undone before the
-	// rule ends.
-	err = candidates.ranked(ctx, tx, func(tx pgx.Tx) error {
+	err = candidates.asOwner(ctx, tx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 			return err
 		}
@@ -921,15 +908,26 @@ func (p searchParameters) bm25Candidates(ctx context.Context, tx pgx.Tx, engine 
 	return searchBM25Candidates{engine: engine, path: path, statement: statement, arguments: searchBM25ReadArguments(p, engine, names), builtin: p.builtin}, nil
 }
 
-func (c searchBM25Candidates) ranked(ctx context.Context, tx pgx.Tx, read func(tx pgx.Tx) error) error {
+func (c searchBM25Candidates) ranked(ctx context.Context, tx pgx.Tx) (read searchBM25Read, err error) {
+	if c.builtin {
+		return c.read(ctx, tx)
+	}
+	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsSearchCandidates, func(q store.Queryer) error {
+		read, err = c.read(ctx, q)
+		return err
+	})
+	return read, err
+}
+
+func (c searchBM25Candidates) asOwner(ctx context.Context, tx pgx.Tx, read func(tx pgx.Tx) error) error {
 	if c.builtin {
 		return read(tx)
 	}
 	return store.AsOwner(ctx, tx, store.OwnerReadsSearchCandidates, read)
 }
 
-func (c searchBM25Candidates) read(ctx context.Context, tx pgx.Tx) (searchBM25Read, error) {
-	rows, err := tx.Query(ctx, c.statement, c.arguments...)
+func (c searchBM25Candidates) read(ctx context.Context, q store.Queryer) (searchBM25Read, error) {
+	rows, err := q.Query(ctx, c.statement, c.arguments...)
 	if err != nil {
 		return searchBM25Read{path: c.path}, err
 	}
@@ -1060,12 +1058,7 @@ func searchBroadenedSnippetQuery(ranked string) string {
 	return strings.Join(words, " OR ")
 }
 
-var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
-
 func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchRead, error) {
-	if err := s.searchItemsReady(ctx); err != nil {
-		return store.SearchRead{}, err
-	}
 	read, err := s.searchRead(ctx)
 	if err != nil {
 		return store.SearchRead{}, err
@@ -1086,29 +1079,6 @@ func (s *server) searchRead(ctx context.Context) (store.SearchRead, error) {
 	}
 	return read, nil
 }
-
-func (s *server) searchItemsReady(ctx context.Context) error {
-	if s.searchItemsFilled.Load() {
-		return nil
-	}
-	done, err := s.deps.System.SearchItemsFillDone(ctx)
-	if errors.Is(err, store.ErrSearchItemsFillGone) {
-		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table's fill has no record of its progress, so whether the table holds every item is unknown")
-	}
-	if err != nil {
-		return err
-	}
-	if !done {
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table is still filling with the items written before it existed; try again in a few minutes")
-	}
-	s.searchItemsFilled.Store(true)
-	return nil
-}
-
-const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
 
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {

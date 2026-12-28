@@ -11,3 +11,11 @@ const OwnerRecordsAgentMarkEvent OwnerRule = "append the event of the caller's o
 // OwnerManagesSessionMoves reserves the verified live session's own move, or reads and changes
 // assignments for a configured session-watch credential after its capability checks.
 const OwnerManagesSessionMoves OwnerRule = "manage a verified session's Sandbox move"
+
+// OwnerReadsPodMetrics reads the server's cached figures and records demand only for sessions
+// the route has already filtered for the viewer. Request SQL cannot read the cache directly.
+const OwnerReadsPodMetrics OwnerRule = "read and demand pod metrics for visible sessions"
+
+// OwnerChecksAnswersCursor finds whether the event log still holds the event that a session answers
+// cursor names. The cursor's holder may no longer read that event, and gets only its stale answer.
+const OwnerChecksAnswersCursor OwnerRule = "check that the log still holds an answers cursor's event"

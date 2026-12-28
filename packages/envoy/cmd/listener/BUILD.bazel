@@ -441,6 +441,18 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["armed"]},
 )
 
+# keep
+go_binary(
+    name = "listener_test_paced_relay",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
+    x_defs = {
+        "main.relayPauseFirstBuild": "250ms",
+        "main.relayReceiptWaitBuild": "500ms",
+    },
+)
+
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
     "observation_fast_health": [
@@ -690,6 +702,7 @@ go_test(
         "first_message_keep_test.go",
         "followed_topic_wake_test.go",
         "followed_wake_inventory_test.go",
+        "follower_frames_test.go",
         "forced_order_dedupe_window_test.go",
         "forced_order_mode_test.go",
         "forced_order_restart_handover_test.go",
@@ -1089,6 +1102,7 @@ go_test(
         "unclaimed_role_keep_test.go",
         "unplaceable_delivery_acceptance_test.go",
         "unread_record_handoff_test.go",
+        "unreadable_subject_test.go",
         "unsubscribe_filter_loss_test.go",
         "wake_copies_test.go",
         "wake_dual_publication_test.go",

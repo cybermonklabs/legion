@@ -127,12 +127,16 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	input := v2Body[defineInput](r)
+	ctx := withRequestViewer(r.Context(), caller)
+	if err := s.requireDefinitionSource(ctx, input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if s.deps.RewriteDefine == nil {
 		writeError(w, r, apicode.DefineNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
@@ -149,13 +153,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx := withRequestViewer(r.Context(), caller)
 	where, err := s.defineSubject(ctx, input, person.ID, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	record, err := reviewer.BuildRecord(ctx, s.deps.Store, where.subject)
+	record, err := s.backgroundModelRecord(ctx, where.subject)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -171,7 +174,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	id := uuid.NewString()
 	writer, question := "", ""
-	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer) {
+	shown, err := s.shownSessions(ctx, []string{where.subject.Writer})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if len(held) > 0 && shown(where.subject.Writer) && s.sideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
 			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
 			question = ""
@@ -243,6 +251,36 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	s.detached.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
+}
+
+func (s *server) requireDefinitionSource(ctx context.Context, input defineInput) error {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
+	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
+	if (askID == "") == (document == "") {
+		return nil
+	}
+	var held bool
+	if askID != "" {
+		if _, err := uuid.Parse(askID); err != nil {
+			return nil
+		}
+		err := s.deps.Store.Pool.QueryRow(ctx, `select true from asks where id = $1::uuid`, askID).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.NotFound, "no ask has the id %s", askID)
+		}
+		return err
+	}
+	if _, err := uuid.Parse(document); err != nil {
+		return nil
+	}
+	err = s.deps.Store.Pool.QueryRow(ctx, `select true from artifacts where id = $1::uuid`, document).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.ArtifactNotFound, "artifact not found")
+	}
+	return err
 }
 
 func defineFailure(failed *reviewer.ModelError) string {
@@ -831,7 +869,29 @@ func (s *server) loadDefinition(ctx context.Context, id, person string, viewer m
 	if errors.Is(err, pgx.ErrNoRows) {
 		return definitionRead{}, errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
 	}
-	return read, err
+	if err != nil {
+		return definitionRead{}, err
+	}
+	return read, s.hideDefinitionAgents(ctx, &read)
+}
+
+func (s *server) hideDefinitionAgents(ctx context.Context, reads ...*definitionRead) error {
+	var ids []string
+	for _, read := range reads {
+		if read.Agent.Session != "" {
+			ids = append(ids, read.Agent.Session)
+		}
+	}
+	shown, err := s.shownSessions(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, read := range reads {
+		if !shown(read.Agent.Session) {
+			read.Agent.Session = ""
+		}
+	}
+	return nil
 }
 
 func (s *server) getDefinition(w http.ResponseWriter, r *http.Request) {
@@ -893,6 +953,14 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	listed := make([]*definitionRead, len(items))
+	for index := range items {
+		listed[index] = &items[index]
+	}
+	if err := s.hideDefinitionAgents(ctx, listed...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }

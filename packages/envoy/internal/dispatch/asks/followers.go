@@ -287,19 +287,44 @@ func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) 
 	})
 }
 
-var followersStatement = `
-		select f.session_id, f.since, ` + asof.FollowerActorSQL("f") + `
-		from ask_followers f
-		where f.ask_id = $1
-		order by f.since, f.session_id
+const followersStatement = `
+		select session_id, since from ask_followers
+		where ask_id = $1
+		order by since, session_id
 	`
+
+var followerActorsStatement = `
+		select f.ask_id::text, f.session_id, ` + asof.FollowerActorSQL("f") + `
+		from ask_followers f
+		where f.ask_id = any($1::uuid[])`
+
+// QueueFollowerActors reads into actors, by the ask's id and the session's, the actor that began each follow of the asks
+// askIDs. A follow that has ended has no entry. Planning the statement takes longer than running it, and the ids do not
+// change its plan, so a caller sets plan_cache_mode to force_generic_plan before it in the batch.
+func QueueFollowerActors(b *pgx.Batch, askIDs []string, actors map[string]map[string]model.Actor) {
+	b.Queue(followerActorsStatement, askIDs).Query(func(rows pgx.Rows) error {
+		defer rows.Close()
+		for rows.Next() {
+			var askID, sessionID string
+			var actor model.Actor
+			if err := rows.Scan(&askID, &sessionID, &actor); err != nil {
+				return fmt.Errorf("scan the actor of a follow: %w", err)
+			}
+			if actors[askID] == nil {
+				actors[askID] = map[string]model.Actor{}
+			}
+			actors[askID][sessionID] = actor
+		}
+		return rows.Err()
+	})
+}
 
 func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
 	defer rows.Close()
 	followers := []model.AskFollower{}
 	for rows.Next() {
 		var follower model.AskFollower
-		if err := rows.Scan(&follower.SessionID, &follower.Since, &follower.FollowedBy); err != nil {
+		if err := rows.Scan(&follower.SessionID, &follower.Since); err != nil {
 			return nil, fmt.Errorf("scan follower of ask %q: %w", askID, err)
 		}
 		followers = append(followers, follower)

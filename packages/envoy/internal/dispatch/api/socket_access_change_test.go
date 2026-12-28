@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -114,7 +115,8 @@ func TestAFeedWhoseReaderCannotBeReadOnceLosesNoEvent(t *testing.T) {
 }
 
 const (
-	sharedFreshness = "freshness"
+	hiddenLegionIssue = "legion issue of a hidden project"
+	sharedFreshness   = "freshness"
 	// A verdict belongs to the connection, so one that shows no delivery view holds it as well.
 	sharedFreshnessBesideLegion = "freshness beside a legion board"
 )
@@ -286,6 +288,193 @@ func sharedViewAcrossAPrivateTurn(t *testing.T, kind string, noticeLost bool) {
 	}
 }
 
+// TestASharedViewIsReadWithTheAccessInItsKey: a browser and a token that lists no project share each view until their
+// person is let into a private project. The grant tells nobody, so for a while the hub makes the shared view for either of
+// them, as likely for the browser, which may see the project already, as for the token, which never may.
+func TestASharedViewIsReadWithTheAccessInItsKey(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{deliveryLiveTimeline, legionBoardView, legionIssueView, hiddenLegionIssue} {
+		for _, order := range [][]string{{"browser", "token"}, {"token", "browser"}} {
+			for notice, lost := range map[string]bool{"with the notice late": false, "with the notice lost": true} {
+				t.Run(kind+", "+order[0]+" first, "+notice, func(t *testing.T) {
+					t.Parallel()
+					sharedViewAcrossAGrant(t, kind, order, lost)
+				})
+			}
+		}
+	}
+}
+
+// silentAccessRig shows one issue of OPEN and one of VAULT, which is private, to pages of one person. Access changes that
+// it writes send no notice.
+type silentAccessRig struct {
+	*liveSocketRig
+	hub     *hubRig
+	fake    *clocktest.Fake
+	view    *sharedView
+	started time.Time
+	person  string
+	watched string
+	things  []string
+}
+
+func newSilentAccessRig(t *testing.T, kind string) *silentAccessRig {
+	t.Helper()
+	r := &silentAccessRig{started: noonToday(), person: "bob@example.com"}
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", r.person)
+	notices := newNoticeHub(database)
+	r.fake = clocktest.New(r.started)
+	r.liveSocketRig = newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub, clock: r.fake,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	r.hub = r.hubOnClock(r.fake)
+	r.watched = createPlainIssue(t, r.handler, "OPEN")
+	r.things = []string{createProjectIssue(t, r.handler, "OPEN", "Second", "Plan"), createPlainIssue(t, r.handler, "VAULT")}
+	hideSocketProject(t, r.liveSocketRig)
+	notices.runHeard(t)
+	r.view = newSharedView(t, kind, r.liveSocketRig, r.hub, r.watched)
+	return r
+}
+
+// showThings makes the view show both issues to the pages that are open. The relay ends the kept access once, at the
+// first event that it reads beside a private project, so one event goes with them.
+func (r *silentAccessRig) showThings(t *testing.T) {
+	t.Helper()
+	for _, issue := range r.things {
+		r.view.show(t, issue)
+	}
+	setIssuePriority(t, r.handler, r.watched, 2)
+	r.hub.settlePastQuiet(t)
+}
+
+func (r *silentAccessRig) letIn(t *testing.T) {
+	t.Helper()
+	seedExec(t, r.database, "let the person into VAULT and tell nobody", `
+		insert into project_access (project_key, principal_kind, principal, added_by) values ('VAULT', 'person', $1, '{"kind":"user","id":"alice"}')
+	`, r.person)
+}
+
+func (r *silentAccessRig) takeOut(t *testing.T) {
+	t.Helper()
+	seedExec(t, r.database, "take the person out of VAULT and tell nobody",
+		`delete from project_access where project_key = 'VAULT' and principal_kind = 'person' and principal = $1`, r.person)
+}
+
+// TestAViewCutShortShowsAgainWhatItsReaderGetsBack: a person loses VAULT and gets it back before the server hears of
+// either. A view that is made in between leaves VAULT out under a key that holds it, and no row of the view changes after.
+func TestAViewCutShortShowsAgainWhatItsReaderGetsBack(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{legionBoardView, legionIssueView, hiddenLegionIssue} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newSilentAccessRig(t, kind)
+			rig.letIn(t)
+			refused := rig.view.refused
+			rig.view.refused = false
+			page := rig.view.openAs(t, rig.liveSocketRig, "the browser", asUser(rig.person))
+			rig.hub.settleConnected(t)
+			rig.showThings(t)
+			whole, short := shownThings{open: 1, vault: 1}, shownThings{open: 1}
+			if kind == hiddenLegionIssue {
+				whole, short = shownThings{vault: 1}, shownThings{}
+			}
+			page.reach(t, whole)
+			page.requireStays(t)
+
+			epoch := rig.served.socketAccess.Epoch()
+			rig.takeOut(t)
+			rig.hub.makeAgain(t, rig.view.view.Kind)
+			if refused {
+				page.client.refusal(t, "view", apicode.NotFound.V1Name())
+				page.body = nil
+			}
+			page.reach(t, short)
+			rig.letIn(t)
+			if epochEnded(epoch) {
+				t.Fatal("the server heard of the loss before its notice")
+			}
+			notifyChannel(t, rig.database, store.AccessChangedChannel, "")
+			testwait.Receive(t, "the end of the access that the sockets keep", epoch)
+			page.reach(t, whole)
+			page.requireStays(t)
+		})
+	}
+}
+
+func sharedViewAcrossAGrant(t *testing.T, kind string, order []string, noticeLost bool) {
+	t.Helper()
+	r := newSilentAccessRig(t, kind)
+	rig, hub, view := r.liveSocketRig, r.hub, r.view
+	held, gained := shownThings{open: 1}, shownThings{open: 1, vault: 1}
+	if kind == hiddenLegionIssue {
+		held, gained = shownThings{}, shownThings{vault: 1}
+	}
+	credentials := map[string]http.Header{"browser": asUser(r.person)}
+	for _, name := range []string{"token", "later token"} {
+		credentials[name] = withBearer(mintTokenAt(t, rig.handler, "/api/v1/me/agent-tokens", r.person, name, []string{model.ScopePerson}, nil).Token)
+	}
+	pages := map[string]*sharedViewPage{}
+	for _, name := range order {
+		pages[name] = view.openAs(t, rig, "the "+name, credentials[name])
+		hub.settleConnected(t)
+		hub.settlePastQuiet(t)
+	}
+	browser, token := pages["browser"], pages["token"]
+	r.showThings(t)
+	for _, page := range pages {
+		page.outside = true
+		page.reach(t, held)
+		page.requireStays(t)
+	}
+	requireViewSubscribers(t, hub, view, "before the grant", 2)
+
+	epoch := rig.served.socketAccess.Epoch()
+	r.letIn(t)
+	for range 20 {
+		hub.makeAgain(t, view.view.Kind)
+		token.requireStays(t)
+		browser.requireStays(t)
+	}
+	later := view.openAs(t, rig, "the later token", credentials["later token"])
+	later.outside = true
+	if shown, names := view.shown(t, later), hiddenTextOf(t, later.body); shown != held || len(names) != 0 {
+		t.Fatalf("a token that joins the shared view gets %+v and the names %v, want %+v and none", shown, names, held)
+	}
+	requireViewSubscribers(t, hub, view, "before the server hears of the grant", 3)
+	if epochEnded(epoch) {
+		t.Fatal("the server heard of the grant before its notice")
+	}
+
+	browser.outside = false
+	if noticeLost {
+		passAccessRefreshAt(t, r.fake, r.started.Add(socketAccessRefreshInterval))
+	} else {
+		notifyChannel(t, rig.database, store.AccessChangedChannel, "")
+	}
+	testwait.Receive(t, "the end of the access that the sockets keep", epoch)
+	browser.reach(t, gained)
+	hub.makeAgain(t, view.view.Kind)
+	for _, page := range []*sharedViewPage{token, later} {
+		page.requireStays(t)
+	}
+	requireViewSubscribers(t, hub, view, "after the server heard of the grant", 1, 2)
+}
+
+func (r *hubRig) makeAgain(t *testing.T, kind string) {
+	t.Helper()
+	r.hub.mu.Lock()
+	g := r.hub.generation
+	for _, view := range g.views {
+		if view.spec.kind == kind {
+			r.hub.markDirtyLocked(g, view, r.clock.Now(), deliveryCauseSubscribe)
+		}
+	}
+	r.hub.mu.Unlock()
+	r.settle(t)
+}
+
 func requireViewSubscribers(t *testing.T, hub *hubRig, shared *sharedView, when string, want ...int) {
 	t.Helper()
 	hub.hub.mu.Lock()
@@ -322,6 +511,8 @@ type sharedView struct {
 	// show makes the view show one thing more, which belongs to issue.
 	show  func(t *testing.T, issue string)
 	shown func(t *testing.T, page *sharedViewPage) shownThings
+	// refused says that a page without VAULT gets no such view.
+	refused bool
 }
 
 func newSharedView(t *testing.T, kind string, rig *liveSocketRig, hub *hubRig, watched string) *sharedView {
@@ -419,6 +610,26 @@ func newSharedView(t *testing.T, kind string, rig *liveSocketRig, hub *hubRig, w
 			}
 			return thingsOf(state.BlockedBy)
 		}
+	case hiddenLegionIssue:
+		const hidden = "VAULT-1"
+		nameLegionDaemon(t, rig.handler, "VAULT", "http://legion-vault.internal:13370")
+		seedLegionRead(t, database, "VAULT", opened.Add(-time.Hour), "")
+		view.view, view.refused = legionIssueSubscription(hidden), true
+		view.show = func(t *testing.T, issue string) {
+			if issue != hidden {
+				return
+			}
+			heard := hub.mark()
+			seedLegionObservation(t, database, "VAULT", hidden, legion.FieldPhase, `"implementing"`, opened.Add(-time.Hour))
+			notifyChannel(t, database, legion.StateChannel, "VAULT")
+			hub.waitFor(t, heard, "the hub to hear of the daemon's report", notified(legion.StateChannel, "VAULT"))
+		}
+		view.shown = func(t *testing.T, page *sharedViewPage) shownThings {
+			if page.body == nil || decodeSharedBody[legionIssueResponse](t, page).State == nil {
+				return shownThings{}
+			}
+			return shownThings{vault: 1}
+		}
 	case sharedFreshness, sharedFreshnessBesideLegion:
 		view.view = measuresRange(from, opened, "")
 		if kind == sharedFreshnessBesideLegion {
@@ -469,8 +680,17 @@ type sharedViewPage struct {
 
 func (view *sharedView) open(t *testing.T, rig *liveSocketRig, login string) *sharedViewPage {
 	t.Helper()
-	page := &sharedViewPage{view: view, name: login, client: rig.dialBuild(t, "dev", asUser(login))}
+	return view.openAs(t, rig, login, asUser(login))
+}
+
+func (view *sharedView) openAs(t *testing.T, rig *liveSocketRig, name string, credential http.Header) *sharedViewPage {
+	t.Helper()
+	page := &sharedViewPage{view: view, name: name, client: rig.dialBuild(t, "dev", credential)}
 	page.client.send(t, deliverySubscribe("view", view.view))
+	if view.refused {
+		page.client.refusal(t, "view", apicode.NotFound.V1Name())
+		return page
+	}
 	page.hold(t, page.client.snapshot(t, "view"))
 	return page
 }

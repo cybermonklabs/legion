@@ -22,18 +22,99 @@ func (s *server) projectKeyedAnswer(ctx context.Context, body []byte) ([]byte, b
 	if len(body) == 0 || contextSeesEveryRow(ctx) {
 		return body, false, nil
 	}
+	if viewer, held := viewerFrom(ctx); held && viewerSeesEveryRow(viewer) {
+		return body, false, nil
+	}
 	if trimmed := bytes.TrimSpace(body); !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
 		return body, false, nil
 	}
-	// The projection below drops an object whose project the reader does not see, so a hidden actor
-	// is replaced first and its item keeps an author.
-	redacted, hidden, err := redactHiddenActors(ctx, body)
+	redacted, hidden, err := s.redactHiddenActors(ctx, body)
 	if err != nil {
 		return nil, false, fmt.Errorf("project a kept answer: %w", err)
 	}
 	projection := keyedAnswerProjection{server: s, ctx: ctx, seen: make(map[[2]string]bool)}
 	projected, changed, _, err := projection.value(redacted, "", true)
-	return projected, hidden || changed, err
+	if err != nil {
+		return nil, false, err
+	}
+	projected, withheld, err := s.projectKeyedSessions(ctx, projected)
+	return projected, hidden || changed || withheld, err
+}
+
+func (s *server) projectKeyedSessions(ctx context.Context, body []byte) ([]byte, bool, error) {
+	route, mounted := mountedRoute(ctx)
+	if !mounted {
+		return body, false, nil
+	}
+	switch route.Shape.Response.(type) {
+	case projectControllerRecord:
+		return s.projectKeyedController(ctx, body)
+	case model.StepRecord:
+		return s.projectKeyedStep(ctx, body)
+	case issueRoleHolders, issueRoleHolderSet:
+	default:
+		return body, false, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return body, false, err
+	}
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, false, fmt.Errorf("read a kept role-holder answer: %w", err)
+	}
+	raw, present := answer["holders"]
+	if !present {
+		return body, false, nil
+	}
+	var holders []json.RawMessage
+	if err := json.Unmarshal(raw, &holders); err != nil {
+		return nil, false, fmt.Errorf("read the holders of a kept answer: %w", err)
+	}
+	sessions := make([]string, len(holders))
+	for index, encoded := range holders {
+		var holder issueRoleHolder
+		if err := json.Unmarshal(encoded, &holder); err != nil {
+			return nil, false, fmt.Errorf("read a holder of a kept answer: %w", err)
+		}
+		sessions[index] = holder.Session
+	}
+	seen, err := s.sessionsInList(ctx, sessions, viewer)
+	if err != nil {
+		return nil, false, err
+	}
+	visible := make([]json.RawMessage, 0, len(holders))
+	for index, encoded := range holders {
+		if seen[sessions[index]] {
+			visible = append(visible, encoded)
+		}
+	}
+	if len(visible) == len(holders) {
+		return body, false, nil
+	}
+	if answer["holders"], err = json.Marshal(visible); err != nil {
+		return nil, false, err
+	}
+	projected, err := json.Marshal(answer)
+	return projected, true, err
+}
+
+func (s *server) projectKeyedStep(ctx context.Context, body []byte) ([]byte, bool, error) {
+	var answer map[string]json.RawMessage
+	var session string
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, false, fmt.Errorf("read a kept step answer: %w", err)
+	}
+	if json.Unmarshal(answer["session"], &session) != nil || session == "" {
+		return body, false, nil
+	}
+	shown, err := s.shownSessions(ctx, []string{session})
+	if err != nil || shown(session) {
+		return body, false, err
+	}
+	answer["session"] = json.RawMessage(`""`)
+	projected, err := json.Marshal(answer)
+	return projected, true, err
 }
 
 func (p *keyedAnswerProjection) visible(relation, id string) (bool, error) {
@@ -44,9 +125,8 @@ func (p *keyedAnswerProjection) visible(relation, id string) (bool, error) {
 	if visible, found := p.seen[identity]; found {
 		return visible, nil
 	}
-	var visible bool
-	if err := p.server.deps.Store.Pool.QueryRow(p.ctx, `select exists (select 1 from `+
-		pgx.Identifier{relation}.Sanitize()+` where `+pgx.Identifier{keyedSourceColumn(relation)}.Sanitize()+`::text = $1)`, id).Scan(&visible); err != nil {
+	visible, err := keyedSourceExists(p.ctx, p.server.deps.Store.Pool, relation, id)
+	if err != nil {
 		return false, fmt.Errorf("project a source in a kept answer: %w", err)
 	}
 	p.seen[identity] = visible
@@ -152,8 +232,10 @@ func (p *keyedAnswerProjection) value(raw json.RawMessage, field string, root bo
 		}
 		if prior, found := object["version_count"]; found && text("id") != "" {
 			var count int
-			if err := p.server.deps.Store.Pool.QueryRow(p.ctx, `select count(*) from artifact_versions where artifact_id::text = $1`, text("id")).Scan(&count); err != nil {
-				return nil, false, false, err
+			if artifact, addressed := postgresUUID(text("id")); addressed {
+				if err := p.server.deps.Store.Pool.QueryRow(p.ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, artifact).Scan(&count); err != nil {
+					return nil, false, false, err
+				}
 			}
 			fresh, err := json.Marshal(count)
 			if err != nil {
@@ -250,13 +332,15 @@ func (p *keyedAnswerProjection) versions(artifact string, raw json.RawMessage) (
 	if len(numbers) == 0 {
 		return raw, false, nil
 	}
-	rows, err := p.server.deps.Store.Pool.Query(p.ctx, `select number from artifact_versions where artifact_id::text = $1 and number = any($2::int[])`, artifact, numbers)
-	if err != nil {
-		return nil, false, err
-	}
-	visible, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		return nil, false, err
+	var visible []int
+	if id, addressed := postgresUUID(artifact); addressed {
+		rows, err := p.server.deps.Store.Pool.Query(p.ctx, `select number from artifact_versions where artifact_id = $1::uuid and number = any($2::int[])`, id, numbers)
+		if err != nil {
+			return nil, false, err
+		}
+		if visible, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+			return nil, false, err
+		}
 	}
 	kept := make([]json.RawMessage, 0, len(versions))
 	for index, number := range numbers {

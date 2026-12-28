@@ -423,24 +423,18 @@ var (
 	// of its thread at /api/v2/me/marks/ask/{id} and /api/v2/me/marks/thread/{id}, and
 	// PUT /api/v1/me/threads/{id}/read), as is a comment's create on an issue (POST
 	// /api/v1/issues/{key}/comments and its /api/v2 path), a reply in an ask's thread among them.
-	// Who can see an ask or an issue is the access package's rule of that row
-	// (access.ItemOwnerClause, access.IssueProjectClause): an ask by the project of its issue or
-	// its document, and an ask on a file of an agent's conversation, which no project owns, by
-	// that conversation's session. The check marks the request just inside the prefix layer and
-	// runs the route as before; each read of the marked ask or issue by its id or key answers it
-	// as one no row has, so every refusal made before that read is the missing one's, and the
-	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
+	// Who can see an ask or an issue is the rule of that row (the row policy of asks,
+	// access.IssueProjectClause): an ask by the project of its issue or its document. The check
+	// stands just inside the prefix layer: a write is answered there, before its body is decoded
+	// or its Idempotency-Key is claimed, and a read runs the route with the row marked, so each
+	// read of it by its id or key answers as one no row has. A short ask id is held to
 	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
 	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
 	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
 	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
 	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
 	// project-scoped broker token whose person cannot see the project gets [ProjectScope], the
-	// answer that token gets for an ask or an issue that does not exist. The lists are not held
-	// to this check yet: the Inbox lists (GET /api/v1/me/replies, GET /api/v2/me/threads) still
-	// show a person who once wrote in a private ask's thread that thread, with the ask's subject
-	// and the first line of each later reply, and GET /api/v2/me/marks still lists that person's
-	// marks on the ask and its thread, until row security covers those lists.
+	// answer that token gets for an ask or an issue that does not exist.
 	IssueNotFound = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
@@ -611,18 +605,12 @@ var (
 	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
 	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
-	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-	// SearchItemsNotFilled refuses a search of the present before its search statements when
-	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
-	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
-	// time reads none of this table and is never refused with it.
-	SearchItemsNotFilled  = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchTimeout         = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionIDInput        = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionOutsideProject = both("SESSION_OUTSIDE_PROJECT", http.StatusForbidden)
-	SessionRequired       = both("SESSION_REQUIRED", http.StatusBadRequest)
+	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionOutsideProject    = both("SESSION_OUTSIDE_PROJECT", http.StatusForbidden)
+	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)

@@ -101,18 +101,20 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // a person's first sign-in makes their row. A person who is that kind already is answered as they
 // are, and nothing is written.
 //
-// A change to restricted takes, in the lock order every access write takes (the comment above
-// LockGroupName), the person's machine-login approval lock, then the owner lock of each project
-// they see as a full member (lockProjectsSeenAsFull), then their people row. It is refused with a
+// A change to restricted is refused with store.ErrRowSecurityNotReady while a request can still run
+// without the row policies, and takes store.LockRestriction first. Then it runs restrict
+// (privacyanswer.Guard.Restrict), which it requires, so that no listener keeps an open answer at the
+// commit; a refused write stores no answer. Then it takes, in the lock order every
+// access write takes (the comment above LockGroupName), the person's machine-login approval lock, then the
+// owner lock of each project they see as a full member (lockProjectsSeenAsFull), then their people row. It
+// is refused with a
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
-// transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Each
-// project they no longer see once restricted stays, on every session tied to them, a project it
-// reached (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
+// transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Where
+// they lose a project, the revocation of their machine
 // logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
-// A restricted write requires restrict before any mutation lock so no listener retains an open answer at commit.
 func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind, restrict func(context.Context, pgx.Tx) error) (model.Member, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
@@ -125,6 +127,9 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	if kind == model.MemberRestricted {
 		if restrict == nil {
 			return model.Member{}, errors.New("making a member restricted requires a privacy answer guard")
+		}
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+			return model.Member{}, err
 		}
 		if err := restrict(ctx, tx); err != nil {
 			return model.Member{}, err
@@ -164,9 +169,6 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		return model.Member{}, fmt.Errorf("write a member's kind: %w", err)
 	}
 	if len(seen) > 0 {
-		if err := accessrule.RecordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
-			return model.Member{}, err
-		}
 		var lost bool
 		if err := tx.QueryRow(ctx, `
 			select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+

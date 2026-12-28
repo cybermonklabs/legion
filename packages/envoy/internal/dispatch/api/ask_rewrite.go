@@ -62,7 +62,7 @@ var (
 )
 
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, instructions string, chosen reviewer.Model) (askRewriteStart, string, bool, error) {
-	caller, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	caller, ok := requestViewerIn(ctx)
 	if !ok {
 		return askRewriteStart{}, "", false, errNoRequestViewer
 	}
@@ -176,7 +176,7 @@ func (s *server) recordRewriteRequest(person model.Actor, project, route string)
 }
 
 func (s *server) recordWritingCheck(ctx context.Context, event store.WritingCheckEvent) {
-	if s.deps.Store == nil {
+	if s.deps.System == nil {
 		return
 	}
 	event.At = s.clock().Now()
@@ -744,7 +744,7 @@ func (s *server) askRewriteRefusal(asker context.Context, err error) string {
 	)
 	switch {
 	case errors.As(err, &deleted):
-		return deleted.body(asker, "").Error
+		return s.deletedArtifactBody(asker, deleted, "").Error
 	case errors.As(err, &unrepresentable):
 		return "the decision block cannot hold the rewrite: " + unrepresentable.Reason
 	case errors.As(err, &invalid):

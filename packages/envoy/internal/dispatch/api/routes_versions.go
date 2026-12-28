@@ -189,7 +189,7 @@ const (
 type routeRow struct {
 	Method       string
 	Pattern      string
-	Auth         routeAuth
+	Caller       callerRule
 	Sight        sightClass
 	OwnerRules   []store.OwnerRule
 	Description  string
@@ -211,8 +211,6 @@ type routeRow struct {
 	Refusals []apicode.Refusal
 	List     listBounds
 
-	OAuthScopes             routeScopeSet
-	OAuthAlternative        scopeRule
 	Authorities             []authorityRule
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -240,12 +238,14 @@ type routeRow struct {
 	AuthorizeRequestKey   func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
 	ProjectScopedCallers  bool
+	OwnProjectOnly        bool
 	Replay                keyedReplay
 	Reread                keyedReread
 	Resumes               bool
 	RefuseKey             func(http.ResponseWriter, *http.Request, error, json.RawMessage)
 	KeyedFor              func(*http.Request) (keyedRoute, bool)
 	AnswerHoldsSecret     bool
+	CacheControl          string
 	DocumentOwner         documentOwnerKind
 }
 
@@ -298,10 +298,10 @@ func (route apiRoute) shape() routeShape {
 
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
-		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
+		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks, DeploysScope: declaration.DeploysScope,
 	}
 	name := row.Method + " " + row.Pattern

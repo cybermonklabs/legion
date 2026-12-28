@@ -7,9 +7,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type legionSettingResponse struct {
@@ -171,7 +174,7 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			req.SetPathValue("key", "bad")
-			req = req.WithContext(context.WithValue(req.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
+			req = req.WithContext(context.WithValue(req.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
 			res := httptest.NewRecorder()
 			server.deleteLegionSetting(res, req)
 			if res.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, res).Code != tc.code {
@@ -187,7 +190,7 @@ func TestLegionDaemonDeleteUnboundBearerUsesBodyLimit(t *testing.T) {
 	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(strings.Repeat(" ", int(maxJSONRequestBytes)+1)))
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
+	request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
 	answer := httptest.NewRecorder()
 	server.deleteLegionSetting(answer, request)
 	if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
@@ -282,7 +285,7 @@ func TestLegionDaemonDeleteWarnsAndIgnoresInvalidLegacyActor(t *testing.T) {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.SetPathValue("key", "bad")
-		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+		request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 		answer := httptest.NewRecorder()
 		server.deleteLegionSetting(answer, request)
 		if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
@@ -314,7 +317,7 @@ func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 			request.Body, request.ContentLength = body, 1
 			request.Header.Set("Content-Type", contentType)
 			request.SetPathValue("key", "bad")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			answer := httptest.NewRecorder()
 			server.deleteLegionSetting(answer, request)
 			if body.read {
@@ -335,7 +338,7 @@ func TestLegionDaemonDeleteReadsBoundSessionBodyForWarning(t *testing.T) {
 	request.Body, request.ContentLength = body, 1
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "session", ID: "proved", Credential: scopelessCredential}}))
+	request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "session", ID: "proved", Credential: scopelessCredential}}))
 	answer := httptest.NewRecorder()
 	server.deleteLegionSetting(answer, request)
 	if !body.read {
@@ -506,5 +509,105 @@ func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 	}
 	if read := rig.asPerson(t, http.MethodGet, path, nil); read.Code != http.StatusOK || strings.TrimSpace(read.Body.String()) != "null" {
 		t.Fatalf("read after the refused writes: status=%d body=%s, want null", read.Code, read.Body.String())
+	}
+}
+
+func TestRestoredLegionMetadataRunsUnderActualRequestRowSecurity(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	for _, project := range []string{brokerTestProject, privateTestProject} {
+		issue := rig.issue(t, project, project+" restored metadata marker", nil)
+		requireTaken(t, "name "+project+"'s daemon", rig.asPerson(t, http.MethodPut,
+			"/api/v1/projects/"+project+"/legion/daemon",
+			map[string]any{"state_url": "http://legion-" + strings.ToLower(project) + ".internal:13370"}), http.StatusOK)
+		seedLegionObservation(t, rig.database, project, "", legion.FieldSettings, `{"marker":"project-level observation"}`, at)
+		seedLegionObservation(t, rig.database, project, issue, legion.FieldPhase, `"implementing"`, at)
+		seedLegionRead(t, rig.database, project, at, "")
+		seedExec(t, rig.database, "keep the cursor that an event part belongs to", `
+			insert into legion_event_cursors (project, state_url) values ($1, 'http://legion.invalid')`, project)
+		seedExec(t, rig.database, "record an event part", `
+			insert into legion_event_parts (project, first_seq, last_seq, run, state_id, at, bytes, events)
+			values ($1, 1, 1, 'restored-run', 'restored-state', $2, 2, '[]')`, project, at)
+		requireTaken(t, "publish "+project+"'s design gates", rig.asPerson(t, http.MethodPut,
+			"/api/v1/issues/"+issue+"/design-gates", map[string]any{
+				"gates": []map[string]any{{"step": "spec", "artifact_id": project + "-gate-marker"}},
+			}), http.StatusOK)
+		seedExec(t, rig.database, "record an outage item", `
+			insert into core_outage_items (project, item, assignee, dispatch_issue)
+			values ($1, 1, $2, $3)`, project, brokerTestPerson, issue)
+		seedExec(t, rig.database, "record an outage effect", `
+			insert into core_outage_effects (project, item, effect, operation, subject, last_error)
+			values ($1, 1, 1, 'join', $2, $3)`, project, issue, project+" outage marker")
+		requireTaken(t, "mark "+project+"'s issue", rig.asPerson(t, http.MethodPut,
+			"/api/v1/me/issues/"+issue+"/state", map[string]any{"pinned": true}), http.StatusOK)
+	}
+	rig.makePrivate(t)
+	for _, table := range []struct{ name, project string }{
+		{"legion_current", "project"},
+		{"legion_event_cursors", "project"},
+		{"legion_event_parts", "project"},
+		{"legion_observations", "project"},
+		{"legion_reads", "project"},
+		{"legion_settings", "project"},
+		{"design_gate_changes", "project_key"},
+		{"design_gate_publications", "project_key"},
+		{"design_gates", "project_key"},
+		{"core_outage_items", "project"},
+		{"core_outage_effects", "project"},
+		{"user_issue_state", "project_key"},
+	} {
+		t.Run(table.name, func(t *testing.T) {
+			for _, reader := range []struct {
+				name   string
+				viewer store.Viewer
+				want   string
+			}{
+				{"visible project", store.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}, brokerTestProject},
+				{"both projects", store.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject, privateTestProject}}, brokerTestProject + "," + privateTestProject},
+				{"no viewer", store.Viewer{}, ""},
+			} {
+				ctx := store.WithViewer(t.Context(), reader.viewer)
+				var role, projects string
+				statement := `select current_user::text, coalesce(string_agg(distinct ` + table.project + `, ',' order by ` + table.project + `), '')
+					from ` + table.name + ` where ` + table.project + ` = any($1::text[])`
+				if err := rig.served.deps.Store.Pool.QueryRow(ctx, statement,
+					[]string{brokerTestProject, privateTestProject}).Scan(&role, &projects); err != nil {
+					t.Fatalf("%s raw read: %v", reader.name, err)
+				}
+				if role != store.RequestRole || projects != reader.want {
+					t.Errorf("%s raw read: role=%q projects=%q, want %s %q", reader.name, role, projects, store.RequestRole, reader.want)
+				}
+			}
+		})
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for _, project := range []string{brokerTestProject, privateTestProject} {
+			path := "/api/" + version + "/projects/" + project + "/legion/daemon"
+			inside := rig.asPerson(t, http.MethodGet, path, nil)
+			requireTaken(t, "authorized daemon read", inside, http.StatusOK)
+			if !strings.Contains(inside.Body.String(), "legion-"+strings.ToLower(project)+".internal") {
+				t.Errorf("authorized daemon read lacks its marker: %s", inside.Body)
+			}
+		}
+		path := "/api/" + version + "/projects/" + privateTestProject + "/legion/daemon"
+		hidden := rig.send(t, scopedToken, http.MethodGet, path, nil)
+		missing := rig.send(t, scopedToken, http.MethodGet,
+			"/api/"+version+"/projects/"+missingProject+"/legion/daemon", nil)
+		requireTaken(t, "hide daemon read", hidden, http.StatusNotFound)
+		metadataMissingTwin(t, hidden, missing, privateTestProject, missingProject)
+		query := "/legion/observations?from=2026-12-20T08:00:00Z&to=2026-12-20T10:00:00Z&issue="
+		visible := rig.send(t, scopedToken, http.MethodGet,
+			"/api/"+version+"/projects/"+brokerTestProject+query, nil)
+		requireTaken(t, "read project-wide observation", visible, http.StatusOK)
+		if !strings.Contains(visible.Body.String(), "project-level observation") || !strings.Contains(visible.Body.String(), `"issue":""`) {
+			t.Errorf("project-wide observation was lost: %s", visible.Body)
+		}
+		hidden = rig.send(t, scopedToken, http.MethodGet,
+			"/api/"+version+"/projects/"+privateTestProject+query, nil)
+		missing = rig.send(t, scopedToken, http.MethodGet,
+			"/api/"+version+"/projects/"+missingProject+query, nil)
+		requireTaken(t, "hide project-wide observation", hidden, http.StatusNotFound)
+		metadataMissingTwin(t, hidden, missing, privateTestProject, missingProject)
 	}
 }

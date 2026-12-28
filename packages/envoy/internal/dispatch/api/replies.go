@@ -364,13 +364,11 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		after = nil
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	if wantReply || after != nil {
-		credential, _, err := s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
-		ctx = withRequestViewer(ctx, credential)
+	credential, _, admitted := admittedCallerOf(r)
+	if !admitted {
+		return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
 	}
+	ctx = withRequestViewer(ctx, credential)
 
 	login := model.CanonicalLogin(caller.ID)
 	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}
@@ -382,16 +380,13 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return displaymodel.MyRepliesResponse{}, err
+	}
+	visibility := access.VisibilityArgument(viewer)
 	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
-	}
-	var visibility []byte
-	if wantReply || after != nil {
-		_, viewer, err := snapshotViewerOf(ctx, tx)
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
-		visibility = access.VisibilityArgument(viewer)
 	}
 	if after != nil {
 		if err := dismissedAfterWritten(ctx, tx, login, read.afterRaw, after, visibility); err != nil {
@@ -423,7 +418,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			response.Total += total
 		}
 		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, replyArgs)
+		replyRows, err := s.readMyReplyRows(ctx, tx, priorityStatement(ctx, pageQuery), replyArgs)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}

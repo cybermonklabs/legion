@@ -3,11 +3,13 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -100,6 +102,14 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 
 const priorityListProbeBlocks = 3
 
+const viewerProjectsReads = 2
+
+// viewerProjectsPlan finds what a policy asks first where it compares projects: whether everything is public to the
+// reader. The hashed list or the lookup that follows it is not read while that holds, as it does for this corpus.
+var viewerProjectsPlan = regexp.MustCompile(`\((InitPlan \d+)\)\.col1\)? OR \((?:ANY \([^()]* = \(hashed SubPlan |\(\(InitPlan \d+\)\.col1 \?& )`)
+
+var initPlanName = regexp.MustCompile(`InitPlan \d+`)
+
 type relationShape struct {
 	full   int
 	walks  []string
@@ -154,7 +164,7 @@ func (request priorityListRequest) rows() int {
 
 func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, shape map[string]relationShape, rows int) []string {
 	t.Helper()
-	touched, scanned := c.tableBlocks(t, reading)
+	touched, scanned, viewerLists := c.tableBlocks(t, reading)
 	named := map[string]bool{}
 	for table := range touched {
 		named[table] = true
@@ -173,6 +183,9 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 	for _, table := range tables {
 		row := shape[table]
 		bound := int64(row.full)*pages[table] + int64((row.ranges+row.probes)*priorityListProbeBlocks*rows)
+		if table == "projects" {
+			bound += int64(viewerLists*viewerProjectsReads) * pages[table]
+		}
 		widest := int64(0)
 		for _, index := range row.walks {
 			widest = max(widest, pages[index])
@@ -189,7 +202,7 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 	return over
 }
 
-func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[string]float64, float64) {
+func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[string]float64, float64, int) {
 	t.Helper()
 	touched, scanned := map[string]float64{}, 0.0
 	indexes := []string{}
@@ -199,22 +212,38 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 		}
 	}
 	tableOf := c.indexTables(t, indexes)
+	viewerProjects, initPlans := map[string]bool{}, map[string]float64{}
+	conditions := func(node analyzedNode) string { return node.Filter + " " + node.IndexCond + " " + node.OneTimeFilter }
+	for _, node := range reading.top.everyNode() {
+		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(conditions(node), -1) {
+			viewerProjects[cmp.Or(named[1], named[2])] = true
+		}
+		if name := initPlanName.FindString(node.SubplanName); name != "" {
+			initPlans[name] = node.SharedHitBlocks + node.SharedReadBlocks
+		}
+	}
 	for _, node := range reading.top.everyNode() {
 		table := node.RelationName
+		if node.NodeType == "Result" && viewerProjects[node.SubplanName] || strings.Contains(node.OneTimeFilter, "dispatch_projects_cover_all(") {
+			table = "projects"
+		}
 		if table == "" && node.IndexName != "" {
 			table = tableOf[node.IndexName]
 		}
 		if table == "" {
 			continue
 		}
-		own := node.SharedHitBlocks + node.SharedReadBlocks
-		for _, child := range node.Plans {
-			own -= child.SharedHitBlocks + child.SharedReadBlocks
+		own := ownBuffers(node)
+		for _, name := range initPlanName.FindAllString(conditions(node), -1) {
+			if !slices.ContainsFunc(node.Plans, func(child analyzedNode) bool { return child.SubplanName == name }) {
+				own -= initPlans[name]
+				delete(initPlans, name)
+			}
 		}
 		touched[table] += own
 		scanned += own
 	}
-	return touched, scanned
+	return touched, scanned, len(viewerProjects)
 }
 
 func (c listCorpus) pagesOf(t *testing.T, names []string) map[string]int64 {
@@ -348,19 +377,14 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 
 func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string {
 	t.Helper()
-	touched, _ := c.tableBlocks(t, reading)
+	touched, _, _ := c.tableBlocks(t, reading)
 	return slices.Sorted(maps.Keys(touched))
 }
 
 func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 	return func() error {
 		ctx := context.Background()
-		connection, err := p.store.Pool.Acquire(ctx)
-		if err != nil {
-			return fmt.Errorf("take the forced plan's connection: %w", err)
-		}
-		defer connection.Release()
-		tx, err := connection.Begin(ctx)
+		tx, err := beginAsRequest(p.server)
 		if err != nil {
 			return fmt.Errorf("begin the planted read: %w", err)
 		}
@@ -380,10 +404,7 @@ func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, tables []string, key string, read func() error) string {
 	t.Helper()
 	ctx := context.Background()
-	var reader uint32
-	if err := forced.store.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&reader); err != nil {
-		t.Fatalf("read the forced plan's backend: %v", err)
-	}
+	reader := requestBackend(t, forced.server)
 	writer, err := c.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the writer: %v", err)

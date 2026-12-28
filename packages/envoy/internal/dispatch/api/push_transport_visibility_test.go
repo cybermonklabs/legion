@@ -31,6 +31,7 @@ type pushTransportFixture struct {
 	ctx      context.Context
 	database *store.Store
 	handler  http.Handler
+	served   *server
 	cookies  map[string]*http.Cookie
 	service  *webpushtest.Service
 	device   webpushtest.Subscription
@@ -77,13 +78,13 @@ func newPushTransportFixtureOn(t *testing.T, database *store.Store) *pushTranspo
 		cookies[login] = cookie
 	}
 	service := webpushtest.New(t)
-	handler, _, _ := newTestServer(t, testServerOptions{
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, pushPublicKey: webpush.PublicKey(encryptionKey),
 		pushEndpointOrigins: []string{service.URL()},
 		identity:            identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	})
 	f := &pushTransportFixture{
-		t: t, ctx: ctx, database: database, handler: handler, cookies: cookies,
+		t: t, ctx: ctx, database: database, handler: handler, served: served, cookies: cookies,
 		service: service, device: service.Subscribe(t), key: key, clock: clocktest.New(now),
 	}
 	body := pushTestBody(f.device.Endpoint, "Phone")
@@ -221,7 +222,7 @@ func requirePushTransportPayload(t *testing.T, request webpushtest.Request, ask,
 	}
 }
 
-func publicPushReachesItsReader(t *testing.T, database *store.Store) {
+func publicPushReachesItsReader(t *testing.T, database *store.Store) *server {
 	f := newPushTransportFixtureOn(t, database)
 	const ask = "70000000-0000-4000-8000-000000000051"
 	pushSQL(t, f.database, `insert into asks (id, issue_key, author, question)
@@ -230,6 +231,7 @@ func publicPushReachesItsReader(t *testing.T, database *store.Store) {
 	f.clock.AwaitArmedAt(t, "the public question compared and sent", f.clock.Now().Add(time.Minute))
 	requirePushTransportPayload(t, f.requests(1)[0], ask, "PUSH-1: Release plan", "Can we publish the release?",
 		testServerURL+"/issues/PUSH-1/asks/"+ask, []string{ask})
+	return f.served
 }
 
 func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {

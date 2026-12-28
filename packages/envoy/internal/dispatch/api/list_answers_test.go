@@ -747,3 +747,76 @@ func TestAPersonWhoBecomesLimitedIsAnsweredNoOldCommentList(t *testing.T) {
 		requireNotModified(t, listRead(t, handler, target, listReadOptions{login: colleague, etag: still}), still, colleague+"'s GET "+target+" after it")
 	}
 }
+
+func requireEventAskBacklinkCount(t *testing.T, response *httptest.ResponseRecorder, askID string, want int) {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("read event ask count: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	type event struct {
+		Type    string           `json:"type"`
+		Payload askBacklinkCount `json:"payload"`
+	}
+	var events []event
+	if bytes.HasPrefix(bytes.TrimSpace(response.Body.Bytes()), []byte("{")) {
+		events = decodeBody[struct {
+			Items []event `json:"items"`
+		}](t, response).Items
+	} else {
+		events = decodeBody[[]event](t, response)
+	}
+	found := false
+	for _, event := range events {
+		if event.Payload.ID != askID || !strings.HasPrefix(event.Type, "ask.") {
+			continue
+		}
+		found = true
+		if count := event.Payload.ReferencedByCount; count == nil || *count != want {
+			t.Fatalf("%s for ask %s counts %v, want %d: %s", event.Type, askID, count, want, response.Body.String())
+		}
+	}
+	if !found {
+		t.Fatalf("no ask event for %s: %s", askID, response.Body.String())
+	}
+}
+
+func TestAnEventPagesAskCountsLeaveOutAHiddenProjectsReferences(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	target := rig.issue(t, brokerTestProject, "A public ask", nil)
+	source := rig.issue(t, privateTestProject, "A private reference", nil)
+	ask := createReferenceAPIAsk(t, rig.handler, target, "Which deployment should ship?")
+	for _, key := range []string{target, source} {
+		createReferenceAPIComment(t, rig.handler, key, "A reference to dispatch://"+target+"/ask/"+ask.ID+".")
+	}
+	paths := []string{"/api/v1/issues/" + target + "/events", "/api/v2/issues/" + target + "/events"}
+	tags := make([]string, len(paths))
+	for index, path := range paths {
+		alice := listRead(t, rig.handler, path, listReadOptions{login: "alice"})
+		answered := rig.served.listAnswers.answered()
+		requireEventAskBacklinkCount(t, listRead(t, rig.handler, path, listReadOptions{login: "alice"}), ask.ID, 2)
+		if rig.served.listAnswers.answered() != answered+1 {
+			t.Fatal("alice's second read of the all-public page was not answered from the kept page")
+		}
+		bob := listRead(t, rig.handler, path, listReadOptions{login: "bob"})
+		requireEventAskBacklinkCount(t, alice, ask.ID, 2)
+		requireEventAskBacklinkCount(t, bob, ask.ID, 2)
+		if !bytes.Equal(alice.Body.Bytes(), bob.Body.Bytes()) {
+			t.Fatalf("all-public event output differs between full members: alice=%s bob=%s", alice.Body, bob.Body)
+		}
+		tags[index] = listETagOf(t, bob, "bob's all-public event page")
+	}
+	rig.makePrivate(t)
+	for index, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			alice := listRead(t, rig.handler, path, listReadOptions{login: "alice"})
+			requireEventAskBacklinkCount(t, alice, ask.ID, 2)
+			bob := listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: tags[index]})
+			requireEventAskBacklinkCount(t, bob, ask.ID, 1)
+			if tag := listETagOf(t, bob, "bob's filtered event page"); tag == tags[index] || tag == alice.Header().Get("ETag") {
+				t.Fatalf("filtered event count reuses a validator for a different answer: %s", tag)
+			}
+			requireEventAskBacklinkCount(t, listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: alice.Header().Get("ETag")}), ask.ID, 1)
+		})
+	}
+}

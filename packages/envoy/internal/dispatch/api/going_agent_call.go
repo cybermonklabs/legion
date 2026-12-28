@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -113,7 +115,7 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	}
 	var seen bool
 	if err := q.QueryRow(ctx, `select exists (select from going_runs r where r.id=$1::uuid and `+
-		goingStoredSourceSeen("going_runs", "r", "$2")+`)`, request.Run, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		access.StoredRowReadable("going_runs", "r", "$2")+`)`, request.Run, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
 		return resolvedCaller{}, goingAgentFailed(agentwire.CallCall, err)
 	}
 	if !seen {
@@ -280,6 +282,10 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, run, path string) (agentwire.CallAnswer, error) {
 	ctx, protection := withContentProtection(ctx)
+	roster := path == "/api/v1/agents"
+	if roster {
+		protection.listed = map[string]*goingCopyProtection{}
+	}
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
@@ -287,27 +293,57 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, ru
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	a.s.agentReads.ServeHTTP(out, req)
-	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
-		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
-	if path == "/api/v1/agents" {
-		answer, err = a.s.goingRosterTold(ctx, caller.actor, answer)
+	answer := out.answer()
+	answer.ETag = out.header.Get("ETag")
+	if roster {
+		unknown, err := protection.fillListed(ctx, a.s)
 		if err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if answer, err = goingRosterWithoutTitles(answer, unknown); err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if answer, err = a.s.goingRosterTold(ctx, caller.actor, answer); err != nil {
 			return agentwire.CallAnswer{}, err
 		}
 	}
 	if answer.Status == http.StatusOK {
-		if err := keepGoingCopyProtection(ctx, a.s.deps.Store.Pool, keepGoingRunProtection, run, protection.take()); err != nil {
+		copied := protection.take()
+		if err := copied.addAgents(out.body.Bytes()); err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if err := a.s.fillGoingSources(ctx, &copied); err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if err := keepGoingCopyProtection(ctx, a.s.deps.Store.Pool, keepGoingRunProtection, run, copied); err != nil {
 			return agentwire.CallAnswer{}, err
 		}
 	}
 	return answer, nil
 }
 
+func goingRosterWithoutTitles(answer agentwire.CallAnswer, sessions []string) (agentwire.CallAnswer, error) {
+	if len(sessions) == 0 || answer.Cut {
+		return answer, nil
+	}
+	var listed []agentResponse
+	if err := json.Unmarshal(answer.Body, &listed); err != nil {
+		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
+	}
+	for index := range listed {
+		if slices.Contains(sessions, listed[index].SessionID) {
+			listed[index].Title = ""
+		}
+	}
+	var err error
+	answer.Body, err = json.Marshal(listed)
+	return answer, err
+}
+
 type goingAgentResponse struct {
 	header http.Header
 	body   bytes.Buffer
 	status int
-	cut    bool
 }
 
 func (w *goingAgentResponse) Header() http.Header { return w.header }
@@ -318,10 +354,10 @@ func (w *goingAgentResponse) WriteHeader(status int) {
 }
 func (w *goingAgentResponse) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
-	room := agentwire.CallBodyLimit - w.body.Len()
-	if len(p) > room {
-		w.cut = true
-	}
-	_, _ = w.body.Write(p[:min(len(p), room)])
-	return len(p), nil
+	return w.body.Write(p)
+}
+func (w *goingAgentResponse) answer() agentwire.CallAnswer {
+	whole := w.body.Bytes()
+	return agentwire.CallAnswer{Status: w.status, Body: whole[:min(len(whole), agentwire.CallBodyLimit)],
+		Cut: len(whole) > agentwire.CallBodyLimit, ContentType: w.header.Get("Content-Type")}
 }

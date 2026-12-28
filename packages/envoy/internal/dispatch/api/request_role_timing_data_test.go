@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	requestRoleWarmups     = 10
-	requestRoleSamples     = 100
 	requestRolePerson      = "seed@dispatch.invalid"
 	requestRoleHandoffID   = "ca9d2c70-6168-4a10-8000-000000000001"
 	requestRoleHandoffBody = `{"summary":"Deterministic request-role timing fixture","checks":[]}`
@@ -25,6 +23,17 @@ const (
 type requestRoleRow struct {
 	count           int64
 	pattern, target string
+}
+
+func requestRoleMode(value string) (string, error) {
+	switch value {
+	case "", "public":
+		return "public", nil
+	case "content":
+		return "content", nil
+	default:
+		return "", fmt.Errorf("DISPATCH_BENCH_MODE must be public or content, got %q", value)
+	}
 }
 
 func readRequestRoleRows(input io.Reader) ([]requestRoleRow, error) {
@@ -68,7 +77,7 @@ func bindRequestRoleRows(rows []requestRoleRow, subjects map[string]string) ([]r
 		"/api/v1/issues/{key}/comments":            "/api/v1/issues/" + i + "/comments",
 		"/api/v2/events":                           "/api/v2/events?after=0&limit=200",
 		"/api/v1/whoami":                           "/api/v1/whoami",
-		"/api/v1/references":                       "/api/v1/references?to=" + url.QueryEscape("dispatch://"+subjects["issue"]) + "&since=0",
+		"/api/v1/references":                       "/api/v1/references?to=" + url.QueryEscape("dispatch://"+subjects["reference_issue"]) + "&since=0",
 		"/api/v1/issues/{key}/events":              "/api/v1/issues/" + i + "/events?after=0&limit=200",
 		"/api/v1/issues/{key}/handoffs":            "/api/v1/issues/" + i + "/handoffs",
 		"/api/v1/issues/{key}/handoffs/bodies":     "/api/v1/issues/" + i + "/handoffs/bodies?ids=" + url.QueryEscape(subjects["handoff"]),
@@ -121,9 +130,29 @@ func checkRequestRoleAnswer(row requestRoleRow, status int, body []byte, subject
 		return value
 	}
 	valid := false
+	if row.pattern == "/api/v1/search/results" {
+		valid = len(field("results")) > 0 && text("degraded") == "" && object["total"] != nil && text("search_id") != ""
+		if subjects["search_kind"] == "vector" {
+			valid = valid && bytesContainRequestRoleResult(field("results"), subjects["vector_issue"])
+		}
+		if !valid {
+			return fmt.Errorf("GET %s did not return a nondegraded populated search: %.1000s", row.target, body)
+		}
+		return nil
+	}
 	switch row.pattern {
 	case "/api/v1/whoami":
 		valid = text("kind") == "user" && text("login") == requestRolePerson && text("member_kind") == "full"
+	case "/api/v1/issues":
+		items := field("issues")
+		valid = len(items) > 0 && object["total"] != nil
+		for _, item := range items {
+			issue, _ := item.(map[string]any)
+			key, _ := issue["key"].(string)
+			valid = valid && strings.HasPrefix(key, subjects["project"]+"-") && issue["title"] != ""
+		}
+	case "/api/v2/issues/{key}/map":
+		valid = len(field("lanes")) > 0 && object["arrows"] != nil && object["outside"] != nil && object["too_many"] == nil
 	case "/api/v1/issues/{key}", "/api/v2/issues/{key}":
 		valid = text("key") == subjects["issue"] && text("title") != ""
 	case "/api/v1/agents/{session_id}/answers":
@@ -162,7 +191,26 @@ func checkRequestRoleAnswer(row requestRoleRow, status int, body []byte, subject
 		valid = object["links"] != nil && object["linked_from"] != nil && len(field("links"))+len(field("linked_from")) > 0
 	case "/api/v1/references":
 		node, _ := object["node"].(map[string]any)
-		valid = node["id"] == subjects["issue"] && len(field("edges")) > 0
+		event, eventErr := strconv.ParseInt(subjects["reference_event"], 10, 64)
+		if subjects["reference_issue"] != "" && subjects["reference_comment"] != "" &&
+			subjects["reference_node"] != "" && subjects["reference_block"] != "" &&
+			subjects["reference_excerpt"] != "" && eventErr == nil && event > 0 &&
+			node["kind"] == "issue" && node["id"] == subjects["reference_issue"] && len(field("edges")) > 0 {
+			for _, item := range field("edges") {
+				edge, _ := item.(map[string]any)
+				source, _ := edge["node"].(map[string]any)
+				parent, _ := source["parent"].(map[string]any)
+				excerpt, _ := edge["excerpt"].(map[string]any)
+				if edge["kind"] == "mentions" && edge["direction"] == "in" &&
+					edge["source_seq"] == float64(event) &&
+					(source["kind"] == "block" || source["kind"] == "comment_block") &&
+					source["id"] == subjects["reference_node"] && source["block_id"] == subjects["reference_block"] &&
+					parent["kind"] == "comment" && parent["id"] == subjects["reference_comment"] &&
+					excerpt["block_id"] == subjects["reference_block"] && excerpt["text"] == subjects["reference_excerpt"] {
+					valid = true
+				}
+			}
+		}
 	case "/api/v1/comments/{id}":
 		comment, _ := object["comment"].(map[string]any)
 		valid = comment["id"] == subjects["comment"] && comment["body"] != ""
@@ -171,6 +219,16 @@ func checkRequestRoleAnswer(row requestRoleRow, status int, body []byte, subject
 		return fmt.Errorf("GET %s did not return the required seeded content for %s: %.1000s", row.target, row.pattern, body)
 	}
 	return nil
+}
+
+func bytesContainRequestRoleResult(items []any, id string) bool {
+	for _, item := range items {
+		result, _ := item.(map[string]any)
+		if result["kind"] == "issue" && result["id"] == id {
+			return true
+		}
+	}
+	return false
 }
 
 func requestRolePercentiles(durations []time.Duration) (time.Duration, time.Duration) {
@@ -187,6 +245,17 @@ func requestRolePercentiles(durations []time.Duration) (time.Duration, time.Dura
 // TestRequestRoleTimingInputs keeps incomplete rankings and successful-looking refusals out of the timing results.
 func TestRequestRoleTimingInputs(t *testing.T) {
 	t.Parallel()
+	for _, value := range []struct{ input, want string }{{"", "public"}, {"public", "public"}, {"content", "content"}} {
+		got, err := requestRoleMode(value.input)
+		if err != nil || got != value.want {
+			t.Fatalf("mode %q: got %q (%v), want %q", value.input, got, err, value.want)
+		}
+	}
+	for _, value := range []string{"private", "CONTENT", " content", "public\n"} {
+		if _, err := requestRoleMode(value); err == nil {
+			t.Errorf("accepted unsupported measurement mode %q", value)
+		}
+	}
 	const ranking = "20\t/api/v1/agents/{session_id}/answers\n" +
 		"19\t/api/v1/issues/{key}\n18\t/api/v1/issues/{key}/comments\n17\t/api/v2/events\n" +
 		"16\t/api/v1/whoami\n15\t/api/v1/references\n14\t/api/v1/issues/{key}/events\n" +
@@ -211,10 +280,17 @@ func TestRequestRoleTimingInputs(t *testing.T) {
 	}
 	subjects := map[string]string{"project": "SCALE", "issue": "SCALE-1", "artifact": "11111111-1111-4111-8111-111111111111",
 		"session": "ses_123456789abc", "answers_since": "2025-12-28T00:00:00Z", "handoff": requestRoleHandoffID,
-		"version": "1", "comment": "22222222-2222-4222-8222-222222222222"}
+		"version": "1", "comment": "22222222-2222-4222-8222-222222222222",
+		"reference_issue": "SCALE-3", "reference_comment": "33333333-3333-4333-8333-333333333333",
+		"reference_node": "comment/33333333-3333-4333-8333-333333333333#b1", "reference_block": "b1",
+		"reference_excerpt": "dispatch://SCALE-3 Existing citation.", "reference_event": "42"}
 	bound, err := bindRequestRoleRows(rows, subjects)
 	if err != nil || len(bound) != 20 || bound[8].target != "/api/v1/issues/SCALE-1/handoffs/bodies?ids="+requestRoleHandoffID {
 		t.Fatalf("bind seeded targets: rows=%v error=%v", bound, err)
+	}
+	if bound[5].target != "/api/v1/references?to=dispatch%3A%2F%2FSCALE-3&since=0" ||
+		bound[1].target != "/api/v1/issues/SCALE-1" || bound[2].target != "/api/v1/issues/SCALE-1/comments" {
+		t.Fatalf("the reference subject must not replace the common issue or its cursor: %+v", bound)
 	}
 	unknown := slices.Clone(rows)
 	unknown[0].pattern = "/api/v1/not-a-timing-target"
@@ -239,6 +315,47 @@ func TestRequestRoleTimingInputs(t *testing.T) {
 	if err := checkRequestRoleAnswer(whoami, http.StatusOK,
 		[]byte(`{"kind":"user","login":"seed@dispatch.invalid","member_kind":"full"}`), subjects); err != nil {
 		t.Fatalf("refused the admitted full member: %v", err)
+	}
+	for _, refusal := range []struct{ pattern, body string }{
+		{"/api/v1/issues", `{"issues":[],"total":1}`},
+		{"/api/v1/issues", `{"issues":[{"key":"OTHER-1","title":"Other project"}],"total":1}`},
+		{"/api/v2/issues/{key}/map", `{"lanes":[],"arrows":[],"outside":[]}`},
+		{"/api/v1/search/results", `{"results":[{"kind":"issue","id":"SCALE-1"}],"total":1,"search_id":"search","degraded":"embedder_unavailable"}`},
+		{"/api/v1/search/results", `{"results":[],"total":1,"search_id":"search"}`},
+	} {
+		row := requestRoleRow{pattern: refusal.pattern, target: refusal.pattern}
+		if err := checkRequestRoleAnswer(row, http.StatusOK, []byte(refusal.body), subjects); err == nil {
+			t.Errorf("accepted incomplete supplement %s: %s", refusal.pattern, refusal.body)
+		}
+	}
+	vectorSubjects := map[string]string{"search_kind": "vector", "vector_issue": "SCALE-1"}
+	search := requestRoleRow{pattern: "/api/v1/search/results", target: "/api/v1/search/results?q=probe"}
+	if err := checkRequestRoleAnswer(search, http.StatusOK,
+		[]byte(`{"results":[{"kind":"issue","id":"OTHER-1"}],"total":1,"search_id":"search"}`), vectorSubjects); err == nil {
+		t.Error("accepted a vector search without its seeded nearest neighbour")
+	}
+	if err := checkRequestRoleAnswer(search, http.StatusOK,
+		[]byte(`{"results":[{"kind":"issue","id":"SCALE-1"}],"total":1,"search_id":"search"}`), vectorSubjects); err != nil {
+		t.Fatalf("refused a populated vector search: %v", err)
+	}
+	reference := requestRoleRow{pattern: "/api/v1/references", target: bound[5].target}
+	const published = `{"node":{"kind":"issue","id":"SCALE-3"},"edges":[{"kind":"mentions","direction":"in","source_seq":42,"node":{"kind":"block","id":"comment/33333333-3333-4333-8333-333333333333#b1","block_id":"b1","parent":{"kind":"comment","id":"33333333-3333-4333-8333-333333333333"}},"excerpt":{"block_id":"b1","text":"dispatch://SCALE-3 Existing citation."}}]}`
+	for _, invalid := range []string{
+		`{"node":{"kind":"issue","id":"SCALE-3"},"edges":[]}`,
+		`{"node":{"kind":"issue","id":"SCALE-3"},"edges":[{"kind":"mentions","node":{"kind":"comment","id":"unrelated"}}]}`,
+		strings.Replace(published, `"id":"SCALE-3"`, `"id":"SCALE-1"`, 1),
+		strings.Replace(published, `"parent":{"kind":"comment","id":"33333333-3333-4333-8333-333333333333"}`, `"parent":{"kind":"comment","id":"wrong-comment"}`, 1),
+		strings.Replace(published, `"source_seq":42`, `"source_seq":null`, 1),
+		strings.Replace(published, `"source_seq":42`, `"source_seq":41`, 1),
+		strings.Replace(published, `"direction":"in"`, `"direction":"out"`, 1),
+		strings.Replace(published, `"text":"dispatch://SCALE-3 Existing citation."`, `"text":"Different source text."`, 1),
+	} {
+		if err := checkRequestRoleAnswer(reference, http.StatusOK, []byte(invalid), subjects); err == nil {
+			t.Errorf("accepted a reference response without the exact published citation: %s", invalid)
+		}
+	}
+	if err := checkRequestRoleAnswer(reference, http.StatusOK, []byte(published), subjects); err != nil {
+		t.Fatalf("refused the exact published citation of the separate reference issue: %v", err)
 	}
 	durations := make([]time.Duration, 100)
 	for index := range durations {

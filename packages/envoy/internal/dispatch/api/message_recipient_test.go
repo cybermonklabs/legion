@@ -589,7 +589,7 @@ func TestAWithheldMessageWaitsForItsWritersRetry(t *testing.T) {
 	seedMember(t, rig.database, rig.storeDeps(), recipientOutside, "full", "VAULT")
 	rig.requireNothingReached(t)
 	rig.requireQueued(t, kept.ID, recipientInVault, false)
-	requireListed("after the grant", map[string]string{kept.ID: model.DeliveryStateQueued})
+	requireListed("after the grant", map[string]string{})
 
 	rig.tryAgain(t, writer, kept.ID, "btw")
 	fresh := requireCreatedMessage(t, writer.send(t, http.MethodPost, path, directMessage()))

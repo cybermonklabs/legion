@@ -76,13 +76,16 @@ type shape struct {
 	// person's ask.
 	mine bool
 	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
-	narrowed bool
+	narrowed  bool
+	askIDs    bool
+	hidesRows bool
 }
 
 func shapeOf(r Request, which half) shape {
 	return shape{
 		which: which, counting: r.CountsOnly, unread: r.State == StateUnread, trees: r.Trees,
 		mine: waitingOf(r) == any(r.Reader), narrowed: r.Issue != "" || r.Artifact != "",
+		askIDs: r.AskIDs != nil, hidesRows: r.HidesRows,
 	}
 }
 
@@ -226,6 +229,13 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	})
 	issue := func() string { return issueArg() + `::text` }
 	artifactParam := func() string { return artifactArg() + `::uuid` }
+	inAskIDs := func() string {
+		if !sh.askIDs {
+			return ``
+		}
+		return `
+		  and a.id = any(` + b.bind(func(r Request) any { return r.AskIDs }) + `::uuid[])`
+	}
 
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
@@ -244,7 +254,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		//
 		// It reads them in two steps, the cheap tests first. `mine` keeps the asks whose own row
 		// is open (AskRowOpenOf, the asks_open index), whose issue, if any, is open (InboxIssueOpen), of a
-		// project the viewer sees or on a conversation file (InboxAskVisibleByLookup), whose person
+		// project the viewer sees or on a conversation file (InboxAskVisible), whose person
 		// is the reader (AskedOfPersonLookup: the person through the issue, and the project only for an
 		// ask whose recipient and issue name nobody). Only
 		// then does `waiting_asks` test those rows' node state (AskOpenOf, unchanged), which costs
@@ -267,8 +277,8 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		) i on true
 		where ` + inboxsql.AskRowOpenOf("a") + `
 		  and ` + inboxsql.InboxIssueOpen + `
-		  and ` + inboxsql.InboxAskVisibleByLookup(viewer) + `
-		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
+		  and ` + inboxsql.InboxAskVisible(viewer) + `
+		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + inAskIDs() + `
 	),
 	waiting_asks as materialized (
 		select ` + askType + ` as type
@@ -290,14 +300,22 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			mine = `
 		  and ` + inboxsql.AskedOfPersonExpression + ` = ` + login
 		}
+		items := ``
+		if atCut {
+			ids := inboxsql.ProjectAsks(`''`)
+			if sh.askIDs {
+				ids = b.bind(func(r Request) any { return r.AskIDs }) + `::uuid[]::text[]`
+			}
+			items = asof.ListAsks(ids) + asof.ListComments(inboxsql.AskThreadComments(inboxsql.OpenAsks))
+		}
 		ctes += `,
 	open_asks as materialized (
 		select a.id, a.issue_key, a.artifact_id,
 		       ` + askType + ` as type, coalesce(lr.created_at, a.created_at) as at,
 		       ` + inboxsql.AskedOfPersonExpression + ` as person, ` + inboxsql.WaitingOnExpression + ` as turn,
 		       ` + snoozeColumn + ` as snoozed_until
-		from asks a` + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
-		where ` + listed + mine + `
+		from asks a` + items + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
+		where ` + listed + mine + inAskIDs() + `
 	),
 	waiting_asks as materialized (
 		select o.type from open_asks o
@@ -467,6 +485,9 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		st.text += `,
 	       ` + column
 	}
+	if sh.hidesRows && !st.counting {
+		st.text = refs.ReadPastHiddenParents(st.text)
+	}
 	st.args = b.args
 	return st, nil
 }
@@ -474,10 +495,11 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 // Each page set is cast, so `= any(...)` reads it as one array: a bare parenthesized subquery
 // there is the subquery form of ANY, which compares an id with the whole array.
 const (
-	pageAsks    = `(select ids from page_asks)::uuid[]`
-	pageThreads = `(select ids from page_threads)::uuid[]`
-	pageReplies = `(select ids from reply_ids)::uuid[]`
-	pageRoots   = `(select ids from page_roots)::text[]`
+	pageAsks     = `(select ids from page_asks)::uuid[]`
+	pageThreads  = `(select ids from page_threads)::uuid[]`
+	pageReplies  = `(select ids from reply_ids)::uuid[]`
+	pageRoots    = `(select ids from page_roots)::text[]`
+	pageAskTexts = `(select ids::text[] from page_asks)::text[]`
 )
 
 // askPartColumns and threadPartColumns are how many columns each half's own parts take (columns,
@@ -526,6 +548,9 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	),
 	ask_edits(ask_id, previous, edited_by, at) as materialized (
 		select * from (` + bindFragment(inboxsql.AskEdits(ctx), pageAsks+`::text[]`) + `) edit
+	),
+	ask_openings(ask_id, event_id) as materialized (
+		select * from (` + bindFragment(events.OpenedEventIDsSQL(ctx), pageAsks+`::text[]`) + `) opened
 	)`
 	replyScopes := refs.CommentScopesForRows(`select distinct on (r.id)
 		r.id::uuid as id, r.issue_key, r.artifact_id::uuid as artifact_id, r.anchor,
@@ -549,7 +574,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 			select ` + inboxsql.AskReadColumns + `,
 			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
-			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `,
+			       (select opened.event_id from ask_openings opened where opened.ask_id = a.id::text), ` + rankColumns(atCut) + `,
 			       ` + refs.ScopeColumn("ask", "a.id", visibility) + `
 			` + inboxsql.AskReadFrom + `
 			` + refs.IssuePriorityJoin + snoozeJoin + rankJoin(atCut, `a.issue_key`) + `
@@ -563,7 +588,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		`array(select row(b.*) from ask_named b)`,
 		`array(select row(b.*) from comment_named b)`,
 		`array(select row(e.*) from ask_edits e)`,
-		`array(select row(f.*) from (` + bindFragment(inboxsql.AskFollowers, pageAsks) + `) f)`,
+		`array(select row(f.*) from (` + bindFragment(inboxsql.AskFollowers(ctx), pageAsks) + `) f)`,
 		`array(select row(reach.*) from (` + bindFragment(inboxsql.AskReaches, pageAsks) + `) reach)`,
 	}
 	if atCut {
@@ -573,7 +598,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	if err != nil {
 		return nil, "", err
 	}
-	countArgs := []string{pageAsks + `::text[]`, b.bind(fixed(kinds)), visibility}
+	countArgs := []string{pageAskTexts, b.bind(fixed(kinds)), visibility}
 	if excluded != nil {
 		countArgs = append(countArgs, b.bind(fixed(excluded)))
 	}

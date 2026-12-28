@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -221,21 +221,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	privateIssue := makeIssue(privateProject, "Restrict access to these notes", "bob")
 	privateAsk := createIssueAsk(t, handler, privateIssue.Key, "Which notes can we publish?")
 	check("before the project becomes private", privateAsk, "bob")
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	owner := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, privateProject, owner.ID, owner); err != nil {
-		t.Fatalf("give the project to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, privateProject, model.ProjectPrivate, owner, noWaitRestriction); err != nil {
-		t.Fatalf("make the project private: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	makeProjectPrivateTo(t, database, deps.Events, privateProject, "alice")
 	check("recipient cannot read the private project", privateAsk, "")
 	seedExec(t, database, "list Bob on both projects",
 		`insert into project_access (project_key, principal_kind, principal, added_by)
@@ -320,7 +306,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		from opened returning payload->>'id'`, askID).Scan(&aliceAsk); err != nil {
 		t.Fatalf("store Alice's ask on the projectless file: %v", err)
 	}
-	check := func(bobReadsFile bool, expected ...string) {
+	check := func(expected ...string) {
 		t.Helper()
 		want := make(map[string]bool, len(expected))
 		for _, id := range expected {
@@ -347,13 +333,9 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 				if pair.AskID != askID && pair.AskID != partyAsk {
 					t.Errorf("unexpected waiting pair for bob: %+v", pair)
 				}
-				if bobReadsFile {
-					if pair.DocumentSlug == nil || *pair.DocumentSlug != "notes-png" ||
-						pair.DocumentName == nil || *pair.DocumentName != "notes.png" {
-						t.Errorf("readable file pair for bob = %+v, want notes-png/notes.png", pair)
-					}
-				} else if pair.DocumentSlug != nil || pair.DocumentName != nil {
-					t.Errorf("unreadable file pair for bob = %+v, want nil slug and name", pair)
+				if pair.DocumentSlug == nil || *pair.DocumentSlug != "notes-png" ||
+					pair.DocumentName == nil || *pair.DocumentName != "notes.png" {
+					t.Errorf("readable file pair for bob = %+v, want notes-png/notes.png", pair)
 				}
 				pushed[pair.AskID] = true
 			default:
@@ -402,114 +384,26 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 			t.Errorf("Bob's Inbox listed %v and the unified Inbox counted %d", listed, got)
 		}
 	}
-	check(true, askID, partyAsk)
+	check(askID, partyAsk)
 	seedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
-	check(false, partyAsk)
-	seedExec(t, database, "remove Bob's projectless party",
-		`update asks set author = '{"kind":"user","id":"alice"}' where id = $1`, partyAsk)
-	seedExec(t, database, "align partyAsk ask.opened actor with alice",
-		`update events set actor = '{"kind":"user","id":"alice"}' where type = 'ask.opened' and payload->>'id' = $1`, partyAsk)
-	check(false)
-	seedExec(t, database, "give Bob the original ask's projectless party",
-		`update asks set author = '{"kind":"user","id":"bob"}' where id = $1`, askID)
-	seedExec(t, database, "align askID ask.opened actor with bob",
-		`update events set actor = '{"kind":"user","id":"bob"}' where type = 'ask.opened' and payload->>'id' = $1`, askID)
-	check(false, askID)
-}
-
-func TestPushWaitingPairsMatchInboxWithHiddenNewestReply(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
-	handler, database, _ := newTestServer(t, testServerOptions{clock: clock})
-	const project = "WAIT"
-	createTestProject(t, handler, project)
-	issue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": project, "title": "Hidden reply parity", "spec": "A spec", "assignee": "bob",
-	}, "alice"))
-
-	hiddenAgentForBob := createIssueAsk(t, handler, issue.Key, "Waiting on Bob despite hidden agent reply?")
-	hiddenHumanForBob := createIssueAsk(t, handler, issue.Key, "Waiting on agent despite hidden human reply?")
-	visibleAgentForAlice := createIssueAsk(t, handler, issue.Key, "Waiting on agent for Alice after readable reply?")
-	visibleHumanForAlice := createIssueAsk(t, handler, issue.Key, "Waiting on Alice after readable human reply?")
-	handAskOn(t, handler, visibleAgentForAlice, "alice", "alice")
-	handAskOn(t, handler, visibleHumanForAlice, "alice", "alice")
-
-	earlier := clock.Now().Add(-2 * time.Minute)
-	newer := clock.Now().Add(-time.Minute)
-	seedExec(t, database, "seed visible and reader-restricted newest replies", `
-		insert into comments (issue_key, ask_id, author, body, turn, reader_person, created_at)
-		values ($1, $2::uuid, '{"kind":"user","id":"alice"}', 'Hidden agent turn.', 'agent', 'alice', $6),
-		       ($1, $3::uuid, '{"kind":"user","id":"alice"}', 'Visible agent turn.', 'agent', null, $7),
-		       ($1, $3::uuid, '{"kind":"user","id":"alice"}', 'Hidden human turn.', 'human', 'alice', $6),
-		       ($1, $4::uuid, '{"kind":"user","id":"alice"}', 'Readable agent turn for Alice.', 'agent', 'alice', $6),
-		       ($1, $5::uuid, '{"kind":"user","id":"alice"}', 'Visible agent turn for Alice.', 'agent', null, $7),
-		       ($1, $5::uuid, '{"kind":"user","id":"alice"}', 'Readable human turn for Alice.', 'human', 'alice', $6)
-	`, issue.Key, hiddenAgentForBob, hiddenHumanForBob, visibleAgentForAlice, visibleHumanForAlice, newer, earlier)
-
-	now := clock.Now()
-	type key struct{ ask, login string }
-	wantByPerson := map[string]map[string]bool{
-		"bob":   {hiddenAgentForBob: true},
-		"alice": {visibleHumanForAlice: true},
+	check()
+	listed := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		requirePushAnswer(t, response, http.StatusOK, "")
+		if strings.Contains(response.Body.String(), askID) {
+			t.Errorf("GET %s gives a restricted member the ask of a file in no project: %s", path, response.Body)
+		}
+		return response
 	}
-	wantAll := map[key]bool{}
-	for _, login := range []string{"alice", "bob"} {
-		want := wantByPerson[login]
-		for id := range want {
-			wantAll[key{id, login}] = true
-		}
-		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, login)
-		requirePushAnswer(t, inbox, http.StatusOK, "")
-		listed := make(map[string]bool)
-		for _, row := range decodeBody[[]struct {
-			ID string `json:"id"`
-			inboxCountRow
-		}](t, inbox) {
-			if row.waitsOn(login, now) {
-				listed[row.ID] = true
-			}
-		}
-		if !maps.Equal(listed, want) {
-			t.Errorf("%s /api/v1/inbox waiting = %v, want %v", login, listed, want)
-		}
-		count := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, login)
-		requirePushAnswer(t, count, http.StatusOK, "")
-		if got := decodeBody[asksWaitingCount](t, count).Count; got != len(want) {
-			t.Errorf("%s /api/v1/me/asks/waiting-count = %d, want %d", login, got, len(want))
-		}
-		v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox", nil, login)
-		requirePushAnswer(t, v2, http.StatusOK, "")
-		v2Listed := make(map[string]bool)
-		for _, entry := range decodeBody[meInbox](t, v2).Items {
-			if entry.Ask != nil && entry.Ask.WaitingOn == "human" && entry.Ask.WaitingOnPerson == login {
-				v2Listed[entry.Ask.ID] = true
-			}
-		}
-		if !maps.Equal(v2Listed, want) {
-			t.Errorf("%s /api/v2/me/inbox waiting = %v, want %v", login, v2Listed, want)
-		}
-		unified := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, login)
-		requirePushAnswer(t, unified, http.StatusOK, "")
-		if got := decodeBody[meInbox](t, unified).Counts.AsksWaiting; got != len(want) {
-			t.Errorf("%s /api/v2/me/inbox counts = %d, want %d", login, got, len(want))
-		}
+	listed("/api/v1/inbox")
+	listed("/api/v2/me/inbox")
+	if got := decodeBody[asksWaitingCount](t, listed("/api/v1/me/asks/waiting-count")).Count; got != 0 {
+		t.Errorf("a restricted member's Inbox counts %d waiting asks, want none", got)
 	}
-	pairs, err := WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now)
-	if err != nil {
-		t.Fatalf("WaitingPairs: %v", err)
-	}
-	got := make(map[key]bool, len(pairs))
-	for _, pair := range pairs {
-		k := key{pair.AskID, pair.Login}
-		if got[k] {
-			t.Errorf("WaitingPairs returned %v twice", k)
-		}
-		got[k] = true
-	}
-	if !maps.Equal(got, wantAll) {
-		t.Errorf("WaitingPairs returned %v, want Inbox's %v", got, wantAll)
+	if got := decodeBody[meInbox](t, listed("/api/v2/me/inbox?shape=counts")).Counts.AsksWaiting; got != 0 {
+		t.Errorf("a restricted member's unified Inbox counts %d waiting asks, want none", got)
 	}
 }
 
@@ -518,13 +412,13 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	database := storetest.Open(t)
 	request := storetest.Request(t, database)
 	ctx := t.Context()
-	seedPeople(t, database, "alice", "bob", "carol")
+	seedPeople(t, database, "alice", "bob")
 	pushSQL(t, database, `insert into projects (key, name, owner, visibility, default_assignee)
 		values ('PUB', 'Public', 'alice', 'public', 'alice'), ('PRIV', 'Private', 'alice', 'private', 'alice')`)
 	pushSQL(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('PUB-1', 'PUB', 1, 'Public release', '{"kind":"user","id":"alice"}', 'U'),
 		       ('PRIV-1', 'PRIV', 1, 'Private release', '{"kind":"user","id":"alice"}', 'U')`)
-	publicAsk, privateAsk, personalAsk := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	publicAsk, privateAsk, projectlessAsk := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	pushSQL(t, database, `insert into asks (id, issue_key, author, question)
 		values ($1, 'PUB-1', '{"kind":"user","id":"alice"}', 'Public?'),
 		       ($2, 'PRIV-1', '{"kind":"user","id":"alice"}', 'Private?')`, publicAsk, privateAsk)
@@ -532,16 +426,15 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	pushSQL(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, 'push-protection-session', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}')`, file)
 	pushSQL(t, database, `insert into asks (id, artifact_id, author, question)
-		values ($1, $2, '{"kind":"user","id":"alice"}', 'Personal?')`, personalAsk, file)
+		values ($1, $2, '{"kind":"user","id":"alice"}', 'Projectless?')`, projectlessAsk, file)
 	pushSQL(t, database, `insert into push_waits (ask_id, login, found_at)
-		select unnest($1::text[])::uuid, 'bob', now()`, []string{publicAsk, privateAsk, personalAsk})
+		select unnest($1::text[])::uuid, 'bob', now()`, []string{publicAsk, privateAsk, projectlessAsk})
 	assertInherited := func() {
 		t.Helper()
 		var mismatched int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from push_waits w join asks a on a.id = w.ask_id
-			where w.project_key is distinct from a.project_key or w.owner is distinct from a.owner
-			   or w.parties is distinct from a.parties
+			where w.project_key is distinct from a.project_key
 		`).Scan(&mismatched); err != nil || mismatched != 0 {
 			t.Fatalf("waits whose protection differs from their ask = %d, %v; want 0", mismatched, err)
 		}
@@ -562,18 +455,13 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	visible("bob", true, []string{"PUB"}, publicAsk, true)
 	visible("bob", true, []string{"PUB"}, privateAsk, false)
 	visible("bob", false, []string{"PRIV"}, privateAsk, true)
-	visible("alice", false, nil, personalAsk, true)
-	visible("bob", false, nil, personalAsk, false)
+	visible("bob", true, []string{"PUB"}, projectlessAsk, true)
+	visible("alice", false, []string{"PUB"}, projectlessAsk, false)
 
 	pushSQL(t, database, `update asks set issue_key = 'PRIV-1' where id = $1`, publicAsk)
 	assertInherited()
 	visible("bob", true, []string{"PUB"}, publicAsk, false)
 	visible("bob", false, []string{"PRIV"}, publicAsk, true)
-	pushSQL(t, database, `update asks set author = '{"kind":"user","id":"carol"}' where id = $1`, personalAsk)
-	assertInherited()
-	visible("alice", false, nil, personalAsk, false)
-	visible("carol", false, nil, personalAsk, true)
-	visible("bob", false, nil, personalAsk, false)
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -583,7 +471,7 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `update push_waits set project_key = null, owner = null, parties = null where ask_id = $1`, publicAsk); err != nil {
+	if _, err := tx.Exec(ctx, `update push_waits set project_key = null where ask_id = $1`, publicAsk); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CopyKeys(ctx, tx, "asks", map[string]any{"id": publicAsk}); err != nil {
@@ -601,7 +489,7 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `update push_waits set project_key = null, owner = null, parties = null`); err != nil {
+	if _, err := tx.Exec(ctx, `update push_waits set project_key = null`); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -613,7 +501,8 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	}
 	assertInherited()
 	visible("bob", true, []string{"PUB"}, privateAsk, false)
-	visible("carol", false, nil, personalAsk, true)
+	visible("bob", true, []string{"PUB"}, projectlessAsk, true)
+	visible("alice", false, []string{"PUB"}, projectlessAsk, false)
 	var filled bool
 	if err := database.Pool.QueryRow(ctx, `select done_at is not null from key_fills where table_name = 'push_waits'`).Scan(&filled); err != nil || !filled {
 		t.Fatalf("push_waits key fill completed = %t, %v; want true", filled, err)

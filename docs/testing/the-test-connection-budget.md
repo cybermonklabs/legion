@@ -8,7 +8,7 @@ Dispatch test binaries that use one Postgres server and one budget directory sha
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
 `api`'s tests at `-parallel 8` peaked at 128, 117 and 126 client backends in the three legs of merge-group run 46794168303, about 15 a test.
 A test that holds more than one slot's connections at once runs serial, so no other test of its binary runs beside it and it holds every test slot its binary took.
-`TestADocumentTextReadNamesTheVersionOfItsText` in `api` held 76 connections at once in its document service's shutdown, about 4 slots: `docs.Service.Shutdown` settles every room the service holds at once on the store's shared pool.
+`TestADocumentTextReadNamesTheVersionOfItsText` in `api` held 76 connections at once in its document service's shutdown, about 4 slots: `docs.Service.Shutdown` settles every room the service holds at once on the store's system pool.
 A Dispatch process that `cmd/dispatch` or `infra/core`'s natslive tests start is one slot too.
 A binary asks for one slot for each test it runs at once (its `-test.parallel`), one for its harness (its template connection, its admin pool and the copies of itself that its tests start), and, in `cmd/dispatch` and `infra/core`'s natslive tests, one for each Dispatch process it runs at once (`testlimits.MaxProcessesAtOnce` in `cmd/dispatch`, and two for each image of `testnats.Images` in `infra/core`).
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
@@ -53,8 +53,8 @@ The budget does not count the broker's test binaries (`internal/cipher/...`, `BR
 
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
 At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, `PoolBudget` returns zero, so the test harness keeps production pool sizes and the test hooks' listener.
-With the default reserve, this takes 8 processes × 137 connections + 20 connections for the suite + 3 reserved for superusers = 1119.
-A pod's `legion-testpg` allows 1119 connections, and CI's Postgres allows 1255.
-At `testlimits.ServerConnections` plus reserve (1111), `PoolBudget` gives each process 136 connections, one fewer than with the test hooks' listener.
+With the default reserve, this takes 8 processes × 139 connections + 20 connections for the suite + 3 reserved for superusers = 1135.
+A pod's `legion-testpg` allows 1087 connections, so its process pools are scaled down; CI's Postgres allows 1255.
+At `testlimits.ServerConnections` plus reserve (1127), `PoolBudget` gives each process 138 connections, one fewer than with the test hooks' listener.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
 `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.

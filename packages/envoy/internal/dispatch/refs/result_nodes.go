@@ -36,7 +36,7 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		from check_results r
 		left join lateral (select i.project_key from issues i where i.key = r.check_issue_key limit 1) i on true
 		`+storedJoin+`
-		where r.id::text = any($1)
+		where r.id = any(`+canonicalUUIDArray("$1")+`)
 		  and i.project_key is not null
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
 		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),

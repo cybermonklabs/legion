@@ -28,7 +28,7 @@ func listenerFrameOf(t *testing.T, item contracts.Envelope, project string) stri
 		t.Fatal(err)
 	}
 	sees := func(key string) bool { return key == project }
-	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(payload, project, sees, func() bool { return false }, nil)
+	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, project, sees, func() bool { return false }, nil)
 	if err != nil {
 		t.Fatalf("project the %s frame: %v", kind, err)
 	}

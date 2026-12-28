@@ -216,24 +216,6 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.body[:len(answer.body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
-func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
-	if stored == nil || len(stored.EventIDs) == 0 || contextSeesEveryRow(ctx) {
-		return stored
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, stored.EventIDs)
-	if err != nil {
-		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
-	}
-	projected := *stored
-	projected.EventIDs = ids
-	projected.Known = stored.Known && len(ids) == len(stored.EventIDs)
-	return &projected
-}
-
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
 	ctx, answer := s.visibleWriteRecipientEvents(ctx, ids)
 	answer.Items = []model.WriteRecipient{}
@@ -250,10 +232,6 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	}
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
-		answer.Known = false
-		return answer
-	}
-	if err := store.RequireOwnerRule(ctx, store.OwnerReadsAccess); err != nil {
 		answer.Known = false
 		return answer
 	}
@@ -372,34 +350,42 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 }
 
 func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
-	answer := &model.WriteRecipients{Known: len(ids) == 0}
 	if len(ids) == 0 {
-		return ctx, answer
+		return ctx, &model.WriteRecipients{Known: true}
+	}
+	unread := &model.WriteRecipients{}
+	lazy, carried := requestViewerIn(ctx)
+	if !carried || lazy.read.Load() && lazy.err != nil {
+		return ctx, unread
 	}
 	if s.nothingRestricted() {
-		answer.EventIDs, answer.Known = slices.Sorted(slices.Values(ids)), true
-		return ctx, answer
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: slices.Sorted(slices.Values(ids))}
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return ctx, answer
+	if lazy.read.Load() && viewerSeesEveryRow(lazy.viewer) {
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
 	}
-	defer tx.Rollback(ctx)
-	ctx, _, err = snapshotViewerOf(ctx, tx)
-	if err != nil {
-		return ctx, answer
+	var viewer model.Viewer
+	if lazy.held {
+		viewer = lazy.viewer
+	} else {
+		var err error
+		if viewer, err = s.viewerOf(ctx, lazy.caller); err != nil {
+			return ctx, unread
+		}
+		ctx = withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: viewer})
 	}
-	rows, err := tx.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
+	if viewerSeesEveryRow(viewer) {
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
 	if err != nil {
-		return ctx, answer
+		return ctx, unread
 	}
 	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return ctx, answer
+		return ctx, unread
 	}
-	answer.EventIDs = visible
-	answer.Known = len(visible) == len(ids)
-	return ctx, answer
+	return ctx, &model.WriteRecipients{Known: len(visible) == len(ids), EventIDs: visible}
 }
 
 func answerTargets(event model.Event) []string {
@@ -704,22 +690,6 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
-	start, end, found := topLevelMember(body, "write_recipients")
-	if !found {
-		return body
-	}
-	var stored *model.WriteRecipients
-	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
-		return body
-	}
-	fresh, err := json.Marshal(s.replayedWriteRecipients(ctx, stored))
-	if err != nil {
-		return body
-	}
-	return slices.Concat(body[:start], fresh, body[end:])
-}
-
 func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
 	recipients := s.writeRecipients(ctx, stored.EventIDs)
 	if !stored.Known {
@@ -748,12 +718,12 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 }
 
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
-	kind := ""
+	var kind, keys string
 	switch fresh.(type) {
 	case shapedComment, model.Comment, replayedComment:
-		kind = "comment.created"
+		kind, keys = "comment.created", "dispatch_comment_created_event_keys"
 	case shapedMessage, model.Message:
-		kind = "message.created"
+		kind, keys = "message.created", "dispatch_message_state_event_keys"
 	default:
 		return nil
 	}
@@ -765,7 +735,8 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	var eventID int64
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select id from events where issue_key is not distinct from $2
-		  and artifact_id is not distinct from $3::uuid and type = $4 and payload->>'id' = $1
+		  and artifact_id is not distinct from $3::uuid and type = $4
+		  and id = any(array(select found.id from public.`+keys+`(array[$1::text]) found))
 		order by id desc limit 1
 	`, id, issue, artifact, kind).Scan(&eventID)
 	if err != nil {

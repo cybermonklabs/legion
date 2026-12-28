@@ -20,7 +20,7 @@ type keyLookupCase struct {
 
 const (
 	keyLookupOwner    = "looked-up"
-	keyLookupLabels   = `unnest('{copied,hidden,open,owned,reserved,unfilled}'::text[]) label`
+	keyLookupLabels   = `unnest('{copied,hidden,open,owned,unfilled}'::text[]) label`
 	keyLookupDocument = `md5($1::text)::uuid`
 	keyLookupWholeDoc = `md5('the document of every block ask')::uuid`
 	keyLookupBlocks   = `array(select $1::text || label || 1 from ` + keyLookupLabels + `)`
@@ -50,7 +50,7 @@ var keyLookupCases = []keyLookupCase{
 		direct: `author->>'kind' = 'session' and author->>'id' = $1`,
 		call:   "public.dispatch_session_ask_keys(array[$1::text])",
 		rows:   "select id::text from public.asks where id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found))",
-		held:   []string{"hidden", "open", "owned", "reserved", "unfilled"},
+		held:   []string{"hidden", "open", "unfilled"},
 	},
 	{
 		table: "asks", function: "dispatch_ask_block_keys", arguments: "uuid[], text[]", result: "TABLE(id uuid)",
@@ -64,7 +64,7 @@ var keyLookupCases = []keyLookupCase{
 		call: "public.dispatch_ask_block_keys(array[" + keyLookupWholeDoc + "], " + keyLookupBlocks + ")",
 		rows: `select id::text from public.asks where id = any(array(
 			select found.id from public.dispatch_ask_block_keys(array[` + keyLookupWholeDoc + `], ` + keyLookupBlocks + `) found))`,
-		held: []string{"hidden", "open", "owned", "reserved", "unfilled"},
+		held: []string{"hidden", "open", "unfilled"},
 	},
 	{
 		table: "asks", function: "dispatch_ask_anchor_keys", arguments: "uuid[]", result: "TABLE(id uuid)",
@@ -76,7 +76,7 @@ var keyLookupCases = []keyLookupCase{
 		call:   "public.dispatch_ask_anchor_keys(array[" + keyLookupDocument + "])",
 		rows: `select id::text from public.asks where id = any(array(
 			select found.id from public.dispatch_ask_anchor_keys(array[` + keyLookupDocument + `]) found))`,
-		held: []string{"hidden", "open", "owned", "reserved", "unfilled"},
+		held: []string{"hidden", "open", "unfilled"},
 	},
 	{
 		table: "comments", function: "dispatch_comment_anchor_keys", arguments: "uuid[]", result: "TABLE(id uuid)",
@@ -88,7 +88,7 @@ var keyLookupCases = []keyLookupCase{
 		call:   "public.dispatch_comment_anchor_keys(array[" + keyLookupDocument + "])",
 		rows: `select id::text from public.comments where id = any(array(
 			select found.id from public.dispatch_comment_anchor_keys(array[` + keyLookupDocument + `]) found))`,
-		held: []string{"copied", "hidden", "open", "owned", "reserved", "unfilled"},
+		held: []string{"hidden", "open", "unfilled"},
 	},
 	{
 		table: "embeddings", function: "dispatch_embedding_window_keys", arguments: "text, text[]", result: "TABLE(id text)",
@@ -101,7 +101,7 @@ var keyLookupCases = []keyLookupCase{
 		call: "public.dispatch_embedding_window_keys('message_block', array[$1::text])",
 		rows: `select id from public.embeddings where kind = 'message_block' and id = any(array(
 			select found.id from public.dispatch_embedding_window_keys('message_block', array[$1::text]) found))`,
-		held: []string{"copied", "hidden", "open", "owned", "reserved", "unfilled"},
+		held: []string{"copied", "hidden", "open", "owned", "unfilled"},
 	},
 	{
 		table: "issue_external_links", function: "dispatch_external_link_keys", arguments: "text[]", result: "TABLE(url text)",
@@ -160,7 +160,6 @@ func (lookup keyLookupCase) protection(label string) string {
 		"hidden":   "project_key = 'SEEDB'",
 		"open":     "project_key = 'SEEDA'",
 		"owned":    "project_key = null, owner = 'person:carol', parties = '{person:carol}'",
-		"reserved": "project_key = 'SEEDA', reader_person = 'carol'",
 		"unfilled": "project_key = null",
 	}[label]
 	if label == "unfilled" || !slices.Contains(lookup.held, "copied") {
@@ -220,6 +219,7 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	written := map[string]map[string]string{}
 	for _, lookup := range keyLookupCases {
 		labels := map[string]string{}
@@ -230,7 +230,7 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 		written[lookup.function] = labels
 	}
 	outsider := Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}
-	every := []string{"copied", "hidden", "open", "owned", "reserved", "unfilled"}
+	every := []string{"copied", "hidden", "open", "owned", "unfilled"}
 	for _, reader := range []struct {
 		name    string
 		viewer  Viewer
@@ -240,7 +240,7 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, false, []string{"copied", "hidden", "open", "owned", "unfilled"}},
 		{"a full member outside it", outsider, false, []string{"open", "owned", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, false, []string{"open"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, false, []string{"open", "owned", "reserved"}},
+		{"a limited member who is a party of a row with no project", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, false, []string{"open", "owned"}},
 		{"a session of the private project", Viewer{Sees: []string{"SEEDB"}, Session: "key-lookup-session"}, false, []string{"hidden"}},
 		{"no viewer", Viewer{}, false, nil},
 		{"the owner's work inside a request with a viewer", outsider, true, every},

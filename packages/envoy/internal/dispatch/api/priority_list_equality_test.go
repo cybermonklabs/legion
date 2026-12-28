@@ -25,7 +25,7 @@ import (
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
 	t.Run("listing graph", func(t *testing.T) {
-		listAnswersAsTheMergeBaseAnswers(t, listingResolved)
+		listAnswersAsTheMergeBaseAnswers(t)
 	})
 	t.Run("production corpus plan", func(t *testing.T) {
 		corpus := seedListCorpus(t)
@@ -35,7 +35,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 			plan := newForcedPlan(t, corpus.database, mode)
 			response, sent := listingRequest(t, plan.handler, plan.trace, target)
-			if sent.sql != priorityPageTexts.resolved.atOffset {
+			if sent.sql != priorityPageTexts.atOffset {
 				t.Fatalf("%s did not send the resolved indexed page under %s", target, mode)
 			}
 			page := decodeBody[displaymodel.IssueSummaryPage](t, response)
@@ -48,18 +48,6 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill(t *testing.T) {
-	t.Parallel()
-	listAnswersAsTheMergeBaseAnswers(t, listingStored)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
-	t.Parallel()
-	listAnswersAsTheMergeBaseAnswers(t, listingWalk)
-}
-
 func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,23 +58,16 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
 		t.Fatalf("clear AccessTree's routes: %v", err)
 	}
-	recordV2ChainFills(t, database, true)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make every project of AccessTree public: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
 	}
 	trace := &speedTrace{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	reader := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
-	if !served.priorityMembersFilled(reader) || !served.issueResolvedFilled(reader) {
-		t.Fatalf("the server reads the fills of priority_members and issue_resolved done = %t and %t, want both done",
-			served.priorityMembersFilled(reader), served.issueResolvedFilled(reader))
-	}
-	// The merge base's text answers the issues of every project, so its caller has to see them all.
-	seedExec(t, database, "alice on the private project's access list", `
-		insert into project_access (project_key, principal_kind, principal, added_by)
-		select key, 'person', 'alice', jsonb_build_object('kind', 'user', 'id', owner) from projects where visibility = 'private'`)
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 4), System: database}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 4), System: database}}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)})
 	for _, query := range []string{
 		"advances=access-01",
 		"advances=access-02",
@@ -110,51 +91,26 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	}
 }
 
-func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
+func listAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Helper()
 	began := time.Now()
 	database := seedListGraph(t)
 	t.Logf("cloned the listing graph in %s", time.Since(began))
 	began = time.Now()
-	ctx := context.Background()
-	membersDone, resolvedDone := source != listingWalk, source == listingResolved
-	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, membersDone); err != nil {
-		t.Fatalf("write the fill of priority_members done = %t: %v", membersDone, err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update issue_resolved_fill set done = $1`, resolvedDone); err != nil {
-		t.Fatalf("write the fill of issue_resolved done = %t: %v", resolvedDone, err)
-	}
 	trace := &speedTrace{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	reader := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
-	if got := served.priorityMembersFilled(reader); got != membersDone {
-		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, membersDone)
-	}
-	if got := served.issueResolvedFilled(reader); got != resolvedDone {
-		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
-	}
-	priorityList := listingTextsV1.selectText(false, false, source)
-	priorityPage := listingTextsV1.selectText(false, true, source)
-	if source != listingWalk {
-		priorityList = priorityPageTexts.of(source).unpaged
-		priorityPage = priorityPageTexts.of(source).atOffset
-	}
-	for _, check := range []struct {
-		target string
-		source issueListingSource
-		text   string
-	}{
-		{"/api/v1/issues?advances=" + listGraphLargest, source, priorityList},
-		{"/api/v1/issues?advances=" + listGraphLargest + "&limit=50", source, priorityPage},
-		{"/api/v1/issues?limit=50", listingWalk, listingTextsV1.selectText(false, true, listingWalk)},
-		{"/api/v1/issues?own=true&limit=50", listingWalk, listingTextsV1.selectText(false, true, listingWalk)},
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	for _, check := range []struct{ target, called, text string }{
+		{"/api/v1/issues?advances=" + listGraphLargest, "the indexed complete listing", priorityPageTexts.unpaged},
+		{"/api/v1/issues?advances=" + listGraphLargest + "&limit=50", "the indexed page", priorityPageTexts.atOffset},
+		{"/api/v1/issues?limit=50", "the walking page", listingTextsV1.walk.paged},
+		{"/api/v1/issues?own=true&limit=50", "the walking page", listingTextsV1.walk.paged},
 	} {
 		if _, sent := listingRequest(t, handler, trace, check.target); sent.sql != check.text {
-			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
+			t.Fatalf("%s sent a statement that is not %s", check.target, check.called)
 		}
 	}
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 1), System: database}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 1), System: database}}
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 1)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 1)})
 	compare := func(t *testing.T, target string) listAnswer {
 		t.Helper()
 		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
@@ -420,13 +376,11 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 			t.Fatalf("set rank/created_at on %s: %v", update.key, err)
 		}
 	}
-	fillPriorityMembers(t, database)
-	fillIssueResolved(t, database)
 
 	trace := &speedTrace{}
 	tracedHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 2), System: database}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 2), System: database}}
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)})
 
 	wantOrder := []string{ab11, ab2, ab3, ab1, ab12, ab13}
 	for _, query := range []string{"", "advances=any", "advances=" + cicd + "&advances=" + ciFixes} {
@@ -441,7 +395,7 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 				source = listingResolved
 			}
 			if text := listingTextsV1.selectText(false, paging != "", source); sent.sql != text {
-				t.Fatalf("%s sent a statement that is not the text it must send with both fills done (source %d)", target, source)
+				t.Fatalf("%s sent a statement that is not the text it must send (source %d)", target, source)
 			}
 			if (paging == "" || paging == "limit=50") && !slices.Equal(want.keys, wantOrder) {
 				t.Fatalf("%s answered keys %v, want %v (en_US tie-break AB1-1 before AB-2, C-order ranks)", target, want.keys, wantOrder)

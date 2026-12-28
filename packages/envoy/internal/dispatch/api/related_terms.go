@@ -358,27 +358,27 @@ type relatedCounts struct {
 	opening, totals, ownComments, shown, count, joins string
 }
 
-var relatedTermsSQL = relatedTermsStatement(relatedCounts{
-	totals: `totals as (
-  select items, refreshed_at from search_term_totals where project_key = $1
-),
-`,
-	count: `case when s.ndoc is not null then greatest(s.ndoc - coalesce(o.n, 0), 0) end`,
-	joins: `  left join search_term_stats s on t.items is not null and s.project_key = $1 and s.lexeme = l.lexeme`,
-})
-
-var relatedReaderTermsSQL = relatedTermsStatement(relatedCounts{
-	opening: relatedReader,
-	totals: `counts as materialized (
+// relatedTotals takes the counts from the function that leaves out what the reader may not read, for every reader.
+const relatedTotals = `counts as materialized (
   select * from public.dispatch_search_term_counts($1, array(select lexeme from text_lexemes))
 ),
 totals as (
   select items, refreshed_at from counts limit 1
 ),
-`,
+`
+
+var relatedTermsSQL = relatedTermsStatement(relatedCounts{
+	totals: relatedTotals,
+	count:  `greatest(s.ndoc - coalesce(o.n, 0), 0)`,
+	joins:  `  left join counts s on s.word = l.lexeme`,
+})
+
+var relatedReaderTermsSQL = relatedTermsStatement(relatedCounts{
+	opening:     relatedReader,
+	totals:      relatedTotals,
 	ownComments: ` and not (` + relatedProjectedStatus + `)`,
 	shown: relatedStatusTexts(`
-     and not exists (select from search_term_queue w where w.kind = 'comment' and w.item_id = c.id and w.old_search is null)`) + `shown_counts as (
+     and not coalesce(c.id = any((select uncounted from counts limit 1)::uuid[]), false)`) + `shown_counts as (
   select u.lexeme, count(*) as n
     from status_texts s cross join lateral unnest(s.search) u
    where u.lexeme in (select lexeme from text_lexemes)
@@ -476,7 +476,7 @@ with ` + relatedReader + `probe as (
          (select count(*)::integer from messages m where m.issue_key = $3) as messages
 )
 select p.lexeme from probe p cross join own
- where exists (select 1 from public.dispatch_issue_search_keys(p.tq, $1, null) matched where matched.key <> $3)
+ where exists (select 1 from public.dispatch_issue_search_keys(p.tq, $1, 2) matched(key) where matched.key <> $3)
     or ` + relatedProbeArm("dispatch_document_search_keys", "documents",
 	`left join artifacts a on a.id = matched.artifact_id`,
 	`a.kind = 'doc' and a.project_key = $1
@@ -484,21 +484,21 @@ select p.lexeme from probe p cross join own
                   and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid`) + `
     or ` + relatedProbeArm("dispatch_comment_search_keys", "comments",
 	`join comments c on c.id = matched.id
-                left join issues i on i.key = c.issue_key
+                left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
                 left join artifacts a on a.id = c.artifact_id`,
 	`coalesce(i.project_key, a.project_key) = $1
                   and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid)`) + `
     or exists (select from status_texts s where s.search @@ p.tq)
     or ` + relatedProbeArm("dispatch_ask_search_keys", "asks",
 	`join asks k on k.id = matched.id
-                left join issues i on i.key = k.issue_key
+                left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
                 left join artifacts a on a.id = `+store.FallbackKey("k.artifact_id", "k.block_artifact_id"),
 	`coalesce(i.project_key, a.project_key) = $1
                   and k.issue_key is distinct from $3
                   and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid)`) + `
     or ` + relatedProbeArm("dispatch_message_search_keys", "messages",
 	`join messages m on m.id = matched.id
-                left join issues i on i.key = m.issue_key`,
+                left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true`,
 	`i.project_key = $1 and m.issue_key <> $3`)
 
 var (

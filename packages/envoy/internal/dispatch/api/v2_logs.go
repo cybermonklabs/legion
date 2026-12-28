@@ -168,9 +168,6 @@ func sqlDirection(sort querySort) string {
 }
 
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[eventLogV2Query](r)
 	positions, err := integerPositions(query.After, query.Before, eventIDPosition.Field, s.highestEventID(r.Context()))
 	if err != nil {
@@ -202,7 +199,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement := selection + ` where e.id > $1 and e.id <= $2` + before + ` and ` + seen +
 		fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), who, statement, arguments...)
+	events, err := answerEvents(s.readEventRows(r.Context(), who, statement, arguments...))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -269,10 +266,6 @@ func ownerEventsPage(ctx context.Context, owner owner, read ownerEventsRead) (pa
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	if owner.IssueKey != nil {
-		visible, bound := childEventVisibility(ctx, arguments)
-		where, arguments = where+visible, bound
-	}
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + sqlDirection(read.sort) +
 		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
@@ -289,7 +282,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...)
+	events, err := answerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...))
 	if err != nil {
 		return page[model.Event]{}, err
 	}
@@ -376,7 +369,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, scopedEventPage(events))
 		return
 	}
-	encoded, err := encodeListAnswer(r.Context(), scopedEventPage(events))
+	encoded, err := s.encodeListAnswer(r.Context(), scopedEventPage(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -389,9 +382,6 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -426,9 +416,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[referencesV2Query](r)

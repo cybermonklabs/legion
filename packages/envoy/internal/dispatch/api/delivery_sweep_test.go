@@ -406,12 +406,14 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 //
 // The sweep itself sends nothing in this build: it settles what nothing can send, and the one
 // attempt that is owed is adopted by the outbox's intent pass and sent by the relay beside the
-// server, which is what the wait below is for (dispatch://INFRA-7343).
+// server, which is what the wait below is for (dispatch://INFRA-7343). That outbox starts once the
+// attempts stand: it adopts when it takes its hold, and then once a minute, when the live claim
+// would have lapsed too.
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
 	at := newRestampAtFirstRead("message_deliveries")
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at, relay: true})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -474,7 +476,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	if err := served.background().SettleDeliveries(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	wakeTheRelay(t, database)
+	relayBesideOnce(t, database)
 	want := []string{owed + ":steer"}
 	keys := testwait.Until(t, "the relay to send the one attempt a dead process owed", func() ([]string, bool) {
 		sent := keysOf(sends)
@@ -749,7 +751,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			t.Fatalf("after sweep pass %d: %v, want %v", pass+1, got, wantSettled)
 		}
 	}
-	undeliverable, full, err := served.undeliverableDeliveries(context.Background())
+	undeliverable, full, err := served.undeliverableDeliveries(store.WithSystemWork(context.Background()))
 	if err != nil {
 		t.Fatalf("read what the pass cannot send: %v", err)
 	}
@@ -776,7 +778,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	rig := sweepRig{t: t, database: database}
 	issue := createTestIssue(t, handler, "STUCK", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	owed, _, err := served.undeliverableDeliveries(ctx)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)

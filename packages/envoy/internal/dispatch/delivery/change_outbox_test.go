@@ -782,8 +782,8 @@ func TestAFactsAndAFilingsWriteTakeNoChangeLogLock(t *testing.T) {
 	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('OUT', 'Outbox', 'alice')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
-		values ('OUT-1', 'OUT', 1, 'Named by a fact and a filing', 'backlog', '{"kind":"user","id":"alice"}', 'a')`); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('OUT-1', 'OUT', 1, 'The issue the rows name', '{"kind":"user","id":"alice"}', 'a')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ kind, sql string }{

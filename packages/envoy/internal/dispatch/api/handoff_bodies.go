@@ -27,9 +27,6 @@ type handoffBody struct {
 }
 
 func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -93,6 +90,9 @@ func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		return nil, err
+	}
 	var issue string
 	if err := tx.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&issue); err != nil {
 		return nil, err

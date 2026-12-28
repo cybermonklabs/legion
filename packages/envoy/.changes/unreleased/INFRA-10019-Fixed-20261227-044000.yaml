@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A related-item check leaves the words of items that its reader may not read out of its counts, and knows no word that only a hidden issue's name in a status comment holds.
+time: 2026-12-27T04:40:00Z
+custom:
+  Issue: INFRA-10019

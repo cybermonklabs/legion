@@ -16,9 +16,6 @@ import (
 )
 
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `order by project_key, id`)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -31,9 +28,6 @@ func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
@@ -50,9 +44,6 @@ func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 }
 
 func (s *server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	s.log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
@@ -255,9 +246,6 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	owner, name, err := sourcePathRepo(r)
 	if err != nil {
@@ -265,7 +253,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	repo := owner + "/" + name
-	source, err := s.deps.Architecture.Sync(r.Context(), key, repo)
+	source, err := s.syncVisibleArchitectureSource(r.Context(), key, repo)
 	switch {
 	case err == nil:
 		WriteJSON(w, http.StatusOK, source)
@@ -281,9 +269,6 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {
 		return
@@ -292,9 +277,6 @@ func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {
@@ -312,24 +294,60 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 
 func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
 	key := r.PathValue("key")
-	results, err := s.deps.Architecture.SyncProject(r.Context(), key)
-	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
-		writeError(w, r, apicode.SourceNotFound, "no architecture source configured for "+key)
-		return nil, false
-	}
+	held, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	sources := make([]model.ArchitectureSource, 0, len(results))
-	for _, result := range results {
-		if result.Err != nil && result.Source.Project == "" {
-			s.writeHandlerError(w, r, result.Err)
-			return nil, false
+	sources := make([]model.ArchitectureSource, 0, len(held))
+	var failed error
+	for _, source := range held {
+		synced, err := s.syncVisibleArchitectureSource(r.Context(), key, source.Repo)
+		if errors.Is(err, architecture.ErrNoSource) {
+			continue
 		}
-		sources = append(sources, result.Source)
+		if err != nil && synced.Project == "" {
+			if failed == nil {
+				failed = err
+			}
+			continue
+		}
+		sources = append(sources, synced)
+	}
+	if failed != nil {
+		s.writeHandlerError(w, r, failed)
+		return nil, false
+	}
+	if len(sources) == 0 {
+		writeError(w, r, apicode.SourceNotFound, "no architecture source configured for "+key)
+		return nil, false
 	}
 	return sources, true
+}
+
+func (s *server) syncVisibleArchitectureSource(ctx context.Context, project, repo string) (model.ArchitectureSource, error) {
+	read := func() (model.ArchitectureSource, error) {
+		sources, err := querySources(ctx, s.deps.Store.Pool, `where project_key = $1 and repo = $2`, project, repo)
+		if err != nil {
+			return model.ArchitectureSource{}, err
+		}
+		if len(sources) == 0 {
+			return model.ArchitectureSource{}, architecture.ErrNoSource
+		}
+		return sources[0], nil
+	}
+	if _, err := read(); err != nil {
+		return model.ArchitectureSource{}, err
+	}
+	synced, syncErr := s.deps.Architecture.Sync(ctx, project, repo)
+	source, err := read()
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
+	if syncErr != nil && synced.Project == "" {
+		return model.ArchitectureSource{}, syncErr
+	}
+	return source, syncErr
 }
 
 func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {

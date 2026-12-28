@@ -49,12 +49,13 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
-// jsonb array, whether it is a restricted member, whether any project is private, whether
-// Resolve retains its list, and whether its credential session has a tuple mark.
-// Its parameters are $1 the person (null for a credential that names none), $2 whether the
-// broker issued the credential, $3 whether it is an agent rather than a browser,
-// $4 its listed projects (null or empty for none), and $5 its session (null for none).
-// A broker's person reads as a full member when no people row holds them.
+// jsonb array, whether it is a restricted member, whether any project is private or is being made
+// private (dispatch_privacy_active), whether Resolve answers its list as Viewer.Lists, and whether
+// the credential's session has a tuple mark. Its
+// parameters are $1 the person (null for a credential that names none), $2 whether the credential
+// is a broker token, whose person reads as a full member when no people row holds them (the broker
+// signs in only people of its sign-in domain), $3 whether it is an agent credential rather than a
+// browser, $4 its list of projects (null or empty for none), and $5 its session (null for none).
 //
 // A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
 // has no person's limit) and the credential's list covers it, which is CredentialCovers in SQL: a
@@ -81,7 +82,7 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 // function answers whether any project is private.
 var visibleProjectsForCredential = `
 		with deployment as (
-			select public.dispatch_any_project_private() as private
+			select public.dispatch_privacy_active() as private
 		), person as (
 			select credential.person,
 				case when credential.person is null then null
@@ -91,7 +92,7 @@ var visibleProjectsForCredential = `
 				end as member_kind
 		), viewer as (
 			select person.person, person.member_kind,
-				coalesce(person.member_kind = 'restricted', false) as restricted,
+				coalesce(person.member_kind <> 'full', false) as restricted,
 				coalesce(cardinality(credential.listed), 0) > 0 as listed,
 				deployment.private
 			from deployment, person
@@ -164,6 +165,21 @@ func ViewerFlag(viewerParam, flag string) string {
 // viewer that names no person, so an equality with it is null and passes no row.
 func ViewerPerson(viewerParam string) string { return "(" + viewerParam + "::jsonb->>'person')" }
 
+// StoredRowReadable is the rule of the row policy of table, as the row aliased alias holds its keys, for the viewer that
+// viewerParam binds and not for the viewer of the connection. It does not pass the server's own viewer (all), and it can
+// be null, so it stands only where a null keeps the row out.
+func StoredRowReadable(table, alias, viewerParam string) string {
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
+		Projects: "array(select jsonb_array_elements_text(" + viewerParam + "::jsonb->'sees'))",
+		Open:     ViewerFlag(viewerParam, "open"),
+		Parties:  "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return predicate
+}
+
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
 // a comparison with it is null and passes no row, and sees and lists are never null.
 type visibilityArgument struct {
@@ -212,24 +228,18 @@ func ProjectClause(projectExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
 }
 
-// EveryProjectClause passes when the viewer sees every present project. The tables' owner answers
-// it (dispatch_projects_cover_all), since row security shows a request no project it may not see, so
-// its own read of projects would pass every viewer. The uncorrelated subquery can be evaluated once
-// per statement, and the function reads public.projects past an as-of shadow.
+// EveryProjectClause passes when the supplied viewer sees every present project, independent of
+// the request's row filtering and any as-of shadow.
 func EveryProjectClause(viewerParam string) string {
-	return clause("EveryProjectClause", "("+ViewerFlag(viewerParam, "all")+
-		" or (select public.dispatch_projects_cover_all(array(select jsonb_array_elements_text("+viewerParam+"::jsonb->'sees')))))")
+	return clause("EveryProjectClause", `(`+ViewerFlag(viewerParam, "all")+` or
+		public.dispatch_projects_cover_all(array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees'))))`)
 }
 
-// HiddenPrivateProjectClause passes a row of the project keyExpr names when that project is
-// private and the viewer does not see it: the projects whose ownership of a repository is to hide it
-// from the viewer, in a read a later slice adds. It probes the projects primary key once per row: its
-// `exists` ends in `offset 0`, without which Postgres hashes every private project once per
-// statement in its place.
+// HiddenPrivateProjectClause passes when keyExpr names a present private project outside the
+// supplied viewer's projects, independent of the request's row filtering and any as-of shadow.
 func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
-	return clause("HiddenPrivateProjectClause", `(not `+ProjectClause(keyExpr, viewerParam)+` and exists (
-		select from projects hiding where hiding.key = (`+keyExpr+`) and hiding.visibility = 'private'
-		offset 0))`)
+	return clause("HiddenPrivateProjectClause", `(not `+ViewerFlag(viewerParam, "all")+` and
+		public.dispatch_project_hidden_private((`+keyExpr+`), array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees'))))`)
 }
 
 // OpenClause passes an open viewer: one that is not a restricted member, whatever its credential
@@ -257,8 +267,10 @@ func PersonClause(loginExpr, viewerParam string) string {
 		accessrule.PersonSeesProjectSQL("("+loginExpr+")", "(select person_kind.member_kind from people person_kind where person_kind.email = ("+loginExpr+"))", "seen")))
 }
 
-// SessionClause passes a session by its immutable initial project. An unplaced session passes
-// full members and its sole person; cumulative credential projects protect transcripts, not identity.
+// SessionClause passes a session by its immutable initial project. An unplaced session passes full
+// members, a viewer whose credential proves that session, and the person that the session's complete
+// history names as its only one (dispatch_session_reader_person). Cumulative credential projects
+// protect transcripts, not identity.
 func SessionClause(sessionExpr, viewerParam string) string {
 	return clause("SessionClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_clause_visible((%[1]s), %[2]s::jsonb, true))`,
@@ -266,9 +278,11 @@ func SessionClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
-// RosterSessionsSQL applies SessionClause to session IDs in $1 and the viewer in $2.
+// RosterSessionsSQL applies SessionClause to session IDs in $1 and the viewer in $2, and says which of the sessions it
+// passes have a stored row.
 const RosterSessionsSQL = Marker + "SessionClause */ " + `
-	select listed.id from unnest($1::text[]) as listed(id)
+	select listed.id, exists (select from public.agent_sessions stored where stored.id = listed.id) as recorded
+	from unnest($1::text[]) as listed(id)
 	where coalesce(($2::jsonb->>'all')::boolean, false)
 		or (coalesce(($2::jsonb->>'open')::boolean, false)
 			and not coalesce(($2::jsonb->>'private')::boolean, false))
@@ -277,15 +291,20 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 func sessionClauseFunctionBody() string {
 	return `select coalesce((
 		select case when held.project_key is null then
-			coalesce(($2->>'open')::boolean, false) or held.person = $2->>'person'
+			coalesce(($2->>'open')::boolean, false) or held.id = $2->>'session'
+			or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
 		else ($2->'sees') ? held.project_key end
 		from public.agent_sessions held where held.id = $1
 	), coalesce(($2->>'open')::boolean, false))`
 }
 
 // SessionContentClause passes a complete transcript only when the viewer covers every project
-// any credential used with it could read. A limited viewer must also be its sole person.
-// A session name alone grants no content access, and neither does the report of an edge listener.
+// any credential used with it could read. A name that no project has counts from the moment on
+// which a project takes it. A limited viewer must also be the person that the
+// session's complete history names as its only one. Proof of the session itself opens no content,
+// because another person can have used it, and neither does the report of an edge listener. The
+// function that decides runs as the tables' owner: to the caller, a hidden project would look like
+// a name that no project has.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
@@ -293,14 +312,25 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
+// sessionContentFunctionBody is the body of session_content_visible(session_id text, viewer
+// jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
+// visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
+// SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
+// and the migration holds it as this text renders it, as the
+// function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
+// TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
+// differs from it, so a change of the rule here ships with a migration that replaces the
+// function.
 func sessionContentFunctionBody() string {
 	return `select coalesce((
 		select not held.placed_by_edge
-			and (coalesce(($2->>'open')::boolean, false) or held.person = $2->>'person')
+			and (coalesce(($2->>'open')::boolean, false)
+				or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
 			and (held.project_key is null or ($2->'sees') ? held.project_key)
 			and not exists (
 				select from unnest(held.target_project_keys) project(key)
-				where not coalesce(($2->'sees') ? project.key, false))
+				where not coalesce(($2->'sees') ? project.key, false)
+					and exists (select from public.projects known where known.key = project.key offset 0))
 		from public.agent_sessions held where held.id = $1
 	), false)`
 }
@@ -326,7 +356,7 @@ func roleProjectSQL(roleExpr string) string {
 func RoleProjectClause(keyExpr, viewerParam string) string {
 	return clause("RoleProjectClause", fmt.Sprintf(`(not (%[2]s and exists (
 		select 1 from projects hidden
-		where hidden.key = (%[1]s) and hidden.visibility = 'private'
+		where hidden.key = (%[1]s) and hidden.visibility is distinct from 'public'
 			and not %[3]s
 		offset 0)))`,
 		keyExpr, ViewerFlag(viewerParam, "private"), ProjectClause("hidden.key", viewerParam)))

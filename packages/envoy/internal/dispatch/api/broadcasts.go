@@ -209,9 +209,35 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	excluded := point.Excluded
-	if excluded == nil {
-		excluded = []broadcastExclusion{}
+	excluded := make([]broadcastExclusion, 0, len(point.Excluded))
+	if len(point.Excluded) != 0 {
+		viewer, err := s.requestViewer(ctx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		ids := make([]string, len(point.Excluded))
+		for i, item := range point.Excluded {
+			ids[i] = item.SessionID
+		}
+		seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		titles, err := s.visibleSessionTitles(ctx, ids)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		for _, item := range point.Excluded {
+			if !seen[item.SessionID] {
+				item.Title, item.Reason = "", contracts.NoLiveSession
+			} else if titles != nil {
+				item.Title = titles[item.SessionID]
+			}
+			excluded = append(excluded, item)
+		}
 	}
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
 }
@@ -222,6 +248,20 @@ func (s *server) resolveBroadcastSessions(
 	budget := s.broadcastResolveAllowance()
 	ctx, cancel := s.clock().WithTimeout(ctx, budget)
 	defer cancel()
+	readFailure := func(err error) error {
+		if ctx.Err() == nil {
+			return err
+		}
+		return fmt.Errorf("%w: selected sessions were not resolved within %s: %w", dispatchenvoy.ErrUnavailable, budget, err)
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, readFailure(err)
+	}
+	visible, err := s.projectVisibleSessions(ctx, requested, viewer)
+	if err != nil {
+		return nil, readFailure(err)
+	}
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
@@ -232,6 +272,12 @@ func (s *server) resolveBroadcastSessions(
 			break
 		}
 		group.Go(func() error {
+			if !visible[sessionID] {
+				mu.Lock()
+				decided++
+				mu.Unlock()
+				return nil
+			}
 			session, err := s.deps.Envoy.SessionIncludingStopped(groupCtx, sessionID)
 			if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
 				return err
@@ -254,9 +300,24 @@ func (s *server) resolveBroadcastSessions(
 			dispatchenvoy.ErrUnavailable, decided, len(requested), budget, ctx.Err(),
 		)
 	}
+	titles, err := s.visibleSessionTitles(ctx, requested)
+	if err != nil {
+		return nil, readFailure(err)
+	}
+	for id, title := range titles {
+		if session, held := live[id]; held {
+			session.Title = title
+			live[id] = session
+		}
+	}
 	for _, sessionID := range requested {
-		if _, resolved := live[sessionID]; resolved {
-			noteRefusalItem(ctx, refusalItem{Table: "agent_sessions", ID: sessionID})
+		session, resolved := live[sessionID]
+		if !resolved {
+			continue
+		}
+		noteRefusalItem(ctx, refusalItem{Table: "agent_sessions", ID: sessionID})
+		if session.Title != "" {
+			noteRefusalItem(ctx, refusalItem{Table: "session_titles", ID: sessionID})
 		}
 	}
 	return live, nil
@@ -335,6 +396,14 @@ func (s *server) writeBroadcast(
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
 		messageID := uuid.NewString()
+		message, err := scanMessage(tx.QueryRow(ctx, `
+			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
+			values ($1, null, $2, $3, $4, $5, $6)
+			returning `+messageColumns+`
+		`, messageID, author, body, target, sent.ID, position))
+		if err != nil {
+			return broadcastRead{}, nil, err
+		}
 		messageNode, err := planMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
 		if err != nil {
 			return broadcastRead{}, nil, err
@@ -343,14 +412,6 @@ func (s *server) writeBroadcast(
 			graphstore.QueueNodes(b, messageNode)
 			return nil
 		}); err != nil {
-			return broadcastRead{}, nil, err
-		}
-		message, err := scanMessage(tx.QueryRow(ctx, `
-			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
-			values ($1, null, $2, $3, $4, $5, $6)
-			returning `+messageColumns+`
-		`, messageID, author, body, target, sent.ID, position))
-		if err != nil {
 			return broadcastRead{}, nil, err
 		}
 		if err := s.refuseStoredRecipients(ctx, tx, "messages", message.ID, []string{target}, "receive this broadcast"); err != nil {
@@ -444,6 +505,7 @@ func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offs
 		from broadcasts b
 		left join messages m on m.broadcast_id = b.id
 		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null
+			and exists (select from messages answer where answer.id = d.reply_id offset 0)
 		group by b.id
 		order by b.created_at desc, b.id desc
 		limit $1 offset $2

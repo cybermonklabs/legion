@@ -27,8 +27,8 @@ func runParentStatusRepairAtBoot(ctx context.Context, deps Deps) (*server, error
 }
 
 type parentStatusRepair struct {
-	key, open string
-	distance  int
+	key, open, openProject string
+	distance               int
 }
 
 func readParentStatusRepairs(ctx context.Context, q queryer, rule ParentStatusRule) ([]parentStatusRepair, error) {
@@ -41,7 +41,7 @@ func readParentStatusRepairs(ctx context.Context, q queryer, rule ParentStatusRu
 			from up join issues i on i.key = up.key
 			where i.parent_key is not null and up.distance < $1
 		)
-		select distinct on (i.key) i.key, up.open_key, up.distance
+		select distinct on (i.key) i.key, up.open_key, o.project_key, up.distance
 		from up join issues i on i.key = up.key
 		join issues o on o.key = up.open_key
 		where i.status = 'done' and i.project_key = any($2)
@@ -52,7 +52,7 @@ func readParentStatusRepairs(ctx context.Context, q queryer, rule ParentStatusRu
 	}
 	repairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentStatusRepair, error) {
 		var repair parentStatusRepair
-		err := row.Scan(&repair.key, &repair.open, &repair.distance)
+		err := row.Scan(&repair.key, &repair.open, &repair.openProject, &repair.distance)
 		return repair, err
 	})
 	if err != nil {
@@ -104,7 +104,7 @@ func (repair parentStatusRepair) call(ctx context.Context) issueWriteCall {
 		adviceRoute: parentStatusRepairRoute,
 		comment: &issueComment{author: parentStatusRuleActor, words: func(before model.Issue) string {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
-				before.Status, issueBelowForComment(before.Project, open), statusChangeRuleSentence)
+				before.Status, issueBelowForComment(before.Project, repair.openProject, open), statusChangeRuleSentence)
 		}},
 		step: &issueWriteCallStep{leaves: func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {

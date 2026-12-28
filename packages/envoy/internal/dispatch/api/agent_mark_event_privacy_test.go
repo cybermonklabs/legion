@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -40,7 +41,8 @@ func requireAgentMarkEventsReadBy(t *testing.T, served *server, viewer store.Vie
 	t.Helper()
 	var role string
 	var count int
-	err := served.deps.Store.Pool.QueryRow(store.WithViewer(t.Context(), viewer), `
+	ctx, _ := storetest.WithOwnRequestStatements(store.WithViewer(t.Context(), viewer))
+	err := served.deps.Store.Pool.QueryRow(ctx, `
 		select current_user::text, count(*) from events
 		where type = 'user_agent_state.updated' and payload->>'session_id' = $1`, session).Scan(&role, &count)
 	if err != nil || role != store.RequestRole || count != want {
@@ -357,13 +359,13 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	const hidden, missing, unplaced, visible = "a-hidden-session", "b-missing-session", "c-unplaced-session", "d-visible-session"
-	seedMember(t, rig.database, rig.deps, "carol@example.com", "restricted", brokerTestProject)
+	seedMember(t, rig.database, rig.deps, "carol", "restricted", brokerTestProject)
 	seedExec(t, rig.database, "the placed sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice'), ($3, $4, true, 'alice')`, hidden, privateTestProject, visible, brokerTestProject)
-	seedExec(t, rig.database, "the unplaced session", `insert into agent_sessions (id, person) values ($1, 'carol@example.com')`, unplaced)
+	seedExec(t, rig.database, "the unplaced session", `insert into agent_sessions (id, person) values ($1, 'carol')`, unplaced)
 	rig.makePrivate(t)
 	sessions := []string{hidden, missing, unplaced, visible}
-	for _, person := range []string{"alice", "bob"} {
+	for _, person := range []string{"alice", "bob", "carol"} {
 		for _, session := range sessions {
 			pinAgent(t, rig.handler, person, session, true)
 		}
@@ -383,6 +385,7 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 		{"a full member's agent outside the private project", "bob", []string{}, []string{missing, unplaced, visible}},
 		{"the private project owner's agent of the public project", "alice", []string{brokerTestProject}, []string{missing, unplaced, visible}},
 		{"the private project owner's agent of the private project", "alice", []string{privateTestProject}, sessions},
+		{"a limited member's agent, whose own session has an incomplete history", "carol", []string{brokerTestProject}, []string{visible}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
@@ -446,6 +449,88 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	const member, session = "carol", "limited-member-unplaced-session"
+	seedExec(t, rig.database, "the member's unplaced session", `insert into agent_sessions (id, person) values ($1, $2)`, session, member)
+	seedMember(t, rig.database, rig.deps, member, "restricted", brokerTestProject)
+	rig.makePrivate(t)
+	const state = "/api/v1/me/agents/" + session + "/state"
+	marks := []struct {
+		name, method, path string
+		body               func(root, answer, now string) map[string]any
+	}{
+		{"pin", http.MethodPut, state, func(_, _, _ string) map[string]any { return map[string]any{"pinned": true} }},
+		{"read a reply by id", http.MethodPut, state, func(_, answer, _ string) map[string]any { return map[string]any{"read_replies": []string{answer}} }},
+		{"read through", http.MethodPut, state, func(_, _, now string) map[string]any { return map[string]any{"read_through": now} }},
+		{"unpin through the v2 mark", http.MethodPatch, "/api/v2/me/marks/agent/" + session, func(_, _, _ string) map[string]any { return map[string]any{"pinned": false} }},
+		{"pin through the v2 items", http.MethodPatch, "/api/v2/me/marks", func(_, _, _ string) map[string]any {
+			return map[string]any{"items": []map[string]any{{"kind": "agent", "id": session, "pinned": true}}}
+		}},
+		{"read through the v2 filter", http.MethodPatch, "/api/v2/me/marks", func(_, _, now string) map[string]any {
+			return map[string]any{"filter": map[string]any{"kind": []string{"agent"}}, "set": map[string]any{"read_through": now}}
+		}},
+		{"read the Inbox", http.MethodPost, "/api/v1/me/inbox/read", func(_, _, now string) map[string]any {
+			return map[string]any{"read_through": now, "kind": []string{"agent"}}
+		}},
+		{"read the Inbox by type", http.MethodPost, inboxReadByTypeRoute, func(_, _, now string) map[string]any {
+			return map[string]any{"read_through": now, "type": []string{"agent"}}
+		}},
+		{"dismiss a row", http.MethodPost, "/api/v1/me/inbox/dismiss", func(root, _, _ string) map[string]any {
+			return dismissBody(t, rig.database, member, []string{inboxDismissAgentPrefix + root})
+		}},
+		{"dismiss by type", http.MethodPost, inboxDismissByTypeRoute, func(_, _, now string) map[string]any {
+			return map[string]any{"dismiss_through": now, "type": []string{"agent"}}
+		}},
+	}
+	for index, mark := range marks {
+		var root, answer string
+		if err := rig.database.Pool.QueryRow(t.Context(), `with root as (
+			insert into messages (author, body, target)
+			values (jsonb_build_object('kind','user','id',$1::text,'project',$3::text), 'A question', 'session:' || $2::text)
+			returning id, target
+		), reply as (
+			insert into messages (author, body, target, in_reply_to)
+			select jsonb_build_object('kind','session','id',$2::text,'project',$3::text), 'An answer', target, id from root
+			returning id
+		) select root.id::text, reply.id::text from root cross join reply`, member, session, brokerTestProject).Scan(&root, &answer); err != nil {
+			t.Fatal(err)
+		}
+		now := databaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)
+		written := dispatchRequest(t, rig.handler, mark.method, mark.path, mark.body(root, answer, now), member)
+		requireTaken(t, mark.name, written, http.StatusOK)
+		if got := agentMarkEvents(t, rig.database, session, member, []string{}, true); got != index+1 {
+			t.Fatalf("after %q the log holds %d protected mark events, want %d", mark.name, got, index+1)
+		}
+	}
+	const last = "End of limited member marks"
+	rig.issue(t, brokerTestProject, last, nil)
+	for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		body := awaitHorizonRead(t, rig.database, path, func() string {
+			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, member)
+			requireTaken(t, path, response, http.StatusOK)
+			return response.Body.String()
+		}, func(body string) bool { return strings.Contains(body, last) }, func(body string) string { return body })
+		var events []json.RawMessage
+		if path == "/api/v2/events" {
+			var page logPage[json.RawMessage]
+			if err := json.Unmarshal([]byte(body), &page); err != nil {
+				t.Fatal(err)
+			}
+			events = page.Items
+		} else if err := json.Unmarshal([]byte(body), &events); err != nil {
+			t.Fatal(err)
+		}
+		if got := agentMarkSessions(t, events, member); len(got) != len(marks) {
+			t.Errorf("%s gives the limited maker %d of their marks, want %d", path, len(got), len(marks))
+		}
+	}
+	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: member, Sees: []string{brokerTestProject}}, session, len(marks))
+	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "dave", Sees: []string{brokerTestProject}}, session, 0)
+	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "dave", Open: true, Sees: []string{brokerTestProject}}, session, len(marks))
 }
 
 func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {

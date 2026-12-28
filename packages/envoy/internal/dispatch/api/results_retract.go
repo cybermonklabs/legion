@@ -61,9 +61,11 @@ func (s *server) retractCheckResultAs(
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
 	person := s.callerHoldsScope(r, model.ScopePerson)
-	// (withinProjectScope, projectOfRetractedCheck), so a check of a private project that the
-	// takes the owner lock of the check's issue (refuseRetractionOfUncoveredCheck).
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.CheckResultRetraction{}, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -205,8 +207,7 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, ch
 	return nil
 }
 
-// (scanProjectKey). withinProjectScope asks it of the retraction route beside the result's own
-func projectOfRetractedCheck(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
+func projectOfRetractedCheck(ctx context.Context, q store.Queryer, r *http.Request) (project string, private, found bool, err error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from check_results c

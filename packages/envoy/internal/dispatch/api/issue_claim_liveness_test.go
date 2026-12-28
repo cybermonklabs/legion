@@ -20,13 +20,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -749,7 +747,7 @@ func (rig *hiddenClaimRig) readClaim(t *testing.T, login string, takeable bool) 
 	return reads
 }
 
-func requireNoHiddenHolder(t *testing.T, what, body string, lastSeen time.Time) {
+func requireNoHiddenClaim(t *testing.T, what, body string, lastSeen time.Time) {
 	t.Helper()
 	takeableAt := lastSeen.Add(contracts.IssueClaimUnresponsiveGrace)
 	for _, text := range []string{
@@ -812,9 +810,9 @@ func TestAClaimHeldByAHiddenSessionSaysOnlyWhetherItCanBeTaken(t *testing.T) {
 		{
 			name: "unresponsive past the grace", state: envoy.StateUnresponsive, lastSeen: stale, takeable: true,
 			seen:   "unresponsive " + stale.Format(time.RFC3339Nano) + " " + stale.Add(grace).Format(time.RFC3339Nano),
-			hidden: "gone null now",
+			hidden: "unknown null now",
 		},
-		{name: "gone", state: envoy.StateGone, lastSeen: stale, takeable: true, seen: "gone null now", hidden: "gone null now"},
+		{name: "gone", state: envoy.StateGone, lastSeen: stale, takeable: true, seen: "gone null now", hidden: "unknown null now"},
 	}
 	check := func(t *testing.T, private bool) {
 		t.Helper()
@@ -842,7 +840,7 @@ func TestAClaimHeldByAHiddenSessionSaysOnlyWhetherItCanBeTaken(t *testing.T) {
 						t.Errorf("%s reads a holder that is %s on %s as %q, want %q", login, state.name, read.target, read.liveness, want)
 					}
 					if hides {
-						requireNoHiddenHolder(t, login+"'s read of "+read.target, read.body, state.lastSeen)
+						requireNoHiddenClaim(t, login+"'s read of "+read.target, read.body, state.lastSeen)
 					}
 				}
 				if got := rig.visibilityReads(since); got != wantReads {
@@ -865,7 +863,7 @@ func TestAClaimHeldByAHiddenSessionSaysOnlyWhetherItCanBeTaken(t *testing.T) {
 						t.Errorf("%s sent %d statements for the sessions they see, want %d", what, got, wantReads)
 					}
 					if hides {
-						requireNoHiddenHolder(t, what, response.Body.String(), state.lastSeen)
+						requireNoHiddenClaim(t, what, response.Body.String(), state.lastSeen)
 					}
 					if state.takeable {
 						if response.Code != http.StatusOK {
@@ -917,7 +915,7 @@ func TestAClaimHeldByAHiddenSessionSaysOnlyWhetherItCanBeTaken(t *testing.T) {
 				}
 				requireClaimActor(t, what, refusal, private)
 				if private {
-					requireNoHiddenHolder(t, what, response.Body.String(), state.lastSeen)
+					requireNoHiddenClaim(t, what, response.Body.String(), state.lastSeen)
 				} else if !strings.Contains(refusal.Error, plannerSessionID) || !strings.Contains(refusal.Error, liveClaimTitle) {
 					t.Errorf("%s does not name the holder it sees: %q", what, refusal.Error)
 				}
@@ -936,7 +934,7 @@ func TestAClaimHeldByAHiddenSessionSaysOnlyWhetherItCanBeTaken(t *testing.T) {
 			for _, read := range rig.readClaim(t, login, false) {
 				what := login + "'s read of " + read.target
 				if hidden {
-					requireNoHiddenHolder(t, what, read.body, recent)
+					requireNoHiddenClaim(t, what, read.body, recent)
 				} else if !strings.Contains(read.body, plannerSessionID) {
 					t.Errorf("%s names no holder, whom they see: %s", what, read.body)
 				}
@@ -951,7 +949,7 @@ func TestAClaimHeldByAHiddenSessionSaysOnlyWhetherItCanBeTaken(t *testing.T) {
 			}
 			requireClaimActor(t, what, refusal, hidden)
 			if hidden {
-				requireNoHiddenHolder(t, what, response.Body.String(), recent)
+				requireNoHiddenClaim(t, what, response.Body.String(), recent)
 			}
 		}
 	})
@@ -1045,61 +1043,6 @@ func TestAClaimWithoutAProjectHidesItsHolderInEveryRead(t *testing.T) {
 	}
 }
 
-func TestGoingShowsAHiddenHolderAsTheSystemActor(t *testing.T) {
-	t.Parallel()
-	rig := newHiddenClaimRig(t)
-	if err := rig.storeClaimOf(t.Context(), model.Actor{Kind: "session", ID: plannerSessionID}); err != nil {
-		t.Fatal(err)
-	}
-	makeMessageProjectPrivate(t, rig.deps)
-	holder := goingplan.Holder{Kind: "session", ID: plannerSessionID}
-	for login, want := range map[string]goingplan.Holder{
-		"alice": holder, "carol@example.com": {Kind: "system", ID: "dispatch"},
-	} {
-		t.Run(login, func(t *testing.T) {
-			reader, err := rig.served.goingPlanReader(t.Context(), rig.database.Pool, model.BrowserActor(login))
-			if err != nil {
-				t.Fatal(err)
-			}
-			requireHolder := func(what string, shown goingplan.Observation) {
-				t.Helper()
-				if shown.Claim == nil || *shown.Claim != want {
-					t.Errorf("%s names the holder %+v, want %+v", what, shown.Claim, want)
-				}
-				if slices.Contains(shown.Fields, "claim") && !goingplan.SameValue(shown.Before, goingValue(want)) {
-					t.Errorf("%s says that the claim was %s, want %+v", what, shown.Before, want)
-				}
-			}
-			claim := goingValue(map[string]string{"issue": rig.key})
-			for tool, arguments := range map[string]json.RawMessage{
-				"dispatch_claim": claim, "dispatch_issue_update": goingValue(map[string]string{"issue": rig.key, "title": "Renamed"}),
-			} {
-				shown, err := reader.Observe(t.Context(), agentwire.PlanChange{Tool: tool, Arguments: arguments})
-				if err != nil {
-					t.Fatalf("observe %s: %v", tool, err)
-				}
-				requireHolder("a new row of "+tool, shown)
-			}
-			stored := goingplan.Row{Tool: "dispatch_claim", Arguments: claim, Observation: goingplan.Observation{
-				Item: rig.key, Issue: rig.key, Fields: []string{"claim"}, Before: goingValue(holder), After: goingValue(nil), Claim: &holder,
-			}}
-			if err := reader.releaseRow(t.Context(), &stored); err != nil {
-				t.Fatalf("release a stored row: %v", err)
-			}
-			requireHolder("a stored row", stored.Observation)
-
-			hit := going.Hit{Kind: "issue", ID: rig.key}
-			texts, _, err := goingItemTextProtected(t.Context(), rig.database.Pool, reader.viewer, []going.Hit{hit}, contracts.GoingHitRuneMax)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if fields := texts[hit.Key()].Fields; !strings.Contains(fields, "claimed by: "+want.Kind+" "+want.ID+";") {
-				t.Errorf("the issue's text reads %q, want it claimed by %+v", fields, want)
-			}
-		})
-	}
-}
-
 func TestARepeatedClaimRefusalHidesAHolderHiddenSinceTheFirst(t *testing.T) {
 	t.Parallel()
 	for version, method := range map[string]string{"v1": http.MethodPost, "v2": http.MethodPut} {
@@ -1183,7 +1126,7 @@ func TestARepeatedClaimRefusalHidesAHolderHiddenSinceTheFirst(t *testing.T) {
 				t.Helper()
 				for _, refusal := range refusals {
 					again := repeat(refusal)
-					requireNoHiddenHolder(t, refusal.name+" sent again", again.Body.String(), lastSeen)
+					requireNoHiddenClaim(t, refusal.name+" sent again", again.Body.String(), lastSeen)
 					if want := withheldAnswer(refusal.code); again.Body.String() != want {
 						t.Errorf("%s sent again: %s, want %s", refusal.name, again.Body, want)
 					}

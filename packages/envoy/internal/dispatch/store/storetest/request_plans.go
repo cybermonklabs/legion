@@ -28,7 +28,7 @@ type checkCatalog struct {
 	policies      []string
 	closed        []string
 	closedRevoked []string
-	callerRun     map[string]string
+	bodies        map[string]catalogBody
 }
 
 const (
@@ -63,6 +63,8 @@ const (
 )
 
 var judgementSettings = []string{
+	"set local session_replication_role = replica",
+	"set local plan_cache_mode = force_generic_plan",
 	"set local enable_seqscan = off",
 	"set local enable_hashjoin = off",
 	"set local enable_mergejoin = off",
@@ -70,7 +72,19 @@ var judgementSettings = []string{
 	"set local enable_memoize = off",
 }
 
-func prepareTables(ctx context.Context, tx pgx.Tx) (checkCatalog, error) {
+const onePrivateProject = `update public.projects set visibility = 'private' where key = (select min(key) from public.projects)`
+
+func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog, error) {
+	for _, sql := range rows {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			return checkCatalog{}, fmt.Errorf("store the test's rows: %w", err)
+		}
+	}
+	if len(rows) > 0 {
+		if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+			return checkCatalog{}, fmt.Errorf("check the test's rows: %w", err)
+		}
+	}
 	oneRow, err := oneRowTables(ctx, tx)
 	if err != nil {
 		return checkCatalog{}, err
@@ -78,6 +92,9 @@ func prepareTables(ctx context.Context, tx pgx.Tx) (checkCatalog, error) {
 	protected, err := seedProtectedTables(ctx, tx, oneRow)
 	if err != nil {
 		return checkCatalog{}, err
+	}
+	if _, err := tx.Exec(ctx, onePrivateProject); err != nil {
+		return checkCatalog{}, fmt.Errorf("make one project private: %w", err)
 	}
 	catalog := checkCatalog{protected: protected}
 	var large bool
@@ -90,7 +107,7 @@ func prepareTables(ctx context.Context, tx pgx.Tx) (checkCatalog, error) {
 	if err := tx.QueryRow(ctx, catalogNames, store.RequestRole).Scan(&catalog.partial, &catalog.projects, &catalog.policies, &catalog.closed, &catalog.closedRevoked); err != nil {
 		return checkCatalog{}, fmt.Errorf("read the partial indexes, the projects and the policies: %w", err)
 	}
-	if catalog.callerRun, err = callerRunFunctions(ctx, tx); err != nil {
+	if catalog.bodies, err = readBodies(ctx, tx); err != nil {
 		return checkCatalog{}, err
 	}
 	for _, setting := range judgementSettings {
@@ -113,6 +130,7 @@ type statementSearches struct {
 	refused error
 	tables  map[string]bool
 	byTable [len(bitmapScans)]map[string][]indexSearch
+	plans   [len(bitmapScans)]json.RawMessage
 }
 
 func searchesOf(ctx context.Context, tx pgx.Tx, statements []requestStatement, partial []string) ([]statementSearches, error) {
@@ -125,7 +143,7 @@ func searchesOf(ctx context.Context, tx pgx.Tx, statements []requestStatement, p
 			if planned[index].skipped = whyNoPlan(statement.sql); planned[index].skipped != "" || planned[index].refused != nil {
 				continue
 			}
-			plan, err := genericPlan(ctx, tx, statement.sql)
+			plan, text, err := genericPlan(ctx, tx, statement.sql)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -142,6 +160,9 @@ func searchesOf(ctx context.Context, tx pgx.Tx, statements []requestStatement, p
 			plan.named(planned[index].tables)
 			planned[index].byTable[mode] = map[string][]indexSearch{}
 			plan.search("", "", partial, planned[index].byTable[mode])
+			if evidenceDirectory() != "" {
+				planned[index].plans[mode] = text
+			}
 		}
 	}
 	return planned, nil
@@ -173,27 +194,28 @@ func whyNoPlan(sql string) string {
 	return "Postgres has no plan for " + strings.Join(commands, " and ")
 }
 
-func genericPlan(ctx context.Context, tx pgx.Tx, sql string) (planNode, error) {
+func genericPlan(ctx context.Context, tx pgx.Tx, sql string) (planNode, json.RawMessage, error) {
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return planNode{}, err
+		return planNode{}, nil, err
 	}
 	defer func() { _ = savepoint.Rollback(ctx) }()
 	results, err := savepoint.Conn().PgConn().Exec(ctx, "explain (generic_plan, verbose, format json) "+sql).ReadAll()
 	if err != nil {
-		return planNode{}, err
+		return planNode{}, nil, err
 	}
 	if len(results) != 1 || len(results[0].Rows) != 1 {
-		return planNode{}, fmt.Errorf("explain answered %d results, not one plan", len(results))
+		return planNode{}, nil, fmt.Errorf("explain answered %d results, not one plan", len(results))
 	}
+	text := json.RawMessage(results[0].Rows[0][0])
 	var plans []struct{ Plan planNode }
-	if err := json.Unmarshal(results[0].Rows[0][0], &plans); err != nil {
-		return planNode{}, fmt.Errorf("read the plan: %w", err)
+	if err := json.Unmarshal(text, &plans); err != nil {
+		return planNode{}, nil, fmt.Errorf("read the plan: %w", err)
 	}
 	if len(plans) != 1 {
-		return planNode{}, fmt.Errorf("explain answered %d plans, not one", len(plans))
+		return planNode{}, nil, fmt.Errorf("explain answered %d plans, not one", len(plans))
 	}
-	return plans[0].Plan, nil
+	return plans[0].Plan, text, nil
 }
 
 type planNode struct {

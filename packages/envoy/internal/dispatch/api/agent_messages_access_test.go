@@ -96,7 +96,7 @@ func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.
 func makeMessageProjectPrivate(t *testing.T, deps Deps) {
 	t.Helper()
 	by := model.Actor{Kind: "user", ID: "alice"}
-	accessWrite(t, deps.Store, "make VAULT private", func(tx pgx.Tx) error {
+	accessWrite(t, deps.System, "make VAULT private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "VAULT", by.ID, by); err != nil {
 			return err
 		}
@@ -252,6 +252,7 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 			deps.Store = database
 			issue := createInteractionIssue(t, handler, "VAULT", "Snapshot review", "Read only the visible draft.")
 			seedMember(t, database, deps, "bob", "full", "")
+			storetest.TurnRowSecurityOn(t, database)
 			const early, late = "Public draft", "Private draft"
 			message := createIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": early, "target": "session:s1", "delivery": "btw",

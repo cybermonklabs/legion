@@ -93,10 +93,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	viewer, limited := restrictedPersonViewer(ctx)
 	if !limited {
 		named := *original
-		named.Participants = slices.Clone(original.Participants)
-		for i, participant := range named.Participants {
-			named.Participants[i] = namedActor(ctx, participant)
-		}
+		named.Participants = s.namedParticipants(ctx, original.Participants)
 		return &named
 	}
 	filtered := *original
@@ -128,14 +125,29 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		return &filtered
 	}
 	slices.Sort(names)
+	var visible []model.Actor
 	for _, participant := range original.Participants {
 		if login, ok := actorPerson(participant); ok {
-			if _, visible := slices.BinarySearch(names, login); visible {
-				filtered.Participants = append(filtered.Participants, namedActor(ctx, participant))
+			if _, named := slices.BinarySearch(names, login); named {
+				visible = append(visible, participant)
 			}
 		}
 	}
+	filtered.Participants = s.namedParticipants(ctx, visible)
 	return &filtered
+}
+
+func (s *server) namedParticipants(ctx context.Context, participants []model.Actor) []model.Actor {
+	var named []model.Actor
+	for _, participant := range participants {
+		shown, err := s.namedActor(ctx, participant)
+		if err != nil {
+			slog.Warn("dispatch: read which participants of a concurrent edit the caller sees", "error", err)
+			return nil
+		}
+		named = append(named, shown)
+	}
+	return named
 }
 
 func deletedPostError(kind refs.ItemKind) *apiError {
@@ -143,9 +155,8 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
-	ctx := context.Background()
-	if r != nil {
-		ctx = r.Context()
+	if startsAgain(r) {
+		return
 	}
 	err = s.uploadRefusal(err)
 	closed := accesslog.ClosedByClient(w, err)
@@ -183,7 +194,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(ctx, code))
+		WriteJSON(w, status, s.deletedArtifactBody(refusalContext(r), deleted, code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).
@@ -392,13 +403,17 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
+		if code, noun, lost := s.lostPathRow(r); lost {
+			writeError(w, r, code, noun+" not found")
+			return
+		}
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
 	refused, policy := privilegeRefusal(err)
 	if policy {
 		code, noun := apicode.NotFound, "row"
-		if route, mounted := mountedRoute(ctx); mounted {
+		if route, mounted := mountedRoute(refusalContext(r)); mounted {
 			code, noun = sightNotFound(*route)
 		}
 		writeError(w, r, code, noun+" not found")
@@ -412,6 +427,13 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if !closed {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
+}
+
+func refusalContext(r *http.Request) context.Context {
+	if r == nil {
+		return context.Background()
+	}
+	return r.Context()
 }
 
 func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {

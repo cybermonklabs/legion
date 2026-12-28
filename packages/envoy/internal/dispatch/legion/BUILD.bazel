@@ -61,6 +61,7 @@ go_test(
         "phase_work_test.go",
         "read_rule_model_test.go",
         "released_hold_test.go",
+        "report_texts_test.go",
         "session_title_test.go",
         "setting_write_test.go",
         "sqlstate_sites_test.go",
