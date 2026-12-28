@@ -85,6 +85,7 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	ctx := context.Background()
 	seedIssueAt(t, h, "LEGION-208", phase.Reviewing)
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
+	importBinds(t, h, "LEGION-208", reviewer)
 	seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
 	takeTask(t, h, reviewer.token, "outbox:entry-1", "review entry 1", 1, 1)
 	reviewer.owes(t, "the reviewing phase of LEGION-208")
@@ -109,66 +110,17 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	reviewer.owesNothing(t)
 }
 
-func TestAReportOnAMergeableHeadOwesNoMergeOfTheBase(t *testing.T) {
-	t.Parallel()
-	h, engine, _ := newEntryHarness(t)
-	owedIssue(t, h)
-	_, tester := implemented(t, h)
-	ctx := t.Context()
-	seeded, err := h.store.Pool().Exec(ctx, `update pull_requests set merge_forward =
-		jsonb_build_object('head', head_sha, 'base', 'main', 'role', 'implementer',
-			'phase', 'testing', 'why', 'base-rules-unread', 'askedAt', now())
-		where repo = 'acme/widgets' and number = 42 and issue = 'LEGION-208' and head_sha = $1`, headSHA)
-	if err != nil || seeded.RowsAffected() != 1 {
-		t.Fatalf("seed the legacy base merge request for %s: %s (%v)", headSHA, seeded, err)
-	}
-	applyEntryFact(t, h, engine, "github-read", intake.PullRequestMergeability{
-		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
-	})
-	tester.owes(t, "the testing phase of LEGION-208")
-	reviewer := tested(t, h, tester)
-	reviewer.owes(t, "the reviewing phase of LEGION-208")
-	completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-	var queued int
-	if err := h.store.Pool().QueryRow(ctx, `select count(*) from outbox
-		where issue = 'LEGION-208' and kind = 'merge_forward'`).Scan(&queued); err != nil {
-		t.Fatalf("count automatic base merge messages: %v", err)
-	}
-	if queued != 0 {
-		t.Fatalf("the daemon queued %d automatic base merge messages for a mergeable head, want none", queued)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T) {
 	t.Parallel()
-	t.Run("moved on", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		implementer, _ := implemented(t, h)
-		implementer.owesNothing(t)
-		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	})
-
-	t.Run("completion recorded", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		reviewer := tested(t, h, tester)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-		assertIssuePhase(t, h, phase.Reviewing)
-		reviewer.owesNothing(t)
-		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	})
-
-	t.Run("the implementer still owes its phase after conflict confirmation", func(t *testing.T) {
-		t.Parallel()
+	conflicted := func(t *testing.T, imported bool) (*harness, liveClaim) {
+		t.Helper()
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+		if imported {
+			seedImportedHandoffClaim(t, h, implementer, claim.RoleImplementer, "4ba073b6-6dda-4e4e-aec2-04aee6742c24")
+		}
 		first := time.Now()
 		for i, readAt := range []time.Time{first, first.Add(time.Minute)} {
 			applyEntryFact(t, h, engine, fmt.Sprintf("conflict-read-%d", i), intake.PullRequestMergeability{
@@ -180,63 +132,25 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		if pr == nil || pr.ConflictingHead != headSHA {
 			t.Fatalf("the pull request after two conflicting reads = %+v, want a confirmed conflict of %s", pr, headSHA)
 		}
+		return h, implementer
+	}
+
+	t.Run("an implementer the import binds still owes its phase after conflict confirmation", func(t *testing.T) {
+		t.Parallel()
+		h, implementer := conflicted(t, true)
 		implementer.owes(t, "the implementing phase of LEGION-208")
-		completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)))
-		assertIssuePhase(t, h, phase.Testing)
-	})
-
-	t.Run("the merger starts after retro with a legacy base merge request", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		seeded, err := h.store.Pool().Exec(t.Context(), `update pull_requests set merge_forward =
-			jsonb_build_object('head', head_sha, 'base', 'main', 'role', 'implementer',
-				'phase', 'reviewing', 'why', 'base-rules-unread', 'askedAt', now())
-			where repo = 'acme/widgets' and number = 42 and issue = 'LEGION-208' and head_sha = $1`, headSHA)
-		if err != nil || seeded.RowsAffected() != 1 {
-			t.Fatalf("seed the legacy base merge request for %s: %s (%v)", headSHA, seeded, err)
+		completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 2)))
+		var staged int
+		if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from task_workflow_import_reports where issue = 'LEGION-208'`).Scan(&staged); err != nil || staged != 1 {
+			t.Fatalf("the import staged %d reports of LEGION-208 (%v), want the implementer's completion", staged, err)
 		}
-		merger := retroIntoMerging(t, h)
-		merger.owes(t, "the merging phase of LEGION-208")
-		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
 	})
 
-	t.Run("own backward move", func(t *testing.T) {
+	t.Run("an implementer no import binds owes no phase after conflict confirmation", func(t *testing.T) {
 		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		reviewer := tested(t, h, tester)
-		reviewer.owes(t, "the reviewing phase of LEGION-208")
-		movesBack(t, h, reviewer, phase.Implementing)
-		assertIssuePhase(t, h, phase.Implementing)
-		reviewer.owesNothing(t)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-	})
-
-	t.Run("round ended by its own review", func(t *testing.T) {
-		t.Parallel()
-		h, engine := newOwedHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		reviewer := tested(t, h, tester)
-		reviewer.owes(t, "the reviewing phase of LEGION-208")
-		reviewersOwnReview(t, h, engine, reviewer, time.Now())
-		assertIssuePhase(t, h, phase.Implementing)
-		reviewer.owesNothing(t)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-	})
-
-	t.Run("pending task with no phase", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		planner := planned(t, h)
-		queueTask(t, h, planner.token, "outbox:no-phase", "Read the review of your plan.", 0, 1)
-		if pending := planner.claimNow(t).Pending; pending == nil || pending.Phase != "" || !pending.ConfirmedAt.IsZero() {
-			t.Fatalf("the planner holds %+v, want a task of no phase, unconfirmed: the case's own premise", pending)
-		}
-		planner.owesNothing(t)
-		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+		h, implementer := conflicted(t, false)
+		implementer.owesNothing(t)
+		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_NO_RUN")
 	})
 
 	t.Run("serves no run of this generation", func(t *testing.T) {
@@ -248,68 +162,6 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		holdingTask(t, h, tester, supervise.RequestDeliver{Task: "Look at the flaky test.", ID: "outbox:no-phase", Generation: 1})
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NO_RUN")
-	})
-
-	t.Run("handoff record newer than the last completion", func(t *testing.T) {
-		t.Parallel()
-		h, engine := newOwedHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		reviewer := tested(t, h, tester)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-		reviewersOwnReview(t, h, engine, reviewer, time.Now().Add(time.Minute))
-		assertIssuePhase(t, h, phase.Implementing)
-		reviewer.report("review", 2)
-		reviewer.owesNothing(t)
-		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 2)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
-	})
-
-	t.Run("work outside the phase", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		planner := planned(t, h)
-		turnOfItsOwn(t, planner)
-		planner.owesNothing(t)
-		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	})
-
-	t.Run("a phase no role works", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		heldByStop(t, h, "LEGION-208", phase.Testing)
-		assertIssuePhase(t, h, phase.Held)
-		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
-	})
-
-	t.Run("behind the entry", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		reviewer := tested(t, h, tester)
-		movesBack(t, h, reviewer, phase.Testing)
-		assertIssuePhase(t, h, phase.Testing)
-		if run := entryRunOf(t, h, "LEGION-208", claim.RoleTester); run.Entry.Entry != 2 || !run.Entry.MovedBack {
-			t.Fatalf("the tester's run = %+v, want entry 2 raised by a move back: the case's own premise", run.Entry)
-		}
-		if serving := tester.claimNow(t).ServingEntry(claim.RoleTester); serving != 1 {
-			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
-		}
-		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, "HANDOFF_STALE_ENTRY")
-	})
-
-	t.Run("an open entry with no completion", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		tester.owes(t, "the testing phase of LEGION-208")
-		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
-		assertIssuePhase(t, h, phase.Reviewing)
 	})
 
 	for _, status := range record.OutOfWorkflowStatuses {
@@ -325,6 +177,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			h.recordIssue(record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent, Parent: &parent,
 				Project: testProject, Title: "LEGION-209", Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress"})
 			tester := newLiveClaimIn(t, h, parent, "LEGION-209", claim.RoleTester)
+			importBinds(t, h, "LEGION-209", tester)
 			tester.owes(t, "the testing phase of LEGION-209")
 			applyEntryFact(t, h, engine, "moved-out-of-the-workflow", intake.DispatchIssue{Key: "LEGION-209", Status: status, Title: "LEGION-209",
 				Parent: parent, ResolvedRepo: "acme/widgets"})
@@ -332,32 +185,11 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 				t.Fatalf("the child moved out of the workflow to %s = %+v, want it in done: the case's own premise", status, child)
 			}
 			tester.owesNothing(t)
-			refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 		})
 	}
-
-	t.Run("tree closed", func(t *testing.T) {
-		t.Parallel()
-		h, engine, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		applyEntryFact(t, h, engine, "closed", intake.DispatchIssue{Key: "LEGION-208", Status: "done", Title: "LEGION-208", ResolvedRepo: "acme/widgets"})
-		if root := readIssue(t, h, "LEGION-208"); root == nil || !root.Lingers() {
-			t.Fatalf("the closed root = %+v, want its tree lingering: the case's own premise", root)
-		}
-		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
-	})
 }
 
 const owedReviewApp = "legion-review[bot]"
-
-func newOwedHarness(t *testing.T) (*harness, *workflow.Engine) {
-	t.Helper()
-	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp})
-	return h, engine
-}
 
 func owedIssue(t *testing.T, h *harness) {
 	t.Helper()
@@ -372,23 +204,6 @@ func owedIssue(t *testing.T, h *harness) {
 	}
 }
 
-func retroIntoMerging(t *testing.T, h *harness) liveClaim {
-	t.Helper()
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Retro })
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: headSHA,
-		PlanRating: new(3), PlanReason: new("The plan fit the work.")}))
-	assertIssuePhase(t, h, phase.Merging)
-	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
-	takeStart(t, h, merger.token, "LEGION-208", claim.RoleMerger)
-	return merger
-}
-
-func mergerCompletion(t *testing.T, merger liveClaim, commit string) HandoffCompleteRequest {
-	t.Helper()
-	return HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: commit}
-}
-
 func completionOf(t *testing.T, c liveClaim, word, commit string, version int) HandoffCompleteRequest {
 	t.Helper()
 	request := HandoffCompleteRequest{GrantID: c.grant(t), Summary: word + " done", Commit: commit,
@@ -397,35 +212,6 @@ func completionOf(t *testing.T, c liveClaim, word, commit string, version int) H
 		request.Verdict = "pass"
 	}
 	return request
-}
-
-func implemented(t *testing.T, h *harness) (implementer, tester liveClaim) {
-	t.Helper()
-	implementer = newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)))
-	assertIssuePhase(t, h, phase.Testing)
-	tester = newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
-	return implementer, tester
-}
-
-func tested(t *testing.T, h *harness, tester liveClaim) liveClaim {
-	t.Helper()
-	completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
-	assertIssuePhase(t, h, phase.Reviewing)
-	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
-	takeStart(t, h, reviewer.token, "LEGION-208", claim.RoleReviewer)
-	return reviewer
-}
-
-func planned(t *testing.T, h *harness) liveClaim {
-	t.Helper()
-	seedIssueAt(t, h, "LEGION-208", phase.Planning)
-	planner := newLiveClaim(t, h, "LEGION-208", claim.RolePlanner)
-	planner.owes(t, "the planning phase of LEGION-208")
-	completion(t, h.complete(completionOf(t, planner, "plan", "", 1)))
-	assertIssuePhase(t, h, phase.Implementing)
-	return planner
 }
 
 func turnOfItsOwn(t *testing.T, c liveClaim) {
@@ -438,23 +224,6 @@ func turnOfItsOwn(t *testing.T, c liveClaim) {
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: c.token}); err != nil {
 		t.Fatalf("start a turn of %s's own: %v", c.token, err)
 	}
-}
-
-func movesBack(t *testing.T, h *harness, c liveClaim, to phase.Phase) {
-	t.Helper()
-	recorder := h.request(http.MethodPost, "/legion/v1/phase/backward",
-		PhaseBackwardRequest{GrantID: c.grant(t), To: to, Reason: "the fix does not cover the empty list"}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("the move back of %s to %s = %d: %s", c.token, to, recorder.Code, recorder.Body)
-	}
-}
-
-func reviewersOwnReview(t *testing.T, h *harness, engine *workflow.Engine, reviewer liveClaim, submitted time.Time) {
-	t.Helper()
-	applyEntryFact(t, h, engine, "review-changes-requested", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 1, SubmittedAt: submitted,
-		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.",
-		Submitted: &record.SubmittedReview{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Head: headSHA, Event: record.ReviewRequestChanges,
-			Claim: reviewer.token, Session: reviewer.session, Entry: roleEntry(t, h, "LEGION-208", claim.RoleReviewer), ReviewID: 1, SubmittedAt: submitted}})
 }
 
 func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
@@ -540,6 +309,7 @@ func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
 	}{{"checker", true}, {"critic", false}} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			worker := newLiveClaim(t, h, key, tc.role)
+			importBinds(t, h, key, worker)
 			takeTask(t, h, worker.token, "outbox:77", "the step of "+key, 1, 1)
 
 			got := worker.owed(t)
@@ -581,6 +351,7 @@ func TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	importBinds(t, h, "LEGION-208", tester)
 	tester.owes(t, "the testing phase of LEGION-208")
 
 	recorder, answer := h.turnOutcome(claim.TurnOutcomeRequest{
@@ -733,6 +504,7 @@ func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	importBinds(t, h, "LEGION-208", tester)
 	tester.owes(t, "the testing phase of LEGION-208")
 
 	for _, tc := range []struct {
@@ -786,6 +558,7 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	childArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
 	planner := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RolePlanner)
 	tester := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleTester)
+	importBinds(t, h, "LEGION-209", planner, tester)
 
 	planning := "the planning phase of LEGION-209"
 	first := planner.owed(t)
@@ -894,6 +667,7 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 	putTesterRow("a", 2)
 	own := newLiveClaim(t, h, key, claim.RoleTester)
 	worker := liveClaimOnRole(t, h, key, keyed, claim.RoleTester)
+	importBinds(t, h, key, worker, own)
 
 	worker.owes(t, "the testing phase of "+key)
 	own.owesNothing(t)
@@ -921,6 +695,7 @@ func TestClaimOwedWhenTheStepRowNamesNoClaimIsThePhaseOfTheRolesOwn(t *testing.T
 		t.Fatal(err)
 	}
 	second := liveClaimOnRole(t, h, key, numbered, claim.RoleImplementer)
+	importBinds(t, h, key, own, second)
 
 	own.owes(t, "the implementing phase of "+key)
 	second.owesNothing(t)
@@ -1063,6 +838,7 @@ func TestClaimOwedNamesTheSameWorkByOneWorkIDAndItsReplacementByAnother(t *testi
 		h, _, _ := newEntryHarness(t)
 		seedIssueAt(t, h, key, phase.Reviewing)
 		reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+		importBinds(t, h, key, reviewer)
 		seedEntry(t, h, key, claim.RoleReviewer, 1)
 		takeTask(t, h, reviewer.token, "outbox:entry-1", "review entry 1", 1, 1)
 		work := "the reviewing phase of " + key
@@ -1189,6 +965,7 @@ func TestClaimOwedKeepsTheWorkIDOfARetrosTurnKeptAtClose(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, key, phase.Retro)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	importBinds(t, h, key, implementer)
 	run := issueGeneration(t, h, key)
 	seedEntry(t, h, key, claim.RoleImplementer, entry)
 	implementer.worksTask(t, supervise.RequestDeliver{

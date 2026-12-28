@@ -61,6 +61,7 @@ func TestClaimTaskIsTheResumeTaskOfALevelPhaseWorkerWithNoTask(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	importBinds(t, h, "LEGION-208", tester)
 	takeTask(t, h, tester.token, "outbox:entry-1", "test LEGION-208", 1, 1)
 	tester.betweenTurns(t)
 	tester.owes(t, "the testing phase of LEGION-208")

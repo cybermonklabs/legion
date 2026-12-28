@@ -92,11 +92,13 @@ func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 			t.Fatalf("write the failed architect of %s: %v", c.Issue, err)
 		}
 	}
-	return owedChain{
+	chain := owedChain{
 		size:      size,
 		architect: newLiveClaim(t, h, root, claim.RoleArchitect),
 		planner:   newLiveClaimIn(t, h, root, bottom, claim.RolePlanner),
 	}
+	importBinds(t, h, bottom, chain.planner)
+	return chain
 }
 
 func (c owedChain) ask(t *testing.T) time.Duration {
