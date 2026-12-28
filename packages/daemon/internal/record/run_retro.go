@@ -25,7 +25,6 @@ type RetroEndCause string
 const (
 	RetroEndReport     RetroEndCause = "report"
 	RetroEndAgentGone  RetroEndCause = "agent_gone"
-	RetroEndBound      RetroEndCause = "bound"
 	RetroEndTodo       RetroEndCause = "todo"
 	RetroEndReturn     RetroEndCause = "return"
 	RetroEndRestart    RetroEndCause = "restart"
