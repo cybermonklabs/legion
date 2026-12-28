@@ -1,0 +1,331 @@
+//go:build catchupload
+
+package loadrun
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+// fullSession is one session with its library. It takes a live text only behind the copy that it has: each
+// names the one before it, and where that is another one it reads what is missing first. Its handling of a
+// copy ends with the answer on the receipt.
+type fullSession struct {
+	run    *fullRun
+	index  int
+	name   string
+	nc     *natsgo.Conn
+	live   chan fullText
+	pages  chan fullPage
+	wake   chan string
+	stop   context.CancelFunc
+	done   chan struct{}
+	caught chan time.Time
+
+	// have is the copy up to which the session has all, known says that it knows its place, and waits that
+	// the reader is on its way to old copies for it. reach is the newest copy of which it had a live text:
+	// it names it when it reads, since fan-out's number can lie behind by a batch.
+	have, reach uint64
+	known       bool
+	waits       bool
+	rights      string
+}
+
+// fullOdd is what no sound run has.
+type fullOdd struct {
+	repeated, unchained, unknown, overrun atomic.Uint64
+}
+
+func (r *fullRun) connect(index int) (*fullSession, error) {
+	name := r.c.name(index)
+	s := &fullSession{run: r, index: index, name: name, live: make(chan fullText, 2048), pages: make(chan fullPage, 1), wake: make(chan string, 1), done: make(chan struct{}), caught: make(chan time.Time, 1)}
+	var err error
+	for {
+		s.nc, err = natsgo.Connect(r.cluster.urls(), append(plainOptions(name), natsgo.ReconnectHandler(func(*natsgo.Conn) { s.signal("reconnect") }))...)
+		if err == nil || r.ctx.Err() != nil {
+			break
+		}
+		r.connectRetries.Add(1)
+		time.Sleep(time.Duration(200+rand.IntN(400)) * time.Millisecond)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ctx, stop := context.WithCancel(r.ctx)
+	s.stop = stop
+	if _, err := s.nc.Subscribe(fullLivePrefix+name+".*", s.arrived); err != nil {
+		return nil, err
+	}
+	if _, err := s.nc.Subscribe(fullPagePrefix+name, func(msg *natsgo.Msg) {
+		var page fullPage
+		if err := json.Unmarshal(msg.Data, &page); err != nil {
+			r.event("%s got a page that is none: %v", name, err)
+			return
+		}
+		select {
+		case s.pages <- page:
+			_ = msg.Respond(nil)
+		case <-ctx.Done():
+		}
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.nc.FlushTimeout(30 * time.Second); err != nil {
+		return nil, err
+	}
+	go s.serve(ctx)
+	return s, nil
+}
+
+func (s *fullSession) signal(why string) {
+	select {
+	case s.wake <- why:
+	default:
+	}
+}
+
+func (s *fullSession) close() {
+	s.stop()
+	<-s.done
+	s.nc.Close()
+}
+
+// arrived takes a live text off the connection, but for those that the run loses on purpose.
+func (s *fullSession) arrived(msg *natsgo.Msg) {
+	now := time.Now()
+	number, err := strconv.ParseUint(msg.Header.Get(jetstream.SequenceHeader), 10, 64)
+	var before, message uint64
+	if err == nil {
+		before, _, err = fullParseBefore(msg.Header.Get(fullBeforeHeader), number)
+	}
+	if err == nil {
+		_, message, err = fullParseFrom(msg.Header.Get(fullFromHeader))
+	}
+	var logged, stored time.Time
+	if err == nil {
+		logged, err = fullBodyStored(msg.Data)
+	}
+	if err == nil {
+		stored, err = time.Parse(time.RFC3339Nano, msg.Header.Get(jetstream.TimeStampHeaer))
+	}
+	if err != nil {
+		s.run.event("%s got a live text that is none: %v", s.name, err)
+		return
+	}
+	rights := msg.Subject[len(fullLivePrefix)+len(s.name)+1:]
+	if last := msg.Header.Get(jetstream.LastSequenceHeader); last != strconv.FormatUint(before, 10) {
+		s.run.currentRows().row("nats-last", s.name, number, before, last, s.rights != rights)
+	}
+	s.rights = rights
+	if lost, _ := fullLot("live", s.name, message, s.run.c.Lose); lost {
+		s.run.currentRows().row("lost", s.name, number, message, now)
+		return
+	}
+	select {
+	case s.live <- fullText{Number: number, Before: before, Message: message, Stored: stored.UnixNano(), Logged: logged.UnixNano()}:
+	default:
+		// The library's own buffer is full. The next text shows the hole.
+		s.run.odd.overrun.Add(1)
+	}
+}
+
+func (s *fullSession) serve(ctx context.Context) {
+	defer close(s.done)
+	timer := time.NewTimer(time.Duration(rand.Int64N(int64(s.run.c.Heartbeat))))
+	defer timer.Stop()
+	s.signal("connect")
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case text := <-s.live:
+			s.reach = max(s.reach, text.Number)
+			switch {
+			case text.Number <= s.have:
+			case s.known && !s.waits && text.Before == s.have:
+				s.take(ctx, []fullText{text}, "live")
+			case !s.waits:
+				s.read(ctx, "gap")
+			}
+		case page := <-s.pages:
+			s.lost(page.Gone)
+			s.take(ctx, page.Texts, "old")
+			if page.Last {
+				s.waits = false
+				s.read(ctx, "rest")
+			}
+		case why := <-s.wake:
+			if !s.waits {
+				s.read(ctx, why)
+			}
+		case <-timer.C:
+			timer.Reset(s.run.c.Heartbeat)
+			if !s.waits {
+				s.read(ctx, "heartbeat")
+			}
+		}
+	}
+}
+
+// lost has the session told that copies behind its place have left the mailbox, up to the one with the
+// number gone.
+func (s *fullSession) lost(gone uint64) {
+	if gone > s.have {
+		s.run.currentRows().row("gaps", s.name, time.Now(), s.have, gone)
+		s.have = gone
+	}
+}
+
+// read asks for what lies behind the last copy of the session, page after page.
+func (s *fullSession) read(ctx context.Context, why string) {
+	for ctx.Err() == nil {
+		var answer fullReadAnswer
+		s.ask(ctx, fullReadSubject, fullReadRequest{SID: s.name, Have: s.have, Reach: s.reach, Stored: !s.known, Why: why}, &answer, func() (bool, string) { return answer.Busy, answer.Error })
+		if ctx.Err() != nil {
+			return
+		}
+		if !s.known {
+			s.have, s.known = answer.Place, true
+		}
+		if answer.Unknown {
+			s.run.odd.unknown.Add(1)
+			return
+		}
+		if answer.Old {
+			s.waits = true
+			return
+		}
+		s.lost(answer.Gone)
+		s.take(ctx, answer.Texts, "read")
+		if !answer.More {
+			select {
+			case s.caught <- time.Now():
+			default:
+			}
+			return
+		}
+		why = "more"
+	}
+}
+
+// take handles texts in their order, and has the receipt of each answered before the next, or where a page
+// is confirmed as a whole that of the last.
+func (s *fullSession) take(ctx context.Context, texts []fullText, how string) {
+	got := time.Now()
+	for i, text := range texts {
+		if text.Number <= s.have {
+			// A page that was sent again.
+			s.run.odd.repeated.Add(1)
+			continue
+		}
+		if text.Before != s.have {
+			if s.run.odd.unchained.Add(1) <= 20 {
+				s.run.event("%s has copy %d, and the next one that came (%s) is %d, which names %d as the one before it", s.name, s.have, how, text.Number, text.Before)
+			}
+		}
+		s.have = text.Number
+		if s.run.c.Receipts == "page" && i != len(texts)-1 {
+			s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, got, how, "")
+			continue
+		}
+		confirmed := s.confirm(ctx, text.Number)
+		s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, got, how, confirmed)
+	}
+}
+
+func (s *fullSession) confirm(ctx context.Context, number uint64) time.Time {
+	// One answer in so many is lost on its way, and the session sends its receipt again.
+	drop, _ := fullLot("receipt", s.name, number, s.run.c.Lose)
+	var answer plainReceiptAnswer
+	s.ask(ctx, fullReceiptSubject, fullReceiptRequest{SID: s.name, Number: number}, &answer, func() (bool, string) { return answer.Busy, answer.Error })
+	if drop && ctx.Err() == nil {
+		fullSleep(ctx, plainAskWait)
+		s.ask(ctx, fullReceiptSubject, fullReceiptRequest{SID: s.name, Number: number}, &answer, func() (bool, string) { return answer.Busy, answer.Error })
+	}
+	if ctx.Err() != nil {
+		return time.Time{}
+	}
+	if answer.After.Seq < number {
+		s.run.event("the receipt of %s for copy %d leaves its place at %d", s.name, number, answer.After.Seq)
+	}
+	return time.Now()
+}
+
+// ask sends request until an answer comes that is neither busy nor an error.
+func (s *fullSession) ask(ctx context.Context, subject string, request, answer any, said func() (busy bool, reason string)) {
+	body := encodePlain(request)
+	for ctx.Err() == nil {
+		msg, err := plainAsk(ctx, s.nc, subject, body, s.run.askWait)
+		switch {
+		case err == nil:
+			fullReset(answer)
+			if err := json.Unmarshal(msg.Data, answer); err != nil {
+				s.run.countNotReady(false, err.Error())
+			} else if busy, reason := said(); !busy && reason == "" {
+				return
+			} else {
+				s.run.countNotReady(busy, reason)
+			}
+			sleepPlain(ctx, 250*time.Millisecond)
+		case errors.Is(err, context.DeadlineExceeded):
+			s.run.timeouts.Add(1)
+		default:
+			s.run.askErrors.Add(1)
+			sleepPlain(ctx, 250*time.Millisecond)
+		}
+	}
+}
+
+func fullReset(answer any) {
+	switch answer := answer.(type) {
+	case *fullReadAnswer:
+		*answer = fullReadAnswer{}
+	case *plainReceiptAnswer:
+		*answer = plainReceiptAnswer{}
+	}
+}
+
+// letIn connects sessions at once and answers them by their index.
+func (r *fullRun) letIn(indexes []int) map[int]*fullSession {
+	r.t.Helper()
+	sessions := make(map[int]*fullSession, len(indexes))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var failed atomic.Pointer[string]
+	for _, index := range indexes {
+		wg.Go(func() {
+			s, err := r.connect(index)
+			if err != nil {
+				text := fmt.Sprintf("%s does not connect: %v", r.c.name(index), err)
+				failed.CompareAndSwap(nil, &text)
+				return
+			}
+			mu.Lock()
+			sessions[index] = s
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	if text := failed.Load(); text != nil {
+		r.t.Fatal(*text)
+	}
+	return sessions
+}
+
+func letOut(sessions map[int]*fullSession) {
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		wg.Go(s.close)
+	}
+	wg.Wait()
+}

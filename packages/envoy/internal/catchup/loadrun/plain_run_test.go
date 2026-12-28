@@ -3,6 +3,7 @@
 package loadrun
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,6 +88,11 @@ type plainConfig struct {
 	stored        bool
 	agedPositions int
 	oldReads      float64
+	// disk is the directories for the stores where -plain.disk does not name them, streams the streams
+	// of another program with the server that leads each. Without them the present ones are made.
+	disk    string
+	streams []jetstream.StreamConfig
+	leaders map[string]string
 }
 
 // plainWrite is one write beside the copies: a stored message or a key-value write.
@@ -212,8 +218,9 @@ type plainRun struct {
 
 func startPlainRun(t *testing.T, config plainConfig, artifacts string) *plainRun {
 	t.Helper()
-	given := strings.Split(*plainRoot, ",")
-	if *plainRoot == "" {
+	named := cmp.Or(config.disk, *plainRoot)
+	given := strings.Split(named, ",")
+	if named == "" {
 		given = []string{t.TempDir()}
 	}
 	if len(given) != 1 && len(given) != 3 {
@@ -290,12 +297,16 @@ func (r *plainRun) quietRead(first, answered time.Time) {
 
 func (r *plainRun) createStreams() {
 	r.t.Helper()
-	for _, config := range []jetstream.StreamConfig{
-		{Name: plainMail, Subjects: []string{plainMailPrefix + ">"}, Discard: jetstream.DiscardNew},
-		{Name: plainMessages, Subjects: []string{"plain.msg.>"}, Duplicates: 2 * time.Minute},
-		{Name: plainState, Subjects: []string{"$KV.plain_state.>"}, MaxMsgsPerSubject: 1, AllowRollup: true, Discard: jetstream.DiscardNew},
-		{Name: plainPosition, Subjects: []string{"$KV.plain_position.>"}, MaxMsgsPerSubject: 1, AllowRollup: true, Discard: jetstream.DiscardNew},
-	} {
+	streams := r.config.streams
+	if streams == nil {
+		streams = []jetstream.StreamConfig{
+			{Name: plainMail, Subjects: []string{plainMailPrefix + ">"}, Discard: jetstream.DiscardNew},
+			{Name: plainMessages, Subjects: []string{"plain.msg.>"}, Duplicates: 2 * time.Minute},
+			{Name: plainState, Subjects: []string{"$KV.plain_state.>"}, MaxMsgsPerSubject: 1, AllowRollup: true, Discard: jetstream.DiscardNew},
+			{Name: plainPosition, Subjects: []string{"$KV.plain_position.>"}, MaxMsgsPerSubject: 1, AllowRollup: true, Discard: jetstream.DiscardNew},
+		}
+	}
+	for _, config := range streams {
 		config.Storage, config.Replicas = jetstream.FileStorage, 3
 		deadline := time.Now().Add(time.Minute)
 		for {
@@ -318,7 +329,11 @@ func (r *plainRun) createStreams() {
 // bucket's to the first, and waits until every copy is current.
 func (r *plainRun) place() {
 	r.t.Helper()
-	for stream, want := range map[string]string{plainMail: "n1", plainPosition: "n1", plainMessages: "n2", plainState: "n3"} {
+	leaders := r.config.leaders
+	if leaders == nil {
+		leaders = map[string]string{plainMail: "n1", plainPosition: "n1", plainMessages: "n2", plainState: "n3"}
+	}
+	for stream, want := range leaders {
 		deadline := time.Now().Add(5 * time.Minute)
 		for {
 			info, err := r.info(stream)

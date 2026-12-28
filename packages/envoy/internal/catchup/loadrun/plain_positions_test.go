@@ -32,7 +32,7 @@ const (
 	// plainCopyExtra about what a copy takes there beside its body.
 	plainBlockBytes = 8 << 20
 	plainCopyExtra  = 250
-	plainGrowth     = 16_000_000
+	plainGrowth     = 4_000_000
 )
 
 var (
@@ -269,16 +269,47 @@ func (r *plainRun) awayMark(i int) plainMark {
 
 // agePositions overwrites the positions of the sessions that are present, each time that of one drawn by
 // chance as in the run, and among them writes the position of each session that is away once, evenly.
-// The server refuses a write on a subject whose last one it has not stored yet, whatever its revision, so
-// a session with a write under way is passed over.
 func (r *plainRun) agePositions() {
 	r.t.Helper()
 	r.setPhase("ageing of the positions")
 	if r.config.agedPositions < plainFullAgeing {
 		r.event("the positions are overwritten %d times and not %d: this run is no result", r.config.agedPositions, plainFullAgeing)
 	}
+	last, writes := r.ids.Load(), r.config.agedPositions+r.config.present
+	var end uint64
+	r.agedAt, end = r.ageRecords(plainAgeing{
+		what: "positions", overwrites: r.config.agedPositions,
+		present: func(n, session int, revision uint64) *natsgo.Msg {
+			place := 1 + uint64(n)*last/uint64(writes)
+			return plainMarkMessage(presentSession(session), plainMark{Seq: place + 1, Place: place}, revision)
+		},
+		away: func(i int) *natsgo.Msg { return plainMarkMessage(plainAwayName(i), r.awayMark(i), 0) },
+	})
+	r.requireSpread(end)
+	r.tellPositions("aged")
+}
+
+// plainAgeing is the ageing of a store that keeps one record for each session: present is the nth write,
+// for a session that is present, on the revision of its last one, and away the one write of the ith
+// session that is away.
+type plainAgeing struct {
+	what       string
+	overwrites int
+	present    func(n, session int, revision uint64) *natsgo.Msg
+	away       func(i int) *natsgo.Msg
+	// again has a write that the server refuses since the one before it is still under way sent again: it
+	// answers a write before it lets go of its subject, which few sessions meet often.
+	again bool
+}
+
+// ageRecords runs ageing, and answers where the record of each session that is away was stored and the
+// last sequence that the stream then has.
+// The server refuses a write on a subject whose last one it has not stored yet, whatever its revision, so
+// a session with a write under way is passed over.
+func (r *plainRun) ageRecords(ageing plainAgeing) (agedAt []uint64, end uint64) {
+	r.t.Helper()
 	present, away := r.config.present, r.config.away
-	writes, window := r.config.agedPositions+present, max(1, min(*plainWindow, present/2))
+	writes, window := ageing.overwrites+present, max(1, min(*plainWindow, present/2))
 	leader := must(natsgo.Connect(strings.Split(r.cluster.urls(), ",")[0], plainOptions("ageing")...))
 	defer leader.Close()
 	js := must(jetstream.New(leader, jetstream.WithPublishAsyncMaxPending(window+8), jetstream.WithPublishAsyncTimeout(time.Minute)))
@@ -290,10 +321,10 @@ func (r *plainRun) agePositions() {
 	}
 	pending := make(chan sent, window)
 	flying, revisions := make([]atomic.Bool, present), make([]atomic.Uint64, present)
-	r.agedAt = make([]uint64, away)
+	agedAt = make([]uint64, away)
 	var failure atomic.Pointer[string]
 	fail := func(number int, err error) {
-		text := fmt.Sprintf("write %d of the ageing of the positions: %v", number, err)
+		text := fmt.Sprintf("write %d of the ageing of the %s: %v", number, ageing.what, err)
 		failure.CompareAndSwap(nil, &text)
 	}
 	var acks sync.WaitGroup
@@ -304,10 +335,22 @@ func (r *plainRun) agePositions() {
 				if s.session < present {
 					revisions[s.session].Store(ack.Sequence)
 				} else {
-					r.agedAt[s.session-present] = ack.Sequence
+					agedAt[s.session-present] = ack.Sequence
 				}
 			case err := <-s.future.Err():
-				fail(s.number, err)
+				var refused *jetstream.APIError
+				var ack *jetstream.PubAck
+				for ageing.again && errors.As(err, &refused) && refused.ErrorCode == 10164 {
+					ack, err = js.PublishMsg(r.ctx, s.future.Msg())
+				}
+				switch {
+				case err != nil:
+					fail(s.number, err)
+				case s.session < present:
+					revisions[s.session].Store(ack.Sequence)
+				default:
+					agedAt[s.session-present] = ack.Sequence
+				}
 			}
 			if s.session < present {
 				flying[s.session].Store(false)
@@ -339,10 +382,10 @@ func (r *plainRun) agePositions() {
 	}
 	driver, _ := processUsage(os.Getpid())
 	began, told, toldAt := time.Now(), time.Now(), 0
-	last, written := r.ids.Load(), 0
+	written := 0
 	for n := range writes {
 		for written < away && int64(written)*int64(writes) <= int64(n)*int64(away) {
-			send(present+written, plainMarkMessage(plainAwayName(written), r.awayMark(written), 0))
+			send(present+written, ageing.away(written))
 			written++
 		}
 		session := rand.IntN(present)
@@ -350,13 +393,12 @@ func (r *plainRun) agePositions() {
 			session = (session + 1) % present
 		}
 		flying[session].Store(true)
-		place := 1 + uint64(n)*last/uint64(writes)
-		send(session, plainMarkMessage(presentSession(session), plainMark{Seq: place + 1, Place: place}, revisions[session].Load()))
+		send(session, ageing.present(n, session, revisions[session].Load()))
 		if failure.Load() != nil {
 			break
 		}
 		if n%10_000 == 0 && time.Since(told) >= time.Minute {
-			r.event("ageing of the positions: %d written in %s, %.0f a second since the last line", n, time.Since(began).Round(time.Second), float64(n-toldAt)/time.Since(told).Seconds())
+			r.event("ageing of the %s: %d written in %s, %.0f a second since the last line", ageing.what, n, time.Since(began).Round(time.Second), float64(n-toldAt)/time.Since(told).Seconds())
 			told, toldAt = time.Now(), n
 		}
 	}
@@ -366,16 +408,15 @@ func (r *plainRun) agePositions() {
 		r.t.Fatal(*text)
 	}
 	seconds := time.Since(began).Seconds()
-	r.event("ageing of the positions: %d overwrites and %d first writes in %.1f s, %.0f a second; the window of %d was full at %.1f%% of the writes", writes-present, present+away, seconds, float64(number)/seconds, window, 100*float64(full)/float64(number))
+	r.event("ageing of the %s: %d overwrites and %d first writes in %.1f s, %.0f a second; the window of %d was full at %.1f%% of the writes", ageing.what, writes-present, present+away, seconds, float64(number)/seconds, window, 100*float64(full)/float64(number))
 	for i, member := range r.cluster.running() {
 		used, _ := member.usage()
 		disk := r.cluster.disk(i)
-		r.event("ageing of the positions: %s used %.2f processors, its disk took %.0f writes, %.0f flushes and %.1f MB a second", plainMember(i), (used-before[i])/seconds, float64(disk.Writes-disks[i].Writes)/seconds, float64(disk.Flushes-disks[i].Flushes)/seconds, float64(disk.Bytes-disks[i].Bytes)/seconds/1e6)
+		r.event("ageing of the %s: %s used %.2f processors, its disk took %.0f writes, %.0f flushes and %.1f MB a second", ageing.what, plainMember(i), (used-before[i])/seconds, float64(disk.Writes-disks[i].Writes)/seconds, float64(disk.Flushes-disks[i].Flushes)/seconds, float64(disk.Bytes-disks[i].Bytes)/seconds/1e6)
 	}
 	used, _ := processUsage(os.Getpid())
-	r.event("ageing of the positions: the driver used %.2f processors", (used-driver)/seconds)
-	r.requireSpread(uint64(writes + away))
-	r.tellPositions("aged")
+	r.event("ageing of the %s: the driver used %.2f processors", ageing.what, (used-driver)/seconds)
+	return agedAt, uint64(writes + away)
 }
 
 func plainAwayName(i int) string { return fmt.Sprintf("away%06d", i) }
@@ -615,7 +656,7 @@ func (r *plainRun) judgeWhole(question, label string, phases []string, from time
 }
 
 // judgePositionFiles compares how much the files of the positions grow from the middle third of the
-// window to the last with a quarter of what is written to their stream in the last third, and 16 MB.
+// window to the last with a quarter of what is written to their stream in the last third, and 4 MB.
 func (r *plainRun) judgePositionFiles(question, phase string, from, until time.Time) {
 	third := until.Sub(from) / 3
 	var middle, last [3]uint64
@@ -886,7 +927,7 @@ func TestPlainPositionRules(t *testing.T) {
 		name  string
 		grown uint64
 		holds bool
-	}{{"within the bound", 25_000_000, true}, {"past the bound", 27_000_000, false}} {
+	}{{"within the bound", 13_000_000, true}, {"past the bound", 15_000_000, false}} {
 		r := &plainRun{t: t}
 		for second := range 90 {
 			look := plainPositions{at: from.Add(time.Duration(second) * time.Second)}
