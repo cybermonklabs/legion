@@ -54,22 +54,20 @@ func boundOperation(path string) Operation[boundInput, boundOutput] {
 	}
 }
 
+// chainOf is the form of api's chain for an operation's policy and its binding's hooks.
+type chainOf = func(OperationFacts, Hooks) func(http.Handler) http.Handler
+
 // serve composes the bindings at version on a Huma API over a ServeMux, with chain as api's chain
 // and request as api's read of the request value.
-func serve(t *testing.T, version int, chain func(OperationFacts) func(http.Handler) http.Handler, request func(*http.Request) *Request, bindings ...Binding) *httptest.Server {
+func serve(t *testing.T, version int, chain chainOf, request func(*http.Request) *Request, bindings ...Binding) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(compose(t, version, chain, request, bindings...))
 	t.Cleanup(server.Close)
 	return server
 }
 
-func compose(t *testing.T, version int, chain func(OperationFacts) func(http.Handler) http.Handler, request func(*http.Request) *Request, bindings ...Binding) *http.ServeMux {
+func compose(t *testing.T, version int, chain chainOf, request func(*http.Request) *Request, bindings ...Binding) *http.ServeMux {
 	t.Helper()
-	if chain == nil {
-		chain = func(OperationFacts) func(http.Handler) http.Handler {
-			return func(h http.Handler) http.Handler { return h }
-		}
-	}
 	mux := http.NewServeMux()
 	config := huma.DefaultConfig("routing test", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
@@ -78,12 +76,25 @@ func compose(t *testing.T, version int, chain func(OperationFacts) func(http.Han
 		Marshal:   func(w io.Writer, _ any) error { _, err := io.WriteString(w, "other"); return err },
 		Unmarshal: json.Unmarshal,
 	}
-	layer := Layer{Chain: chain, Request: func(r *http.Request, _ OperationFacts) *Request { return request(r) }}
-	served, err := Compose(humago.New(mux, config), version, layer, bindings)
+	served, err := Compose(humago.New(mux, config), version, testLayer(chain, request, nil), bindings)
 	if err != nil || len(served) != len(bindings) {
 		t.Fatalf("the composition served %v of %d bindings at /api/v%d: %v", served, len(bindings), version, err)
 	}
 	return mux
+}
+
+// testLayer is a Layer over chain (none when nil) and request whose policies read the hooks needs
+// gives them (none when nil).
+func testLayer(chain chainOf, request func(*http.Request) *Request, needs func(OperationFacts) HookNeeds) Layer {
+	if chain == nil {
+		chain = func(OperationFacts, Hooks) func(http.Handler) http.Handler {
+			return func(h http.Handler) http.Handler { return h }
+		}
+	}
+	if needs == nil {
+		needs = func(OperationFacts) HookNeeds { return HookNeeds{} }
+	}
+	return Layer{Chain: chain, Request: func(r *http.Request, _ OperationFacts) *Request { return request(r) }, Needs: needs}
 }
 
 func send(t *testing.T, method, url string, header http.Header) (int, http.Header, []byte) {
@@ -118,7 +129,7 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 			IfMatch: in.Header("If-Match"), Version: in.Version(), Caller: caller.(string),
 		}
 		return &boundOutput{Status: http.StatusCreated, ETag: `"v1"`, Body: answer}, nil
-	})
+	}, Hooks{})
 
 	server := serve(t, 2, nil, func(r *http.Request) *Request {
 		return &Request{
@@ -154,7 +165,7 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("the handler read %+v, want %+v", got, want)
 	}
-	if _, served := Bind(boundOperation("/bound"), nil).Facts().Registration(1); !served {
+	if _, served := Bind(boundOperation("/bound"), nil, Hooks{}).Facts().Registration(1); !served {
 		t.Error("an operation of both versions is not served at /api/v1")
 	}
 }
@@ -164,7 +175,7 @@ func TestABoundOperationWithNoRequestValueAnswers500(t *testing.T) {
 	binding := Bind(boundOperation("/bound"), func(context.Context, *boundInput) (*boundOutput, error) {
 		called = true
 		return &boundOutput{}, nil
-	})
+	}, Hooks{})
 
 	server := serve(t, 2, nil, func(*http.Request) *Request { return nil }, binding)
 	status, _, body := send(t, http.MethodPost, server.URL+"/api/v2/bound", nil)
@@ -206,7 +217,7 @@ func TestARawAnswerIsWrittenAsItsBytes(t *testing.T) {
 	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
 	binding := Bind(op, func(context.Context, *rawOperationInput) (*Raw, error) {
 		return &Raw{Status: http.StatusOK, ContentType: "text/plain; charset=utf-8", ContentDisposition: `attachment; filename="a.txt"`, Body: []byte("a & b\n")}, nil
-	})
+	}, Hooks{})
 
 	server := serve(t, 2, nil, func(*http.Request) *Request { return &Request{Version: 2} }, binding)
 	status, header, body := send(t, http.MethodGet, server.URL+"/api/v2/raw", nil)
@@ -236,7 +247,7 @@ func TestAStreamWritesAndFlushesEachFrame(t *testing.T) {
 				ctx.BodyWriter().(http.Flusher).Flush()
 			}
 		}}, nil
-	})
+	}, Hooks{})
 
 	mux := compose(t, 2, nil, func(*http.Request) *Request { return &Request{Version: 2} }, binding)
 	recorder := &flushRecorder{ResponseRecorder: httptest.NewRecorder()}

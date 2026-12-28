@@ -24,8 +24,8 @@ type generatedOutput struct {
 
 // layeredChain is a chain as api builds one: it refuses an operation whose policy says so before
 // any handler, marks the context, and counts the bytes its writer passes on.
-func layeredChain(built *int, written *int) func(OperationFacts) func(http.Handler) http.Handler {
-	return func(facts OperationFacts) func(http.Handler) http.Handler {
+func layeredChain(built *int, written *int) chainOf {
+	return func(facts OperationFacts, _ Hooks) func(http.Handler) http.Handler {
 		*built++
 		return func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,17 +63,19 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 			reached["typed"] = true
 			mark, _ := ctx.Value(layerMark{}).(string)
 			return &boundOutput{Status: http.StatusOK, Body: boundAnswer{Title: mark + " & " + in.Body().Title}}, nil
-		}),
+		}, Hooks{}),
+
 		Bind(refused, func(context.Context, *boundInput) (*boundOutput, error) {
 			reached["refused"] = true
 			return &boundOutput{}, nil
-		}),
+		}, Hooks{}),
+
 		BindHandler(generated, func(w http.ResponseWriter, r *http.Request) {
 			reached["generated"] = true
 			mark, _ := r.Context().Value(layerMark{}).(string)
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]string{"marked": mark})
-		}),
+		}, Hooks{}),
 	}
 	built, written := 0, 0
 	server := serve(t, 2, layeredChain(&built, &written), func(*http.Request) *Request {
@@ -108,32 +110,52 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 	}
 }
 
-func TestTheCompositionRefusesABindingOfAnotherForm(t *testing.T) {
+func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) {
 	set := NewSet("scratch", Policy{})
 	generated := Declare(set, Generated(Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
 	typed := Declare(set, Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/typed"}})
+	scoped := Declare(set, Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scoped/{key}"}, Query: boundQuery{}})
+	handler := func(context.Context, *boundInput) (*boundOutput, error) { return nil, nil }
+	lookup := func(context.Context, *http.Request) (string, bool, error) { return "", false, nil }
+	// Each policy of this test reads every hook, as a project-scoped write over a hidden document
+	// with an ID route would.
+	every := func(OperationFacts) HookNeeds { return HookNeeds{Project: true, DocumentOwner: true, ID: true} }
+	all := Hooks{Project: lookup, DocumentOwner: lookup, ID: func(context.Context, *http.Request, string, string) (string, error) { return "", nil }}
 	cases := []struct {
 		name    string
 		binding Binding
+		needs   func(OperationFacts) HookNeeds
 		names   string
 	}{
-		{"a typed binding of a generated operation", Bind(generated, func(context.Context, *boundInput) (*boundOutput, error) { return nil, nil }), "POST /generated"},
-		{"a generated binding of a typed operation", BindHandler(typed, func(http.ResponseWriter, *http.Request) {}), "POST /typed"},
+		{"a typed binding of a generated operation", Bind(generated, handler, Hooks{}), nil, "POST /generated"},
+		{"a generated binding of a typed operation", BindHandler(typed, func(http.ResponseWriter, *http.Request) {}, Hooks{}), nil, "POST /typed"},
+		{"a policy that reads the project with no Project hook", Bind(scoped, handler, Hooks{DocumentOwner: lookup, ID: all.ID}), every, "the Project hook"},
+		{"a policy that reads the document's owner with no DocumentOwner hook", Bind(scoped, handler, Hooks{Project: lookup, ID: all.ID}), every, "the DocumentOwner hook"},
+		{"a policy that resolves an ID with no ID hook", Bind(scoped, handler, Hooks{Project: lookup, DocumentOwner: lookup}), every, "the ID hook"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			config := huma.DefaultConfig("routing test", "1")
 			config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
-			layer := Layer{
-				Chain: func(OperationFacts) func(http.Handler) http.Handler {
-					return func(h http.Handler) http.Handler { return h }
-				},
-				Request: func(*http.Request, OperationFacts) *Request { return &Request{} },
-			}
+			layer := testLayer(nil, func(*http.Request) *Request { return &Request{} }, c.needs)
 			served, err := Compose(humago.New(http.NewServeMux(), config), 2, layer, []Binding{c.binding})
-			if err == nil || !strings.Contains(err.Error(), c.names) || !strings.Contains(err.Error(), "scratch") || served != nil {
-				t.Errorf("the composition answered %v, %v, want a refusal naming %s and its module before it serves anything", served, err, c.names)
+			if err == nil || !strings.Contains(err.Error(), c.names) || !strings.Contains(err.Error(), c.binding.Facts().Ref.Path) ||
+				!strings.Contains(err.Error(), "scratch") || served != nil {
+				t.Errorf("the composition answered %v, %v, want a refusal naming %s, the route and its module before it serves anything", served, err, c.names)
 			}
 		})
 	}
+	t.Run("a binding with every hook its policy reads", func(t *testing.T) {
+		var given Hooks
+		chain := func(_ OperationFacts, hooks Hooks) func(http.Handler) http.Handler {
+			given = hooks
+			return func(h http.Handler) http.Handler { return h }
+		}
+		config := huma.DefaultConfig("routing test", "1")
+		config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
+		served, err := Compose(humago.New(http.NewServeMux(), config), 2, testLayer(chain, func(*http.Request) *Request { return &Request{} }, every), []Binding{Bind(scoped, handler, all)})
+		if err != nil || len(served) != 1 || given.Project == nil || given.DocumentOwner == nil || given.ID == nil {
+			t.Errorf("the composition answered %v, %v and gave the chain %+v, want the route served and its hooks on the chain", served, err, given)
+		}
+	})
 }
