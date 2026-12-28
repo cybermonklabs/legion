@@ -362,6 +362,9 @@ The three share one module, which pins their dependency versions, and one image;
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and every write of these loops, save a wake (`pg_notify`), the GitHub client's rate ledger and the intake's age-based read prune, goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
   A write made through the pool alone lands after the lease is lost, and nothing reports it.
   The check compares generations, never how fresh the fact is, since a guard on freshness needs its own rule for each kind of write and misses some of them.
+  In every other leased loop a late write does no harm: it is a claim, a compare-and-set or an idempotent write, or it only makes a later pass read something again.
+  For example, a late GitHub readiness repair or sweep can clear a retry that a newer read set, and the next sweep then reads that pull request again.
+  Add a write that is none of these only through the fenced calls.
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
