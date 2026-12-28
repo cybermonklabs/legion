@@ -610,6 +610,10 @@ html[data-issue-page-drawn] {
   }
 }
 
+[data-ask-bullet] {
+  margin-top: calc((var(--copy-box) - 1.5rem) / 2);
+}
+
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
