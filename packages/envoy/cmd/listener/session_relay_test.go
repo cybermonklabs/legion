@@ -1101,43 +1101,76 @@ func TestRelayRunPauseOutlastsAWakeHeardBeforeItsFrame(t *testing.T) {
 func TestASilentSessionThatLeftATopicIsNotSentAllItsMessagesAgainAtEachPause(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run(string(mode), func(t *testing.T) {
-			t.Parallel()
-			url := testnats.URL(t)
-			if mode == consumernames.ModeFresh {
-				admin := testnats.Connect(t, url)
-				if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
-					t.Fatalf("create the selection bucket: %v", err)
-				}
-			}
-			named := bus.WithConsumerNames(mode)
-			rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url, named), url, url, []bus.ConnectOption{named}, nil), url, relayPauseFirst, relayPauseMax, nil)
-			fake := clocktest.New(time.Unix(0, 0))
-			rig.relays.clock = fake
-			const sessionID, topic = "ses_left_while_silent", "notifications.dispatch.issue.LEFT.comment"
-			agent := contracts.LegacyAgentSubject(sessionID)
-			standIn := startSessionStandIn(t, url, sessionID, nil)
-			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
-			left, _ := rig.storeEvent(t, topic)
-			first, _ := rig.storeEvent(t, agent)
-			second, _ := rig.storeEvent(t, agent)
-			rig.relays.setOwned(true)
-			requireFrames(t, standIn.receive(t, 3), left, first, second)
-			awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-			rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+topic+`"]}`)
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("names %s, the restart fails once: %t", mode, fails), func(t *testing.T) {
+				t.Parallel()
+				testSilentSessionThatLeftATopic(t, mode, fails)
+			})
+		}
+	}
+}
 
-			pause := relayPauseFirst
-			for _, again := range [][]contracts.Envelope{{first, second}, {first}, {first}} {
-				expireReceiptWait(t, fake)
-				ends := fake.Now().Add(pause)
-				fake.AwaitArmedAt(t, "the pause of the silent session's relay", ends)
-				fake.Set(ends)
-				pause = min(2*pause, relayPauseMax)
-				requireFrames(t, standIn.receive(t, len(again)), again...)
-			}
-			requireRewinds(t, rig, sessionID, relayRewindFilterChanged.String())
+func testSilentSessionThatLeftATopic(t *testing.T, mode consumernames.Mode, fails bool) {
+	t.Helper()
+	url := testnats.URL(t)
+	if mode == consumernames.ModeFresh {
+		admin := testnats.Connect(t, url)
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+			t.Fatalf("create the selection bucket: %v", err)
+		}
+	}
+	named := bus.WithConsumerNames(mode)
+	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url, named), url, url, []bus.ConnectOption{named}, nil), url, relayPauseFirst, relayPauseMax, nil)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
+	const sessionID, topic = "ses_left_while_silent", "notifications.dispatch.issue.LEFT.comment"
+	agent := contracts.LegacyAgentSubject(sessionID)
+	standIn := startSessionStandIn(t, url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	left, _ := rig.storeEvent(t, topic)
+	first, _ := rig.storeEvent(t, agent)
+	second, _ := rig.storeEvent(t, agent)
+	rig.relays.setOwned(true)
+	requireFrames(t, standIn.receive(t, 3), left, first, second)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+topic+`"]}`)
+	if fails {
+		consumers := rig.deps.consumers.consumers
+		rig.deps.consumers.afterStoredRowRead = sync.OnceFunc(func() {
+			consumers.SetInfoFault(func(string) error {
+				consumers.SetInfoFault(nil)
+				return errors.New("the consumer was not read")
+			})
 		})
 	}
+
+	pauses := func(pause time.Duration) (ends time.Time) {
+		t.Helper()
+		expireReceiptWait(t, fake)
+		ends = fake.Now().Add(pause)
+		fake.AwaitArmedAt(t, "the pause of the silent session's relay", ends)
+		return ends
+	}
+	fake.Set(pauses(relayPauseFirst))
+	if fails {
+		retry := fake.Now().Add(relayRetryFirst)
+		fake.AwaitArmedAt(t, "the retry of the restart that failed", retry)
+		fake.Set(retry)
+	}
+	frames := standIn.receive(t, 2)
+	requireFrames(t, frames, first, second)
+
+	made := rig.sessionConsumer(t, sessionID)
+	pauses(2 * relayPauseFirst)
+	standIn.reply(frames[0], bus.RelayReplyReceived)
+	requireFrames(t, standIn.receive(t, 2), first, second)
+	requireSameConsumer(t, "a restart after the one that left the message out", made, rig.sessionConsumer(t, sessionID))
+
+	for _, pause := range []time.Duration{relayPauseFirst, 2 * relayPauseFirst} {
+		fake.Set(pauses(pause))
+		requireFrames(t, standIn.receive(t, 1), first)
+	}
+	requireRewinds(t, rig, sessionID, relayRewindFilterChanged.String(), relayRewindReply.String())
 }
 
 func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *testing.T) {
