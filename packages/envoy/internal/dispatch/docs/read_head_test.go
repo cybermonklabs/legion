@@ -151,7 +151,7 @@ func (pair readPair) typeIntoTheRoomBehindTheHead(t *testing.T, text string) (la
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoom(t *testing.T) {
+func TestAReadOfARoomBehindTheStoredHeadAddsTheNewerRowsAndOfACurrentOneReadsTheRoom(t *testing.T) {
 	t.Parallel()
 	pair := newReadPair(t)
 	ctx := context.Background()
@@ -190,8 +190,8 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 	}); err != nil {
 		t.Fatalf("the reader's joined reads right after the writer's edit: %v", err)
 	}
-	if decoded := pair.loads.loads.Load() - before; decoded != 4 {
-		t.Fatalf("the four reads of a room behind the head decoded the stored document %d times, want 4: each reads the store", decoded)
+	if decoded := pair.loads.loads.Load() - before; decoded != 0 {
+		t.Fatalf("the four reads of a room behind the head decoded the stored document %d times, want none: each adds the newer rows to a copy of the room", decoded)
 	}
 	if !roomBehind(t, pair.reader, pair.artifactID) {
 		t.Fatal("the reader's room stands at the head while its catch-up is held: a read forced it")

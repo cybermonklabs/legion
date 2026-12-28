@@ -214,6 +214,10 @@ func (cursor *roomCursor) heldThrough() int64 {
 	return cursor.through
 }
 
+func (cursor *roomCursor) heldInDocument() int64 {
+	return cursor.heldThrough()
+}
+
 func (cursor *roomCursor) held() (through int64, above []int64) {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
