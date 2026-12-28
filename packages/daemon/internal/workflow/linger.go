@@ -68,8 +68,8 @@ func stopNeedsRelease(ctx context.Context, issue record.Issue) bool {
 	return ok && marked(issue.Key)
 }
 
-// fenced holds the members of the issue's tree whose claim of the stop already stood: the leave
-// leaves each as it stands, as the stop did, also one that has run again since on its own move.
+// fenced holds the members of the issue's tree the stop leaves as they stand: those whose claim of it
+// already stood, also one that has run again since on its own move, and those that joined after it.
 func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holding bool, fenced map[string]bool, nativeRetros ...claim.Token) error {
 	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn, holding, fenced, nativeRetros); err != nil {
 		return err
@@ -1029,11 +1029,11 @@ func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record
 // fenceStops claims the stop on each reached issue, and answers the ones whose claim it won and that
 // it releases (stopNeedsRelease): the open ones it marks and releases. A held issue is claimed too,
 // so a replay of this stop after the issue's own todo does not take it again. It also answers the
-// issues whose claim already stood.
+// issues whose claim already stood, and those that joined the tree after the stop (stopJoinedKeys).
 func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput, reached []record.Issue) ([]record.Issue, map[string]bool, error) {
 	reached = stopLeavesJoined(ctx, in.Issue, reached)
 	open := make([]record.Issue, 0, len(reached))
-	fenced := map[string]bool{}
+	fenced := stopJoinedKeys(ctx, in.Issue)
 	for _, issue := range reached {
 		won, err := e.fenceStop(ctx, tx, issue.Key, in)
 		if err != nil {

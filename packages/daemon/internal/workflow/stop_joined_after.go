@@ -34,3 +34,13 @@ func stopLeavesJoined(ctx context.Context, named string, issues []record.Issue) 
 	}
 	return slices.DeleteFunc(slices.Clone(issues), func(issue record.Issue) bool { return joined.keys[issue.Key] })
 }
+
+func stopJoinedKeys(ctx context.Context, named string) map[string]bool {
+	keys := map[string]bool{}
+	if joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter); ok && joined.issue == named {
+		for key := range joined.keys {
+			keys[key] = true
+		}
+	}
+	return keys
+}
