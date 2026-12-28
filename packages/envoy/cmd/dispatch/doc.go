@@ -618,8 +618,8 @@
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
 // that its transaction set of its own, and gives the bound in force before it back after it
 // (store.LiftDefaultStatementTimeout, store.ExecLockWait, store.ExecLockWaitTag,
-// store.QueueLockWait on a store.LockBatch, whose only send is store.SendBatch, and
-// store.WriteBatch.QueueLockWait). The
+// store.QueueLockWait on a store.LockBatch, whose only send is store.SendBatch,
+// store.WriteBatch.QueueLockWait, and store.ExecSessionLockWait for a session-level lock). The
 // holder may rightly hold the lock past the default: a block-index pass over a large document holds
 // its owner's lock for tens of seconds.
 //
@@ -647,10 +647,12 @@
 //     LockOwnersAndRead, QueueLockOwner and QueueLockOwners, which events.Broker.LockOwners and
 //     QueueLockOwners call), and so docs' lockArtifactOwner and api's lockIssueOwners. A try
 //     (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
+//   - The decision step's boot lock (docs/decision_step.go), a room's append lock (appendRoomTx,
+//     docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
 //     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//     all session-level (store.ExecSessionLockWait). Their tries (store.TrySessionLock) wait for
+//     nothing. A session-level lock's statement that fails closes its connection, so the pool
+//     destroys the connection and the session's end frees any lock the server granted to it.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row

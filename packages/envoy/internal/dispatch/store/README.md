@@ -80,9 +80,29 @@ Template comparison ignores only whitespace, comments and unquoted keyword case.
 Literals, quoted identifiers, casts, parameter positions and statement boundaries remain exact; no prefix, wildcard or extra clause matches.
 Recognition stops at 256 tokens or 16 nested expressions.
 Unknown syntax or a bound overflow takes the conservative path.
+A session-lock wait has none, so it refuses both before it sends anything.
+
+`ExecSessionLockWait` runs on a connection outside a transaction and sends the lift and lock as one unprepared extended-protocol batch with one Sync.
+It executes the lift before parsing the lock, so even cold lock preparation runs under the lifted bound.
+Their implicit transaction keeps the lift in force until the batch ends, then restores the session's bound.
+Arguments remain bound parameters; their types are inferred by PostgreSQL from the lock SQL.
+The helper also accepts the exact production session forms: `select pg_advisory_lock($1)`, `select pg_advisory_lock(hashtext($1))` and the GraphQL slot statement built from `graphQLSlotSQLKey`.
+These additional forms are admitted only for execution after the lift, not for preparation before it.
+Unknown SQL, query-rewriter arguments and a connection already in a transaction are refused before sending anything and leave the session open.
+A batch failure closes the session because a lock can be granted before the statement reports an error.
 
 Lock expressions other than the three owner-lock templates retain their search-path resolution across builds, including key derivation, overload selection, try, shared, release, held-lock inspection and ordering operations.
 Transaction waits whose resolution is not proved relation-free take the conservative preparation split, including pull-request heads and the single-owner write-phase retake.
+
+## Wire-observed test fixtures
+
+The raw socket observers used by session-lock tests, `storetest.SentStore` and cancellation fixtures require a separately configured local PostgreSQL fixture with `sslmode=disable`.
+They refuse primary or fallback TLS settings before dialing, without changing certificate verification or authentication settings.
+The observers validate the entire original host and fallback set before dialing and pin any resolved `localhost` addresses; plaintext TCP destinations must resolve only to loopback addresses, and Unix sockets are local fixtures too.
+The cancel proxy retains the original upstream configuration separately from the pool configuration that it rewrites to reach its listener, binds each backend's protocol cancel identity to the peer that carried its connection, and forwards held cancels only to that peer under its bound.
+Its optional client-facing TLS protects the test client leg, not the upstream leg.
+The observers wrap the socket rather than `Frontend.Trace` because `pgconn.ExecBatch` writes directly to the connection.
+A post-TLS connection wrapper is unsuitable: pgx needs the concrete `*tls.Conn` for SCRAM channel binding.
 
 ## Migration guardrails
 

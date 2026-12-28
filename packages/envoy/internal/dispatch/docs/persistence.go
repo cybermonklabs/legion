@@ -111,7 +111,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err != nil {
 		return DocumentStamp{}, fmt.Errorf("begin document load: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer store.Rollback(ctx, tx)
 	stored, err := readStoredLog(ctx, tx, room)
 	if err != nil {
 		return DocumentStamp{}, err
@@ -179,7 +179,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 	if err != nil {
 		return nil, fmt.Errorf("read document stamp: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer store.Rollback(ctx, tx)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		if len(stamps) == len(rooms) {
 			stamps = stamps[:len(stamps)-1]
@@ -460,7 +460,7 @@ func (p *PgVersioned) CaptureSnapshot(ctx context.Context, room, name string, st
 		if err != nil {
 			return fmt.Errorf("begin capture document snapshot: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer store.Rollback(ctx, tx)
 		if err := lockDocumentRoom(ctx, tx, room); err != nil {
 			return err
 		}
@@ -523,7 +523,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		if err != nil {
 			return fmt.Errorf("begin checkpoint document prune: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer store.Rollback(ctx, tx)
 		if err := lockDocumentRoom(ctx, tx, room); err != nil {
 			return err
 		}
@@ -552,7 +552,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		if err != nil {
 			return fmt.Errorf("begin finish document prune: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer store.Rollback(ctx, tx)
 		if _, err := tx.Exec(ctx, finishPruneStatement, room, int64(target)); err != nil {
 			return fmt.Errorf("delete pruned document updates: %w", err)
 		}
@@ -648,7 +648,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 		if err != nil {
 			return fmt.Errorf("begin delete document: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer store.Rollback(ctx, tx)
 		if err := lockDocumentRoom(ctx, tx, room); err != nil {
 			return err
 		}
@@ -761,15 +761,12 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		batch := &pgx.Batch{}
-		batch.Queue(store.LiftDefaultStatementTimeout)
-		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
-		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
+		if err := store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {
-		var locked bool
-		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtext($1))`, room).Scan(&locked); err != nil {
+		locked, err := store.TrySessionLock(ctx, conn, `select pg_try_advisory_lock(hashtext($1))`, room)
+		if err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 		if !locked {
