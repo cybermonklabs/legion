@@ -143,27 +143,32 @@ func TestTheTimelineReadsOneIssueInUnderASecondRefreshes(t *testing.T) {
 func TestTheTimelineReadsOneIssueInUnderASecondReads(t *testing.T) {
 	store, _ := restoreTimelineVolume(t)
 	admin := store.Client(telemetrytest.Admin)
+	clock := startPhases(t)
 	// Replay the writes of the refreshes part that the reads read: IssueRoots' project.created, and
 	// the new event of TL-1 and the new visit of TL-2, each with its refresh. That part's other
 	// refreshes (the quiet one, the whole-input control and the tree's) store no row these reads read.
 	volumeProjectCreated(t, store)
+	clock.done("replaying IssueRoots' project.created")
 	f := newTimelineFixture(t)
 	f.Event = 95000
 	f.comment("TL-1", "2026-12-10T14:25:00Z", farm, "A note.")
 	f.send(store)
 	refreshTimeline(t, store)
+	clock.done("replaying TL-1's new event and its refresh")
 	f.comment("TL-2", "2026-12-11T09:20:00Z", farm, "Stage started: writer tl-2-writer\nSession: ses_w2\nModel: model-a")
 	f.send(store)
 	refreshTimeline(t, store)
+	clock.done("replaying TL-2's new visit and its refresh")
 	if stored, live := storedAndLive(t, store); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views' after the replayed writes:\nstored %s\n  live %s", stored, live)
 	}
+	clock.done("checking TL's stored rows against the live views after the replay")
 
 	// Add unrelated scan input only after checking the real refreshes and TL's stored rows.
-	noiseStarted := time.Now()
 	fillTimelineVolume(t, admin, timelineReadNoise...)
-	t.Logf("inserting the read controls' extra rows took %s", time.Since(noiseStarted))
+	clock.done("inserting the read controls' extra rows")
 	waitForVolumeMerges(t, store, "the read controls' merges to end")
+	clock.mark()
 	readStarted := time.Now()
 
 	views := []string{"issue_timeline", "issue_lives", "issue_state_spans", "person_waits", "stage_visits", "issue_intervals", "issue_events"}
@@ -201,6 +206,7 @@ func TestTheTimelineReadsOneIssueInUnderASecondReads(t *testing.T) {
 			prunedTL1["issue_timeline"] = pruned
 		}
 	}
+	clock.done("the issue_timeline reads (3 issues, each 3 times, alone)")
 	// The other reads bound rows and bytes, not time: run them at once, and check them in order.
 	tl1Reads := map[string]func() read{}
 	var otherIssueReads []func() read
@@ -217,22 +223,27 @@ func TestTheTimelineReadsOneIssueInUnderASecondReads(t *testing.T) {
 	for _, view := range views {
 		wholeReads[view] = startRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'", true)
 	}
+	var rowBoundSlots, keySlots time.Duration
 	for _, wait := range otherIssueReads {
-		wait()
+		rowBoundSlots += wait().took
 	}
 	for _, view := range views[1:] {
 		pruned := tl1Reads[view]()
+		rowBoundSlots += pruned.took
 		t.Logf("events.%s of TL-1: median %d ms, %d rows and %d bytes read", view, pruned.median, pruned.rows, pruned.bytes)
 		prunedTL1[view] = pruned
 	}
+	clock.done(fmt.Sprintf("the row-bound view reads (%d, %s in their read slots)", len(otherIssueReads)+len(tl1Reads), rowBoundSlots))
 	for _, view := range views {
 		pruned := prunedTL1[view]
 		whole := wholeReads[view]()
+		keySlots += whole.took
 		t.Logf("control: events.%s of TL-1 by an expression the key cannot use: median %d ms, %d rows read", view, whole.median, whole.rows)
 		if pruned.rows*10 >= whole.rows {
 			t.Errorf("control: events.%s's read the key cannot prune read %d rows, the pruned read %d: want over 10 times as many", view, whole.rows, pruned.rows)
 		}
 	}
+	clock.done(fmt.Sprintf("the key controls after the row-bound reads (%d, %s in their read slots)", len(wholeReads), keySlots))
 
 	const window = "issues = 'TL-%', since = '2026-11-20 00:00:00', until = '2026-12-20 00:00:00'"
 	readWindow := func(view string) read {
@@ -251,6 +262,7 @@ func TestTheTimelineReadsOneIssueInUnderASecondReads(t *testing.T) {
 	if stored.bytes*10 >= live.bytes {
 		t.Errorf("events.stage_stats over TL read %d bytes, the live view's %d: want under a tenth", stored.bytes, live.bytes)
 	}
+	clock.done("the 30-day figures and their live control")
 
 	// Only this control compares a compact pull-request read with the raw
 	// deliveries. Seed its unrelated deliveries after the other comparisons:
@@ -265,6 +277,7 @@ func TestTheTimelineReadsOneIssueInUnderASecondReads(t *testing.T) {
 		fillTimelineVolume(t, admin, fmt.Sprintf(timelineRawDeliveryNoise, offset, deliveryBlock))
 	}
 	waitForVolumeMerges(t, store, "the raw delivery controls' merges to end")
+	clock.done("the raw delivery controls' rows and their merges")
 	pruned := readIssue("issue_pull_requests", "TL-1")
 	checkIssueRead("issue_pull_requests", "TL-2")
 	checkIssueRead("issue_pull_requests", "TL-9000")
@@ -274,7 +287,9 @@ func TestTheTimelineReadsOneIssueInUnderASecondReads(t *testing.T) {
 	if pruned.bytes*10 >= raw.bytes {
 		t.Errorf("events.issue_pull_requests of TL-1 read %d bytes, the join over the raw deliveries %d: want under a tenth", pruned.bytes, raw.bytes)
 	}
+	clock.done("the issue_pull_requests reads and their raw delivery control")
 	logSlowestReaderRead(t, store, readsBegan)
+	clock.done("reading the slowest reader read")
 	t.Logf("checking reads and scan controls took %s", time.Since(readStarted))
 }
 
@@ -362,7 +377,33 @@ const (
 	volumeTLCommentIssues = timelinefixture.VolumeTLCommentIssues
 )
 
-type read struct{ median, rows, bytes int }
+type read struct {
+	median, rows, bytes int
+	took                time.Duration // the read's time in its slot, when startRead ran it
+}
+
+// phases logs how long each phase of a case took, each from the end of the phase before.
+type phases struct {
+	t    *testing.T
+	last time.Time
+}
+
+func startPhases(t *testing.T) *phases {
+	return &phases{t: t, last: time.Now()}
+}
+
+// done logs how long what took since the last phase ended.
+func (p *phases) done(what string) {
+	p.t.Helper()
+	now := time.Now()
+	p.t.Logf("%s took %s", what, now.Sub(p.last))
+	p.last = now
+}
+
+// mark starts the next phase now, for a phase that logged its own time.
+func (p *phases) mark() {
+	p.last = time.Now()
+}
 
 func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string) read {
 	t.Helper()
@@ -442,6 +483,8 @@ func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 		defer close(done)
 		concurrentReads <- struct{}{}
 		defer func() { <-concurrentReads }()
+		began := time.Now()
+		defer func() { result.took = time.Since(began) }()
 		if timed {
 			result, err = timedReadErr(t.Context(), store, login, query)
 			return
