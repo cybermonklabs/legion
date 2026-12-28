@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -90,6 +92,14 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	for i, c := range asked {
 		tokens[i] = c.Token
 	}
+	decided, err := s.requestedPodDecided(ctx, group, pod)
+	if err != nil {
+		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether the daemon decided to replace the pod of %s: %w", issue, err)
+	}
+	if decided {
+		return refusePodUpdate(api.PodUpdatePodChanging,
+			"the daemon decided to replace the pod %s of %s, which stands until the next launch into its Sandbox evicts it, and no update round opens over a decided pod. Nothing was opened; ask again once that launch has replaced it", pod, issue)
+	}
 	built, err := s.podBuiltFrom(ctx, issue, group)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
@@ -116,6 +126,29 @@ func (s *supervision) podBuiltFrom(ctx context.Context, issue string, group []su
 		return ghrepo.Repository{}, err
 	}
 	return s.parsePodRepository(issue, pod), nil
+}
+
+// requestedPodDecided reads, through a claim that records pod, whether the runtime holds a
+// decision to replace it, as the sweep's drift read does (groupDrift): a decided pod stands until
+// the next launch into its Sandbox evicts it, and no round opens over it. A pod the runtime finds
+// gone is not decided; the round the request opens over it ends at the next sweep, as before.
+func (s *supervision) requestedPodDecided(ctx context.Context, group []supervise.Claim, pod string) (bool, error) {
+	for _, c := range group {
+		if podOf(podLocator(c)) != pod {
+			continue
+		}
+		_, err := s.runtime.PodDrift(ctx, podKnown(c))
+		switch {
+		case errors.Is(err, runtime.ErrPodDecided):
+			return true, nil
+		case errors.Is(err, runtime.ErrPodGone):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("ask the pod through the claim %s: %w", c.Token, err)
+		}
+		return false, nil
+	}
+	return false, nil
 }
 
 const defaultPodRoundRecordBound = 30 * time.Second

@@ -599,7 +599,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 		process:     process,
 		name:        "replacement through a process",
 		notDue:      "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
-		failed:      "supervise: replace the pod of a finished update round; retrying at the next sweep, which finishes the replacement from its record where its suspension landed",
+		failed:      "supervise: replace the pod of a finished update round; retrying at the next sweep, which reads the pod as decided where the runtime recorded its decision before the failure, and replaces it again where it did not",
 		due:         s.replacementDue,
 		named:       notWaitedFor(told, round, clock, earlierWork),
 		lost:        lost,
