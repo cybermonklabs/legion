@@ -9,6 +9,7 @@ export PATH=$W/bin:$PATH GIT_AUTHOR_NAME=c GIT_AUTHOR_EMAIL=c@example.com GIT_CO
 tree=$(git ls-tree HEAD | awk -F'\t' '$2!="count-7307"' | git mktree); echo "BASE tree $tree"
 base=$(git commit-tree "$tree" -m base)
 for t in base head; do git worktree add --quiet --detach "$W/$t" "$base"; done
+mkdir -p "$W/home" "$W/rt"; export HOME=$W/home RUNNER_TEMP=$W/rt TESTED_SHA=$base; bash "$W/head/.github/actions/setup-bazel/home-rc.sh"; cat "$HOME/.bazelrc"
 X=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
 hash_base() { bazel-diff generate-hashes --workspacePath "$W/base" --bazelPath "$W/bin/bazel" --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$W/base-output" --fineGrainedHashExternalRepos=$X --bazelCommandOptions=--config=ci --partialGraph "$1"; }
 hash_head() { bazel-diff generate-hashes --workspacePath "$W/head" --bazelPath "$W/bin/bazel" --bazelStartupOptions="--output_base=$W/head-output" --fineGrainedHashExternalRepos=$X --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$1" --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$2"; }
