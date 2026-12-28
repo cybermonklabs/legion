@@ -374,8 +374,7 @@ test("a control the reader pressed, removed just before the box around it, hands
     await take(screen.getByRole("button", { name: "Show more" }), "key");
     act(() => draw("empty"));
     act(() => draw("gone"));
-    await settled();
-    expect(focusName()).toBe("Collapse");
+    await waitFor(() => expect(focusName()).toBe("Collapse"));
   } finally {
     box.unmount();
     restore();
