@@ -13,6 +13,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
+  The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
+  The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
+  The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
+  The job checks out the merge in `source/`, so it refuses a pull request whose merge tracks a top-level `source`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
   Bazel-diff selects the affected targets.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
@@ -20,8 +24,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
-  For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
+  For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
+  `.github/scripts/main-cache-parts.py` divides the selection by directory, and one `main-cache` job builds and tests each part.
+  The run succeeds, and so becomes the next comparison base, only when every part does.
   The `ci` job starts without a restored Bazel repository cache and uses the remote action cache when configured.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.

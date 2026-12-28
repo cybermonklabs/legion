@@ -88,8 +88,8 @@ type Deps struct {
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
-	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
-	// store.Pool.Listener.
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
+	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen func(ctx context.Context) (*pgx.Conn, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
@@ -150,8 +150,8 @@ type Deps struct {
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
 	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
-	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
-	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// the earliest back-off of a delivery intent it can take, or its next adoption
+	// (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace), the
 	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
@@ -380,9 +380,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	for index := range pending {
 		// What the event sends nothing to again: each subject it reached, and each NATS refused
 		// for good, so a retry of an event that also has a failed destination sends neither.
-		delivered := publishedDestinationSet(pending[index].destinations)
+		delivered := recordedSetOf(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subject] = struct{}{}
+			delivered.add(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -606,11 +606,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
-	// neither costs it the pass's two reads and no more: the intents due now, through
-	// delivery_intents_pending, and the two moments it is next due for, each over the pending
-	// rows of a delivery table (loadDuePassIntents, nextIntentPass). The adoption is no part of
-	// that cost: it runs in the pass of the hold's first turn and in the pass its own timer
-	// starts, never in a pass a batch woke (intentPasses).
+	// neither costs it the pass's two reads: the intents due now and the moment it is next due
+	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
+	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
@@ -742,10 +740,11 @@ type outcome struct {
 // for the two roads a mention's copy takes outside the chains (model.MentionCopyHolderSQL): the key
 // of every destination of its list that neither an earlier batch (batchEvent.delivered) nor this
 // one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily. A destination NATS refused for good is not owed either: one an earlier
-// batch recorded refused is in batchEvent.delivered, and one this batch refused is in refused. The
-// outbox never sends it again, and planChains lets the owner's later events go past it. A role
-// route is the exception: it is recorded as its role topic, not as
+// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
+// subject, the key both roads ask by. A destination NATS refused for good is not owed either: one
+// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
+// refused. The outbox never sends it again, and planChains lets the owner's later events go past
+// it. A role route is the exception: it is recorded as its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
@@ -769,7 +768,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
+		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -1286,7 +1285,7 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      map[string]struct{}
+	delivered      recordedSet
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
@@ -1323,7 +1322,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[dest.subject]; ok {
+	if d.mentions.held.has(dest.subject) {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1481,7 +1480,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[action.destination] = struct{}{}
+				selected.mentions.held.add(action.destination)
 			}
 		}
 		if !performed {
@@ -2135,14 +2134,6 @@ func commentedDocument(event model.Event) string {
 		document = *event.ArtifactID
 	}
 	return document
-}
-
-func publishedDestinationSet(subjects []string) map[string]struct{} {
-	delivered := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		delivered[subject] = struct{}{}
-	}
-	return delivered
 }
 
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on
