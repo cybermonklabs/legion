@@ -1597,6 +1597,10 @@ func main() {
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,
 	}
+	if client.StreamsOperatorMade() {
+		logger.Warn("scratch control: the listener never opens /v1")
+		<-stopping.Done()
+	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	observeBeforeBind(stopping)
