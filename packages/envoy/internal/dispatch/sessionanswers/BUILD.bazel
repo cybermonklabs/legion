@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "changes.go",
         "commands.go",
+        "judge.go",
         "latency.go",
         "pause.go",
         "sessionanswers.go",
