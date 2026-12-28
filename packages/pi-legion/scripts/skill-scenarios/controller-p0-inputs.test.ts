@@ -120,6 +120,7 @@ const LISTED_FILES: readonly string[] = [
   "scripts/daemon-contract.sh",
   "scripts/package.json",
   "scripts/pi-plugin-prepack.sh",
+  "scripts/plugin-skills.ts",
   "scripts/third-party-notices.ts",
 ];
 

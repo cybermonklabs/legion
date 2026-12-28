@@ -25,6 +25,7 @@ FAMILIES = {
     "legion_envoy": ("legion-envoy-v", "22.3.4", "21.2.3", True, False),
     "pi_envoy": ("pi-envoy-v", "33.4.5", "32.3.4", True, True),
     "pi_legion": ("pi-legion-v", "44.5.6", "43.4.5", True, True),
+    "pi_dispatch": ("pi-dispatch-v", "77.8.9", "76.7.8", True, True),
     "claude_envoy": ("claude-envoy-v", "55.6.7", "54.5.6", True, True),
     "envoy_infra": ("envoy-infra-v", "66.7.8", "65.6.7", False, False),
 }
@@ -35,7 +36,7 @@ PROVIDER_TAG = f"envoy-infra-aws-v{PROVIDER_VERSION}"
 WORKER_IMAGE = "ghcr.io/example/project-worker"
 LISTENER_IMAGE = "example.invalid/listener"
 CLAUDE_GROUPS = ("claude_npm", "codex_npm", "claude_release")
-PLUGIN_GROUPS = ("pi_envoy", "pi_legion", *CLAUDE_GROUPS)
+PLUGIN_GROUPS = ("pi_envoy", "pi_legion", "pi_dispatch", *CLAUDE_GROUPS)
 LEGION_GROUPS = ("worker_version", "legion_release")
 ENVOY_GROUPS = ("listener", "listener_version")
 
@@ -292,6 +293,7 @@ case $program in
     event assets "$1" "${@:3}"
     event release "$1" ;;
   release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)" ;;
+  release-npm-package-exists.sh) [ "$1" = @sjawhar/pi-dispatch ]; echo true ;;
   release-push.sh)
     case $1 in
       push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
@@ -305,7 +307,7 @@ case $program in
     event consume legion "$2" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
     mkdir -p assets out; echo "$2" > out/target; echo "legion $2" > "assets/legion-${2/\//-}.tar.gz" ;;
   release-smoke-legion.sh) event consume legion-smoke "$(<out/target)" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION" ;;
-  release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh)
+  release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-pi-dispatch-manifest.sh)
     event consume "$program" "$VERSION" ;;
   release-build-agent-secrets.sh)
     event consume agent-secrets "$TAG"
@@ -482,7 +484,7 @@ class ReleaseFixtures:
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
-            "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image",
+            "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh"] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
@@ -499,10 +501,11 @@ class ReleaseFixtures:
         for path, package, family in (
             ("repo/packages/pi-envoy", "pi-envoy", "pi_envoy"),
             ("repo/packages/pi-legion", "pi-legion", "pi_legion"),
+            ("repo/plugins/pi-dispatch", "pi-dispatch", "pi_dispatch"),
             ("repo/packages/claude-envoy", "claude-envoy", "claude_envoy"),
             ("temp/codex-envoy-tarball", "codex-envoy", "claude_envoy"),
         ):
-            (self.seed / path).mkdir(exist_ok=True)
+            (self.seed / path).mkdir(parents=True, exist_ok=True)
             (self.seed / path / f"sjawhar-{package}.tgz").write_bytes(
                 packed("package/package.json", {"name": f"@sjawhar/{package}", "version": FAMILIES[family][1]}))
         for name in ("legion-envoy-amd64", "merge-bot-check-amd64"):
@@ -629,6 +632,7 @@ def expected_effects(sha):
     return {
         "pi_envoy": [("npm", "@sjawhar/pi-envoy", "33.4.5"), ("release", "pi-envoy-v33.4.5")],
         "pi_legion": [("npm", "@sjawhar/pi-legion", "44.5.6"), ("release", "pi-legion-v44.5.6")],
+        "pi_dispatch": [("npm", "@sjawhar/pi-dispatch", "77.8.9"), ("release", "pi-dispatch-v77.8.9")],
         "claude_npm": [("npm", "@sjawhar/claude-envoy", "55.6.7")],
         "codex_npm": [("npm", "@sjawhar/codex-envoy", "55.6.7")],
         "claude_release": [("release", "claude-envoy-v55.6.7")],
@@ -966,7 +970,7 @@ class WorkflowRun:
         elif key == "contract_order":
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed))|repo-paths|check-loadtest-image)"
+            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
             r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
@@ -1517,7 +1521,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertEqual(set(assets), {"assets/SHA256SUMS", *(f"assets/legion-{target.replace('/', '-')}.tar.gz" for target in targets)})
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
             *(("legion", target, "11.2.3", "33.4.5", "44.5.6") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3", "33.4.5", "44.5.6"),
-            ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"),
+            ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
             ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-infra", "66.7.8"),
         ]))
@@ -1726,6 +1730,55 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             run = WorkflowRun(kind, world, "aws-provider.yaml", action="build", on_before_job={"publish": tamper})
             run.assert_published()
             self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
+
+    def test_pi_dispatch_first_version_publishes_nothing_until_npm_has_the_package(self):
+        [step] = [step for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]
+                  if step.get("name") == "Publish Pi Dispatch"]
+        workspace = self.work / "workspace"
+        scripts = workspace / ".github/scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(SCRIPTS / "release-npm-package-exists.sh", scripts)
+        calls, bin_dir = self.work / "calls", self.work / "bin"
+        bin_dir.mkdir()
+        for name in ("release-publish-npm.sh", "release-create.sh"):
+            (scripts / name).write_text(f'#!/usr/bin/env bash\nprintf \'%s\\n\' "{name} $*" >> "$CALLS"\n')
+            (scripts / name).chmod(0o755)
+        (bin_dir / "npm").write_text("""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$CALLS"
+[ "$*" = 'view --json --prefer-online @sjawhar/pi-dispatch name' ] || exit 2
+case $STATE in
+  missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
+  published) echo '"@sjawhar/pi-dispatch"' ;;
+  *) echo '{"error":{"code":"E503"}}'; exit 1 ;;
+esac
+""")
+        (bin_dir / "npm").chmod(0o755)
+        temp = self.work / "temp"
+        tarball = temp / "packages/pi-dispatch-tarball/sjawhar-pi-dispatch-1.2.3.tgz"
+        tarball.parent.mkdir(parents=True)
+        tarball.write_text("packed")
+        notes = temp / "notes/pi-dispatch-notes/release-notes.md"
+        view = "view --json --prefer-online @sjawhar/pi-dispatch name"
+        for state in ("missing", "published", "offline"):
+            with self.subTest(state=state):
+                calls.write_text("")
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_WORKSPACE=str(workspace),
+                           RUNNER_TEMP=str(temp), PI_DISPATCH="1.2.3", STATE=state, CALLS=str(calls))
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], env=env,
+                                        capture_output=True, text=True)
+                written = calls.read_text().splitlines()
+                if state == "missing":
+                    self.assertEqual((result.returncode, written), (0, [view]), result)
+                    self.assertIn("::notice::", result.stdout)
+                    self.assertIn("published by hand", result.stdout)
+                    self.assertIn("1.2.3", result.stdout)
+                elif state == "published":
+                    self.assertEqual(result.returncode, 0, result)
+                    self.assertEqual(written, [view, f"release-publish-npm.sh @sjawhar/pi-dispatch 1.2.3 {tarball}",
+                                               f"release-create.sh pi-dispatch-v1.2.3 {notes} {tarball}"])
+                else:
+                    self.assertNotEqual(result.returncode, 0, result)
+                    self.assertEqual(written, [view])
 
 
 if __name__ == "__main__":

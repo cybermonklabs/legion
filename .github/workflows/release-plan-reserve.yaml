@@ -14,6 +14,8 @@ on:
         value: ${{ jobs.reserve_releases.outputs.pi_envoy_state }}
       pi_legion_state:
         value: ${{ jobs.reserve_releases.outputs.pi_legion_state }}
+      pi_dispatch_state:
+        value: ${{ jobs.reserve_releases.outputs.pi_dispatch_state }}
       claude_envoy_state:
         value: ${{ jobs.reserve_releases.outputs.claude_envoy_state }}
       envoy_infra_state:
@@ -47,6 +49,7 @@ jobs:
       legion_envoy_notes: ${{ steps.plan.outputs.legion_envoy_notes }}
       pi_envoy_notes: ${{ steps.plan.outputs.pi_envoy_notes }}
       pi_legion_notes: ${{ steps.plan.outputs.pi_legion_notes }}
+      pi_dispatch_notes: ${{ steps.plan.outputs.pi_dispatch_notes }}
       claude_envoy_notes: ${{ steps.plan.outputs.claude_envoy_notes }}
       envoy_infra_notes: ${{ steps.plan.outputs.envoy_infra_notes }}
     steps:
@@ -168,6 +171,7 @@ jobs:
           plan_family legion_envoy legion-envoy-v packages/envoy
           plan_family pi_envoy pi-envoy-v packages/pi-envoy
           plan_family pi_legion pi-legion-v packages/pi-legion
+          plan_family pi_dispatch pi-dispatch-v plugins/pi-dispatch
           plan_family claude_envoy claude-envoy-v packages/claude-envoy
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
@@ -194,6 +198,12 @@ jobs:
         with:
           name: pi-legion-notes
           path: ${{ runner.temp }}/release-notes/pi_legion/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.plan.outputs.pi_dispatch_notes == 'true'
+        with:
+          name: pi-dispatch-notes
+          path: ${{ runner.temp }}/release-notes/pi_dispatch/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.plan.outputs.claude_envoy_notes == 'true'
@@ -227,6 +237,7 @@ jobs:
       legion_envoy_state: ${{ steps.reserve.outputs.legion_envoy_state }}
       pi_envoy_state: ${{ steps.reserve.outputs.pi_envoy_state }}
       pi_legion_state: ${{ steps.reserve.outputs.pi_legion_state }}
+      pi_dispatch_state: ${{ steps.reserve.outputs.pi_dispatch_state }}
       claude_envoy_state: ${{ steps.reserve.outputs.claude_envoy_state }}
       envoy_infra_state: ${{ steps.reserve.outputs.envoy_infra_state }}
       worker_any_reserved: ${{ steps.reserve.outputs.worker_any_reserved }}
@@ -246,7 +257,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           plan=$PLAN
-          for family in legion legion_envoy pi_envoy pi_legion claude_envoy envoy_infra; do
+          for family in legion legion_envoy pi_envoy pi_legion pi_dispatch claude_envoy envoy_infra; do
             superseded=$(jq -er --arg family "$family" '.[$family].superseded' <<< "$plan")
             skip=$(jq -er --arg family "$family" '.[$family].skip' <<< "$plan")
             tag=$(jq -r --arg family "$family" '.[$family].tag' <<< "$plan")
@@ -275,6 +286,6 @@ jobs:
               all((.state == "reserved" or .state == "skipped") and
                 (.resolved_version | type == "string" and length > 0))) |
             .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or
-              ([.pi_envoy.state, .pi_legion.state, .claude_envoy.state] | any(. == "reserved")))
+              ([.pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state] | any(. == "reserved")))
           ' <<< "$plan")
           printf 'plan=%s\nworker_any_reserved=%s\n' "$plan" "$(jq -r .worker_any_reserved <<< "$plan")" >> "$GITHUB_OUTPUT"
