@@ -163,7 +163,7 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
 		return oauthstore.PaneSessionRegistration{}, err
 	}
-	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.entryPerson}, session, jkt, generation)
+	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.panePersonMut}, session, jkt, generation)
 }
 
 // heldForAnotherPerson answers a *oauthstore.PaneSessionHeldError (Bound) when the live binding of
@@ -348,4 +348,12 @@ func (h *paneSessionHandler) HandleTokenEndpointRequest(_ context.Context, reque
 	}
 	session.SetSubjectToken(map[string]any{"sub": form.Get("subject_token")})
 	return nil
+}
+
+func (p *Provider) panePersonMut(machine string) string {
+	listing, listed := p.exchange.Registry.Policy().Listed(machine)
+	if p.isActorPilot(machine) || !paneEntry(listing, listed) {
+		return ""
+	}
+	return listing.Person
 }
