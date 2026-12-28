@@ -34,6 +34,7 @@ import {
   seedAskWithQuestion,
   userHeaders,
 } from "./api";
+import { answerHeldReads } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { threadsView } from "./issue-page-threads";
 import type { Box } from "./layout";
@@ -181,7 +182,7 @@ export async function expectViewTookFocus(page: Page): Promise<void> {
 }
 
 export async function focusThePage(page: Page): Promise<void> {
-  const holder = await page.evaluate(async () => {
+  await page.evaluate(async () => {
     const twoFrames = () => {
       const frames = Promise.withResolvers<void>();
       requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
@@ -190,7 +191,17 @@ export async function focusThePage(page: Page): Promise<void> {
     await twoFrames();
     const left = document.activeElement;
     if (left instanceof HTMLElement || left instanceof SVGElement) left.blur();
+  });
+  const answered = answerHeldReads(page);
+  if (answered > 0) console.log(`HELD ${answered} reads answered after the focus was let go`);
+  const holder = await page.evaluate(async (pairs) => {
+    const twoFrames = () => {
+      const frames = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+      return frames.promise;
+    };
     await twoFrames();
+    for (let pair = 0; pair < pairs && document.activeElement === document.body; pair += 1) await twoFrames();
     const active = document.activeElement;
     if (active === null || active === document.body) return null;
     const role = active.getAttribute("role");
@@ -199,7 +210,7 @@ export async function focusThePage(page: Page): Promise<void> {
       .trim()
       .slice(0, 60);
     return `${active.tagName.toLowerCase()}${role === null ? "" : ` role="${role}"`} "${words}"`;
-  });
+  }, answered > 0 ? 90 : 0);
   expect(holder, `the focus left for the page itself, and ${holder} took it back`).toBeNull();
 }
 

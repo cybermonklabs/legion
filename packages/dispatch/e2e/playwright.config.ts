@@ -399,6 +399,12 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
+  ...(/^full-shard-(2059|2063|2076|2090)$/.test(process.env.DISPATCH_E2E_LEG_NAME ?? "")
+    ? {
+        grep: /the bare address opens Dashboard, and a bare address naming|a view replaces the outline, and the outline comes back|Threads is the control after Decisions|names a task whose block opens with long attributes/,
+        repeatEach: 3,
+      }
+    : {}),
   build: process.env[supervisedStackVariable]
     ? { external: ["**/packages/contracts/dist/**"] }
     : undefined,

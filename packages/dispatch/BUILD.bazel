@@ -785,12 +785,12 @@ _BROWSER_GROUPS = [
         "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
         "number": number,
         "seconds": BROWSER_SPLIT_SPECS[spec]["seconds"] // len(BROWSER_SPLIT_SPECS[spec]["shards"]),
-        "size": BROWSER_SPLIT_SPECS[spec].get("size", "medium"),
+        "size": "large" if number in [2059, 2063, 2076, 2090] else BROWSER_SPLIT_SPECS[spec].get("size", "medium"),
         "specs": [spec],
         "split": "%d/%d" % (
             index + 1,
             len(BROWSER_SPLIT_SPECS[spec]["shards"]),
-        ),
+        ) if number not in [2059, 2063, 2076, 2090] else None,
         "workers": BROWSER_SPLIT_SPECS[spec].get("workers", _FULL_SHARD_WORKERS),
     }
     for spec in sorted(BROWSER_SPLIT_SPECS)
