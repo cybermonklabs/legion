@@ -318,9 +318,17 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) has the rule for each surface.
 
-**Exclude credential columns from the read-only database login before deployment.**
-When a migration adds a column holding a credential or its hash, name it in the pull request to whoever maintains the deployment's exclusion list.
-Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
+**A migration that adds a column or a table grants the read role the columns it may read.**
+The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
+A column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them: write `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
+Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` checks withheld credentials and safe-column access in fresh and deployed-late migration order.
+Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
+`schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
+The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
+The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, and no grants Job runs after them.
+A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there until a later migration grants them.
+The cutover grants a table only where it stands, so a release that first drops a table does not stop it. A column needs its own check in the cutover only where a migration with a higher number that drops it merges before the cutover does.
+A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` also deletes the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
@@ -624,8 +632,13 @@ A row holds no issue status, no issue `updated_at` and no visibility, so a statu
 A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction; a message with no issue, which no arm searches, writes none.
 A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222175301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`), which runs in each process whose roles include `worker`, wakes on it, at most once a second.
-The worker's batch (`Store.TryDrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
+The worker drains the queue in batches (`Store.TryDrainSearchItemsQueue`): a batch takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
 It first tries for the lease `search-items-worker` for its transaction alone (`duty.TryTransactionLease`), and ends at once where another process's worker batch holds it; the refused worker tries again a second later while the queue holds a row.
+A batch takes at most `SearchItemsQueueBatch` rows, and the time that the last one held the lock sizes the next (`NextTimedBatch`, `SearchItemsQueueBatchTarget`); each process keeps that size between drains and starts at one row.
+A worker's pass goes on while a batch takes every row it asked for, and makes one batch more after the first that took fewer.
+A batch that the `statement_timeout` ends wrote nothing, so the pass goes on at once with at most half of its rows.
+Where one row alone is ended, its batch moves that row to the queue's end under the same lease and lock, behind the rows it held up, and the worker logs its kind and id and tries again after its retry wait or at the next wake.
+A search's own drain, where no worker runs, drains the queue in batches of the same size and tries for no lease (`Store.DrainSearchItemsQueue`).
 Every writer of the table, the worker's batch and a search's own drain, takes one transaction-scoped advisory lock before it reads (`lockSearchItemsQuery`), so a row written from an older read never lands over one written from a newer read, and none runs in a person's or an agent's write (the code-rule analyzer `searchitemswriters` holds the Go code to that).
 This release no longer runs the one-time fill recorded by `search_items_fill` or reads that record while serving.
 Its historical migrations still write the record, and the previous release still reads it during a roll, so the table stays until a later release.
