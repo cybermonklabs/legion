@@ -38,7 +38,7 @@ drain looped on `status 404` (230 failures in its log by 14:49Z, 37 notices queu
 `/legion-claim-controller` twice and drained the queue by hand.
 
 Three different mechanisms were involved, and conflating them was the first mistake the plan
-avoided (`docs/plans/2026-09-12-heartbeat-role-reassertion.md`, Parts A–B):
+avoided ([the plan](https://github.com/cybermonklabs/legion/blob/f59dc1e24506816aba29b447e6a9e231f7a5f0c1/docs/plans/2026-09-12-heartbeat-role-reassertion.md), Parts A–B):
 
 | mechanism | owner | what it does | what it does not do |
 | :--- | :--- | :--- | :--- |

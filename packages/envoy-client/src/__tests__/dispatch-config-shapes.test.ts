@@ -6,7 +6,16 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 type ListRow = { setting: string; scope: string; value?: unknown; error?: string };
 
-const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
+const { TEST_SRCDIR, BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE: bundleRunfile } = process.env;
+if ((TEST_SRCDIR || bundleRunfile) && (!TEST_SRCDIR || !bundleRunfile)) {
+  throw new Error(
+    "config-shapes requires TEST_SRCDIR and BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE together"
+  );
+}
+const entry =
+  TEST_SRCDIR && bundleRunfile
+    ? join(TEST_SRCDIR, bundleRunfile, "dispatch.js")
+    : resolve(import.meta.dir, "../../bin/dispatch.ts");
 const makeDirectory = temporaryDirectories("dispatch-config-shapes");
 const actor = "settings-session";
 let home: string;
