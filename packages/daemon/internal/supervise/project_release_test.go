@@ -50,7 +50,7 @@ func TestAProjectReleasesEndTakesTheClaimOutOfItsRound(t *testing.T) {
 	for _, release := range []bool{true, false} {
 		t.Run(map[bool]string{true: "the project release's end", false: "control: the daemon's end"}[release], func(t *testing.T) {
 			t.Parallel()
-			h := updateHarness(t, PodUpdateContract)
+			h := updateHarness(t, podUpdateContract)
 			h.reach(StateIdle)
 			h.openUpdate(testRound, testReasons)
 			h.wantRound(testRound)
