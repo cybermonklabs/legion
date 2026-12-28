@@ -89,15 +89,16 @@ func (s bazelSummary) stoppedFile(phase string) *mergebot.FailedTargetsFile {
 }
 
 type bazelArchive struct {
-	zip          *zip.Reader
-	canonical    bazelSummary
-	buildSummary bazelSummary
-	prepSummary  bazelSummary
-	preparation  mergebot.BazelFailureStream
-	build        mergebot.BazelFailureStream
-	tests        mergebot.BazelFailureStream
-	streamErr    error
-	verifiedBase string
+	zip             *zip.Reader
+	canonical       bazelSummary
+	buildSummary    bazelSummary
+	prepSummary     bazelSummary
+	preparation     mergebot.BazelFailureStream
+	build           mergebot.BazelFailureStream
+	tests           mergebot.BazelFailureStream
+	streamErr       error
+	verifiedBase    string
+	checkoutUnbound bool
 }
 
 func (a bazelArchive) has(name string) bool {
@@ -208,13 +209,14 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		kind, mode = "merged-range", "merged-range"
 	}
 	base := a.verifiedBase
-	var baseRecorded bool
 	for _, stream := range []mergebot.BazelFailureStream{a.preparation, tests, build} {
 		if stream.BaseKind != "" && stream.BaseKind != kind || stream.RegistryMode != "" && stream.RegistryMode != mode {
 			return "the Bazel command does not match the workflow trigger"
 		}
+		if staging && a.verifiedBase != "" && stream.Command != "" && (stream.HeadSHA == "" || stream.BaseSHA == "") {
+			return "a Bazel command does not identify its tested commit and staging base"
+		}
 		sha := stream.BaseSHA
-		baseRecorded = baseRecorded || sha != ""
 		if base == "" {
 			base = sha
 		} else if sha != "" && sha != base {
@@ -234,7 +236,6 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		if s.HeadSHA != head {
 			return "the Bazel summary names a different tested commit"
 		}
-		baseRecorded = baseRecorded || s.BaseSHA != ""
 		if base == "" {
 			base = s.BaseSHA
 		} else if s.BaseSHA != "" && s.BaseSHA != base {
@@ -250,9 +251,6 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		if *s.ExitCode != stream.ExitCode {
 			return "the Bazel summary does not confirm the command result"
 		}
-	}
-	if staging && a.verifiedBase != "" && !baseRecorded {
-		return "the Bazel archive does not name the staging base"
 	}
 	if a.buildSummary.present && (a.buildSummary.Command != "build" || a.canonical.present && a.canonical.Command != "test") {
 		return "the split Bazel summaries name the wrong commands"
@@ -281,6 +279,9 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 	}
 	if tests.File == nil && tests.ExitCode != 0 && tests.ExitCode != 4 {
 		return "the test command has no usable result"
+	}
+	if a.checkoutUnbound {
+		return "GitHub does not identify the tested merge for this pull request attempt"
 	}
 	return ""
 }
@@ -329,7 +330,7 @@ func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.F
 			continue
 		}
 		stream, phase := a.phase(summary)
-		if summary == &a.canonical && phase == "build" && a.buildSummary.present {
+		if phase == "build" && a.canonical.Command == "build" && a.buildSummary.present {
 			// A split archive already has a record for this command. Keep
 			// the event diagnostics while uncertainty reports the conflict.
 			continue
@@ -414,6 +415,7 @@ func (run BazelArchiveRun) pullRequestTestedSHA(a *bazelArchive, pullBase func(i
 			}
 		}
 		if merge == "" {
+			a.checkoutUnbound = a.has(ownCIBuildFile) || a.tests.BuildTestsOnly || a.preparation.Command != ""
 			return branch, nil
 		}
 		if s := a.canonical; base == "" && s.bound && s.HeadSHA == merge {
@@ -462,6 +464,7 @@ func (a *bazelArchive) verifiedMerge(branch, merge, base string, lookup func(str
 		return "", fmt.Errorf("%w: merge parents disagree with the checkout base or pull request head", delivery.ErrArtifactShape)
 	}
 	a.verifiedBase = parents[0]
+	a.checkoutUnbound = true
 	return merge, nil
 }
 
@@ -482,6 +485,9 @@ func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, group mer
 		}
 		if latest.RunID != run || latest.RunAttempt == nil || *latest.RunAttempt != attempt {
 			return fmt.Errorf("%w: no %s bound to run %d attempt %d", delivery.ErrArtifactNotFound, runner.BazelBEPArtifact, run, attempt)
+		}
+		if attempt > 1 && (latest.RunStartedAt == nil || latest.RunStartedAt.IsZero() || a.CreatedAt.IsZero() || a.CreatedAt.Before(*latest.RunStartedAt)) {
+			return fmt.Errorf("%w: no artifact creation time tied to run %d attempt %d", delivery.ErrArtifactNotFound, run, attempt)
 		}
 		runID := fmt.Sprintf("%s/%s/%d/%d/%s", owner, repo, run, attempt, mergebot.CICheck)
 		if latest.HeadSHA == "" || latest.Event == nil {

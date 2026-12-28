@@ -115,7 +115,7 @@ func TestGoalReadsBothBazelCommands(t *testing.T) {
 	for _, tc := range []struct {
 		name, parent string
 	}{
-		{"verified pull request merge", oneJobFixtureSHA},
+		{"merge parents match without an attempt checkout", oneJobFixtureSHA},
 		{"foreign second parent", strings.Repeat("f", 40)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,7 +150,7 @@ func TestGoalReadsBothBazelCommands(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || file == nil || file.Infrastructure != "" || len(file.Targets) != 2 ||
+			if err != nil || file == nil || !strings.Contains(file.Infrastructure, "does not identify the tested merge") || len(file.Targets) != 2 ||
 				file.Targets[0].Label != "//tools/tagged-tests:ci_acceptance_failure" || file.Targets[1].Log != "compile failed" {
 				t.Fatalf("lost the verified failures in command order: %+v, %v", file, err)
 			}
