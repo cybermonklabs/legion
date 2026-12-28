@@ -248,6 +248,7 @@ const CHANNEL_INSTRUCTIONS =
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
+const ANSWERS_SETTLE_MS = 3_000
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -1495,6 +1496,7 @@ interface ChannelSessionStateOf<Routing> {
   routing: Routing | undefined
   heldRole: string | undefined
   shuttingDown: boolean
+  stopped: boolean
   registryWrites: Promise<unknown>
   stateWriter: ReplayStateWriter | undefined
   handoffDeliveryPending: boolean
@@ -1522,6 +1524,7 @@ function newChannelSessionState(
     routing: undefined,
     heldRole: undefined,
     shuttingDown: initial.shuttingDown,
+    stopped: false,
     registryWrites: Promise.resolve(),
     stateWriter: undefined,
     handoffDeliveryPending: false,
@@ -1589,18 +1592,21 @@ function terminalModOf(context: TerminalModContext): ModStopSession | undefined 
 interface PersonTurnSetupContext {
   readonly options: Pick<DispatchSessionOptions, "stateDirectory">
   readonly sessionStderr: (line: string) => void
+  readonly vars: Pick<ChannelSessionState, "stopped">
 }
 
 function personTurnSetup(context: PersonTurnSetupContext) {
-  const { options, sessionStderr } = context
+  const { options, sessionStderr, vars } = context
   const landing = pendingWrites()
   const routers = new Set<UserTurnRouting["router"]>()
-  const taken = (take: TakenMessage): Promise<void> =>
-    landing.track(
+  const taken = (take: TakenMessage): Promise<void> => {
+    if (vars.stopped) return Promise.resolve()
+    return landing.track(
       recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
+  }
   return { landing, routers, taken }
 }
 
@@ -1692,7 +1698,7 @@ function installChannelSetup<Host extends object, Mod>(
   )
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
   const terminalMod = turnStopParts?.terminalMod({ options })
-  const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
+  const { landing, routers, taken } = personTurnSetup({ options, sessionStderr, vars })
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
@@ -1882,7 +1888,7 @@ function installTurnRestore(
     for (const row of restored.rows) {
       taken({ sessionId: identity.id, messageId: row.message_id })
     }
-    vars.routing = route(userTurnState(file, restored))
+    vars.routing = route(userTurnState(file, restored, () => vars.stopped))
   }
 
   return { restoreTurns }
@@ -2785,10 +2791,10 @@ interface DispatchIdleContext {
   readonly landing: PersonTurnSetup["landing"]
 }
 
-function* dispatchIdles(context: DispatchIdleContext): Generator<Promise<void>> {
+async function dispatchIdle(context: DispatchIdleContext): Promise<void> {
   const { routers, landing } = context
-  for (const router of routers) yield router.idle()
-  yield landing.idle()
+  for (const router of routers) await router.idle()
+  await landing.idle()
 }
 
 export async function startChannelSession(options: DispatchSessionOptions): Promise<ChannelSession>
@@ -3184,6 +3190,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       registrations.stop()
       unwatchHandoffFile()
       closeRelay()
+      const answersBy = Date.now() + ANSWERS_SETTLE_MS
       const settleBy = Date.now() + shutdownSettleMs
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
@@ -3216,8 +3223,14 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           `envoy-channel: session deregistration failed — ${messageFor(failure.error)}\n`,
         )
       }
+      await settledWithin(
+        Promise.all(Array.from(routers, (router) => router.answersPosted())),
+        Math.max(0, answersBy - Date.now()),
+      )
       await vars.stateWriter?.idle()
-      for (const idle of dispatchIdles({ routers, landing })) await idle
+      await dispatchIdle({ routers, landing })
+      vars.stopped = true
+      await dispatchIdle({ routers, landing })
     },
   }
 }

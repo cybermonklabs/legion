@@ -83,6 +83,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
 
+- A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
+  It waits at most 3 s from its start: a post can take 60 s, and a Legion worker has 5 s to end.
+  It does not wait for a command or a side question that still runs.
+  Once the stop has ended, the session writes no take and no turn state, since a late write would make a removed state directory again.
+
 - In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
   The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.
   A second Codex can use Dispatch without taking over message delivery.
