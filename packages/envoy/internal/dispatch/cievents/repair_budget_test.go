@@ -2295,6 +2295,77 @@ func TestALapsedClaimIsReleasedAndItsObjectReadAgain(t *testing.T) {
 	}
 }
 
+// A process that stops after the broker stored a read's answer costs no second read of the object,
+// however long the answer waits to be applied: the fourth crash run of proof 2 in the CI lane's
+// runbook (docs/site/src/content/docs/dispatch/ci-lane.md) asks one GitHub read in all. acme's one
+// object is read, its answer stored, and the process stops there. The answer is not applied before
+// a pass runs with the claim 31 minutes old; then the CI intake applies it, and a last pass runs.
+// Neither pass sends GitHub anything, the answer settles the receipt, and the object was read once.
+// The control: a step that clears the claim's time only after the publish releases the claim once
+// the lease lapses and reads the object again.
+func TestAStoredAnswerWhoseProcessStoppedIsNotReadAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	stopped := 0
+	rig.step.stopAfterStore = func() bool {
+		stopped++
+		return stopped == 1
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	first := requests(rig.github.taken()[acme.name])
+	if reads := rig.github.reads()["70000"]; reads != 1 || stopped != 1 || rig.owed(acme.name, 0) != 0 {
+		t.Fatalf("the first pass read the object %d times, stopped %d reads after the store and left %d receipts owed;"+
+			" want one read, stopped after its answer was stored, and none owed", reads, stopped, rig.owed(acme.name, 0))
+	}
+	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts
+		set claimed_at = claimed_at - $1::bigint * interval '1 microsecond' where claimed_at is not null`,
+		(CIRepairClaimLease + time.Minute).Microseconds()); err != nil {
+		t.Fatalf("age the claim: %v", err)
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got, reads := requests(rig.github.taken()[acme.name]), rig.github.reads()["70000"]; got != first || reads != 1 {
+		t.Fatalf("with the stored answer not yet applied and the claim 31 minutes old the pass sent %d more requests"+
+			" and the object was read %d times in all, want none more and one read", got-first, reads)
+	}
+	js, err := rig.step.Publisher.Bus.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject(acme.name, "app"))
+	if err != nil {
+		t.Fatalf("read the stored answer: %v", err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &envelope); err != nil {
+		t.Fatalf("the stored answer is no envelope: %s: %v", stored.Data, err)
+	}
+	msg, err := Decode(envelopeRaw(t, envelope, rig.epoch+100, stored.Sequence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+		return finishReceipt(ctx, tx, msg, []Applied{{Repo: acme.name + "/app", SHA: readerSHA}})
+	}); err != nil {
+		t.Fatalf("apply the stored answer: %v", err)
+	}
+	var settled int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&settled); err != nil {
+		t.Fatal(err)
+	}
+	if settled != 1 {
+		t.Errorf("the stored answer, applied, settled %d receipts, want acme's one", settled)
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got, reads := requests(rig.github.taken()[acme.name]), rig.github.reads()["70000"]; got != first || reads != 1 {
+		t.Errorf("after the stored answer was applied the pass sent %d more requests and the object was read %d times"+
+			" in all, want none more and one read", got-first, reads)
+	}
+}
+
 // A read GitHub refuses with a rate limit is not sent again before the moment the refusal names:
 // the client records the refusal's wait, its Retry-After or, with no request left, the time to its
 // X-RateLimit-Reset, as a hold of the installation, which each later request of the repair checks

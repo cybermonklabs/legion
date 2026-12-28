@@ -214,6 +214,9 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		return true, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
+	if err == nil && s.stopAfterStore != nil && s.stopAfterStore() {
+		return true, nil
+	}
 	if err == nil {
 		s.endLease(ctx, d, claimedTo)
 	}
