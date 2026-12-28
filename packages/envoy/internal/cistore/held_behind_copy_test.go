@@ -48,7 +48,7 @@ func connectOwnNATS(t *testing.T) *natsgo.Conn {
 func connectWithNoReadLimit(t *testing.T) *natsgo.Conn {
 	t.Helper()
 	_, url := testnats.Start(t)
-	return bustest.Client(t, url, bus.WithBucketReadTimeout(time.Hour)).Connection()
+	return bustest.Fixture(bustest.Client(t, url, bus.WithBucketReadTimeout(time.Hour)).Connection())
 }
 
 type copyGate struct {
