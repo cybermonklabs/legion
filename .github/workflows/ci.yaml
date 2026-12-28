@@ -345,7 +345,6 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
-          # A batch query needs no server cleanup before the head build can start.
           selected="$RUNNER_TEMP/affected-targets.txt"
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
@@ -367,21 +366,37 @@ jobs:
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
+            # The inventory check reads these two answers in place of loading both trees again. The
+            # query of the tested tree also loads it in the server that builds it.
+            mapfile -t rule_flags < <(python3 -I -c 'import runpy, sys; print(*runpy.run_path(sys.argv[1])["RuleGraph"].FLAGS, sep="\n")' \
+              "$GITHUB_WORKSPACE/bazel/bazel_patterns.py")
+            (( ${#rule_flags[@]} > 0 ))
+            save_rules() {
+              local tree=$1 name=$2
+              shift 2
+              (cd "$tree" && "$bazel_bin" "$@" query --config=ci --output=streamed_jsonproto "${rule_flags[@]}" //...) > "$scratch/$name"
+              printf '%s=%s\n' "$name" "$scratch/$name" >> "$GITHUB_ENV"
+            }
             hash_base() {
               bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
-                --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+                --bazelStartupOptions="--output_base=$scratch/base-output" \
                 --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
                 --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             }
-            if ! hash_base; then
+            if hash_base; then
+              save_rules "$base_tree" LEGION_BASE_RULES --output_base="$scratch/base-output"
+              (cd "$base_tree" && "$bazel_bin" --output_base="$scratch/base-output" shutdown)
+              save_rules "$PWD" LEGION_TESTED_RULES
+            else
               # The change that repairs a base that does not load compares with that base as if the
               # packages it repairs were empty there: all their targets, and all that need them, are affected.
               tested_tree=$PWD
               unloaded=$(cd "$base_tree" && BAZEL="$bazel_bin" python3 "$GITHUB_WORKSPACE/bazel/bazel_patterns.py" \
-                empty-unloaded "$tested_tree" --batch --output_base="$scratch/base-output")
+                empty-unloaded "$tested_tree" --output_base="$scratch/base-output")
               printf '::warning::The comparison base %s does not load %s; select every target there and all that need them.\n' \
                 "$LEGION_BASE_SHA" "$(paste -sd ' ' <<< "$unloaded")"
               hash_base
+              (cd "$base_tree" && "$bazel_bin" --output_base="$scratch/base-output" shutdown)
             fi
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
               --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \

@@ -268,6 +268,9 @@ head_arguments=()
 if [[ $checker_changed == true && $graph_compatible == true ]]; then
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
+elif [[ $checker_changed == false && -s ${LEGION_TESTED_RULES:-} && -s ${LEGION_BASE_RULES:-} ]]; then
+  # The same checker asked these two graphs of the same two commits.
+  head_arguments=(--rules "$LEGION_TESTED_RULES" --base-rules "$LEGION_BASE_RULES")
 fi
 run_inventory "$PWD" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
 head_status=$inventory_status
