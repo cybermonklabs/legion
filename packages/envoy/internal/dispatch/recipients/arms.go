@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	_ "github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 // Rules are the rules of model that the arms and Statement read, since this package imports no
