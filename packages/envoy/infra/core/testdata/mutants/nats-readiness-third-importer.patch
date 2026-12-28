@@ -1,0 +1,16 @@
+# nats-readiness-third-importer: natslayout's declaration also imports the fan-out readiness get into CLICKHOUSE, a third importer.
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+# package: ./infra/core/
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/clickhouse/no-import
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/clickhouse/no-import
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -265,6 +265,7 @@
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
+ 	}
++	b.service(holder(fanoutStream), ClickHouseAccount, readiness, singleResponse)
+ 
+ 	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
+ 	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's

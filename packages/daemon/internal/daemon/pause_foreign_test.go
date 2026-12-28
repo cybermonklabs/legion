@@ -38,9 +38,9 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	})
 
 	r.pauseProject()
-	r.awaitState(r.token(X, claim.RoleArchitect), supervise.StateSuspended, "the pause stops the project's own idle architect")
+	r.awaitState(r.token(X, claim.RoleArchitect), supervise.StateQueued, "the pause stops the project's own idle architect")
 	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool {
-		return r.claim(foreign).State == supervise.StateSuspended
+		return r.claim(foreign).State == supervise.StateQueued
 	}) {
 		c := r.claim(foreign)
 		t.Fatalf("the spawn of %s is %s ten seconds into the pause, want it stopped: the daemon runs it, so the pause stops it (R2)", foreignIssue, c.State)
@@ -64,7 +64,11 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	if rows := r.count(`select count(*) from claims where issue = 'OTHERPROJECT-6'`); rows != 0 {
 		t.Fatalf("%d claims of OTHERPROJECT-6 after the refused spawn, want none while the project is paused", rows)
 	}
-	if got := r.rt.launches()[launches:]; len(got) != 0 {
+	var got []waveLaunch
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		got = r.rt.launches()[launches:]
+		return len(got) != 0
+	}) {
 		t.Fatalf("%d launches after the refused spawn (%+v), want none while the project is paused", len(got), got)
 	}
 

@@ -4,7 +4,7 @@ import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/workflow", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}/workflow", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath, Read: readNoHistory,
 		Description: "Read one issue's selected plan, current custody, attempts, launches, report evidence, " +
 			"applicable check states, recorded delivery, open failure rounds, approval basis and exact asks and waits in one database snapshot. " +

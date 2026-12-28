@@ -155,11 +155,13 @@ func (m *Machine) gitHubAppFieldSecret(name string) bool {
 // body may be served as: a profile of source, a github-app or github-app-kms secret
 // (policy.ActsAsGitHubApp), outside the airlock's reach of a private project's channels
 // (policy.ReasonProjectChannelsNeedAirlock holds such a name to the proxy, which this answer hands
-// the token past). gitHubAppCandidates is its one caller, and Create's choice and every release read
-// it through checkGitHubAppField, so no route serves what another refuses.
+// the token past), and of a source no proxy-narrowed tag holds to its one profile's allow
+// (policy.TagProxyNarrowed: the proxy alone enforces that allow, and the token goes past it).
+// gitHubAppCandidates is its one caller, and Create's choice and every release read it through
+// checkGitHubAppField, so no route serves what another refuses.
 func gitHubAppServable(served policy.Secret, source string) bool {
 	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.Source == source &&
-		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == ""
+		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == "" && !served.ProxyNarrowed
 }
 
 // gitHubAppCandidates is every profile of the stored secret name the old body may be served as,

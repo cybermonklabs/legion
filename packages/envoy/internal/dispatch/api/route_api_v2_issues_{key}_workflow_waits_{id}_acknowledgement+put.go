@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}/acknowledgement", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}/acknowledgement", Caller: callerRule{Kind: callerWorkflowWaitSession}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "The current proven architect records that it received the exact answer of this wait, " +
 			"or that the answer is superseded. The request names the answer event ID. A different event or " +

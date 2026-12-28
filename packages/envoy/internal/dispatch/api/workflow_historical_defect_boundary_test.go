@@ -79,7 +79,7 @@ func TestHistoricalUnattestedLaunchKeepsOnlyItsReceipt(t *testing.T) {
 	}
 }
 
-func TestHistoricalAttestedFailureRecordsTheDeliveredTargetDefect(t *testing.T) {
+func TestRetiredAttestedReviewKeepsOnlyItsHistoricalReceipt(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
 	producer := f.take(t, "join", f.team)
 	joiner := f.worker(t, "session-joiner")
@@ -106,9 +106,14 @@ func TestHistoricalAttestedFailureRecordsTheDeliveredTargetDefect(t *testing.T) 
 	if late.ID == "" || !late.ForLaunch(f.issue.Key, review, 1, reviewer.Token) || late.Status != report.Historical || !late.Facts.SameAs(facts) {
 		t.Fatalf("late review did not retain the signed historical receipt: %+v", late)
 	}
+	replay := decodeBody[report.Receipt](t, wantStatus(t, "replay the signed historical report",
+		f.submit(t, review, binding, reviewer, facts), http.StatusOK))
+	if replay.ID != late.ID || replay.Status != report.Historical || !replay.Facts.SameAs(facts) {
+		t.Fatalf("replay returned %+v, want the original historical receipt %s", replay, late.ID)
+	}
 	after := f.workflow(t)
-	if len(after.Defects) != 1 || after.Defects[0].Attempt != producer || after.Defects[0].Receipt != late.ID {
-		t.Fatalf("late review opened %+v, want the exact defect %s on delivered %s", after.Defects, late.ID, producer)
+	if len(after.Defects) != 0 {
+		t.Fatalf("retired review receipt %s opened defects on delivered %s: %+v", late.ID, producer, after.Defects)
 	}
 	if kept := taskAttemptIn(t, after, producer); !kept.Delivered || kept.Report == nil || kept.Report.ID != accepted.ID ||
 		taskAttemptIn(t, after, review).Report != nil || len(after.FailureRounds) != 0 {

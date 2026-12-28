@@ -409,14 +409,23 @@ func newPeopleReviewFixture(t *testing.T) peopleReviewFixture {
 	t.Helper()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
+	return peopleReviewFixtureFor(t, tour, issue, tourSession, peopleSession(t, tour, issue, tourSession))
+}
+
+func peopleReviewFixtureFor(t *testing.T, tour *routeTour, issue tourIssue, session string, architect tourCaller) peopleReviewFixture {
+	t.Helper()
 	path := "/api/v2/issues/" + issue.Key
-	architect := peopleSession(t, tour, issue, tourSession)
 	daemon := outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As
-	wantStatus(t, "publish architect", peopleRequest(t, tour, http.MethodPut, path+"/role-holder-session-set", daemon, map[string]any{
-		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: tourSession}},
-		"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
-	}), http.StatusOK)
+	publishPeopleArchitect(t, tour, issue.Key, session, daemon)
 	return peopleReviewFixture{tour: tour, issue: issue, architect: architect, daemon: daemon, person: tourPerson("alice"), path: path}
+}
+
+func publishPeopleArchitect(t *testing.T, tour *routeTour, issue, session string, daemon tourCaller) {
+	t.Helper()
+	wantStatus(t, "publish architect", peopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", daemon, map[string]any{
+		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: session}},
+		"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue)},
+	}), http.StatusOK)
 }
 
 func (f peopleReviewFixture) open(t *testing.T) model.Ask {
@@ -470,6 +479,62 @@ func (f peopleReviewFixture) requireOwed(t *testing.T, wait string, source peopl
 	}) {
 		t.Fatalf("architect isn't owed the wait %s action: %+v", wait, got.Notices)
 	}
+}
+
+func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	answered, wait := f.wait(t)
+	f.answer(t, answered, f.person, "Ship the release branch.", nil)
+	answer := peopleAskEvent(t, f.tour, f.issue.Key, answered.ID, "ask.answered")
+	newAsk := f.open(t)
+	revision := peopleAskEvent(t, f.tour, f.issue.Key, newAsk.ID, "ask.opened").Seq
+	legacySession := "ses_legacy_wait_holder"
+	legacy := peopleSession(t, f.tour, f.issue, legacySession)
+	rolePath := f.path + "/role-holder-session-set"
+	publication := map[string]any{
+		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: legacySession}},
+		"actor":   daemonSessionOf(legionProjectOf(f.issue.Key)),
+	}
+	wantStatus(t, "publish the legacy holder", bearerRequest(t, f.tour.handler, http.MethodPut, rolePath, publication), http.StatusOK)
+	var proven, requiresProof bool
+	err := f.tour.database.Pool.QueryRow(t.Context(), `
+		select h.daemon_proven, p.proven_sessions
+		from issue_role_session_holders h join issues i on i.key = h.issue_key
+		join projects p on p.key = i.project_key
+		where h.issue_key = $1 and h.role = 'architect' and h.session = $2
+	`, f.issue.Key, legacySession).Scan(&proven, &requiresProof)
+	if err != nil || proven || requiresProof {
+		t.Fatalf("need a legacy-only holder in a project admitting legacy publications: proof=%t policy=%t error=%v", proven, requiresProof, err)
+	}
+
+	notices := readPeopleSnapshot(t, f.tour, f.issue, legacy).People.Notices
+	if len(notices) != 0 {
+		t.Errorf("the legacy holder received wait notices: %+v", notices)
+	}
+	newWaitPath := f.path + "/workflow/waits/" + uuid.NewString()
+	declare := map[string]any{"ask_id": newAsk.ID, "ask_revision": revision}
+	ackPath := f.path + "/workflow/waits/" + wait + "/acknowledgement"
+	ack := map[string]any{"answer_event_id": answer.ID, "disposition": "received"}
+	for operation, reply := range map[string]*httptest.ResponseRecorder{
+		"declare": peopleRequest(t, f.tour, http.MethodPut, newWaitPath, legacy, declare),
+		"ack":     peopleRequest(t, f.tour, http.MethodPut, ackPath, legacy, ack),
+	} {
+		if reply.Code != http.StatusForbidden {
+			t.Errorf("the legacy holder could %s: status=%d body=%s", operation, reply.Code, reply.Body)
+		} else if code, _ := refusalOf(t, reply); code != "ROLE_HOLDER_FORBIDDEN" {
+			t.Errorf("the legacy holder's %s returned %s, want ROLE_HOLDER_FORBIDDEN", operation, code)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+
+	wantStatus(t, "republish the same session under daemon proof",
+		peopleRequest(t, f.tour, http.MethodPut, rolePath, f.daemon, publication), http.StatusOK)
+	f.architect = legacy
+	f.requireOwed(t, wait, answer)
+	wantStatus(t, "declare with daemon proof", peopleRequest(t, f.tour, http.MethodPut, newWaitPath, legacy, declare), http.StatusOK)
+	wantStatus(t, "acknowledge with daemon proof", peopleRequest(t, f.tour, http.MethodPut, ackPath, legacy, ack), http.StatusOK)
 }
 
 func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {

@@ -1,3 +1,6 @@
+set local statement_timeout = '1s';
+set local lock_timeout = '500ms';
+
 -- Keep an architect's exact ask revision and declaration with its issue.
 create table workflow_people_waits (
     issue_key text not null references issues(key) on delete cascade,
