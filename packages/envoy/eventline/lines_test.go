@@ -258,7 +258,7 @@ func TestAWebhookLineWritesItsEventActionAndHookInAFixedForm(t *testing.T) {
 func TestASlackLineNamesAMentionAndCallsEveryOtherEventAMessage(t *testing.T) {
 	t.Parallel()
 	for eventType, want := range map[string]string{"app_mention": "mention", "message": "message", "reaction_added": "message", "": "message"} {
-		if got := SlackKind(eventType); got != want {
+		if got := eventline.SlackKind(eventType); got != want {
 			t.Errorf("SlackKind(%q) = %q, want %q", eventType, got, want)
 		}
 	}
