@@ -208,7 +208,7 @@ func (e *unsettledConfirm) Unwrap() []error { return []error{e.err, e.readErr} }
 
 func (e *unsettledConfirm) stored(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bool, error) {
 	if e.endID != "" {
-		stored, _, err := cfg.client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, e.role), e.subject, bus.KeptSearch{After: e.after})
+		stored, _, err := cfg.client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, e.role), e.subject, e.after, bus.KeptSearch{})
 		if err != nil {
 			return false, err
 		}
@@ -355,7 +355,7 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	if errors.Is(err, bus.ErrCursorMoved) {
 		return err
 	}
-	stored, _, readErr := c.cfg.client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, c.role), c.subject, bus.KeptSearch{After: after})
+	stored, _, readErr := c.cfg.client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, c.role), c.subject, after, bus.KeptSearch{})
 	if lostConnection(readErr) != nil {
 		return &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: kept, endID: cursor.EndID, after: after, err: err, readErr: readErr}
 	}
@@ -418,7 +418,7 @@ type roleKeepGuards struct {
 	cancel    context.CancelFunc
 	running   inflight
 	awaiting  func()
-	walked    atomic.Pointer[keptCopiesWalked]
+	walked    atomic.Pointer[keptCopyWalk]
 }
 
 func newRoleKeepGuards() *roleKeepGuards {
@@ -879,15 +879,6 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		result.end = roleKeepLaneBusy
 		return result, nil
 	}
-	search, err := cfg.client.ResumeKeptSearch(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), head.searched, kept)
-	if err != nil {
-		result.end = roleKeepDrainFailed
-		return result, fmt.Errorf("read role %s's kept lane after %d: %w", role, kept, err)
-	}
-	result.searched = search
-	if !sweptLane(ctx, keptLane) {
-		ctx = cfg.roleKeepDrains.withWalked(ctx, cfg.client, keptLane, search)
-	}
 
 	lane := &roleKeepLaneCursor{cfg: cfg, role: role, holder: holder, subject: keptLane.cursorSubject(), seq: head.cursorSeq}
 	subject := contracts.LegacyAgentSubject(holder)
@@ -949,7 +940,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			holderEpoch = epoch
 		}
-		stored, searched, err := nextKeptCopyOn(ctx, cfg.client, keptLane, bus.KeptSearch{After: kept, Last: result.searched.Last})
+		stored, searched, err := nextKeptCopyOn(ctx, cfg, keptLane, kept, result.searched)
 		result.searched = searched
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			result.end = roleKeepLaneDrained

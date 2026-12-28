@@ -40,7 +40,6 @@ type keptRoleSweep struct {
 	from   uint64
 	mark   walkedKeptCopy
 	stream string
-	judged map[keptLane]uint64
 }
 
 func newKeptRoleSweep() *keptRoleSweep {
@@ -48,14 +47,14 @@ func newKeptRoleSweep() *keptRoleSweep {
 }
 
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	last, err := sweep.begin(ctx, cfg)
+	err := sweep.begin(ctx, cfg)
 	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 		return
 	}
 	walked := err == nil
 	var walk keptCopyWalk
 	if walked {
-		walk, err = walkKeptCopies(ctx, cfg.client, sweep.from, last)
+		walk, err = walkKeptCopies(ctx, cfg.client, sweep.from)
 		cfg.roleKeptSweepWalked.Add(int64(walk.copies))
 		walked = err == nil
 		if err != nil && ctx.Err() == nil {
@@ -64,8 +63,8 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 				slog.Int("read", walk.copies),
 				slog.String("error", err.Error()))
 		}
-		if walked {
-			cfg.roleKeepDrains.walked.Store(sweep.leave(walk))
+		if walked && walk.end.Sequence != 0 {
+			cfg.roleKeepDrains.walked.Store(&walk)
 		}
 	}
 	taken := takenRoles(ctx, cfg)
@@ -90,13 +89,11 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return
 		}
 		lanes := walk.lanes[role]
-		starts := map[keptLane]keptLaneStart{}
 		var left []keptLane
 		for _, keepFor := range slices.Sorted(maps.Keys(lanes)) {
 			lane := keptLane{role: role, keepFor: keepFor}
 			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold) {
 				left = append(left, lane)
-				starts[lane] = hold.start
 			}
 		}
 		records, takenRole := taken[role]
@@ -110,10 +107,8 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			continue
 		}
 		admitted := cfg.roleKeepDrains.run(func(context.Context) {
-			walked := context.WithValue(ctx, keptLaneStartsKey{}, starts)
-			waiting := handOverSweptRole(walked, cfg, role, records, left, release)
-			if len(waiting) != 0 {
-				raiseKeptRoleWake(walked, cfg, role, waiting)
+			if waiting := handOverSweptRole(ctx, cfg, role, records, left, release); len(waiting) != 0 {
+				raiseKeptRoleWake(ctx, cfg, role, waiting)
 			}
 			<-sweep.slots
 		})
@@ -155,38 +150,35 @@ func (c walkedKeptCopy) position() bus.KeptPosition {
 	return bus.KeptPosition{Sequence: c.seq, Stored: c.stored}
 }
 
+// keptCopyWalk is what a sweep read of the kept messages up to end: by lane, every copy that a role
+// can still have to take, for as long as the stream holds end. Handovers read it with no lock, so
+// nothing writes it once the walk has returned.
 type keptCopyWalk struct {
-	// lanes is read-only once the walk returns: drains of other roles read it with no lock.
 	lanes  map[string]map[time.Duration][]walkedKeptCopy
 	copies int
 	last   walkedKeptCopy
-	end    walkedKeptCopy
+	end    bus.KeptPosition
 }
 
-func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint64) (keptCopyWalk, error) {
+func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64) (keptCopyWalk, error) {
 	var walk keptCopyWalk
-	if through == 0 || through < from {
-		return walk, nil
-	}
 	filter := bus.KeptTopicPrefix + ">"
-	last, err := client.LastStoredSequence(ctx, filter)
+	end, err := client.NewestKeptPosition(ctx)
 	if err != nil {
 		return walk, fmt.Errorf("read the end of the kept messages on %s: %w", filter, err)
 	}
-	if last == 0 {
+	if end.Sequence == 0 || end.Sequence < from {
 		return walk, nil
 	}
-	last = min(last, through)
-	for next := from; next <= last; {
-		stored, err := nextStoredThrough(ctx, client, filter, next, last)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			break
+	for next := from; next <= end.Sequence; {
+		stored, err := client.NextStoredMessage(ctx, filter, next)
+		if err == nil && stored.Sequence >= end.Sequence && !end.Is(stored) {
+			err = nats.ErrMsgNotFound
 		}
 		if err != nil {
-			return walk, fmt.Errorf("read the kept messages on %s from %d: %w", filter, next, err)
+			return walk, fmt.Errorf("read the kept messages on %s from %d to the one at %d: %w", filter, next, end.Sequence, err)
 		}
 		next = stored.Sequence + 1
-		walk.end = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time}
 		lane, ok := keptLaneOf(stored.Subject)
 		if !ok {
 			continue
@@ -203,15 +195,8 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint6
 		}
 		lanes[lane.keepFor] = append(lanes[lane.keepFor], walk.last)
 	}
+	walk.end = end
 	return walk, nil
-}
-
-func nextStoredThrough(ctx context.Context, client *bus.Client, subject string, next, last uint64) (bus.StoredMessage, error) {
-	stored, err := client.NextStoredMessage(ctx, subject, next)
-	if err == nil && last != 0 && stored.Sequence > last {
-		return bus.StoredMessage{}, nats.ErrMsgNotFound
-	}
-	return stored, err
 }
 
 const (
@@ -225,76 +210,22 @@ type keptSweepHold struct {
 	reason     string
 	lanes      []keptSweepHeldLane
 	finishedBy walkedKeptCopy
-	start      keptLaneStart
-	judged     map[keptLane]uint64
 }
 
-// keptLaneStart is what a sweep read of a lane whose cursor stood at judged: past, its copies after
-// that cursor, and last, where the drain that takes it up has checked how far that read went.
-type keptLaneStart struct {
-	judged uint64
-	past   []walkedKeptCopy
-	last   bus.KeptPosition
-}
-
-type keptLaneStartsKey struct{}
-
-func sweptLane(ctx context.Context, lane keptLane) bool {
-	starts, _ := ctx.Value(keptLaneStartsKey{}).(map[keptLane]keptLaneStart)
-	return len(starts[lane].past) != 0
-}
-
-func nextKeptCopyOn(ctx context.Context, client *bus.Client, lane keptLane, search bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
-	ctx = bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
-	starts, _ := ctx.Value(keptLaneStartsKey{}).(map[keptLane]keptLaneStart)
-	if start := starts[lane]; search.After >= start.judged {
-		next := slices.IndexFunc(start.past, func(c walkedKeptCopy) bool { return c.seq > search.After })
+func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+	if walk := cfg.roleKeepDrains.walked.Load(); walk != nil {
+		copies := walk.lanes[lane.role][lane.keepFor]
+		next := slices.IndexFunc(copies, func(c walkedKeptCopy) bool { return c.seq > after })
 		if next >= 0 {
-			stored, stands, err := client.KeptMessageAt(ctx, start.past[next].position())
+			stored, stands, err := cfg.client.KeptMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), copies[next].position())
 			if stands || err != nil {
-				return stored, search, err
+				return stored, searched, err
 			}
-		} else if start.last.Sequence > search.Last.Sequence {
-			search.Last = start.last
+		} else if walk.end.Sequence > searched.Through {
+			searched = bus.KeptSearch{After: after, Through: walk.end.Sequence, Witness: walk.end}
 		}
 	}
-	return client.NextKeptMessage(ctx, lane.subject(), search)
-}
-
-// keptCopiesWalked is what a sweep's walk leaves for the drains that start before the next one: by
-// lane, every copy up to mark that a role whose cursor stands at judged or later can still have to
-// take. That holds while the stream it read still holds mark.
-type keptCopiesWalked struct {
-	stream string
-	mark   walkedKeptCopy
-	lanes  map[string]map[time.Duration][]walkedKeptCopy
-	judged map[keptLane]uint64
-}
-
-func (s *keptRoleSweep) leave(walk keptCopyWalk) *keptCopiesWalked {
-	left := &keptCopiesWalked{stream: s.stream, mark: s.mark, lanes: walk.lanes, judged: s.judged}
-	if walk.end.seq > left.mark.seq {
-		left.mark = walk.end
-	}
-	return left
-}
-
-func (g *roleKeepGuards) withWalked(ctx context.Context, client *bus.Client, lane keptLane, search bus.KeptSearch) context.Context {
-	walked := g.walked.Load()
-	if walked == nil || walked.mark.seq < search.Next() {
-		return ctx
-	}
-	bound, cancel := context.WithTimeout(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), roleKeepHolderBound())
-	defer cancel()
-	if stream, err := client.StreamID(bound); err != nil || stream != walked.stream {
-		return ctx
-	}
-	if _, stands, err := client.KeptMessageAt(bound, walked.mark.position()); err != nil || !stands {
-		return ctx
-	}
-	return context.WithValue(ctx, keptLaneStartsKey{}, map[keptLane]keptLaneStart{
-		lane: {judged: walked.judged[lane], past: walked.lanes[lane.role][lane.keepFor], last: walked.mark.position()},
-	})
+	return cfg.client.NextKeptMessage(ctx, lane.subject(), after, searched)
 }
 
 type keptSweepHeldLane struct {
@@ -345,14 +276,8 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	if head.cursorSeq != 0 && walked[0].seq <= head.cursor.Kept {
 		hold.finished(walkedKeptCopy{seq: head.cursorSeq, stored: head.written})
 	}
-	if hold.judged == nil {
-		hold.judged = map[keptLane]uint64{}
-	}
-	hold.judged[lane] = head.cursor.Kept
-	hold.start = keptLaneStart{judged: head.cursor.Kept}
 	if first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return c.seq > head.cursor.Kept }); first >= 0 {
 		hold.at(lane.role, keptSweepHoldLeft, walked[first:])
-		hold.start.past = walked[first:]
 	}
 	if !head.left {
 		return false
@@ -365,30 +290,30 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 }
 
 func (s *keptRoleSweep) reset() {
-	s.from, s.mark, s.judged = 0, walkedKeptCopy{}, nil
+	s.from, s.mark = 0, walkedKeptCopy{}
 }
 
-func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, error) {
-	stream, last, err := cfg.client.StreamIDAndLastSequence(ctx)
+func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) error {
+	stream, err := cfg.client.StreamID(ctx)
 	switch {
 	case errors.Is(err, bus.ErrNoStreamID):
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream carrying no identity, so it walks every kept copy",
 			slog.Uint64("from", s.from))
 		s.reset()
 		s.stream = ""
-		return last, nil
+		return nil
 	case err != nil:
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the stream's identity",
 				slog.String("error", err.Error()))
 		}
-		return 0, err
+		return err
 	case stream != s.stream:
 		s.reset()
 		s.stream = stream
-		return last, nil
+		return nil
 	case s.from == 0:
-		return last, nil
+		return nil
 	}
 	_, stands, err := cfg.client.KeptMessageAt(ctx, s.mark.position())
 	if err != nil {
@@ -397,7 +322,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 				slog.Uint64("sequence", s.mark.seq),
 				slog.String("error", err.Error()))
 		}
-		return 0, err
+		return err
 	}
 	if !stands {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk start rests on a message the stream no longer holds at its sequence (its sequences went back, or the message left at its age), so it walks every kept copy",
@@ -406,7 +331,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 			slog.String("stream", stream))
 		s.reset()
 	}
-	return last, nil
+	return nil
 }
 
 func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopyWalk, hold keptSweepHold) {
@@ -423,10 +348,6 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 			s.mark = rested
 		}
 	}
-	judged := make(map[keptLane]uint64, len(s.judged)+len(hold.judged))
-	maps.Copy(judged, s.judged)
-	maps.Copy(judged, hold.judged)
-	s.judged = judged
 	var age time.Duration
 	if hold.kept.seq != 0 {
 		age = max(0, cfg.now().Sub(hold.kept.stored))
@@ -527,7 +448,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			return
 		}
 		readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
-		laneWakes, err := keptLaneWakesItsRole(readCtx, cfg.client, wait.lane, wait.from, now, cfg.keptScanBound())
+		laneWakes, err := keptLaneWakesItsRole(readCtx, cfg, wait.lane, wait.from, now, cfg.keptScanBound())
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
@@ -544,18 +465,19 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 }
 
-func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane, from uint64, now time.Time, scanMax int) (bool, error) {
-	search := bus.KeptSearch{After: from - 1}
+func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, from uint64, now time.Time, scanMax int) (bool, error) {
+	after, searched := from-1, bus.KeptSearch{}
 	for range scanMax {
-		stored, searched, err := nextKeptCopyOn(ctx, client, lane, search)
+		var stored bus.StoredMessage
+		var err error
+		stored, searched, err = nextKeptCopyOn(ctx, cfg, lane, after, searched)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			return false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, search.After+1, err)
+			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, after+1, err)
 		}
-		search = searched
-		search.After = stored.Sequence
+		after = stored.Sequence
 		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 			continue
 		}

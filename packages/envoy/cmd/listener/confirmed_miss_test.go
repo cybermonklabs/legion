@@ -21,35 +21,64 @@ func (leaderlessKV) NewestFromLeader(context.Context, string) (natsgo.KeyValueEn
 	return nil, natsgo.ErrTimeout
 }
 
-func loseRoleBucketLeader(t *testing.T, registry *store.Registry) {
+func withNoLeader(old bus.KeyValue) bus.KeyValue {
+	return bus.NewKeyValue(leaderlessKV{old.Legacy()}, old.WatchHandle(), old.Streams())
+}
+
+type emptyCopyKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+}
+
+func (emptyCopyKV) Get(string) (natsgo.KeyValueEntry, error) { return nil, natsgo.ErrKeyNotFound }
+
+func (kv emptyCopyKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func claimSeenByTheLeaderAlone(t *testing.T, d *listenerDeps, holder, role string) {
 	t.Helper()
-	swapRegistryRoleHandle(t, registry, func(old bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(leaderlessKV{old.Legacy()}, old.WatchHandle(), old.Streams())
+	if _, _, err := d.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "test-machine", Role: role}); err != nil {
+		t.Fatalf("claim %s for %s: %v", role, holder, err)
+	}
+	swapRegistryRoleHandle(t, d.registry, func(old bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(emptyCopyKV{KeyValue: old.Legacy(), leader: old}, old.WatchHandle(), old.Streams())
 	})
 }
 
 func TestAnUnkeptPublishIsRefusedAsUnclaimedOnlyOnALeadersWord(t *testing.T) {
 	t.Parallel()
-	const agent = "ses_unkept_miss_agent"
-	stopped, nobody := legionAgentEntry(agent, "INFRA-213", "reviewer").RoleToken, legionAgentEntry(agent, "INFRA-214", "reviewer").RoleToken
+	const agent, holder = "ses_unkept_miss_agent", "ses_unkept_miss_holder"
+	stopped, other := legionAgentEntry(agent, "INFRA-213", "reviewer").RoleToken, legionAgentEntry(agent, "INFRA-214", "reviewer").RoleToken
+	loseRoleLeader := func(t *testing.T, d *listenerDeps) {
+		swapRegistryRoleHandle(t, d.registry, withNoLeader)
+	}
+	claimUnseen := func(t *testing.T, d *listenerDeps) {
+		if err := d.sessions.Put(holder, liveRoleActEntry); err != nil {
+			t.Fatalf("register %s: %v", holder, err)
+		}
+		claimSeenByTheLeaderAlone(t, d, holder, other)
+	}
 	for _, row := range []struct {
-		name       string
-		role       string
-		leaderless bool
-		status     int
-		retryAfter string
+		name   string
+		role   string
+		set    func(t *testing.T, d *listenerDeps)
+		status int
 	}{
-		{name: "the leader says that nobody holds the role", role: nobody, status: http.StatusNotFound},
-		{name: "no leader answers", role: nobody, leaderless: true, status: http.StatusServiceUnavailable, retryAfter: "1"},
-		{name: "no leader answers for a stopped agent's role", role: stopped, leaderless: true, status: http.StatusServiceUnavailable, retryAfter: "1"},
+		{name: "the leader says that nobody holds the role", role: other, set: func(*testing.T, *listenerDeps) {}, status: http.StatusNotFound},
+		{name: "no leader answers", role: other, set: loseRoleLeader, status: http.StatusServiceUnavailable},
+		{name: "no leader answers for a stopped agent's role", role: stopped, set: loseRoleLeader, status: http.StatusServiceUnavailable},
+		{name: "the leader names a live holder", role: other, set: claimUnseen, status: http.StatusServiceUnavailable},
+		{name: "no leader returns the session of the holder that one names", role: other, set: func(t *testing.T, d *listenerDeps) {
+			claimUnseen(t, d)
+			swapSessionHandle(t, d.consumers, d.sessions, withNoLeader)
+		}, status: http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			d, client := keptRoleDeps(t)
 			withLegionAgent(t, d, legionAgentEntry(agent, "INFRA-213", "reviewer"))
-			if row.leaderless {
-				loseRoleBucketLeader(t, d.registry)
-			}
+			row.set(t, d)
 			exceptions, err := client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + ">")
 			if err != nil {
 				t.Fatalf("subscribe to the exception lanes: %v", err)
@@ -60,14 +89,17 @@ func TestAnUnkeptPublishIsRefusedAsUnclaimedOnlyOnALeadersWord(t *testing.T) {
 			}
 
 			recorder, _ := publishThrough(d, `{"topic":"`+contracts.RoleTopicPrefix+row.role+`","source":"agent","source_session":"ses_unkept_miss_sender","message":"who holds this?","keep":false}`)
-			if recorder.Code != row.status || recorder.Header().Get("Retry-After") != row.retryAfter {
-				t.Errorf("the publish answered %d, Retry-After %q (%s), want %d and %q", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), row.status, row.retryAfter)
+			if recorder.Code != row.status {
+				t.Errorf("the publish answered %d (%s), want %d", recorder.Code, recorder.Body.String(), row.status)
 			}
 			if count, _ := handoffs(t, client, agent); count != 0 {
 				t.Errorf("the stream holds %d hand-offs for %s, want none", count, agent)
 			}
-			if !row.leaderless {
+			if row.status == http.StatusNotFound {
 				return
+			}
+			if after := recorder.Header().Get("Retry-After"); after != "1" {
+				t.Errorf("the publish answered Retry-After %q, want 1", after)
 			}
 			if _, after, err := client.StreamIDAndLastSequence(testwait.Context(t)); err != nil || after != before {
 				t.Errorf("the refused publish moved the stream's end from %d to %d (%v), want nothing stored: its sender sends it again", before, after, err)
@@ -77,20 +109,37 @@ func TestAnUnkeptPublishIsRefusedAsUnclaimedOnlyOnALeadersWord(t *testing.T) {
 	}
 }
 
-func TestAPrivateProjectsRoleIsRefusedAlikeWithAndWithoutALeader(t *testing.T) {
+func TestAnUnkeptPublishTellsNothingOfAHolderItsSenderMayNotSee(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateRig(t)
-	_, intruder := rig.ownedPrivRole(t)
-	withLegionAgent(t, rig.deps, legionAgentEntry("ses_unkept_private_agent", "INFRA-213", "planner"))
-	rig.makePrivate(t, "PRIV")
-	publish := func() *httptest.ResponseRecorder {
-		return rig.call(t, http.MethodPost, intruder, publishRoute,
-			fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"who holds this?","keep":false}`, contracts.RoleTopicPrefix+privRole, privIntruder))
-	}
-	led := publish()
-	requireEdgeRefusal(t, led, http.StatusForbidden, edgeTopicNotInProject, "the INFRA session's publish to PRIV's role")
-	loseRoleBucketLeader(t, rig.deps.registry)
-	if leaderless := publish(); leaderless.Code != led.Code || leaderless.Body.String() != led.Body.String() {
-		t.Errorf("with no leader the publish to PRIV's role answers %d %s, want the same %d %s: another answer would tell its sender of the role", leaderless.Code, leaderless.Body.String(), led.Code, led.Body.String())
+	for _, row := range []struct {
+		name   string
+		unread bool
+	}{
+		{name: "the leader names a live holder"},
+		{name: "no leader returns the session of the holder that one names", unread: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const agent = "ses_unkept_private_agent"
+			rig := newPrivateRig(t)
+			_, intruder := rig.ownedPrivRole(t)
+			withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-213", "planner"))
+			rig.makePrivate(t, "PRIV")
+			role := legionAgentEntry(agent, "INFRA-214", "planner").RoleToken
+			publish := func() *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodPost, intruder, publishRoute,
+					fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"who holds this?","keep":false}`, contracts.RoleTopicPrefix+role, privIntruder))
+			}
+			unclaimed := publish()
+			requireStatus(t, unclaimed, http.StatusNotFound, "the INFRA session's publish to an unclaimed role")
+			claimSeenByTheLeaderAlone(t, rig.deps, privOwner, role)
+			if row.unread {
+				swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, withNoLeader)
+			}
+
+			if held := publish(); held.Code != unclaimed.Code || held.Body.String() != unclaimed.Body.String() {
+				t.Errorf("the publish to a role that PRIV's session holds answers %d %s, want the unclaimed role's %d %s: another answer would tell its sender of that session", held.Code, held.Body.String(), unclaimed.Code, unclaimed.Body.String())
+			}
+		})
 	}
 }

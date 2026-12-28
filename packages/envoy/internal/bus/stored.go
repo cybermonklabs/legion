@@ -149,47 +149,48 @@ func (c *Client) storedEnd(ctx context.Context, asked storedRead) (storedEnd, er
 	return end, err
 }
 
-func (c *Client) subjectTotals(ctx context.Context, subject string, offset int) (subjects int, messages uint64, err error) {
+func (c *Client) subjectTotals(ctx context.Context, subject string, offset int) (subjects int, messages, last uint64, err error) {
 	request := struct {
 		Filter string `json:"subjects_filter"`
 		Offset int    `json:"offset"`
 	}{Filter: subject, Offset: offset}
 	data, err := json.Marshal(request)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	reply, err := c.requestRead(ctx, streamInfoSubject, data, leaderReadTry)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	var info struct {
 		Total *int `json:"total"`
 		State struct {
+			LastSeq  uint64            `json:"last_seq"`
 			Subjects map[string]uint64 `json:"subjects"`
 		} `json:"state"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *nats.APIError         `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+		return 0, 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
 	}
 	if info.Error != nil {
-		return 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+		return 0, 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
-		return 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+		return 0, 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
 	}
 	if info.Total == nil || *info.Total < 0 {
-		return 0, 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+		return 0, 0, 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
 	}
 	for _, on := range info.State.Subjects {
 		messages += on
 	}
-	return *info.Total, messages, nil
+	return *info.Total, messages, info.State.LastSeq, nil
 }
 
 func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, error) {
-	subjects, _, err := c.subjectTotals(ctx, subject, math.MaxInt32)
+	subjects, _, _, err := c.subjectTotals(ctx, subject, math.MaxInt32)
 	if err != nil || subjects == 0 {
 		return storedEnd{}, err
 	}
@@ -581,8 +582,8 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	for wait := again; ; wait *= 2 {
 		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
 		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
-			if reply := readyReply(replies); reply != nil {
-				return reply, nil
+			if reply, refused := readyReply(replies); reply != nil || refused != nil {
+				return reply, refused
 			}
 		}
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
@@ -595,10 +596,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if unanswered {
-			if reply = readyReply(replies); reply == nil {
+			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
 				continue
 			}
-			waitErr = nil
 		}
 		if waitErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -608,8 +608,8 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			if !named {
 				return nil, waitErr
 			}
-			if reply = readyReply(replies); reply == nil {
-				return nil, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost)
+			if reply, err = readyReply(replies); reply == nil {
+				return nil, cmp.Or(err, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost))
 			}
 		}
 		replied = true
@@ -628,11 +628,12 @@ func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait
 	return reply, err != nil && try.Err() != nil && ctx.Err() == nil, err
 }
 
-func readyReply(replies *nats.Subscription) *nats.Msg {
-	if reply, err := replies.NextMsg(0); err == nil {
-		return reply
+func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
+	reply, err := replies.NextMsg(0)
+	if errors.Is(err, nats.ErrNoResponders) {
+		return nil, err
 	}
-	return nil
+	return reply, nil
 }
 
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {

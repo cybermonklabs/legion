@@ -249,12 +249,12 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 	}
 	lane := keptLane{role: role}
 	reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
-	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax)
+	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wake scan of a lane whose copy the leader cannot read = %t, %v; want bus.ErrUnreadableSubject", wakes, err)
 	}
 	reads.Heal()
-	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
 		t.Fatalf("the wake scan once the leader reads the lane again = %t, %v; want the copy to wake role %s", wakes, err, role)
 	}
 }

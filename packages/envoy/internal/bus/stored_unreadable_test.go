@@ -446,16 +446,18 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 
 type answeredByTest struct {
 	client *bus.Client
+	relay  *testnats.UnansweredRelay
+	server *natsgo.Conn
 	clock  *clocktest.Fake
 	asked  chan *natsgo.Msg
 }
 
-func startAnsweredByTest(t *testing.T) answeredByTest {
+func startAnsweredByTest(t *testing.T, options ...bus.ConnectOption) answeredByTest {
 	t.Helper()
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
-	a := answeredByTest{clock: clocktest.New(time.Now()), asked: make(chan *natsgo.Msg, 8)}
-	client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour), bus.WithClock(a.clock))
+	a := answeredByTest{relay: relay, clock: clocktest.New(time.Now()), asked: make(chan *natsgo.Msg, 8)}
+	client, err := bus.ConnectOwningStream([]string{relay.URL()}, append(options, bus.WithKeepInterval(time.Hour), bus.WithClock(a.clock))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -463,6 +465,7 @@ func startAnsweredByTest(t *testing.T) answeredByTest {
 	a.client = client
 	server := testnats.Connect(t, url)
 	t.Cleanup(server.Close)
+	a.server = server
 	answered := "test.stored-read." + id.New()
 	if _, err := server.ChanSubscribe(answered, a.asked); err != nil {
 		t.Fatalf("subscribe in the server's place: %v", err)
@@ -493,7 +496,7 @@ func answerStoredRead(t *testing.T, request *natsgo.Msg, subject string, seq uin
 	t.Helper()
 	answer, err := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_msg_get_response",
-		"message": map[string]any{"subject": subject, "seq": seq, "time": time.Now().UTC()},
+		"message": map[string]any{"subject": subject, "seq": seq, "time": time.Unix(int64(seq), 0).UTC()},
 	})
 	if err != nil {
 		t.Fatalf("encode the answer: %v", err)
@@ -518,6 +521,42 @@ func TestAStoredReadTakesTheFirstAnswerToAnyOfItsRequests(t *testing.T) {
 	}
 }
 
+func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) {
+	t.Parallel()
+	waits := make(chan struct{}, 64)
+	a := startAnsweredByTest(t, bus.WithReconnectWaitTick(func() {
+		select {
+		case waits <- struct{}{}:
+		default:
+		}
+	}))
+	a.relay.Cut()
+	testwait.Until(t, "the client to read its connection down", func() (bool, bool) {
+		connected := a.client.Connected()
+		return connected, !connected
+	})
+	answers := a.start(t, a.client.LastStoredMessage)
+	testwait.Receive(t, "the read's wait for the reconnect", waits)
+	for range 7 {
+		for len(waits) > 0 {
+			<-waits
+		}
+		a.clock.Advance(time.Second)
+		testwait.Receive(t, "the read's wait for the reconnect a second later", waits)
+	}
+	a.relay.Restore()
+	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), "test.answered", 7)
+	if got := testwait.Receive(t, "the read to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the read answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
+	}
+	if err := a.server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the connection in the server's place: %v", err)
+	}
+	if again := len(a.asked); again != 0 {
+		t.Fatalf("the read reached the leader %d more times after the reconnect, want once in all", again)
+	}
+}
+
 func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
 	t.Parallel()
 	const slow = 5 * time.Second
@@ -531,7 +570,7 @@ func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
 			return client.NextStoredMessage(ctx, lane, 1)
 		}},
 		{name: "a step from one kept message to the next", newest: true, read: func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error) {
-			stored, _, err := client.NextKeptMessage(ctx, lane, bus.KeptSearch{})
+			stored, _, err := client.NextKeptMessage(ctx, lane, 0, bus.KeptSearch{})
 			return stored, err
 		}},
 	} {
@@ -541,7 +580,7 @@ func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
 			asked := a.clock.Now()
 			answers := a.start(t, func(ctx context.Context, _ string) (bus.StoredMessage, error) { return row.read(ctx, a.client) })
 			if row.newest {
-				answerStoredRead(t, testwait.Receive(t, "the read of the lane's newest message", a.asked), lane, 9)
+				answerStoredRead(t, testwait.Receive(t, "the read of the lane's newest message", a.asked), lane, 7)
 			}
 			first := testwait.Receive(t, "the search's first request", a.asked)
 			a.clock.AwaitArmedAt(t, "the search's wait before it asks again", asked.Add(slow))

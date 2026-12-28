@@ -3,9 +3,11 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -77,25 +79,6 @@ func (l keptLanes) endedOnOtherRoles(t *testing.T, name string, roles int) {
 	}
 }
 
-func snapshotStream(t *testing.T, client *bus.Client) testnats.StreamSnapshot {
-	t.Helper()
-	snap, err := testnats.SnapshotStream(testwait.Context(t), client.Conn, bus.Stream)
-	if err != nil {
-		t.Fatalf("take a snapshot of the stream: %v", err)
-	}
-	return snap
-}
-
-func loseTail(t *testing.T, client *bus.Client, snap testnats.StreamSnapshot) {
-	t.Helper()
-	if err := client.JS().DeleteStream(bus.Stream); err != nil {
-		t.Fatalf("delete the stream: %v", err)
-	}
-	if err := testnats.RestoreStream(testwait.Context(t), client.Conn, bus.Stream, snap); err != nil {
-		t.Fatalf("restore the stream under its identity: %v", err)
-	}
-}
-
 type movingHolder struct {
 	heldRoles
 	session string
@@ -124,7 +107,7 @@ type slicedWalk struct {
 	slices  int
 }
 
-func (w *slicedWalk) NextKeptMessage(ctx context.Context, subject string, search bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+func (w *slicedWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
 	ctx, cut := context.WithCancel(ctx)
 	defer cut()
 	steps := 0
@@ -135,13 +118,13 @@ func (w *slicedWalk) NextKeptMessage(ctx context.Context, subject string, search
 			}
 		}
 	})
-	stored, searched, err := w.KeptLaneReader.NextKeptMessage(ctx, subject, search)
+	stored, crossed, err := w.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
 	w.reads.Before(nil)
 	w.slices++
 	if w.after != nil {
 		w.after(w.slices)
 	}
-	return stored, searched, err
+	return stored, crossed, err
 }
 
 func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
@@ -156,7 +139,6 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 	type laneState struct {
 		keptLanes
 		holder       *movingHolder
-		snap         testnats.StreamSnapshot
 		kept, cursor uint64
 	}
 	for _, row := range []struct {
@@ -168,7 +150,7 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 		{
 			name: "the role changes hands under the walk",
 			after: func(_ *testing.T, s laneState, slice int) {
-				if slice == found {
+				if slice == found-1 {
 					s.holder.session = second
 				}
 			},
@@ -177,21 +159,8 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 		{
 			name: "a drain ends the copy under the walk",
 			after: func(t *testing.T, s laneState, slice int) {
-				if slice == found {
-					s.end(t, role, s.kept, s.cursor)
-				}
-			},
-		},
-		{
-			name: "the stream loses its tail between two slices and takes an earlier copy",
-			after: func(t *testing.T, s laneState, slice int) {
 				if slice == found-1 {
-					loseTail(t, s.client, s.snap)
-					earlier := s.keep(t, role, "4")
-					s.endedOnOtherRoles(t, "again", between)
-					if again := s.keep(t, role, "3"); earlier > s.cursor+uint64(slice)*crosses || again <= s.cursor+uint64(slice)*crosses {
-						t.Errorf("the earlier copy is at %d and the one just kept at %d, want the walk's place between them", earlier, again)
-					}
+					s.end(t, role, s.kept, s.cursor)
 				}
 			},
 		},
@@ -202,7 +171,6 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			s := laneState{keptLanes: lanes, holder: &movingHolder{heldRoles: heldRoles{Windows: roles.Windows{Now: roleRigNow}}, session: first}}
 			lanes.end(t, "first", lanes.keep(t, "first", "1"), 0)
 			s.cursor = lanes.end(t, role, lanes.keep(t, role, "2"), 0)
-			s.snap = snapshotStream(t, lanes.client)
 			lanes.endedOnOtherRoles(t, "other", between)
 			s.kept = lanes.keep(t, role, "3")
 			walk := &slicedWalk{KeptLaneReader: lanes.client, reads: lanes.reads, crosses: crosses}
@@ -217,8 +185,8 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			if err != nil || !slices.Equal(sender.sent, row.want) {
 				t.Fatalf("the handover sent %v in %d slices of its walk (%v), want %v", sender.sent, walk.slices, err, row.want)
 			}
-			if walk.slices < found {
-				t.Errorf("the walk took %d slices, want at least %d, so the row tests nothing", walk.slices, found)
+			if walk.slices != found {
+				t.Errorf("the walk took %d slices, want %d: each goes on from the one before, and the one that finds the copy is the last", walk.slices, found)
 			}
 			for _, read := range lanes.reads.Reads()[before:] {
 				if read.Kind == bustest.NextRead && read.Subject == bus.KeptRoleSubject(role) {
@@ -229,78 +197,100 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 	}
 }
 
-// cutKeptWalk ends the first walk, as probeTimeout does, once it has crossed crosses kept messages.
-type cutKeptWalk struct {
-	KeptLaneReader
-	crosses int
-	starts  []uint64
-	crossed uint64
+type endlessWalk struct{ KeptLaneReader }
+
+func (endlessWalk) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
+	return bus.StoredKeptRoleCursor{}, nil
 }
 
-func (w *cutKeptWalk) NextKeptMessage(ctx context.Context, subject string, search bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
-	w.starts = append(w.starts, search.Next())
-	if len(w.starts) > 1 {
-		return w.KeptLaneReader.NextKeptMessage(ctx, subject, search)
-	}
-	for range w.crosses {
-		stored, err := w.NextStoredMessage(ctx, bus.KeptTopicPrefix+">", search.Next())
-		if err != nil {
-			return bus.StoredMessage{}, search, err
+func (endlessWalk) NextKeptMessage(ctx context.Context, _ string, _ uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	<-ctx.Done()
+	searched.Through++
+	return bus.StoredMessage{}, searched, ctx.Err()
+}
+
+func TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const role = "kept-endless"
+		ctx, cancel := context.WithTimeout(t.Context(), 2*keptHandoverBound)
+		defer cancel()
+		holder := &movingHolder{heldRoles: heldRoles{Windows: roles.Windows{Now: time.Now}}, session: "ses_kept_endless"}
+		sender := &sentForwards{}
+		began := time.Now()
+
+		err := handOverKeptCopy(ctx, Deps{KeptLanes: endlessWalk{}, RoleClaims: holder, Sessions: holder}, sender, role, keptItem(role, "1"), began, newKeptHandovers())
+
+		if took := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || took != keptHandoverBound {
+			t.Errorf("a handover whose every slice got further ended after %s (%v), want context.DeadlineExceeded after %s", took, err, keptHandoverBound)
 		}
-		search.Last = bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
+		if len(sender.sent) != 0 {
+			t.Errorf("the handover that did not reach its copy sent %v, want nothing", sender.sent)
+		}
+	})
+}
+
+// cutKeptWalk ends the first walk, as probeTimeout does, once it has crossed crosses kept messages.
+type cutKeptWalk struct {
+	*bus.Client
+	crosses int
+	passed  []bus.KeptSearch
+	crossed bus.KeptSearch
+}
+
+func (w *cutKeptWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+	w.passed = append(w.passed, searched)
+	if len(w.passed) > 1 {
+		return w.Client.NextKeptMessage(ctx, subject, after, searched)
 	}
-	w.crossed = search.Last.Sequence
-	return bus.StoredMessage{}, search, context.DeadlineExceeded
+	newest, err := w.LastStoredMessage(ctx, subject)
+	if err != nil {
+		return bus.StoredMessage{}, searched, err
+	}
+	w.crossed = bus.KeptSearch{After: after, Through: after, Witness: bus.KeptPosition{Sequence: newest.Sequence, Stored: newest.Time}}
+	for range w.crosses {
+		stored, err := w.NextStoredMessage(ctx, bus.KeptTopicPrefix+">", w.crossed.Through+1)
+		if err != nil {
+			return bus.StoredMessage{}, searched, err
+		}
+		w.crossed.Through = stored.Sequence
+	}
+	return bus.StoredMessage{}, w.crossed, context.DeadlineExceeded
 }
 
 func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
-	for _, row := range []struct {
-		name string
-		lost bool
-	}{
-		{name: "the stream stands"},
-		{name: "the stream loses its tail between the reads and takes a notice below their place", lost: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := context.Background()
-			rig := newRoleRig(t)
-			const role, others = "expiry-read-cut", 3
-			walk := &cutKeptWalk{KeptLaneReader: rig.client, crosses: 1 + 2*others}
-			deps := rig.deps()
-			deps.KeptLanes = walk
-			outbox := holding(t, deps)
-			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-			outbox.scan(ctx, unfenced{})
-			lane := keptLane(t, rig.client, role)
-			if len(lane) != 1 {
-				t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
-			}
-			walk.starts = nil
-			lanes := keptLanes{client: rig.client}
-			snap := snapshotStream(t, rig.client)
-			lanes.endedOnOtherRoles(t, "other", others)
-			expire(t, rig.client, role, lane[0])
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role, others = "expiry-read-cut", 3
+	walk := &cutKeptWalk{Client: rig.client, crosses: 1 + 2*others}
+	deps := rig.deps()
+	deps.KeptLanes = walk
+	outbox := holding(t, deps)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	outbox.scan(ctx, unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if len(lane) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
+	}
+	walk.passed = nil
+	keptLanes{client: rig.client}.endedOnOtherRoles(t, "other", others)
+	expire(t, rig.client, role, lane[0])
 
-			if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); !full || failed {
-				t.Fatalf("the read that ran out of time answered full %t, failed %t; want it to ask for another pass at once", full, failed)
-			}
-			if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 0 {
-				t.Fatalf("the read that ran out of time recorded %+v, want nothing yet", rows)
-			}
-			if row.lost {
-				loseTail(t, rig.client, snap)
-				expire(t, rig.client, role, lane[0])
-				lanes.endedOnOtherRoles(t, "again", others)
-			}
-			if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); full || failed {
-				t.Fatalf("the next read answered full %t, failed %t; want it to reach the notices' end", full, failed)
-			}
-			if goesOn := len(walk.starts) > 1 && walk.starts[1] == walk.crossed+1; goesOn == row.lost {
-				t.Errorf("the reads started at %v and the first stopped at the kept message at %d; the second went on from there: %t, want %t", walk.starts, walk.crossed, goesOn, !row.lost)
-			}
-			if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 {
-				t.Fatalf("the notice left %+v, want its one record", rows)
-			}
-		})
+	if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); !full || failed {
+		t.Fatalf("the read that ran out of time answered full %t, failed %t; want it to ask for another pass at once", full, failed)
+	}
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 0 {
+		t.Fatalf("the read that ran out of time recorded %+v, want nothing yet", rows)
+	}
+	if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); full || failed {
+		t.Fatalf("the next read answered full %t, failed %t; want it to reach the notices' end", full, failed)
+	}
+	if len(walk.passed) < 2 || walk.passed[1] != walk.crossed {
+		t.Errorf("the reads went on from %+v, want the second from where the first stopped, %+v", walk.passed, walk.crossed)
+	}
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 {
+		t.Fatalf("the notice left %+v, want its one record", rows)
 	}
 }

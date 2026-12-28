@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,9 +59,9 @@ func TestNoSearchForALanesNextKeptMessageCrossesAnotherKeptMessage(t *testing.T)
 	find := func(what string, after uint64) {
 		t.Helper()
 		before := len(s.reads.Reads())
-		stored, searched, err := s.client.NextKeptMessage(testwait.Context(t), lane, bus.KeptSearch{After: after})
-		if err != nil || stored.Sequence != next || stored.Subject != lane || searched.Last.Sequence != next-1 {
-			t.Fatalf("%s: the next message of %s after %d is %s at %d, past the kept message at %d (%v); want the one at %d", what, lane, after, stored.Subject, stored.Sequence, searched.Last.Sequence, err, next)
+		stored, searched, err := s.client.NextKeptMessage(testwait.Context(t), lane, after, bus.KeptSearch{})
+		if err != nil || stored.Sequence != next || stored.Subject != lane || searched.Through != next-1 {
+			t.Fatalf("%s: the next message of %s after %d is %s at %d, past the kept message at %d (%v); want the one at %d", what, lane, after, stored.Subject, stored.Sequence, searched.Through, err, next)
 		}
 		searches := searchesSince(s.reads.Reads()[before:])
 		for _, search := range searches {
@@ -68,8 +69,8 @@ func TestNoSearchForALanesNextKeptMessageCrossesAnotherKeptMessage(t *testing.T)
 				t.Errorf("%s: a search of %s started at %d, want none: the server holds every publish while a search crosses blocks", what, lane, search.Seq)
 			}
 		}
-		if want := 2*between + 1; len(searches) != want {
-			t.Errorf("%s: %d searches found the message behind %d kept messages of other roles, want %d: one for each kept message crossed and one for its own", what, len(searches), 2*between, want)
+		if want := 2*between + 2; len(searches) != want {
+			t.Errorf("%s: %d searches found the message behind %d kept messages of other roles, want %d: one for each kept message crossed, one for its own and one for the lane's newest", what, len(searches), 2*between, want)
 		}
 	}
 	find("past an ended message", ended)
@@ -88,7 +89,7 @@ func TestALanesOnlyMessageCostsNoWalk(t *testing.T) {
 	s.storeOtherRoles(t, "later", 5)
 	for _, after := range []uint64{0, only / 2} {
 		before := len(s.reads.Reads())
-		stored, _, err := s.client.NextKeptMessage(testwait.Context(t), lane, bus.KeptSearch{After: after})
+		stored, _, err := s.client.NextKeptMessage(testwait.Context(t), lane, after, bus.KeptSearch{})
 		if err != nil || stored.Sequence != only {
 			t.Fatalf("the next message of %s after %d is at %d (%v), want its only one, at %d", lane, after, stored.Sequence, err, only)
 		}
@@ -122,7 +123,7 @@ func TestTheNextKeptMessageIsTheOneASearchBySubjectAnswers(t *testing.T) {
 	for _, subject := range []string{lane, keepTime, cursor, notices, bus.KeptRoleSubject("never-kept")} {
 		for seq := left; seq <= removed+1; seq++ {
 			want, wantErr := s.client.NextStoredMessage(ctx, subject, seq)
-			got, _, err := s.client.NextKeptMessage(ctx, subject, bus.KeptSearch{After: seq - 1})
+			got, _, err := s.client.NextKeptMessage(ctx, subject, seq-1, bus.KeptSearch{})
 			if got.Sequence != want.Sequence || got.Subject != want.Subject || errors.Is(err, natsgo.ErrMsgNotFound) != errors.Is(wantErr, natsgo.ErrMsgNotFound) || (err == nil) != (wantErr == nil) {
 				t.Errorf("the next message of %s from %d is %s at %d (%v), want what a search by the subject answers, %s at %d (%v)", subject, seq, got.Subject, got.Sequence, err, want.Subject, want.Sequence, wantErr)
 			}
@@ -149,7 +150,7 @@ func TestALaneThatLeavesDuringTheWalkEndsIt(t *testing.T) {
 			}
 		}
 	})
-	if stored, _, err := s.client.NextKeptMessage(testwait.Context(t), lane, bus.KeptSearch{After: finished}); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if stored, _, err := s.client.NextKeptMessage(testwait.Context(t), lane, finished, bus.KeptSearch{}); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("the next message of a lane that left during the walk is at %d (%v), want nats.ErrMsgNotFound", stored.Sequence, err)
 	}
 }
@@ -170,14 +171,14 @@ func TestAWalkThatEndsEarlySaysWhereALaterOneGoesOn(t *testing.T) {
 			cut()
 		}
 	})
-	_, searched, err := s.client.NextKeptMessage(ctx, lane, bus.KeptSearch{After: finished})
-	if !errors.Is(err, context.Canceled) || searched.Last.Sequence != finished+crossed {
-		t.Fatalf("the walk cut at %d answered %v, past the kept message at %d; want context.Canceled and the one at %d", finished+1+crossed, err, searched.Last.Sequence, finished+crossed)
+	_, searched, err := s.client.NextKeptMessage(ctx, lane, finished, bus.KeptSearch{})
+	if !errors.Is(err, context.Canceled) || searched.Through != finished+crossed {
+		t.Fatalf("the walk cut at %d answered %v, past the kept message at %d; want context.Canceled and the one at %d", finished+1+crossed, err, searched.Through, finished+crossed)
 	}
 	before := len(s.reads.Reads())
-	stored, _, err := s.client.NextKeptMessage(testwait.Context(t), lane, searched)
+	stored, _, err := s.client.NextKeptMessage(testwait.Context(t), lane, finished, searched)
 	if err != nil || stored.Sequence != next {
-		t.Fatalf("the walk that went on from %d found the message at %d (%v), want %d", searched.Next(), stored.Sequence, err, next)
+		t.Fatalf("the walk that went on past the kept message at %d found the message at %d (%v), want %d", searched.Through, stored.Sequence, err, next)
 	}
 	for _, search := range searchesSince(s.reads.Reads()[before:]) {
 		if search.Seq <= finished+crossed {
@@ -195,12 +196,89 @@ func TestAWalkTheLeaderCannotServeIsNotTheEndOfTheLane(t *testing.T) {
 	s.storeOtherRoles(t, "between", 2)
 	s.storeOne(t, lane)
 	s.reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
-	if stored, _, err := s.client.NextKeptMessage(testwait.Context(t), lane, bus.KeptSearch{After: finished}); !errors.Is(err, bus.ErrUnreadableSubject) {
+	if stored, _, err := s.client.NextKeptMessage(testwait.Context(t), lane, finished, bus.KeptSearch{}); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the next message of %s behind one the leader does not return is at %d (%v), want bus.ErrUnreadableSubject", lane, stored.Sequence, err)
 	}
 }
 
-func TestACountFromAServerThatIsNotTheLeaderSkipsNoCopy(t *testing.T) {
+func TestAStreamThatLosesItsTailUnderASearchHidesNoCopy(t *testing.T) {
+	t.Parallel()
+	const roles = 3
+	for _, row := range []struct {
+		name   string
+		single bool
+		at     uint64
+		cut    bool
+	}{
+		{name: "during the walk", at: 4},
+		{name: "between a walk that ended early and the next", at: 4, cut: true},
+		{name: "before the read of the lane's only message", single: true, at: 2*roles + 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newUnreadableStream(t, bus.WithKeepInterval(time.Hour))
+			lane := bus.KeptRoleSubject(nextKeptRole)
+			after := s.storeOne(t, unreadableSubject())
+			if !row.single {
+				after = s.storeOne(t, lane)
+			}
+			conn := testnats.Connect(t, testnats.URL(t))
+			t.Cleanup(conn.Close)
+			snap, err := testnats.SnapshotStream(testwait.Context(t), conn, bus.Stream)
+			if err != nil {
+				t.Fatalf("take a snapshot of the stream: %v", err)
+			}
+			s.storeOtherRoles(t, "lost", roles)
+			s.storeOne(t, lane)
+			var waiting uint64
+			loseTail := func() {
+				if err := s.js.DeleteStream(bus.Stream); err != nil {
+					t.Errorf("delete the stream: %v", err)
+				}
+				if err := testnats.RestoreStream(testwait.Context(t), conn, bus.Stream, snap); err != nil {
+					t.Errorf("restore the stream under its identity: %v", err)
+				}
+				waiting = s.storeOne(t, lane)
+				s.storeOtherRoles(t, "again", roles)
+				if !row.single {
+					s.storeOne(t, lane)
+				}
+			}
+			ctx, cut := context.WithCancel(testwait.Context(t))
+			defer cut()
+			var reached sync.Once
+			s.reads.Before(func(read bustest.StoredRead) {
+				if read.Kind != bustest.NextRead || read.Seq != after+row.at {
+					return
+				}
+				reached.Do(func() {
+					if row.cut {
+						cut()
+					} else {
+						loseTail()
+					}
+				})
+			})
+
+			stored, searched, err := s.client.NextKeptMessage(ctx, lane, after, bus.KeptSearch{})
+			if row.cut {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("the walk cut at %d answered the message at %d (%v), want context.Canceled", after+row.at, stored.Sequence, err)
+				}
+				loseTail()
+				stored, _, err = s.client.NextKeptMessage(testwait.Context(t), lane, after, searched)
+			}
+			if waiting == 0 {
+				t.Fatalf("no read started at %d, so the stream lost nothing", after+row.at)
+			}
+			if err != nil || stored.Subject != lane || stored.Sequence != waiting {
+				t.Fatalf("the next message of %s is %s at %d (%v), want the one at %d, stored after the stream lost its tail", lane, stored.Subject, stored.Sequence, err, waiting)
+			}
+		})
+	}
+}
+
+func TestAFormerLeadersCountOfOneSkipsNoCopy(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
@@ -218,33 +296,26 @@ func TestACountFromAServerThatIsNotTheLeaderSkipsNoCopy(t *testing.T) {
 		}
 		copies[i] = ack.Sequence
 	}
-	behind := testnats.Connect(t, url)
-	t.Cleanup(behind.Close)
+	former := testnats.Connect(t, url)
+	t.Cleanup(former.Close)
 	answered := "test.kept-count." + id.New()
-	if _, err := behind.Subscribe(answered, func(request *natsgo.Msg) {
-		if err := request.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,` +
-			`"state":{"messages":1,"subjects":{"` + lane + `":1}},` +
-			`"cluster":{"name":"cluster","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}}`)); err != nil {
-			t.Errorf("answer the stream info as a server that has not applied the newest copy: %v", err)
+	answer := fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"state":{"messages":1,"last_seq":%d,"subjects":{%q:1}},"cluster":{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}}`, copies[0], lane)
+	if _, err := former.Subscribe(answered, func(request *natsgo.Msg) {
+		if err := request.Respond([]byte(answer)); err != nil {
+			t.Errorf("answer the stream info as a former leader that lacks the newest copy: %v", err)
 		}
 	}); err != nil {
-		t.Fatalf("subscribe in the server's place: %v", err)
+		t.Fatalf("subscribe in the former leader's place: %v", err)
 	}
-	if err := behind.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("flush the subscription in the server's place: %v", err)
+	if err := former.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription in the former leader's place: %v", err)
 	}
-
 	infos.Misdirect(0, 1<<10, answered)
-	if stored, _, err := client.NextKeptMessage(testwait.Context(t), lane, bus.KeptSearch{}); err == nil && stored.Sequence != copies[0] {
-		t.Errorf("with a count of one from a server that names no leader the next copy is at %d, want the one at %d or an error: a drain that takes the newer copy ends the older one unread", stored.Sequence, copies[0])
-	} else if errors.Is(err, natsgo.ErrMsgNotFound) {
-		t.Errorf("with a count from a server that names no leader the lane reads as ended (%v), want it unfinished", err)
+
+	if stored, _, err := client.NextKeptMessage(testwait.Context(t), lane, 0, bus.KeptSearch{}); err != nil || stored.Sequence != copies[0] {
+		t.Errorf("with a former leader's count of one the next copy is at %d (%v), want the one at %d: a drain that takes the newer copy ends the older one unread", stored.Sequence, err, copies[0])
 	}
 	if infos.Sent() == 0 {
-		t.Error("the read asked for no count, so the row tests nothing")
-	}
-	infos.Misdirect(0, 0, "")
-	if stored, _, err := client.NextKeptMessage(testwait.Context(t), lane, bus.KeptSearch{}); err != nil || stored.Sequence != copies[0] {
-		t.Errorf("once the leader answers the next copy is at %d (%v), want the one at %d", stored.Sequence, err, copies[0])
+		t.Error("the read asked for no count, so the test shows nothing")
 	}
 }

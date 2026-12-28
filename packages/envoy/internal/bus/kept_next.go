@@ -16,6 +16,11 @@ type KeptPosition struct {
 	Stored   time.Time
 }
 
+// Is reports whether stored is the message at p.
+func (p KeptPosition) Is(stored StoredMessage) bool {
+	return stored.Sequence == p.Sequence && stored.Time.Equal(p.Stored)
+}
+
 // KeptMessageAt reads the kept message at, and reports whether the stream still holds it.
 func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMessage, bool, error) {
 	if at.Sequence == 0 {
@@ -28,72 +33,87 @@ func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMess
 	if err != nil {
 		return StoredMessage{}, false, fmt.Errorf("read back the kept message at %d: %w", at.Sequence, err)
 	}
-	return stored, stored.Sequence == at.Sequence && stored.Time.Equal(at.Stored), nil
+	return stored, at.Is(stored), nil
+}
+
+// NewestKeptPosition is the newest kept message, or the zero position where the stream's leader
+// lists none.
+func (c *Client) NewestKeptPosition(ctx context.Context) (KeptPosition, error) {
+	end, err := c.storedEnd(ctx, storedRead{subject: KeptTopicPrefix + ">", read: "end"})
+	return KeptPosition{Sequence: end.seq, Stored: end.time}, err
 }
 
 // KeptSearch is how far a search for the messages of one kept subject past After got: the stream
-// holds none of them up to Last, the last kept message the search crossed.
+// holds none of them up to Through, for as long as it holds Witness.
 type KeptSearch struct {
-	After uint64
-	Last  KeptPosition
-}
-
-// Next is the sequence the search goes on from.
-func (s KeptSearch) Next() uint64 { return max(s.After, s.Last.Sequence) + 1 }
-
-// ResumeKeptSearch is the search past after that goes on from where searched stopped. It starts at
-// after where searched says nothing of the messages there: after lies before searched.After, or the
-// stream no longer holds searched.Last, so other messages can stand at the sequences it crossed.
-func (c *Client) ResumeKeptSearch(ctx context.Context, searched KeptSearch, after uint64) (KeptSearch, error) {
-	search := KeptSearch{After: after}
-	if after < searched.After || searched.Last.Sequence <= after {
-		return search, nil
-	}
-	_, stands, err := c.KeptMessageAt(ctx, searched.Last)
-	if err != nil {
-		return KeptSearch{}, err
-	}
-	if stands {
-		search.Last = searched.Last
-	}
-	return search, nil
+	After, Through uint64
+	Witness        KeptPosition
 }
 
 // NextKeptMessage answers for subject, a subject or a pattern under KeptTopicPrefix, what
-// NextStoredMessage answers from search.Next(), and how far the search got, with an error too.
+// NextStoredMessage answers from the sequence past after, and how far the search got, with an error
+// too. It goes on from searched where that covers after.
 //
 // nats-server answers a search by subject under its stream's lock, which every publish waits for,
 // and loads each block from the search's start to its match, however rare the subject. A search from
 // the stream's start is no exception: the server's index can still name the block of a message on
 // subject that has left. So this reads from one kept message of any subject to the next.
-func (c *Client) NextKeptMessage(ctx context.Context, subject string, search KeptSearch) (StoredMessage, KeptSearch, error) {
+//
+// The stream can lose its newest messages between two of those reads and give their sequences to
+// others, and a leader that was frozen answers for a stream that ends too early until it learns of
+// its successor. So the search rests on the newest message of subject, read before anything is
+// crossed: it answers a message only while the stream holds that one, and else starts again past
+// after.
+func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint64, searched KeptSearch) (StoredMessage, KeptSearch, error) {
 	if role, _, ok := ParseKeptRoleSubject(subject); ok {
 		ctx = WithStoredReadOwner(ctx, KeptRoleReadOwner, role)
 	}
 	newest, err := c.LastStoredMessage(ctx, subject)
 	if err != nil {
-		return StoredMessage{}, search, err
+		return StoredMessage{}, searched, err
 	}
-	next := search.Next()
-	if newest.Sequence < next {
-		return StoredMessage{}, search, nats.ErrMsgNotFound
+	if newest.Sequence <= after {
+		return StoredMessage{}, searched, nats.ErrMsgNotFound
 	}
-	_, messages, err := c.subjectTotals(ctx, subject, 0)
+	witness := KeptPosition{Sequence: newest.Sequence, Stored: newest.Time}
+	_, messages, last, err := c.subjectTotals(ctx, subject, 0)
 	if err != nil {
-		return StoredMessage{}, search, err
+		return StoredMessage{}, searched, err
 	}
-	if messages == 1 {
-		next = newest.Sequence
+	if messages == 1 && last >= witness.Sequence {
+		stored, stands, err := c.KeptMessageAt(ctx, witness)
+		if stands || err != nil {
+			return stored, searched, err
+		}
+		return c.NextKeptMessage(ctx, subject, after, KeptSearch{})
+	}
+	next := after + 1
+	if searched.After <= after && after < searched.Through {
+		_, stands, err := c.KeptMessageAt(ctx, searched.Witness)
+		if err != nil {
+			return StoredMessage{}, searched, err
+		}
+		if stands {
+			next = searched.Through + 1
+		}
 	}
 	for {
 		stored, err := c.NextStoredMessage(ctx, KeptTopicPrefix+">", next)
-		if err != nil {
-			return StoredMessage{}, search, err
+		if err == nil && !SubjectContains(subject, stored.Subject) {
+			searched = KeptSearch{After: after, Through: stored.Sequence, Witness: witness}
+			next = stored.Sequence + 1
+			continue
 		}
-		if SubjectContains(subject, stored.Subject) {
-			return stored, search, nil
+		stands := err == nil && witness.Is(stored)
+		if err == nil && !stands {
+			_, stands, err = c.KeptMessageAt(ctx, witness)
 		}
-		search.Last = KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
-		next = stored.Sequence + 1
+		switch {
+		case stands:
+			return stored, searched, nil
+		case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
+			return StoredMessage{}, searched, err
+		}
+		return c.NextKeptMessage(ctx, subject, after, KeptSearch{})
 	}
 }

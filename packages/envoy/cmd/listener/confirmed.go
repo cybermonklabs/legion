@@ -320,18 +320,24 @@ func (s *roleSend) missConfirmed() bool {
 	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	confirmed, err := resolveRoleHolderFromLeaders(ctx, s.d, s.role)
-	if err != nil {
-		s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
-			slog.String("role", s.role),
-			slog.String("event_id", s.item.EventID),
-			slog.String("error", err.Error()))
-		s.missUnread = err
-		if s.unanswered {
-			s.missUnread = mayBeOwnUnread{err}
-		}
+	if err == nil && confirmed.State != roles.Live {
+		return true
+	}
+	if err == nil {
+		err = fmt.Errorf("the leader names a live holder of role %s, which this listener's own read did not", s.role)
+	}
+	s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
+		slog.String("role", s.role),
+		slog.String("event_id", s.item.EventID),
+		slog.String("error", err.Error()))
+	if confirmed.Holder != "" && s.shownRecipient(confirmed.Holder) == "" {
 		return false
 	}
-	return confirmed.State != roles.Live
+	s.missUnread = err
+	if s.unanswered {
+		s.missUnread = mayBeOwnUnread{err}
+	}
+	return false
 }
 
 func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {

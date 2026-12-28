@@ -287,8 +287,8 @@ func TestAWalkedCopyStartsAReadOnlyWhileTheStreamHoldsItWithItsStoredTime(t *tes
 		{"another message stands at its sequence", walkedKeptCopy{seq: second, stored: stands.Time.Add(-time.Hour)}, first},
 		{"no message stands at its sequence", walkedKeptCopy{seq: second + 1, stored: stands.Time}, first},
 	} {
-		starts := map[keptLane]keptLaneStart{lane: {past: []walkedKeptCopy{row.walked}}}
-		got, _, err := nextKeptCopyOn(context.WithValue(ctx, keptLaneStartsKey{}, starts), harness.client, lane, bus.KeptSearch{})
+		harness.config.roleKeepDrains.walked.Store(&keptCopyWalk{lanes: map[string]map[time.Duration][]walkedKeptCopy{lane.role: {0: {row.walked}}}})
+		got, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{})
 		if err != nil || got.Sequence != row.want {
 			t.Errorf("%s: the read of the lane from its start answered the copy at %d (%v), want the one at %d", row.name, got.Sequence, err, row.want)
 		}
@@ -304,19 +304,18 @@ func TestASweptHandoverWhoseCursorWentBackReadsFromThatCursor(t *testing.T) {
 	judged := writeCursor(t, rig.client(), role, bus.KeptRoleCursor{Kept: first.sequence}, 0)
 	second := rig.keep(role, listenerCopy(role, sender, "the copy the sweep found past the cursor"))
 	ctx := testwait.Context(t)
-	var hold keptSweepHold
-	left := laneHasCopiesLeft(ctx, cfg, lane, []walkedKeptCopy{{seq: first.sequence, stored: first.stored}, {seq: second.sequence, stored: second.stored}}, &hold)
-	if !left || hold.start.judged != first.sequence || len(hold.start.past) != 1 || hold.start.past[0].seq != second.sequence {
-		t.Fatalf("the sweep judged the lane left %t with start %+v, want copies left, the cursor judged at %d and the one copy past it at %d", left, hold.start, first.sequence, second.sequence)
+	walk, err := walkKeptCopies(ctx, rig.client(), 0)
+	if err != nil || walk.copies != 2 {
+		t.Fatalf("the sweep's walk read %d copies (%v), want the two of role %s", walk.copies, err, role)
 	}
+	cfg.roleKeepDrains.walked.Store(&walk)
 	writeCursor(t, rig.client(), role, bus.KeptRoleCursor{}, judged)
 	rig.moveClock(roleKeepWindow + time.Minute)
 	release, free := cfg.roleKeepDrains.tryHold(role)
 	if !free {
 		t.Fatalf("role %s's guard is held before the handover took it", role)
 	}
-	starts := map[keptLane]keptLaneStart{lane: hold.start}
-	handOverSweptRole(context.WithValue(ctx, keptLaneStartsKey{}, starts), cfg, role, nil, []keptLane{lane}, release)
+	handOverSweptRole(ctx, cfg, role, nil, []keptLane{lane}, release)
 	for _, kept := range []laneCopy{first, second} {
 		if letters := rig.deadLetters(sender, kept.item.EventID); len(letters) != 1 {
 			t.Errorf("the handover left %d dead letters for the copy at %d, want one: the cursor went back before it, so its walk must read it", len(letters), kept.sequence)
