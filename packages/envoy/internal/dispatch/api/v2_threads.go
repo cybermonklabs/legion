@@ -218,13 +218,27 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 }
 
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
-		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
+	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`, missingCommentV2(id))
+}
+
+func missingCommentV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
+func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireReadV2(w, r, id, missingCommentV2(id), projectPathComment)
 }
 
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`,
-		errorf(apicode.MessageNotFound, "no message has the id %s", id))
+	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`, missingMessageV2(id))
+}
+
+func missingMessageV2(id string) error {
+	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
+}
+
+func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireReadV2(w, r, id, missingMessageV2(id), projectPathMessage)
 }
 
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +266,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editCommentInput](r)
@@ -264,7 +278,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -391,7 +405,7 @@ func commentStateSetter(comment model.Comment) putSetter {
 
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if !s.requireReadCommentV2(w, r, id) {
 		return
 	}
 	var actor model.Actor
@@ -556,7 +570,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editMessageInput](r)
@@ -568,7 +582,7 @@ func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)

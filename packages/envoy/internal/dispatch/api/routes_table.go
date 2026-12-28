@@ -133,6 +133,8 @@ type routeDecl struct {
 
 	ID *idRoute
 
+	HidesRow func(id string) error
+
 	ResolvesQueryIDPrefix bool
 
 	Read readEntry
