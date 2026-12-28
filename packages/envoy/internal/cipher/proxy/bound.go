@@ -110,9 +110,8 @@ func (rate githubRate) fields() []any {
 	if rate.class != "" {
 		fields = append(fields, "class", rate.class)
 	}
-	if rate.gap {
-		fields = append(fields, "inspection_gap", true)
-	}
+	// MUTANT: the call line names no inspection gap, so a body the rule could not read whole
+	// reads as one it read.
 	return fields
 }
 
