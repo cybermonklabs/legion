@@ -12,7 +12,7 @@ root=$work/candidate
 export STUB_LOG=$work/commands RULE_LOG=$work/rules TMPDIR="$work/tmp #1"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
-cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
+cp "$script_dir/"{check-inventory.sh,bazel_patterns.py,size_ratchet.py,ratchet_moves.py} "$root/bazel/"
 
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
@@ -55,7 +55,11 @@ if [[ $command == query ]]; then
   [[ $format != label ]] || exit 0
   [[ $format == streamed_jsonproto && $(<"$query_file") == '//...' ]]
   if [[ -s healthy/BUILD.bazel ]]; then
-    printf '{"type":"RULE","rule":{"name":"//healthy:steady","ruleClass":"sh_test"}}\n'
+    if grep -Fq '//broken:b' healthy/BUILD.bazel; then
+      printf '{"type":"RULE","rule":{"name":"//healthy:steady","ruleClass":"sh_test","ruleInput":["//broken:b"],"attribute":[{"name":"size","stringValue":"small","explicitlySpecified":true},{"name":"tags","stringListValue":["deadline:61"]}]}}\n'
+    else
+      printf '{"type":"RULE","rule":{"name":"//healthy:steady","ruleClass":"sh_test"}}\n'
+    fi
   fi
   # An emptied package holds every test of the base, as after a break in a .bzl file that all load.
   [[ ! -e broken/BUILD.bazel || -s broken/BUILD.bazel ]] || exit 0
@@ -363,6 +367,66 @@ check "the check reports the specific file" \
   "$(contains "$output" '^::error::The checker of the change base.*healthy/fixture_test.py is in no Bazel test target')"
 check "the check reports the inner test whose wrapper is missing" \
   "$(contains "$output" '^::error::The checker of the change base.*//healthy:steady is tagged ci-inner, and no test')"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the same rule-local deadline finding on a dependent of an unloaded package"
+git -C "$root" reset -q --hard "$broken_base"
+echo 'sh_test(name = "steady", srcs = ["run.sh"], data = ["//broken:b"])' > "$root/healthy/BUILD.bazel"
+deadline='{"file":"","message":"//healthy:steady: its deadline of 61 s is longer than its timeout short (60 s), so Bazel ends it before its deadline: give it timeout = \"moderate\" with the reason on that line, or a shorter deadline"}'
+printf '%s\n' "$deadline" > "$root/finding"
+mkdir -p "$root/.github/workflows"
+printf 'test:ci --test_timeout=60,300,900,3600\n' > "$root/.bazelrc"
+printf 'jobs:\n  ci:\n    steps:\n      - run: bazel test --config=ci --test_timeout=60,300,900,3600 //...\n' \
+  > "$root/.github/workflows/ci.yaml"
+git -C "$root" add -A
+git -C "$root" commit -q -am "record a deadline that the observed rule exceeds"
+broken_base=$(git -C "$root" rev-parse HEAD)
+git -C "$root" restore --source "$repaired" -- broken/BUILD.bazel bazel/bazel_patterns.py
+cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
+#!/usr/bin/env bash
+: > "$LEGION_INVENTORY_FINDINGS"
+echo "test inventory: complete"
+INVENTORY
+git -C "$root" commit -q -am "repair only the unloaded package and update its checker"
+dependent_repair=$(git -C "$root" rev-parse HEAD)
+inventory_against_broken_base
+check "the trusted comparison retains the observed deadline finding" "$(is "$status" 0)"
+check "both trusted invocations completed with the same finding" \
+  "$(is "$(grep -c '^::group::Test inventory on .* using the base checker, exit 1,' <<< "$output" || true)" 2)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: a claimed deadline finding must match the observed rule"
+git -C "$root" reset -q --hard "$broken_base"
+sed -i 's/61 s/62 s/g' "$root/finding"
+git -C "$root" commit -q -am "report a deadline different from the observed declaration"
+broken_claim=$(git -C "$root" rev-parse HEAD)
+git -C "$root" restore --source "$dependent_repair" -- broken/BUILD.bazel bazel/bazel_patterns.py bazel/test-inventory.sh
+git -C "$root" commit -q -am "repair the base without changing the declared deadline"
+broken_base=$broken_claim inventory_against_broken_base
+check "the check refuses the unproved deadline finding" "$(is "$status" 1)"
+check "the check reports the unproved deadline" \
+  "$(contains "$output" '^::error::The checker of the change base.*its deadline of 62 s')"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: matching findings that only name rules do not establish facts about an unread dependency"
+git -C "$root" reset -q --hard "$broken_base"
+printf '%s\n' '{"file":"","message":"//healthy:steady: the transitive inputs lack a test tool"}' >> "$root/finding"
+printf '%s\n' '{"file":"healthy/BUILD.bazel","message":"//healthy:steady: its input //broken:b has a fault"}' >> "$root/finding"
+printf '%s\n' '{"file":"healthy/BUILD.bazel","message":"//healthy:steady: the transitive inputs lack a test tool (attached)"}' >> "$root/finding"
+git -C "$root" commit -q -am "plant findings whose evidence may be incomplete"
+broken_base=$(git -C "$root" rev-parse HEAD)
+git -C "$root" restore --source "$dependent_repair" -- broken/BUILD.bazel bazel/bazel_patterns.py bazel/test-inventory.sh
+git -C "$root" commit -q -am "repair the base without inventing absent evidence"
+inventory_against_broken_base
+check "the check refuses the two unsupported findings" "$(is "$status" 1)"
+check "the check retains the finding about transitive inputs" \
+  "$(contains "$output" '^::error::The checker of the change base.*the transitive inputs lack a test tool')"
+check "the check retains the finding about the unloaded rule" \
+  "$(contains "$output" '^::error::The checker of the change base.*its input //broken:b has a fault')"
+check "the check retains the graph-dependent finding attached to BUILD" \
+  "$(contains "$output" '^::error::The checker of the change base.*test tool (attached)')"
+check "the provable deadline finding still matches" \
+  "$(is "$(contains "$output" '^::error::The checker of the change base.*its deadline of 61 s')" false)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"

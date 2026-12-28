@@ -49,6 +49,8 @@ checker_paths() {
 
 inventory_findings() {
   python3 -I - "$@" "$scratch" "$PWD" "$bazel" <<'PY'
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import re
 import runpy
@@ -84,7 +86,20 @@ def normalize(value):
     return re.sub(r"""[^ '"\n]*/tmp\.[A-Za-z0-9]{10}""", "<tmp>", value)
 
 
-def comparable_findings(findings, graph):
+def observed_deadline_findings(rule, reader):
+    sys.path.insert(0, str(Path(checkout, "bazel")))
+    from size_ratchet import check_deadlines, limits, timeout_caps, workflow_timeout_pins
+
+    base_tree = Path(scratch, "base-tree")
+    caps = timeout_caps(limits(base_tree / ".bazelrc", required=False),
+                        workflow_timeout_pins(base_tree / ".github/workflows/ci.yaml"))
+    problems = []
+    with redirect_stdout(StringIO()):
+        check_deadlines(reader((rule.line,)), caps, problems)
+    return problems
+
+
+def comparable_findings(findings, graph, reader):
     """The legacy records that the surviving base rules can establish."""
     label_pattern = re.compile(r"""(?<![\w@/])(?:@@)?(//[^:\s]*:[^\s:(),"';]+)""")
     missing_inputs = [label for label in graph.dependents if label.partition(":")[0] in graph.unloaded]
@@ -96,10 +111,19 @@ def comparable_findings(findings, graph):
                 or "holds it in its data, so nothing runs it" in message):
             continue
         labels = label_pattern.findall(message)
-        if any(label in affected or label.partition(":")[0] in graph.unloaded for label in labels):
+        if any(label.partition(":")[0] in graph.unloaded for label in labels):
             continue
-        if any(label in graph.rules for label in labels):
-            yield record
+        if affected.intersection(labels):
+            if file or len(labels) != 1:
+                continue
+            label = labels[0]
+            if label not in graph.rules or not message.startswith(f"{label}: its deadline of "):
+                continue
+            if message not in observed_deadline_findings(graph.rules[label], reader):
+                continue
+        if not any(label in graph.rules for label in labels):
+            continue
+        yield record
 
 
 try:
@@ -118,7 +142,7 @@ try:
     if name == "base-checker-base" and Path(scratch, "unloaded").is_file():
         reader = runpy.run_path(str(Path(checkout, "bazel/bazel_patterns.py")))["RuleGraph"]
         with comparison.open() as rules:
-            findings = comparable_findings(findings, reader(rules))
+            findings = comparable_findings(findings, reader(rules), reader)
     normalized = {json.dumps({key: normalize(value) for key, value in record.items()}, sort_keys=True)
                   for record in findings}
 except (OSError, ValueError) as error:

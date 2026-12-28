@@ -164,6 +164,8 @@ tool_harness_test(
     data = [
         "bazel_patterns.py",
         "check-inventory.sh",
+        "ratchet_moves.py",
+        "size_ratchet.py",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
