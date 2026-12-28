@@ -97,8 +97,15 @@ func earliest(a, b time.Time) time.Time {
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
-	boxes, listErr := twice(func() ([]rolemailbox.Mailbox, error) {
-		boxes, err := e.mail.Waiting(ctx, "")
+	var strays rolemailbox.Strays
+	boxes, listErr := twice(func() (boxes []rolemailbox.Mailbox, err error) {
+		boxes, strays, err = e.mail.All(ctx)
+		if strays.Foreign > 0 {
+			e.logger.ErrorContext(ctx, "messages that lie outside every mailbox are deleted", "messages", strays.Foreign)
+		}
+		for range strays.Foreign {
+			e.signals.Foreign()
+		}
 		for _, box := range boxes {
 			if box.Foreign > 0 {
 				e.logger.ErrorContext(ctx, "messages that are no copies are deleted from a mailbox", "mailbox", box.Name, "messages", box.Foreign)
@@ -109,14 +116,10 @@ func (e *Engine) passMail(ctx context.Context) error {
 		}
 		return boxes, err
 	})
-	unreadable := 0
-	boxes = slices.DeleteFunc(boxes, func(box rolemailbox.Mailbox) bool {
-		if box.Name == "" && box.Unreadable > 0 {
-			unreadable += box.Unreadable
-			e.logger.ErrorContext(ctx, "messages that lie outside every mailbox cannot be read, or are copies of another release", "messages", box.Unreadable)
-		}
-		return box.Name == ""
-	})
+	unreadable := strays.Unreadable
+	if unreadable > 0 {
+		e.logger.ErrorContext(ctx, "messages that lie outside every mailbox cannot be read, or are copies of another release", "messages", unreadable)
+	}
 	sights := make([]mailSight, len(boxes))
 	err := e.each(ctx, len(boxes), func(i int) error {
 		role, err := rolelease.RoleOfMailbox(string(boxes[i].Name))

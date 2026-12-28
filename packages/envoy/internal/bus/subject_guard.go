@@ -116,6 +116,9 @@ type SubjectRead struct {
 	FromServer bool
 }
 
+// Absent says that the subject holds no value: nothing is stored there, or a client deleted what was.
+func (r SubjectRead) Absent() bool { return !r.Listed || r.Marker && !r.FromServer }
+
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	stored, err := listedValue(ctx, api, stream, subject, writer)
 	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer}, err

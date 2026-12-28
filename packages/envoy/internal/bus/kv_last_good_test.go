@@ -93,23 +93,22 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 
 	for name, c := range map[string]struct {
 		stored []func()
-		kind   LeaderKind
 		value  string
 		err    error
 	}{
 		"a key without a value":                 {},
-		"the newest value is good":              {stored: []func(){good("good one"), good("good two")}, kind: LeaderPut, value: "good two"},
-		"a good value under two answers":        {stored: []func(){good("good one"), failure, notFound}, kind: LeaderPut, value: "good one"},
-		"the newest of two good values":         {stored: []func(){good("good one"), good("good two"), failure}, kind: LeaderPut, value: "good two"},
-		"a delete marker":                       {stored: []func(){good("good one"), deleted, failure}, kind: LeaderPut, value: "good one"},
+		"the newest value is good":              {stored: []func(){good("good one"), good("good two")}, value: "good two"},
+		"a good value under two answers":        {stored: []func(){good("good one"), failure, notFound}, value: "good one"},
+		"the newest of two good values":         {stored: []func(){good("good one"), good("good two"), failure}, value: "good two"},
+		"a delete marker":                       {stored: []func(){good("good one"), deleted, failure}, value: "good one"},
 		"answers under a key that had no value": {stored: []func(){failure, notFound}},
 		"as many answers as the bucket keeps":   {stored: []func(){good("good one"), failure, notFound, failure}, err: ErrNoGoodValue},
-		"an answer that copies a good value":    {stored: []func(){good("good one"), copyOf("copied.value")}, kind: LeaderPut, value: "good one"},
-		"an answer that copies a deletion":      {stored: []func(){good("good one"), copyOf("copied.deletion")}, kind: LeaderPut, value: "good one"},
-		"an answer that hides its headers":      {stored: []func(){good("good one"), hidden("")}, kind: LeaderPut, value: "good one"},
-		"a deletion that hides its headers":     {stored: []func(){good("good one"), hidden(kvOperationHeader + ": " + kvDeleteMarker + "\r\n")}, kind: LeaderPut, value: "good one"},
-		"an answer without a header":            {stored: []func(){good("good one"), bare}, kind: LeaderPut, value: "good one"},
-		"a put that names no revision":          {stored: []func(){good("good one"), plain}, kind: LeaderPut, value: "good one"},
+		"an answer that copies a good value":    {stored: []func(){good("good one"), copyOf("copied.value")}, value: "good one"},
+		"an answer that copies a deletion":      {stored: []func(){good("good one"), copyOf("copied.deletion")}, value: "good one"},
+		"an answer that hides its headers":      {stored: []func(){good("good one"), hidden("")}, value: "good one"},
+		"a deletion that hides its headers":     {stored: []func(){good("good one"), hidden(kvOperationHeader + ": " + kvDeleteMarker + "\r\n")}, value: "good one"},
+		"an answer without a header":            {stored: []func(){good("good one"), bare}, value: "good one"},
+		"a put that names no revision":          {stored: []func(){good("good one"), plain}, value: "good one"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := js.PurgeStream(stream); err != nil {
@@ -122,8 +121,8 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 			}
 			stored := last()
 			got, newest, err := kv.LastGood(testwait.Context(t), key, func(value []byte) bool { return string(value[:min(4, len(value))]) == "good" })
-			if got.Kind != c.kind || string(got.Value) != c.value || !errors.Is(err, c.err) {
-				t.Errorf("LastGood = %+v, %v, want kind %d, value %q and error %v", got, err, c.kind, c.value, c.err)
+			if (got.Revision > 0) != (c.value != "") || string(got.Value) != c.value || !errors.Is(err, c.err) {
+				t.Errorf("LastGood = %+v, %v, want value %q and error %v", got, err, c.value, c.err)
 			}
 			if err == nil && len(c.stored) > 0 && newest != stored {
 				t.Errorf("LastGood says that the newest revision is %d, want %d", newest, stored)
@@ -141,8 +140,8 @@ func TestTheNextLeaderReadRefusesAnAnswerForAnotherSubject(t *testing.T) {
 	uri, kv := leaderReadBucket(t, bucket)
 	put(t, kv.Legacy(), "other")
 	refusesOther(t, uri, bucket, "STREAM.MSG.GET", put(t, kv.Legacy(), "asked"), func(kv KeyValue) (uint64, error) {
-		entry, err := kv.valueFromLeader(testwait.Context(t), "asked", 1)
-		return entry.Revision, err
+		value, _, err := kv.valueFromLeader(testwait.Context(t), "asked", 1)
+		return value.Revision, err
 	})
 }
 

@@ -61,17 +61,12 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *SeenLeases, owners 
 			err = fmt.Errorf("bucket %s lets a message end before its time (allow_msg_ttl)", name)
 		case config.DenyPurge && name != bus.RoleOutcomesBucket:
 			err = fmt.Errorf("bucket %s lets nobody delete a key (deny_purge)", name)
+		case config.MaxAge != rolelease.CopyAge && name == bus.RoleOutcomesBucket:
+			err = fmt.Errorf("bucket %s keeps an outcome for %s, not for %s", name, config.MaxAge, rolelease.CopyAge)
 		}
 		if err != nil {
 			return roleservice.Stores{}, nil, err
 		}
-	}
-	outcomes, err := buckets[bus.RoleOutcomesBucket].info(ctx)
-	if err != nil {
-		return roleservice.Stores{}, nil, err
-	}
-	if age := outcomes.Config.MaxAge; age != rolelease.CopyAge {
-		return roleservice.Stores{}, nil, fmt.Errorf("bucket %s keeps an outcome for %s, not for %s", bus.RoleOutcomesBucket, age, rolelease.CopyAge)
 	}
 	mail := jsstore.New(conn)
 	if err := mail.Check(ctx); err != nil {

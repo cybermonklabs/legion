@@ -262,7 +262,7 @@ func listing(t *testing.T, r Rig) {
 		t.Fatalf("with a barrier in each of the %d parts the store holds %q, and lists %q as copies", topology.RoleMailStreams, stored, r.all(t))
 	}
 	good := r.put(t, r.subject("a.b", "1"), "x")
-	boxes, err := r.box().Waiting(t.Context(), "")
+	boxes, _, err := r.box().All(t.Context())
 	if err != nil || len(boxes) != 1 || boxes[0].Name != rolemailbox.Name(mailbox("a.b")) || boxes[0].Unreadable != 0 ||
 		len(boxes[0].Copies) != 1 || boxes[0].Copies[0].Ref != good.Ref {
 		t.Errorf("one copy and the barriers: %+v, %v", boxes, err)
@@ -291,20 +291,15 @@ func strays(t *testing.T, r Rig) {
 		return len(r.Stored(t)) == len(kept)+len(foreign)
 	})
 	for _, deleted := range []int{len(foreign), 0} {
-		boxes, err := r.box().Waiting(t.Context(), "")
+		boxes, strays, err := r.box().All(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		var outside rolemailbox.Mailbox
-		for _, box := range boxes {
-			if box.Name == "" {
-				outside.Foreign, outside.Unreadable = outside.Foreign+box.Foreign, outside.Unreadable+box.Unreadable
-			} else if box.Name != rolemailbox.Name(mailbox("a.b")) || box.Foreign != 0 || len(box.Copies) != 1 || box.Copies[0].Ref != good.Ref {
-				t.Errorf("a mailbox is %+v, want the one copy", box)
-			}
+		if len(boxes) != 1 || boxes[0].Name != rolemailbox.Name(mailbox("a.b")) || boxes[0].Foreign != 0 || len(boxes[0].Copies) != 1 || boxes[0].Copies[0].Ref != good.Ref {
+			t.Errorf("the mailboxes are %+v, want the one copy", boxes)
 		}
-		if outside.Foreign != deleted || outside.Unreadable != 1 {
-			t.Errorf("%d strays are deleted and %d stay, want %d and the one with our header", outside.Foreign, outside.Unreadable, deleted)
+		if strays != (rolemailbox.Strays{Foreign: deleted, Unreadable: 1}) {
+			t.Errorf("the strays are %+v, want %d deleted and the one with our header", strays, deleted)
 		}
 		if left := r.Stored(t); !slices.Equal(left, kept) {
 			t.Errorf("the store holds %q, want %q", left, kept)
@@ -387,7 +382,7 @@ func aimed(t *testing.T, r Rig) {
 		if err := box.Put(t.Context(), to, id, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
 			t.Errorf("put a copy where the answer with %s stands: %v", answer, err)
 		}
-		if _, err := box.Waiting(t.Context(), ""); err != nil {
+		if _, _, err := box.All(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if err := box.Put(t.Context(), to, id, ours, []byte("lands")); err != nil {

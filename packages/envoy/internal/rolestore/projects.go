@@ -62,7 +62,7 @@ func (p *projects) private(ctx context.Context, project string) (bool, error) {
 		return false, errListNotWhole
 	}
 	own, err := p.read(ctx, project)
-	if err != nil || own.Listed && (!own.Marker || own.FromServer) {
+	if err != nil || !own.Absent() {
 		return true, err
 	}
 	again, err := p.read(ctx, bus.PrivateProjectsSyncedKey)

@@ -74,12 +74,12 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 				return roleservice.Record{}, errOlder
 			}
 			if last.Revision == newest {
-				record := roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}
+				record := roleservice.Record{Found: newest > 0, Value: last.Value, Revision: newest}
 				b.seen.saw(key, seen, record)
 				return record, nil
 			}
 			var landed bool
-			if last.Kind == bus.LeaderPut {
+			if last.Revision > 0 {
 				landed, err = b.Write(ctx, key, last.Value, newest)
 			} else {
 				landed, err = b.Delete(ctx, key, newest)

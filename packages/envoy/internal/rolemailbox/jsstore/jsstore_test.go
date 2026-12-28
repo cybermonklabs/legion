@@ -485,7 +485,7 @@ func TestARestoredSnapshotHasEachCopy(t *testing.T) {
 	want := []rolemailbox.Mailbox{{Name: mailboxAB, Copies: []rolemailbox.Waits{
 		{Ref: first.Ref, First: first.First, Note: "record of 1"}, {Ref: second.Ref, First: second.First, Note: "record of 2"},
 	}}}
-	if boxes, err := box.Waiting(t.Context(), ""); err != nil || !reflect.DeepEqual(boxes, want) {
+	if boxes, _, err := box.All(t.Context()); err != nil || !reflect.DeepEqual(boxes, want) {
 		t.Errorf("the restored mailboxes are %+v (%v), want %+v", boxes, err, want)
 	}
 	if left := streamState(t, js, ofAB.Name()).Msgs; left != 3 {

@@ -116,6 +116,10 @@ type Mailbox struct {
 	Foreign    int
 }
 
+// Strays counts the messages of a store that lie outside every mailbox: those that All deleted, and those that
+// cannot be read or have a note.
+type Strays struct{ Foreign, Unreadable int }
+
 // End is how a copy ended without a receipt: by its age, or refused for the reason of its reader.
 type End struct {
 	Expired bool
@@ -320,36 +324,39 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 
 func inStoredOrder(a, b Waits) int { return cmp.Compare(a.Sequence, b.Sequence) }
 
-// Waiting lists the mailbox of a name if it holds a copy, and every such mailbox for an empty name. A
-// copy never changes, so each one is read once and then remembered: a call reads only what is new,
-// what it could not read before, and what looks due. Nothing may be ended by what Waiting says. No
-// call takes from another one a copy that it listed: the memory saves reads, and each call answers
-// from what it listed itself. It deletes each message that is no copy.
-//
-// For an empty name the parts of the store are read side by side, and an error can come beside mailboxes: then
-// those of a part that gave no answer are missing. A mailbox without a name counts the strays of a part.
+// Waiting lists the mailbox of a name if it holds a copy. A copy never changes, so each one is read once
+// and then remembered: a call reads only what is new, what it could not read before, and what looks due.
+// Nothing may be ended by what Waiting says. No call takes from another one a copy that it listed: the
+// memory saves reads, and each call answers from what it listed itself. It deletes each message that is no
+// copy.
 func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) {
-	if of != "" {
-		return b.waiting(ctx, of, true)
-	}
+	return b.waiting(ctx, of, true)
+}
+
+// All lists every mailbox that holds a copy, as Waiting does for one, and ends the strays. The parts of the
+// store are read side by side, and an error can come beside mailboxes: then those of a part that gave no
+// answer are missing.
+func (b *Box) All(ctx context.Context) ([]Mailbox, Strays, error) {
 	parts := b.Store.Parts(ctx)
 	if !slices.ContainsFunc(parts, func(p Part) bool { return p.Err != nil }) {
 		b.forget("", parts...)
 	}
-	found, failed := make([][]Mailbox, len(parts)), make([]error, len(parts))
+	found, strays, failed := make([][]Mailbox, len(parts)), make([]Strays, len(parts)), make([]error, len(parts))
 	var group sync.WaitGroup
 	for i, part := range parts {
 		if failed[i] = part.Err; part.Err == nil {
 			group.Go(func() {
 				found[i], failed[i] = b.look(ctx, part.Subjects, true)
-				if len(part.Strays) > 0 {
-					found[i] = append(found[i], b.endStrays(ctx, i, part.Strays))
-				}
+				strays[i] = b.endStrays(ctx, i, part.Strays)
 			})
 		}
 	}
 	group.Wait()
-	return slices.Concat(found...), errors.Join(failed...)
+	var all Strays
+	for _, s := range strays {
+		all.Foreign, all.Unreadable = all.Foreign+s.Foreign, all.Unreadable+s.Unreadable
+	}
+	return slices.Concat(found...), all, errors.Join(failed...)
 }
 
 func (b *Box) waiting(ctx context.Context, of Name, cleans bool) ([]Mailbox, error) {
@@ -435,7 +442,7 @@ func (b *Box) look(ctx context.Context, subjects []string, cleans bool) ([]Mailb
 	return boxes, nil
 }
 
-func (b *Box) endStrays(ctx context.Context, part int, subjects []string) (box Mailbox) {
+func (b *Box) endStrays(ctx context.Context, part int, subjects []string) (ended Strays) {
 	var mu sync.Mutex
 	var group errgroup.Group
 	group.SetLimit(readsAtOncePerPart)
@@ -448,15 +455,15 @@ func (b *Box) endStrays(ctx context.Context, part int, subjects []string) (box M
 			mu.Lock()
 			defer mu.Unlock()
 			if err == nil {
-				box.Foreign++
+				ended.Foreign++
 			} else if !errors.Is(err, ErrGone) {
-				box.Unreadable++
+				ended.Unreadable++
 			}
 			return nil
 		})
 	}
 	_ = group.Wait()
-	return box
+	return ended
 }
 
 func (b *Box) read(ctx context.Context, subjects []string, take func(i int, c Copy, m memo, err error)) error {

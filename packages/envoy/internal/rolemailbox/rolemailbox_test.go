@@ -316,7 +316,13 @@ func TestWaiting(t *testing.T) {
 	store := f.watch()
 	expect := func(step string, of rolemailbox.Name, read string, want ...string) {
 		t.Helper()
-		boxes, err := f.Waiting(t.Context(), of)
+		var boxes []rolemailbox.Mailbox
+		var err error
+		if of == "" {
+			boxes, _, err = f.All(t.Context())
+		} else {
+			boxes, err = f.Waiting(t.Context(), of)
+		}
 		var got []string
 		for _, box := range boxes {
 			text := strings.TrimPrefix(string(box.Name), "notifications.envoy.mailbox.role.ACME.") + ":"
@@ -370,7 +376,7 @@ func TestWaiting(t *testing.T) {
 	end(z)
 	expect("one stored again under its id is young", "", "a d e", "one: b, due false, unreadable 0", old, lost)
 	f.store.StopLeader(true)
-	if got, err := f.Waiting(t.Context(), ""); !errors.Is(err, rolemailbox.ErrTryAgain) || got != nil {
+	if got, _, err := f.All(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) || got != nil {
 		t.Errorf("without a leader: %+v, %v", got, err)
 	}
 }
@@ -384,7 +390,7 @@ func TestAPartWithoutALeaderHidesNoOther(t *testing.T) {
 	f.put(t, broken, "c", "x")
 	list := func(step string, want error, names ...rolemailbox.Name) {
 		t.Helper()
-		boxes, err := f.Waiting(t.Context(), "")
+		boxes, _, err := f.All(t.Context())
 		var got []rolemailbox.Name
 		for _, box := range boxes {
 			got = append(got, box.Name)
@@ -436,7 +442,7 @@ func TestAPageOfAKnownMailboxReadsOnlyWhatItGives(t *testing.T) {
 	for _, id := range strings.Fields(numbered(1, 150)) {
 		f.put(t, inbox, rolemailbox.ID(id), id)
 	}
-	if _, err := f.Waiting(t.Context(), ""); err != nil {
+	if _, _, err := f.All(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	store.reads()
@@ -516,7 +522,7 @@ func TestAnOldListTakesNoCopyFromAnotherCall(t *testing.T) {
 	}
 	go func() {
 		defer close(ended)
-		if _, err := f.Waiting(t.Context(), ""); err != nil {
+		if _, _, err := f.All(t.Context()); err != nil {
 			t.Error(err)
 		}
 	}()
@@ -544,7 +550,7 @@ func TestASlowMailboxHoldsUpNoOther(t *testing.T) {
 	}
 	go func() {
 		defer close(ended)
-		if boxes, err := f.Waiting(t.Context(), ""); err != nil || len(boxes) != 2 {
+		if boxes, _, err := f.All(t.Context()); err != nil || len(boxes) != 2 {
 			t.Errorf("the slow list: %+v, %v", boxes, err)
 		}
 	}()

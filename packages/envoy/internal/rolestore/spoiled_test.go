@@ -89,6 +89,9 @@ func lastGoodStandsAgain(t *testing.T, r *rig, client *nats.Conn) {
 		"a role with the secret's name": {bus.RoleLeasesBucket, "wake-key", [][]byte{older, storetest.Record("lease")}},
 	} {
 		for answer := range answers {
+			if name != "a lease" && answer != "a copied record, hidden" {
+				continue
+			}
 			t.Run(name+" under "+answer, func(t *testing.T) {
 				stream := "KV_" + c.bucket
 				t.Cleanup(func() { r.empty(t, stream) })

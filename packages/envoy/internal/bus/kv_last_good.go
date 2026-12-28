@@ -13,6 +13,12 @@ import (
 // can have stood there before them.
 var ErrNoGoodValue = errors.New("no value that the bucket still has of the key is good")
 
+// KeptValue is a value of a key that a bucket still has, and its revision, 0 for none.
+type KeptValue struct {
+	Value    []byte
+	Revision uint64
+}
+
 // LastGood reads the newest good value of key at the leader of its stream. It is for a bucket that keeps
 // several values of a key because one can be spoiled: whoever may ask the server something can have the
 // answer stored under any key, over the value that stood there. It needs the rights to ask STREAM.INFO and
@@ -24,44 +30,46 @@ var ErrNoGoodValue = errors.New("no value that the bucket still has of the key i
 // that the server stores drops good values unseen.
 //
 // newest is the revision that key has now, 0 for none. If it is not last.Revision, the newest value is
-// spoiled, and a caller that may write puts last back with a write that expects newest. last is LeaderAbsent
-// if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know that, and
-// ErrUnreadableSubject if the leader lists a value that it does not return.
-func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last LeaderEntry, newest uint64, err error) {
-	isGood := func(e LeaderEntry) bool { return e.Kind == LeaderPut && good(e.Value) }
+// spoiled, and a caller that may write puts last back with a write that expects newest. last is empty, with
+// the revision 0, if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know
+// that, and ErrUnreadableSubject if the leader lists a value that it does not return.
+func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last KeptValue, newest uint64, err error) {
 	for range 2 {
-		now, err := kv.valueFromLeader(ctx, key, 0)
-		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) || isGood(now) {
-			return now, now.Revision, err
+		now, replaces, err := kv.valueFromLeader(ctx, key, 0)
+		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+			return KeptValue{}, 0, err
+		}
+		if replaces && good(now.Value) {
+			return now, now.Revision, nil
 		}
 		listed, most, err := kv.valuesListed(ctx, key)
 		if err != nil {
-			return LeaderEntry{}, 0, err
+			return KeptValue{}, 0, err
 		}
-		last, newest = LeaderEntry{}, 0
+		last, newest = KeptValue{}, 0
 		read := 0
 		for ; read < listed; read++ {
-			entry, err := kv.valueFromLeader(ctx, key, newest+1)
+			value, replaces, err := kv.valueFromLeader(ctx, key, newest+1)
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				break
 			}
 			if err != nil {
-				return LeaderEntry{}, 0, err
+				return KeptValue{}, 0, err
 			}
-			newest = entry.Revision
-			if isGood(entry) {
-				last = entry
+			newest = value.Revision
+			if replaces && good(value.Value) {
+				last = value
 			}
 		}
 		switch {
 		case read < listed:
-		case last.Kind == LeaderAbsent && listed >= most:
-			return LeaderEntry{}, 0, fmt.Errorf("key %s of KV bucket %s: %w", key, kv.Bucket(), ErrNoGoodValue)
+		case last.Revision == 0 && listed >= most:
+			return KeptValue{}, 0, fmt.Errorf("key %s of KV bucket %s: %w", key, kv.Bucket(), ErrNoGoodValue)
 		default:
 			return last, newest, nil
 		}
 	}
-	return LeaderEntry{}, 0, &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + key}
+	return KeptValue{}, 0, &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + key}
 }
 
 func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most int, err error) {
@@ -75,8 +83,9 @@ func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most i
 	return int(page.State.Subjects[subjectsPrefix(kv.Bucket())+key]), int(page.Config.MaxMsgsPerSubject), nil
 }
 
-// valueFromLeader reads the first value of key from a revision on, or its newest value for 0.
-func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64) (LeaderEntry, error) {
+// valueFromLeader reads the first value of key from a revision on, or its newest value for 0. replaces says that
+// a client surely wrote it over the revision that it names.
+func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64) (value KeptValue, replaces bool, err error) {
 	subject := subjectsPrefix(kv.Bucket()) + key
 	var ask any = struct {
 		LastFor string `json:"last_by_subj"`
@@ -97,19 +106,17 @@ func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64)
 			} `json:"message"`
 		}
 		if err := kv.askLeader(ctx, "STREAM.MSG.GET", key, ask, &stored); err != nil {
-			return LeaderEntry{}, err
+			return KeptValue{}, false, err
 		}
 		message := stored.Message
 		if message.Subject != subject {
 			continue
 		}
-		_, replaces := ClientHeader(message.Header, nats.ExpectedLastSubjSeqHdr)
-		if _, marks := ClientHeader(message.Header, kvOperationHeader); !replaces || marks {
-			return LeaderEntry{Kind: LeaderServerWritten, Revision: message.Sequence}, nil
-		}
-		return LeaderEntry{Kind: LeaderPut, Revision: message.Sequence, Value: message.Data}, nil
+		_, named := ClientHeader(message.Header, nats.ExpectedLastSubjSeqHdr)
+		_, marks := ClientHeader(message.Header, kvOperationHeader)
+		return KeptValue{message.Data, message.Sequence}, named && !marks, nil
 	}
-	return LeaderEntry{}, fmt.Errorf("read a value of key %s of KV bucket %s: %w", key, kv.Bucket(), ErrOtherSubject)
+	return KeptValue{}, false, fmt.Errorf("read a value of key %s of KV bucket %s: %w", key, kv.Bucket(), ErrOtherSubject)
 }
 
 func (kv KeyValue) askLeader(ctx context.Context, call, key string, ask, answer any) error {
@@ -140,9 +147,9 @@ func (kv KeyValue) askLeader(ctx context.Context, call, key string, ask, answer 
 }
 
 // DeleteThrough deletes the values of key up to a revision, in one step at the leader and without a marker.
-// It says whether key has none then: a newer value stays. It needs the right to ask STREAM.PURGE of the
-// stream, beside those of LastGood.
-func (kv KeyValue) DeleteThrough(ctx context.Context, key string, revision uint64) (gone bool, err error) {
+// It says whether this call deleted the last one: a newer value stays, and somebody else can have been faster. It
+// needs the right to ask STREAM.PURGE of the stream, beside those of LastGood.
+func (kv KeyValue) DeleteThrough(ctx context.Context, key string, revision uint64) (bool, error) {
 	if err := kv.deleteCheck(key); err != nil {
 		return false, err
 	}
@@ -153,7 +160,10 @@ func (kv KeyValue) DeleteThrough(ctx context.Context, key string, revision uint6
 		Subject string `json:"filter"`
 		Below   uint64 `json:"seq"`
 	}{subjectsPrefix(kv.Bucket()) + key, revision + 1}
-	if err := kv.askLeader(ctx, "STREAM.PURGE", key, purge, &struct{}{}); err != nil {
+	var answer struct {
+		Purged uint64 `json:"purged"`
+	}
+	if err := kv.askLeader(ctx, "STREAM.PURGE", key, purge, &answer); err != nil || answer.Purged == 0 {
 		return false, err
 	}
 	left, _, err := kv.valuesListed(ctx, key)
