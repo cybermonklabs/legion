@@ -64,25 +64,10 @@ func (a *AgentListener) priorWorkerTurns(ctx context.Context, run *goingrun.Clai
 		turn.Issue = target.Issue
 		turns = append(turns, turn.Turn)
 	}
-	if a.private != nil && len(turns) != 0 {
-		return a.carryPriorWorkerSources(ctx, run, turns)
-	}
 	return turns, nil
 }
 
-func (a *AgentListener) carryPriorWorkerSources(ctx context.Context, run *goingrun.Claimed, turns []agentwire.Turn) ([]agentwire.Turn, *agentwire.Error) {
-	tx, err := a.s.deps.Store.Pool.Begin(ctx)
-	if err != nil {
-		return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := goingrun.LockLease(ctx, tx, run.ID, run.LeaseToken); err != nil {
-		return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
-	}
-	caller, refusal := a.authorizeCallOn(ctx, tx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken}, true)
-	if refusal != nil {
-		return nil, refusal
-	}
+func (a *AgentListener) carryPriorWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run string, turns []agentwire.Turn) ([]agentwire.Turn, error) {
 	kept := turns[:0]
 	for _, turn := range turns {
 		if err := checkReleasedWorkerSources(ctx, tx, caller, turn.Run, turn.Issue, false); err != nil {
@@ -90,30 +75,32 @@ func (a *AgentListener) carryPriorWorkerSources(ctx context.Context, run *goingr
 			if errors.As(err, &denied) && denied.Code == agentwire.CodeCallRefused {
 				continue
 			}
-			return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
+			return nil, err
 		}
-		if _, err := tx.Exec(ctx, `
-			insert into going_run_sources (run_id, tool, arguments, path)
-			select $1::uuid, tool, arguments, path from going_run_sources where run_id = $2::uuid
-			union all
-			select $1::uuid, $3::text, null::jsonb, $4::text
-			on conflict (run_id, tool, path) do nothing
-		`, run.ID, turn.Run, agentwire.ReadProgress, "/api/v2/issues/"+turn.Issue); err != nil {
-			return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
+		rows, err := tx.Query(ctx, `select tool, array_agg(path order by path) from going_run_sources
+			where run_id = $1::uuid group by tool order by tool`, turn.Run)
+		if err != nil {
+			return nil, err
+		}
+		type sourcePaths struct {
+			tool  string
+			paths []string
+		}
+		sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (sourcePaths, error) {
+			var source sourcePaths
+			err := row.Scan(&source.tool, &source.paths)
+			return source, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, sourcePaths{tool: agentwire.ReadProgress, paths: []string{"/api/v2/issues/" + turn.Issue}})
+		for _, source := range sources {
+			if err := recordGoingSources(ctx, tx, run, source.tool, source.paths, nil); err != nil {
+				return nil, err
+			}
 		}
 		kept = append(kept, turn)
-	}
-	var count int
-	if err := tx.QueryRow(ctx, `select count(*) from (
-		select from going_run_sources where run_id = $1::uuid limit $2
-	) sources`, run.ID, goingSourceLimit+1).Scan(&count); err != nil {
-		return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
-	}
-	if count > goingSourceLimit {
-		return nil, goingAgentRefusal(agentwire.CodeCallRefused, "too many released sources to recheck")
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
 	}
 	return kept, nil
 }

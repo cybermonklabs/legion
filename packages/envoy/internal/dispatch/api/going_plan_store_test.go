@@ -16,8 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -428,6 +431,259 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	e4RequireBlockers(t, "stored before", before, kept)
 	e4RequireBlockers(t, "stored after", after, kept, added)
 	e4RequireBlockers(t, "stored delta arguments, not the visible replacement list", arguments, added)
+}
+
+func TestCommandTokenReviewKeepsItsRelationshipView(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"needs_add", "parent"} {
+		for _, concurrent := range []bool{false, true} {
+			name := field
+			if concurrent {
+				name += "/changed_after_approval"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				w := newCommandWitness(t)
+				privateParent := createTestIssue(t, w.bob, "VAULT", "Private parent")
+				privateBlocker := createProjectIssue(t, w.bob, "VAULT", "Private blocker", "")
+				later := createProjectIssue(t, w.bob, "VAULT", "Later private relationship", "")
+				target := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry timetable")
+				added := createProjectIssue(t, w.alice, commandWitnessProject, "Another ferry timetable", "")
+				patch := func(body map[string]any) {
+					t.Helper()
+					requireCommandStatus(t, "change target relationship", dispatchRequest(t, w.alice,
+						http.MethodPatch, "/api/v2/issues/"+target, body, ""), http.StatusOK)
+				}
+				patch(map[string]any{"parent": privateParent, "blocked_by": []string{privateBlocker}, "priority": 2})
+				s7Exec(t, w.db, `update projects set owner=$1, visibility='private' where key='VAULT'`, commandWitnessBob)
+				seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", "VAULT")
+				token := mintPersonalToken(t, w.alice, "", "restricted planner", []string{model.ScopePerson})
+				hidden := privateBlocker
+				if field == "parent" {
+					hidden = privateParent
+				}
+				source := "/api/v2/issues/" + hidden
+				requireCommandStatus(t, "approver can read the previous relationship", dispatchRequest(t, w.alice,
+					http.MethodGet, source, nil, ""), http.StatusOK)
+				requireCommandStatus(t, "original token cannot read it", agentRequest(t, w.handler,
+					http.MethodGet, source, nil, token.Token), http.StatusNotFound)
+				change := agentwire.PlanChange{Tool: "dispatch_issue_blocker_add", Arguments: commandJSON(t, map[string]any{
+					"issue": target, "blocked_by": []string{added},
+				})}
+				if field == "parent" {
+					change = agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]any{
+						"issue": target, "parent": added,
+					})}
+				}
+				path, client := proposeCommandWithToken(t, w, token, change)
+				plan := w.readPlan(t, path)
+				reviewed := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+				requireCommandStatus(t, "approve under the original view", reviewed, http.StatusOK)
+				approved := decodeBody[goingplan.Plan](t, reviewed)
+				if approved.State != "approved" {
+					t.Fatalf("unchanged reviewed values did not approve: %s", reviewed.Body)
+				}
+				checkNoHiddenKey := func() {
+					t.Helper()
+					var shown string
+					if err := w.db.Pool.QueryRow(t.Context(), `select shown::text from going_plan_rows
+						where run_id=$1 and plan=$2 and row=0`, plan.Run, plan.Number).Scan(&shown); err != nil {
+						t.Fatal(err)
+					}
+					for _, key := range []string{privateParent, privateBlocker} {
+						if strings.Contains(shown, key) || strings.Contains(reviewed.Body.String(), key) {
+							t.Fatalf("plan stored or returned the original token's hidden relationship: %s / %s", shown, reviewed.Body)
+						}
+					}
+				}
+				checkNoHiddenKey()
+				if concurrent {
+					if field == "parent" {
+						patch(map[string]any{"parent": later})
+					} else {
+						patch(map[string]any{"blocked_by": []string{later}})
+					}
+					before := w.issues(t)
+					_, err := client.Call(t.Context(), firstApprovedCommandCall(t, client, plan.Run))
+					requireAgentCode(t, err, agentwire.CodeRowWaits)
+					w.unchanged(t, before)
+					waiting := w.readPlan(t, path)
+					if waiting.Number != plan.Number || waiting.Version == approved.Version || waiting.State != "waiting" {
+						t.Fatalf("changed relationship did not return the same numbered plan for review: %+v", waiting)
+					}
+					return
+				}
+				applyCommandRows(t, client, plan.Run, []int{0})
+				requireRelationship := func(parent string, blockers ...string) {
+					t.Helper()
+					res := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+target, nil, "")
+					requireCommandStatus(t, "read the relationship", res, http.StatusOK)
+					issue := decodeBody[model.Issue](t, res)
+					if issue.Parent == nil || *issue.Parent != parent {
+						t.Fatalf("parent did not match %s: %s", parent, res.Body)
+					}
+					slices.Sort(blockers)
+					if !slices.Equal(issue.BlockedBy, blockers) {
+						t.Fatalf("blockers did not match %v: %s", blockers, res.Body)
+					}
+				}
+				if field == "parent" {
+					requireRelationship(added, privateBlocker)
+				} else {
+					requireRelationship(privateParent, privateBlocker, added)
+				}
+				done := w.readPlan(t, path)
+				if done.Number != plan.Number || done.State != "done" || done.Rows[0].State != "done" {
+					t.Fatalf("real write did not complete the numbered row: %+v", done)
+				}
+				checkNoHiddenKey()
+				requireCommandStatus(t, "undo the approved relationship change", reverseCommand(w.alice, path), http.StatusOK)
+				requireRelationship(privateParent, privateBlocker)
+			})
+		}
+	}
+}
+
+func TestCommandInheritedPriorityApprovalTransfersTokenAuthority(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"review", "call", "approver_signed_out"} {
+		for _, ended := range []string{"revoked", "expired"} {
+			t.Run(stage+"/"+ended, func(t *testing.T) {
+				t.Parallel()
+				w := newCommandWitness(t)
+				source := createTestIssue(t, w.bob, "VAULT", "Private priority source")
+				requireCommandStatus(t, "set inherited priority", dispatchRequest(t, w.bob, http.MethodPatch,
+					"/api/v2/issues/"+source, map[string]int{"priority": 1}, ""), http.StatusOK)
+				child := w.newChild(t, "Original ferry timetable", source)
+				s7Exec(t, w.db, `update projects set owner=$1, visibility='private' where key='VAULT'`, commandWitnessBob)
+				requireCommandStatus(t, "the browser cannot read the priority source", dispatchRequest(t, w.alice,
+					http.MethodGet, "/api/v2/issues/"+source, nil, ""), http.StatusNotFound)
+				token := mintPersonalToken(t, w.alice, "", "priority planner", []string{model.ScopePerson})
+				const revised = "Approved ferry timetable"
+				change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]any{
+					"issue": child, "priority": nil, "title": revised,
+				})}
+				path, client := proposeCommandWithToken(t, w, token, change)
+				plan := w.readPlan(t, path)
+				selfReview := agentRequest(t, w.handler, http.MethodPut, path+"/plan-review", map[string]any{
+					"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []commandTick{{Row: 0, Tick: true}},
+				}, token.Token)
+				requireRefused(t, selfReview, http.StatusForbidden, apicode.OAuthScopeRequired.Name())
+				requireInheritedPriority := func(before json.RawMessage) {
+					t.Helper()
+					var priority struct {
+						Resolved *int    `json:"resolved_priority"`
+						From     *string `json:"priority_from"`
+					}
+					if err := json.Unmarshal(before, &priority); err != nil || priority.Resolved == nil || *priority.Resolved != 1 ||
+						priority.From != nil || strings.Contains(string(before), source) {
+						t.Fatalf("want numeric inherited priority and a hidden source: %s (%v)", before, err)
+					}
+				}
+				endToken := func() {
+					t.Helper()
+					if ended == "revoked" {
+						s7Exec(t, w.db, `update agent_tokens set revoked_at=clock_timestamp() where id=$1`, token.ID)
+					} else {
+						s7Exec(t, w.db, `update agent_tokens set expires_at=clock_timestamp() where id=$1`, token.ID)
+					}
+				}
+				before := w.issues(t)
+				if stage == "review" {
+					endToken()
+					requireRefused(t, w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusConflict, apicode.GoingPlanChanged.Name())
+					w.unchanged(t, before)
+					kept := w.readPlan(t, path)
+					if kept.Number != plan.Number || kept.Version != plan.Version || kept.Rows[0].State != "waiting" {
+						t.Fatalf("ended starting token changed the plan: %+v", kept)
+					}
+					return
+				}
+				requireInheritedPriority(plan.Rows[0].Before)
+				approval := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+				requireCommandStatus(t, "approve before ending the starting token", approval, http.StatusOK)
+				requireInheritedPriority(decodeBody[goingplan.Plan](t, approval).Rows[0].Before)
+				endToken()
+				if stage == "approver_signed_out" {
+					call := firstApprovedCommandCall(t, client, plan.Run)
+					s7Exec(t, w.db, `update user_sessions set generation=generation+1 where login=$1`, commandWitnessAlice)
+					_, err := client.Call(t.Context(), call)
+					var refused *agentwire.Error
+					if !errors.As(err, &refused) || (refused.Code != agentwire.CodeWriteNotApproved &&
+						(refused.Code != agentwire.CodeGrantEnded || refused.Reason != goingGrantSessionEnded)) {
+						t.Fatalf("the write did not refuse the approving sign-in after sign-out: %v", err)
+					}
+					w.unchanged(t, before)
+					return
+				}
+				applyCommandRows(t, client, plan.Run, []int{0})
+				e4IssueTitle(t, w.alice, child, "", revised)
+				requireInheritedPriority(w.readPlan(t, path).Rows[0].Before)
+				requireCommandStatus(t, "undo the approved priority plan", reverseCommand(w.alice, path), http.StatusOK)
+				e4IssueTitle(t, w.alice, child, "", "Original ferry timetable")
+			})
+		}
+	}
+}
+
+func proposeCommandWithToken(t *testing.T, w commandWitness, token agentTokenResponse, change agentwire.PlanChange) (string, agentwire.Client) {
+	t.Helper()
+	id := s7CreatedRun(t, agentRequest(t, w.handler, http.MethodPost, commandBarRuns,
+		goingRunInput{Words: "Review the ferry timetable", Line: agentwire.LineDo}, token.Token))
+	client, request := e4Lease(t, w.server, id)
+	request.Proposal = &agentwire.PlanProposal{Summary: "Review the ferry timetable", Changes: []agentwire.PlanChange{change}}
+	answer, err := client.Call(t.Context(), request)
+	if err != nil || answer.Status != http.StatusOK || answer.Cut {
+		t.Fatalf("token could not propose the change: HTTP %d %s, %v", answer.Status, answer.Body, err)
+	}
+	return commandBarRuns + "/" + id, client
+}
+
+func firstApprovedCommandCall(t *testing.T, client agentwire.Client, id string) agentwire.CallRequest {
+	t.Helper()
+	run, step := claimCommandRows(t, client, id, []int{0})
+	row := run.Rows[0]
+	return agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+		Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+}
+
+func TestCommandTokenReviewRefusesAHiddenPriorityZeroSource(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	source := createTestIssue(t, w.bob, "VAULT", "Private priority source")
+	setPriority := func(n int) {
+		t.Helper()
+		requireCommandStatus(t, "set source priority", dispatchRequest(t, w.bob, http.MethodPatch,
+			"/api/v2/issues/"+source, map[string]int{"priority": n}, ""), http.StatusOK)
+	}
+	setPriority(1)
+	child := w.newChild(t, "Original ferry timetable", source)
+	requireCommandStatus(t, "give the child an explicit priority", dispatchRequest(t, w.alice, http.MethodPatch,
+		"/api/v2/issues/"+child, map[string]int{"priority": 2}, ""), http.StatusOK)
+	s7Exec(t, w.db, `update projects set owner=$1, visibility='private' where key='VAULT'`, commandWitnessBob)
+	seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", "VAULT")
+	token := mintPersonalToken(t, w.alice, "", "priority planner without p0", []string{model.ScopePerson})
+	requireCommandStatus(t, "browser can read the priority source", dispatchRequest(t, w.alice, http.MethodGet,
+		"/api/v2/issues/"+source, nil, ""), http.StatusOK)
+	requireCommandStatus(t, "starting token cannot read the source", agentRequest(t, w.handler, http.MethodGet,
+		"/api/v2/issues/"+source, nil, token.Token), http.StatusNotFound)
+	change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]any{
+		"issue": child, "priority": nil, "title": "Approved ferry timetable",
+	})}
+	path, _ := proposeCommandWithToken(t, w, token, change)
+	plan := w.readPlan(t, path)
+	setPriority(0)
+	before := w.issues(t)
+	review := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+	requireRefused(t, review, http.StatusBadRequest, apicode.GoingPlanReviewInput.Name())
+	if !strings.Contains(review.Body.String(), "p0 scope") || strings.Contains(review.Body.String(), source) {
+		t.Fatalf("priority refusal did not preserve the original token's view: %s", review.Body)
+	}
+	w.unchanged(t, before)
+	kept := w.readPlan(t, path)
+	if kept.Number != plan.Number || kept.Version != plan.Version || kept.Rows[0].State != "waiting" {
+		t.Fatalf("the refused approval replaced the waiting row: %+v", kept)
+	}
 }
 
 func e4RequireBlockers(t *testing.T, surface string, value json.RawMessage, want ...string) {

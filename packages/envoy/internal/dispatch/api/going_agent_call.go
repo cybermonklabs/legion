@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -52,7 +53,8 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller)
-		if a.private != nil && request.Row == nil && !goingWriteTool(request.Tool) && (refusal != nil || answer.Status == http.StatusOK && !answer.Cut) {
+		if request.Row == nil && !goingWriteTool(request.Tool) &&
+			(a.private != nil && refusal != nil || answer.Status == http.StatusOK && !answer.Cut) {
 			return answer, refusal
 		}
 	case agentwire.KindReadType:
@@ -73,6 +75,9 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 			return a.workerBlockCall(ctx, request)
 		}
 		answer, refusal = a.blockCall(ctx, a.s.deps.Store.Pool, request, caller)
+		if refusal == nil && answer.Status == http.StatusOK {
+			return a.releaseWorkerBlock(ctx, request, answer)
+		}
 	case agentwire.KindPlan:
 		return a.planCall(ctx, request, caller, woken)
 	default:
@@ -122,6 +127,16 @@ func (a *AgentListener) authorizeWorker(ctx context.Context, request agentwire.C
 		refusal = check()
 	}
 	return caller, refusal
+}
+
+func (a *AgentListener) releaseWorkerBlock(ctx context.Context, request agentwire.CallRequest, answer agentwire.CallAnswer) (agentwire.CallAnswer, *agentwire.Error) {
+	err := goingrun.WithLeasedPublication(a.workerReleaseContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) error {
+		return a.confirmWorkerPublication(ctx, tx, request.Run, request.LeaseToken)
+	})
+	if err != nil {
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	return answer, nil
 }
 
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
@@ -245,41 +260,46 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
-	if a.private != nil && answer.Status == http.StatusOK {
-		if request.Tool == agentwire.ReadRoster || route.issue != "" {
-			if answer.Cut {
-				answer.Body = nil
-				return answer, nil
-			}
-			var projected []string
-			var err error
-			if request.Tool == agentwire.ReadRoster {
-				projected, err = goingRosterSources(answer.Body)
-				paths = nil
-			} else {
-				projected, err = goingIssueRelationshipSources(answer.Body)
-			}
-			if err != nil {
-				return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
-			}
-			paths = append(paths, projected...)
+	if answer.Status != http.StatusOK {
+		return answer, nil
+	}
+	if answer.Cut && (request.Tool == agentwire.ReadProgress || request.Tool == agentwire.ReadRoster) {
+		answer.Body = nil
+		return answer, nil
+	}
+	var projected []string
+	var err error
+	switch request.Tool {
+	case agentwire.ReadRoster:
+		projected, err = goingRosterSources(answer.Body)
+		paths = nil
+	case agentwire.ReadProgress:
+		projected, err = goingIssueRelationshipSources(answer.Body, route.project != "")
+	}
+	if err != nil {
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	paths = append(paths, projected...)
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	err = goingrun.WithLeasedPublication(a.workerReleaseContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) error {
+		current, refusal := a.authorizeCallOn(ctx, tx, request, true)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
 		}
-		err := goingrun.WithLeasedPublication(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) error {
-			current, refusal := a.authorizeCallOn(ctx, tx, request, true)
-			if refusal != nil {
-				return a.markDeniedPublication(refusal)
-			}
-			if err := checkWorkerSourcePaths(ctx, tx, current, request.Tool, paths); err != nil {
-				return a.markDeniedPublication(err)
-			}
-			if _, refusal := holdGoingCookie(ctx, tx, request.Run); refusal != nil {
-				return a.markDeniedPublication(refusal)
-			}
-			return recordGoingSources(ctx, tx, request.Run, request.Tool, paths, request.Arguments)
-		})
-		if err != nil {
-			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		if err := recordGoingSources(ctx, tx, request.Run, request.Tool, paths, nil); err != nil {
+			return err
 		}
+		if err := checkWorkerSourcePaths(ctx, tx, current, request.Tool, paths); err != nil {
+			return a.markDeniedPublication(err)
+		}
+		if _, refusal := holdGoingCookie(ctx, tx, request.Run); refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		return goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken)
+	})
+	if err != nil {
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return answer, nil
 }
