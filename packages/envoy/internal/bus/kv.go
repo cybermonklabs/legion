@@ -372,10 +372,10 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 	)
 	if kv.owner != nil && kv.owner.streamMessageReads {
 		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-			return kv.newestMessage(key, opt)
+			return kv.newestMessage("STREAM.MSG.GET", key, opt)
 		})
 	} else {
-		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
+		message, err = kv.newestMessage("DIRECT.GET", key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
 	}
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
@@ -933,7 +933,7 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 		}
 		return newest.Revision(), nil
 	}
-	message, err := kv.newestMessage(key, nats.DirectGet(), nats.Context(ctx))
+	message, err := kv.newestMessage("DIRECT.GET", key, nats.DirectGet(), nats.Context(ctx))
 	if err != nil || kvOperation(message.Header) == nats.KeyValuePut {
 		return 0, err
 	}

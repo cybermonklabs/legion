@@ -87,6 +87,20 @@ func fieldCount(fields []string, key string) int {
 	return n
 }
 
+func webhookLineOf(t *testing.T, entries []map[string]any, hook any) map[string]any {
+	t.Helper()
+	var got []map[string]any
+	for _, entry := range entries {
+		if entry["event"] == "envoy.webhook" && (hook == nil || entry["hook"] == hook) {
+			got = append(got, entry)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
+	}
+	return got[0]
+}
+
 func TestAForgedHookTargetHeaderAddsNoFieldToTheGitHubLines(t *testing.T) {
 	logged := captureLog(t)
 	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
@@ -298,17 +312,9 @@ func TestGitHubCheckRunLineUsesHighestRecordDecisionInEitherPullRequestOrder(t *
 				if !slices.Equal(recorded, wantNumbers) || len(recorder.heldCalls) != 0 {
 					t.Fatalf("Record calls = %v, held calls = %d, want %v and no held call", recorded, len(recorder.heldCalls), wantNumbers)
 				}
-				var got []map[string]any
-				for _, entry := range lines.Entries(t) {
-					if entry["event"] == "envoy.webhook" && entry["hook"] == hook {
-						got = append(got, entry)
-					}
-				}
-				if len(got) != 1 {
-					t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
-				}
-				if got[0]["webhook_event"] != "check_run" || got[0]["result"] != row.result || got[0]["observation"] != row.observation {
-					t.Fatalf("the webhook line is %v, want event check_run, result %s and observation %s", got[0], row.result, row.observation)
+				got := webhookLineOf(t, lines.Entries(t), hook)
+				if got["webhook_event"] != "check_run" || got["result"] != row.result || got["observation"] != row.observation {
+					t.Fatalf("the webhook line is %v, want event check_run, result %s and observation %s", got, row.result, row.observation)
 				}
 			})
 		}
@@ -354,17 +360,9 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 			if len(publisher.published) != setting.wantPublished {
 				t.Fatalf("published %d messages, want %d", len(publisher.published), setting.wantPublished)
 			}
-			var got []map[string]any
-			for _, entry := range lines.Entries(t) {
-				if entry["event"] == "envoy.webhook" && entry["hook"] == hook {
-					got = append(got, entry)
-				}
-			}
-			if len(got) != 1 {
-				t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
-			}
-			if got[0]["webhook_event"] != "check_run" || got[0]["result"] != setting.result || got[0]["observation"] != setting.observation {
-				t.Fatalf("the webhook line is %v, want event check_run, result %s and observation %s", got[0], setting.result, setting.observation)
+			got := webhookLineOf(t, lines.Entries(t), hook)
+			if got["webhook_event"] != "check_run" || got["result"] != setting.result || got["observation"] != setting.observation {
+				t.Fatalf("the webhook line is %v, want event check_run, result %s and observation %s", got, setting.result, setting.observation)
 			}
 		})
 	}
@@ -403,17 +401,9 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		if !slices.Equal(recorded, []string{"42", "43"}) || len(publisher.published) != 0 {
 			t.Fatalf("Record calls = %v, published = %d, want [42 43] and no publish", recorded, len(publisher.published))
 		}
-		var got []map[string]any
-		for _, entry := range lines.Entries(t) {
-			if entry["event"] == "envoy.webhook" && entry["hook"] == hook {
-				got = append(got, entry)
-			}
-		}
-		if len(got) != 1 {
-			t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
-		}
-		if got[0]["webhook_event"] != "check_run" || got[0]["result"] != "refused" || got[0]["observation"] != "redelivery" {
-			t.Fatalf("the webhook line is %v, want event check_run, result refused and observation redelivery", got[0])
+		got := webhookLineOf(t, lines.Entries(t), hook)
+		if got["webhook_event"] != "check_run" || got["result"] != "refused" || got["observation"] != "redelivery" {
+			t.Fatalf("the webhook line is %v, want event check_run, result refused and observation redelivery", got)
 		}
 	})
 }

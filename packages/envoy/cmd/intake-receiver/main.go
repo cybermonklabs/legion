@@ -9,8 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -28,35 +26,21 @@ const name = "envoy-intake-receiver"
 
 const stopGrace = 10 * time.Second
 
-var eventMarkIntervalBuild string
-
-func eventLineOptions() ([]eventline.Option, error) {
-	if eventMarkIntervalBuild == "" {
-		return nil, nil
-	}
-	every, err := time.ParseDuration(eventMarkIntervalBuild)
-	if err != nil || every <= 0 {
-		return nil, fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
-	}
-	return []eventline.Option{eventline.MarkEvery(every)}, nil
-}
-
-var serveFailureBuild string
-
-func failServeOnSIGUSR2(server *receiver.Server) {
-	received := make(chan os.Signal, 1)
-	signal.Notify(received, syscall.SIGUSR2)
-	go func() {
-		<-received
-		server.CloseListener()
-	}()
-}
-
 var (
-	drainLimitBuild      string
-	storeCheckBoundBuild string
-	githubBoundBuild     string
+	eventMarkIntervalBuild string
+	drainLimitBuild        string
+	storeCheckBoundBuild   string
+	githubBoundBuild       string
 )
+
+var listening = func(*receiver.Server) {}
+
+func lineOptions() []eventline.Option {
+	if every := buildDuration("eventMarkIntervalBuild", eventMarkIntervalBuild, 0); every > 0 {
+		return []eventline.Option{eventline.MarkEvery(every)}
+	}
+	return nil
+}
 
 func buildDuration(name, value string, otherwise time.Duration) time.Duration {
 	if value == "" {
@@ -109,25 +93,18 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 		logger.Error("receiver settings refused", "error", err)
 		return 2
 	}
-	marks, err := eventLineOptions()
-	if err != nil {
-		logger.Error("receiver build setting refused", "error", err)
-		return 2
-	}
 	registry := metrics.New()
 	server := receiver.NewServer(values.Listen, values.MetricsListen, registry, logger, clock.Real())
 	if err := server.Open(); err != nil {
 		logger.Error("receiver listen failed", "error", err)
 		return 1
 	}
-	if serveFailureBuild == "on" {
-		failServeOnSIGUSR2(server)
-	}
+	listening(server)
 	replica, err := os.Hostname()
 	if err != nil {
 		logger.Warn("receiver lines name no replica: the host name is unreadable", "error", err)
 	}
-	eventline.Start(eventline.IntakeReceiver, replica, marks...)
+	eventline.Start(eventline.IntakeReceiver, replica, lineOptions()...)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)

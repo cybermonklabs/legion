@@ -112,18 +112,10 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 		if response.Code != http.StatusOK || response.Body.String() != "ok" {
 			t.Fatalf("%s delivery answered %d %q", event, response.Code, response.Body.String())
 		}
-		var matching []map[string]any
-		for _, entry := range lines.Entries(t) {
-			if entry["event"] == "envoy.webhook" && entry["hook"] == hook {
-				matching = append(matching, entry)
-			}
-		}
-		if len(matching) != 1 {
-			t.Fatalf("%s wrote %d matching webhook lines: %v", event, len(matching), matching)
-		}
-		_, observed := matching[0]["observation"]
-		if matching[0]["result"] != result || matching[0]["webhook_event"] != event || observed {
-			t.Errorf("%s line=%v, want result=%s without observation", event, matching[0], result)
+		line := webhookLineOf(t, lines.Entries(t), hook)
+		_, observed := line["observation"]
+		if line["result"] != result || line["webhook_event"] != event || observed {
+			t.Errorf("%s line=%v, want result=%s without observation", event, line, result)
 		}
 		outcomes := linesStarting(logged.String(), "github delivery outcome ")
 		if len(outcomes) != 1 || !strings.Contains(outcomes[0], "effect="+fmt.Sprintf("%q", effect)) {

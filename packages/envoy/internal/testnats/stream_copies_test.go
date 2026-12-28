@@ -74,6 +74,7 @@ func threeCopies(leader string, current bool) *natsgo.StreamInfo {
 }
 
 func TestACopiesWaitEndsAtTheFirstAnswerThatShowsItsFact(t *testing.T) {
+	t.Parallel()
 	unanswered := copiesAnswer{}
 	for _, row := range []struct {
 		name   string
@@ -163,6 +164,7 @@ func awaitCopies(t testing.TB, wait *waitThatFails, js *scriptedCopies) (info *n
 }
 
 func TestACopiesWaitTakesASlowAnswerToAReadSentAtItsGiveUp(t *testing.T) {
+	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		began := time.Now()
 		margin := testwait.Margin()
@@ -198,6 +200,7 @@ func TestACopiesWaitTakesASlowAnswerToAReadSentAtItsGiveUp(t *testing.T) {
 }
 
 func TestACopiesWaitThatGivesUpNamesTheLastCopiesItRead(t *testing.T) {
+	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		js := &scriptedCopies{began: time.Now(), answer: func(read int, _ time.Duration) copiesAnswer {
 			if read == 2 {
@@ -216,6 +219,7 @@ func TestACopiesWaitThatGivesUpNamesTheLastCopiesItRead(t *testing.T) {
 }
 
 func TestAWaitWhoseReadsAreNeverAnsweredKeepsItsOpenReadsBounded(t *testing.T) {
+	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		js := &scriptedCopies{began: time.Now(), answer: func(int, time.Duration) copiesAnswer { return copiesAnswer{} }}
 		wait := &waitThatFails{TB: t, deadline: time.Now().Add(2 * time.Minute)}

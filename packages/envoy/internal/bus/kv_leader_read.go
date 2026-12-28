@@ -28,17 +28,13 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
-func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+func (kv KeyValue) newestMessage(family, key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	js, err := JetStreamOn(kv.streams.Conn())
 	if err != nil {
 		return nil, err
 	}
 	bucket := kv.Bucket()
 	message, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
-	family := "DIRECT.GET"
-	if kv.owner != nil && kv.owner.streamMessageReads {
-		family = "STREAM.MSG.GET"
-	}
 	eventline.APIError("KeyValue.newestMessage", family, err)
 	return message, err
 }

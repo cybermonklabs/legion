@@ -162,7 +162,7 @@ var (
 
 func killAfterSIGTERM(signals context.Context, grace time.Duration) func(arrived time.Time) time.Time {
 	return func(arrived time.Time) time.Time {
-		if cause := context.Cause(signals); cause != nil && cause.Error() == syscall.SIGTERM.String()+" signal received" {
+		if clikit.EndedBy(context.Cause(signals), syscall.SIGTERM) {
 			return arrived.Add(grace)
 		}
 		return time.Time{}

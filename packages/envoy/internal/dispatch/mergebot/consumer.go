@@ -283,16 +283,19 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}
-	metadata, _ := msg.Metadata()
-	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckAck).Write()
+	writeRunnerAnswer(msg, eventline.AckAck)
 	return nil
 }
 
 func nakRunnerEvent(msg *natsgo.Msg) {
 	if msg.Nak() == nil {
-		metadata, _ := msg.Metadata()
-		eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
+		writeRunnerAnswer(msg, eventline.AckNak)
 	}
+}
+
+func writeRunnerAnswer(msg *natsgo.Msg, outcome eventline.AckOutcome) {
+	metadata, _ := msg.Metadata()
+	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, outcome).Write()
 }
 
 // applyFailed returns msg, whose apply failed with applyErr, to the durable after applyRetryDelay,
@@ -322,12 +325,12 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 		if err := c.nakWithDelay(msg, applyRetryDelay); err != nil {
 			return applyError{errors.Join(applyErr, fmt.Errorf("return the event to the durable: %w", err))}
 		}
-		eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
+		writeRunnerAnswer(msg, eventline.AckNak)
 		return applyError{applyErr}
 	}
 	if err := c.store.ParkRunnerEvent(ctx, streamID, sequence, msg.Subject, msg.Data, applyErr.Error(), metadata.NumDelivered); err != nil {
 		if c.nakWithDelay(msg, applyRetryDelay) == nil {
-			eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
+			writeRunnerAnswer(msg, eventline.AckNak)
 		}
 		return applyError{errors.Join(applyErr, fmt.Errorf("park the event: %w", err))}
 	}
@@ -337,7 +340,7 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}
-	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckGiveUp).Write()
+	writeRunnerAnswer(msg, eventline.AckGiveUp)
 	return nil
 }
 

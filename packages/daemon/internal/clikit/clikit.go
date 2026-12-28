@@ -1,4 +1,5 @@
-// Package clikit locates and replaces a command with its sibling executable.
+// Package clikit holds what the commands share: finding and replacing a command with its sibling
+// executable, and reading which signal ended a context.
 package clikit
 
 import (
@@ -7,6 +8,12 @@ import (
 	"path/filepath"
 	"syscall"
 )
+
+// EndedBy reports whether sig ended the context whose cause is cause. signal.NotifyContext names the
+// signal only in the cause's text.
+func EndedBy(cause error, sig syscall.Signal) bool {
+	return cause != nil && cause.Error() == sig.String()+" signal received"
+}
 
 // Sibling finds an executable beside this binary, without accepting another release on PATH.
 func Sibling(name string) (string, error) {

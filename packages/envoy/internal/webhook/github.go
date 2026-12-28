@@ -289,6 +289,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); len(obs) == 0 && ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
 			records, err := ci.RecordHeld(answer, o)
 			for _, record := range records {
+				line.recorded(record.Decision, o.CheckName != "")
 				if !record.Changed {
 					continue
 				}
@@ -296,9 +297,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				recorded := o
 				recorded.Number = record.Number
 				logRecorded(recorded, true)
-			}
-			if decision, ok := heldDecision(records); ok {
-				line.recorded(decision, o.CheckName != "")
 			}
 			recordAction := "github ci record"
 			if o.CheckName == "" {
@@ -481,19 +479,6 @@ func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
 			l.observation = eventline.ObservationRedelivery
 		}
 	}
-}
-
-func heldDecision(records []cistore.HeldRecord) (cistore.Decision, bool) {
-	decision := cistore.Decision("")
-	for _, record := range records {
-		switch {
-		case record.Decision == cistore.DecisionNew:
-			return cistore.DecisionNew, true
-		case record.Decision == cistore.DecisionTransition, decision == "":
-			decision = record.Decision
-		}
-	}
-	return decision, decision != ""
 }
 
 func mergeGroupFields(payload string) string {

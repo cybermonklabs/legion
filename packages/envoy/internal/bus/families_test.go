@@ -85,4 +85,9 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 			t.Errorf("SubjectFamily(%q) = %q: the table's %s prefix is shorter than %q", row.constant, got, row.family, row.constant)
 		}
 	}
+
+	wake := strings.ReplaceAll(bus.PrivateLegionWakeSubjects(), "*", "INFRA")
+	if got := eventline.SubjectFamily(wake); got != "legion" {
+		t.Errorf("SubjectFamily(%q) = %q, want legion, the family of its public form", wake, got)
+	}
 }

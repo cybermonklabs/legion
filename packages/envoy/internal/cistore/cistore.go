@@ -782,7 +782,7 @@ func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead
 		if Key(held.Owner, held.Repo, head.Number, head.SHA) != key {
 			return fmt.Errorf("cistore: the CI record %s names %s/%s, whose key is another", key, held.Owner, held.Repo)
 		}
-		_, err = s.updateHeld(ctx, held.Owner, held.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+		_, err = s.updateHeld(ctx, held.Owner, held.Repo, head.Number, head.SHA, s.marked(byRead, func(st *State) bool {
 			return !st.Overflowed && fold(st)
 		}))
 		if err != nil && !errors.Is(err, bus.ErrTooLarge) {
@@ -1556,7 +1556,8 @@ const (
 	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
 	// redelivery, a duplicate or a late copy. It changes no state of the head; one that changes only
 	// a held run's App, suite, start, end or attempt, or a held suite's NoPullRequest, LatestRuns or
-	// CompletedAttempt, is written and is a repeat too.
+	// CompletedAttempt, is written and is a repeat too, as is one whose run in State.Runs loses only
+	// its BeforeCIOKEnd.
 	DecisionRepeat Decision = "repeat"
 )
 
@@ -1846,6 +1847,10 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 				st.LastEventAt = s.clock.Now().UnixMilli()
 				rearm(st)
 				st.SettledHash = ""
+				folded.BeforeCIOKEnd.StartedAt = current.BeforeCIOKEnd.StartedAt
+				if folded == current {
+					return true, keptDecision
+				}
 				return true, DecisionTransition
 			}
 			next = current
@@ -1876,9 +1881,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		if current == next {
 			return kept, keptDecision
 		}
-		named := current
-		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
-		if named == next {
+		if onlyIdentifiersDiffer(current, next) {
 			st.Checks[key] = next
 			return true, DecisionRepeat
 		}
@@ -1903,6 +1906,11 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 	return true, decision
 }
 
+func onlyIdentifiersDiffer(held, next Check) bool {
+	held.AppID, held.SuiteID, held.StartedAt, held.CompletedAt, held.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
+	return held == next
+}
+
 func (st *State) keepRun(key string, run Check) (bool, Decision) {
 	run.Concluded = ConcludedRun{}
 	runs := st.Runs[key]
@@ -1922,10 +1930,8 @@ func (st *State) keepRun(key string, run Check) (bool, Decision) {
 			return false, DecisionRepeat
 		}
 		runs[i] = kept
-		named := held
-		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = kept.AppID, kept.SuiteID, kept.StartedAt, kept.CompletedAt, kept.RunAttempt
-		named.BeforeCIOKEnd = kept.BeforeCIOKEnd
-		if named == kept {
+		held.BeforeCIOKEnd = kept.BeforeCIOKEnd
+		if onlyIdentifiersDiffer(held, kept) {
 			return true, DecisionRepeat
 		}
 		return true, DecisionTransition

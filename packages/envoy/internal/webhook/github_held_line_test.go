@@ -109,18 +109,10 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 			if row.copies && len(publisher.published) == 0 {
 				t.Fatalf("expected stored CI copy publications, got none")
 			}
-			var got []map[string]any
-			for _, entry := range lines.Entries(t) {
-				if entry["event"] == "envoy.webhook" && entry["hook"] == hook {
-					got = append(got, entry)
-				}
-			}
-			if len(got) != 1 {
-				t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
-			}
-			observation, _ := got[0]["observation"].(string)
-			if got[0]["webhook_event"] != row.event || got[0]["result"] != row.result || observation != row.observation {
-				t.Fatalf("the webhook line is %v, want event %s, result %s and observation %q", got[0], row.event, row.result, row.observation)
+			got := webhookLineOf(t, lines.Entries(t), hook)
+			observation, _ := got["observation"].(string)
+			if got["webhook_event"] != row.event || got["result"] != row.result || observation != row.observation {
+				t.Fatalf("the webhook line is %v, want event %s, result %s and observation %q", got, row.event, row.result, row.observation)
 			}
 		})
 	}
