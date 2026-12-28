@@ -98,16 +98,17 @@ func (h privateProjectsHub) marked(t *testing.T) uint64 {
 	return entry.Revision()
 }
 
-func privateAre(keys ...string) func(context.Context) ([]string, error) {
-	return func(context.Context) ([]string, error) { return keys, nil }
+func privateAre(keys ...string) func(context.Context) ([]string, bool, error) {
+	return func(context.Context) ([]string, bool, error) { return keys, len(keys) > 0, nil }
 }
 
 func syncReading(t *testing.T, writer *envoybus.PrivateProjects, read func(n int) ([]string, error)) (envoybus.PrivateProjectsSync, int, error) {
 	t.Helper()
 	reads := 0
-	synced, err := writer.Sync(testnats.Context(t), func(context.Context) ([]string, error) {
+	synced, err := writer.Sync(testnats.Context(t), func(context.Context) ([]string, bool, error) {
 		reads++
-		return read(reads)
+		keys, err := read(reads)
+		return keys, false, err
 	})
 	return synced, reads, err
 }
@@ -149,6 +150,31 @@ func TestAWriterWaitsForTheProvisionedBucket(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"PRIV"}, hub.keys(t))
 	require.NotZero(t, hub.marked(t))
+}
+
+// The marker of an earlier release, the time alone, says that nothing may be hidden, and stays while that is so. A limited person
+// alone changes no key, and the marker is written again at once, and again when nobody is limited any more.
+func TestTheMarkerSaysWhetherAnythingMayBeHidden(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	bucket := hub.bucket(t)
+	_, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z"))
+	require.NoError(t, err)
+	writer := hub.writer(t, "writer")
+	written := hub.marked(t)
+	for _, step := range []struct {
+		mayHide, writes bool
+	}{{false, false}, {true, true}, {true, false}, {false, true}, {false, false}} {
+		synced, err := writer.Sync(testnats.Context(t), func(context.Context) ([]string, bool, error) { return nil, step.mayHide, nil })
+		require.NoError(t, err)
+		require.Equal(t, envoybus.PrivateProjectsSync{}, synced)
+		entry, err := bucket.Get(bus.PrivateProjectsSyncedKey)
+		require.NoError(t, err)
+		require.Equal(t, step.mayHide, bus.SyncedMarkerMayHide(entry.Value()), "the marker is %s", entry.Value())
+		require.Equal(t, step.writes, entry.Revision() != written, "the marker %s was written again", entry.Value())
+		written = entry.Revision()
+	}
+	require.True(t, bus.SyncedMarkerMayHide([]byte("2026-12-21T00:00:00Z a-word-of-a-later-release")))
 }
 
 func TestASyncListsOnlyWhatChanged(t *testing.T) {
