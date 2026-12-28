@@ -172,9 +172,9 @@ WHERE project IN (%s)
         SELECT project, project_key, issue_key, event_id, type, subject FROM events.dispatch_record_publications WHERE project IN (%s))
 ORDER BY project, issue_key, event_id, type, subject
 LIMIT %d BY project
-SETTINGS max_execution_time = 1, max_result_bytes = 20000000,
+SETTINGS max_execution_time = %d, max_result_bytes = 20000000,
     result_overflow_mode = 'throw', timeout_overflow_mode = 'throw'
-FORMAT JSONEachRow`, strings.Join(projects, ", "), strings.Join(projects, ", "), recordCaptureBatch))
+FORMAT JSONEachRow`, strings.Join(projects, ", "), strings.Join(projects, ", "), recordCaptureBatch, int(s.proofBudget.Seconds())))
 	if err != nil {
 		return nil, fmt.Errorf("capture private records before the visibility read: %w", err)
 	}

@@ -22,16 +22,16 @@ const (
 // repository_ci_test.go).
 var SchemaFiles = schemaFiles
 
-// MigrateWithout applies every embedded migration but the omitted versions, as a release that never
-// held them does, with no key held: a test then stores rows as that release would and applies the
-// rest with Migrate (private_records_test.go).
-func MigrateWithout(ctx context.Context, client *Client, omitted ...int) ([]int, error) {
+// MigrateWithout applies the embedded migrations through last but the omitted versions, as a release
+// that never held those does, with no key held: a test then stores rows as that release would and
+// applies the rest with MigrateBefore (private_records_test.go).
+func MigrateWithout(ctx context.Context, client *Client, last int, omitted ...int) ([]int, error) {
 	embedded, err := embeddedSchema()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
 	migrations := slices.DeleteFunc(slices.Clone(embedded), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(omitted, migration.Version)
+		return migration.Version > last || slices.Contains(omitted, migration.Version)
 	})
 	return migrate(ctx, client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, migrations)
 }

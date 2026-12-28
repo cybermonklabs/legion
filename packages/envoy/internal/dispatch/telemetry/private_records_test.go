@@ -483,7 +483,7 @@ func TestPrivateRecordPublicDerivativesUpgrade(t *testing.T) {
 	isolated := store.Query(t, telemetrytest.Admin, stored)
 	computed := store.Query(t, telemetrytest.Admin, "SELECT max(computed_at) FROM events.issue_timeline_rows WHERE project = 'TL'")
 
-	store.MigrateSchema(t)
+	migrateThrough(t, store, privateRecordLayeredViewsVersion)
 	assertPrivateDerivativeAuthorized(t, store, overridden, "08:50", 40)
 	assertPrivateDerivativeStored(t, store, overridden, "08:50")
 	assertCanonicalDerivativeAuthorized(t, store, canonical)
@@ -502,8 +502,8 @@ func TestPrivateRecordPublicDerivativesUpgrade(t *testing.T) {
 
 func TestPrivateRecordsReachAStoreWithLayeredTimelineViews(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateWithout(t.Context(), store.Client(telemetrytest.Schema), privateRecordsVersion, privateRecordPublicationsVersion,
-		privateRecordDerivativesVersion, privateRecordLayeredViewsVersion); err != nil {
+	if _, err := telemetry.MigrateWithout(t.Context(), store.Client(telemetrytest.Schema), timelineViewsLayeredVersion,
+		privateRecordsVersion, privateRecordPublicationsVersion, privateRecordDerivativesVersion); err != nil {
 		t.Fatalf("make the schema with layered timeline views and no private records: %v", err)
 	}
 	const layered = "20261227012600\t20261227012600_timeline_views_layered.up.sql\td6ca4be660d78eba9c1b5bc9c61d0a9c4fe83e3a4d6c7b4789324b76423e225b"
@@ -522,8 +522,8 @@ func TestPrivateRecordsReachAStoreWithLayeredTimelineViews(t *testing.T) {
 	assertCanonicalDerivativeAuthorized(t, store, c)
 	clearTimelineChanges(t, store)
 
-	store.MigrateSchema(t)
-	if applied := store.MigrateSchema(t); len(applied) != 0 {
+	migrateThrough(t, store, privateRecordLayeredViewsVersion)
+	if applied := migrateThrough(t, store, privateRecordLayeredViewsVersion); len(applied) != 0 {
 		t.Fatalf("the repeated schema migration applied %v", applied)
 	}
 	publishPrivateDerivatives(t, store, c)
