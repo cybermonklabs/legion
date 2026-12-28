@@ -43,7 +43,7 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	state := &startupState{ctx: ctx, cancel: cancel, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
+	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
 	closeStream, closeNATS := state.connectMessageBus()
 	t.Cleanup(func() {

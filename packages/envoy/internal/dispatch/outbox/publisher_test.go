@@ -123,7 +123,7 @@ func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
 
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
-func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered map[string]struct{}) error {
+func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered recordedSet) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
 	}
@@ -149,7 +149,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	sender := deps.Publisher.WindowUntil(nil)
 	var failures []error
 	for _, dest := range single.destinationsOf {
-		if _, ok := delivered[dest.subject]; ok {
+		if delivered.has(dest.subject) {
 			continue
 		}
 		if dest.waiting {

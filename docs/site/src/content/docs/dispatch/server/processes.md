@@ -322,6 +322,7 @@ What the two processes share, and what each keeps to itself:
   `/healthz` reports `nats`, `missing_streams`, `signin`, `service_tokens` and `outbox_nats`, and none of these fields fails the probe.
   `outbox_inbox` and `outbox_inbox_refused` do until the process's first confirmation: once the outbox's subscription is sent and until its first answer settles, `/healthz` answers `503` with `outbox_inbox` `pending` and `outbox_inbox_refused` `null`; while the server refuses the inbox, `/healthz` answers `503` with `outbox_inbox` `refused` and `outbox_inbox_refused` naming the refusal, and in both states the outbox sends nothing.
   Before that subscription is sent, as while NATS is down at start, `outbox_inbox` is `not_subscribed` and does not fail the probe.
+  A process that does not run the `worker` role opens no connection for the outbox: `outbox_nats`, `outbox_inbox`, `outbox_inbox_refused` and `outbox_one_at_a_time` are `null` there, and none of them fails its probes.
   Once the server has confirmed the subscription, neither field fails the probe for the life of the process: a grant withdrawn later stops the outbox alone, and Dispatch writes [one line at `ERROR`](/legion/dispatch/running-dispatch/) that names the refusal.
   `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
   The probe sends NATS no request.

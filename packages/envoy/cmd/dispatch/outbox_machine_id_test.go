@@ -242,3 +242,88 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 		t.Fatalf("the lane was answered on %v, want 40 publishes answered one by one under %s", replies, natsgo.InboxPrefix)
 	}
 }
+
+// A process whose roles leave the outbox out does not depend on it. The server's grant lacks the
+// inbox that ENVOY_MACHINE_ID names, and the worker process, which runs the outbox, is refused it and
+// answers 503 on both probes. The api process beside it answers 200 on both, with each field of the
+// reply path null, and only the worker ever connects as dispatch-outbox.
+func TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	const machine = "outbox-api-role"
+	server, seed, _ := outboxInboxServer(t, machine, false)
+	_, js := streamCheckBus(t, server.AdminURL)
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.Open(t)
+	start := func(role string) *dispatchProcess {
+		return startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+			NATSURL: server.URL(), SkipProvision: true,
+			Env: map[string]string{"DISPATCH_ROLES": role, machineIDSetting: machine, bus.NkeySeedEnvVar: seed},
+		})
+	}
+	probe := func(process *dispatchProcess, path string) (int, map[string]any) {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, process.url(path), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return 0, nil
+		}
+		defer response.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			t.Fatalf("decode %s (status %d): %v", path, response.StatusCode, err)
+		}
+		return response.StatusCode, body
+	}
+	outboxConnections := func() int {
+		count := 0
+		for _, connection := range server.Connections(t) {
+			if connection.Name == "dispatch-outbox" {
+				count++
+			}
+		}
+		return count
+	}
+	requireReady := func(process *dispatchProcess, when string) {
+		t.Helper()
+		testwait.Until(t, "the api process ready "+when, func() (string, bool) {
+			status, body := probe(process, "/readyz")
+			return fmt.Sprintf("%d %v", status, body), status == http.StatusOK
+		})
+		status, body := probe(process, "/healthz")
+		if status != http.StatusOK || body["nats"] != true {
+			t.Fatalf("the api process's /healthz %s = %d %v, want 200 with nats true", when, status, body)
+		}
+		for _, field := range []string{"outbox_nats", "outbox_inbox", "outbox_inbox_refused", "outbox_one_at_a_time"} {
+			if value, held := body[field]; !held || value != nil {
+				t.Fatalf("the api process's /healthz %s holds %s = %v (present %t), want null", when, field, value, held)
+			}
+		}
+	}
+
+	api := start("api")
+	api.waitHealthy(t)
+	requireReady(api, "alone")
+	if count := outboxConnections(); count != 0 {
+		t.Fatalf("the api process connected %d times as dispatch-outbox, want never", count)
+	}
+	worker := start("worker")
+	testwait.Until(t, "control: the server's refusal of the worker process's inbox", func() (string, bool) {
+		status, body := probe(worker, "/healthz")
+		return fmt.Sprintf("%d %v", status, body), status == http.StatusServiceUnavailable && body["outbox_inbox"] == "refused"
+	})
+	if status, body := probe(worker, "/readyz"); status != http.StatusServiceUnavailable || !slices.Contains(body["missing"].([]any), any("outbox_inbox")) {
+		t.Fatalf("control: the worker process's /readyz = %d %v, want 503 naming outbox_inbox", status, body)
+	}
+	if count := outboxConnections(); count == 0 {
+		t.Fatal("control: the worker process never connected as dispatch-outbox")
+	}
+	requireReady(api, "beside the refused worker")
+}

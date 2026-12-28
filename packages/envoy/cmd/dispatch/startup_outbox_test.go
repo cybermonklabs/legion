@@ -41,7 +41,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	ctx, cancel := context.WithCancel(t.Context())
 	registry := metrics.New()
-	state := &startupState{ctx: ctx, cancel: cancel, env: envGetter(nil), boot: bootConfig{MachineID: "histogram.example"}, met: registry,
+	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "histogram.example"}, met: registry,
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
 	closeStream, closeNATS := state.connectMessageBus()
 	t.Cleanup(func() {
