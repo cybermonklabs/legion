@@ -1577,12 +1577,22 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 			return err
 		}
 	}
+	move := fact.TodoMoveSeq
+	if move <= 0 && stored.DispatchStatus == "todo" {
+		move = stored.TodoMoveSeq
+	}
+	if move <= 0 {
+		a.logOnCommit(ctx, "admission hand-over left unproven: the record proves no move back to todo; the issue reconcile reads its Dispatch event log",
+			"issue", fact.Issue, "tree", fact.Tree, "recorded", stored.LastDispatchSeq)
+		a.engine.RereadOnCommit(ctx, fact.Issue)
+		return nil
+	}
 	pg.OnCommit(ctx, func() {
 		a.log.Info("admission hand-over", "issue", fact.Issue, "tree", fact.Tree, "linger", fact.Generation, "via", "outbox")
 	})
 	o := observed{
 		Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved, Ancestry: stored.Ancestry, Seq: stored.LastDispatchSeq,
-		ReadmittedSeq: stored.LastDispatchSeq,
+		ReadmittedSeq: move, TodoMove: move,
 	}
 	return a.readmitHanded(ctx, tx, *stored, o)
 }

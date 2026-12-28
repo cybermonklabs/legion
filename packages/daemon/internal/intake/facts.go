@@ -152,7 +152,8 @@ func (f DispatchIssue) ReadmissionSeq() (int64, bool) {
 }
 
 // TodoMove is the sequence of the move to todo this fact proves, or 0: the move it names, or its own
-// sequence when it is an event that changes the status to todo or the daemon's own write of todo.
+// sequence when it is an event that changes the status to todo, the daemon's own write of todo, or
+// the issue's creation at todo, which opens its todo as a move does.
 func (f DispatchIssue) TodoMove() int64 {
 	switch {
 	case f.Status != "todo":
@@ -161,7 +162,7 @@ func (f DispatchIssue) TodoMove() int64 {
 		return f.TodoMoveSeq
 	case f.Listed || f.Seq <= 0:
 		return 0
-	case f.StatusChanged || f.StatusMoveSeq == f.Seq:
+	case f.StatusChanged || f.StatusMoveSeq == f.Seq || f.Type == issueCreatedType:
 		return f.Seq
 	}
 	return 0
@@ -291,6 +292,8 @@ type Handover struct {
 	ResolvedRepo string
 
 	Seq int64
+
+	TodoMoveSeq int64
 
 	RepositoryRead        *ghbranch.Repository
 	RepositoryRefusal     string

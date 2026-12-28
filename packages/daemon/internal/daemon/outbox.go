@@ -1747,17 +1747,63 @@ func recordRefused(err error) bool {
 }
 
 func (r *outbox) consumeHandover(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) error {
-	fact := intake.Handover{Issue: row.Issue, Tree: payload.HandOverTree, Generation: payload.HandOverLinger,
+	fact, err := r.handoverFact(ctx, row.Issue, payload, read)
+	if err != nil {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("handover:%s:%d", row.Issue, row.ID), fact, r.handlers...)
+	return err
+}
+
+func (r *outbox) handoverFact(ctx context.Context, issue string, payload record.StatusWrite, read dispatch.Issue) (intake.Handover, error) {
+	fact := intake.Handover{Issue: issue, Tree: payload.HandOverTree, Generation: payload.HandOverLinger,
 		ResolvedRepo: read.ResolvedRepo, Seq: read.LastSeq}
+	move, err := r.handoverTodoMove(ctx, issue, read.LastSeq)
+	if err != nil {
+		return fact, fmt.Errorf("read the record of the hand-over of %s: %w", issue, err)
+	}
+	fact.TodoMoveSeq = move
 	if r.prepareHandover != nil {
 		prepared, err := r.prepareHandover(ctx, fact)
 		if err != nil {
-			return fmt.Errorf("prepare the hand-over of %s: %w", row.Issue, err)
+			return fact, fmt.Errorf("prepare the hand-over of %s: %w", issue, err)
 		}
 		fact = prepared
 	}
-	_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("handover:%s:%d", row.Issue, row.ID), fact, r.handlers...)
-	return err
+	return fact, nil
+}
+
+func (r *outbox) handoverTodoMove(ctx context.Context, issue string, read int64) (int64, error) {
+	if read <= 0 {
+		return 0, nil
+	}
+	var recorded *record.Issue
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		recorded, err = r.records.Issue(ctx, tx, issue)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	if recorded == nil || recorded.StoppedBy != "" || recorded.TodoMoveSeq > 0 && read <= recorded.LastDispatchSeq {
+		return 0, nil
+	}
+	events, err := r.dispatch.EventsAfter(ctx, issue, 0)
+	if err == nil {
+		var stopped bool
+		if stopped, err = intake.StopNoticeBetween(events, recorded.LastDispatchSeq, read); err == nil {
+			if stopped {
+				return 0, nil
+			}
+			var move int64
+			if move, err = intake.TodoPeriodOpenedUpTo(events, read); err == nil {
+				return move, nil
+			}
+		}
+	}
+	r.log.Warn("outbox: could not read the event log of a handed-over child for the move that opened its todo; the issue reconcile reads it again",
+		"issue", issue, "read", read, "error", err)
+	return 0, nil
 }
 
 func (r *outbox) handOverHolds(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, error) {

@@ -431,7 +431,9 @@ func DecodeDispatchEvent(project, key string, event []byte) (Fact, []string, err
 	return decoded.fact, decoded.unread, err
 }
 
-var issueEventTypes = []string{"issue.created", "issue.updated", "issue.closed"}
+const issueCreatedType = "issue.created"
+
+var issueEventTypes = []string{issueCreatedType, "issue.updated", "issue.closed"}
 
 func IsIssueEvent(typ string) bool {
 	return slices.Contains(issueEventTypes, typ)
