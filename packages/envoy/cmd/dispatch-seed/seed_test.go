@@ -41,15 +41,45 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 
+func createSeedOutputFile(testName string, seedIndex int) (*os.File, error) {
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return '_'
+	}, testName)
+	return os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"),
+		fmt.Sprintf("dispatch-seed-%s-seed-%d-*.log", name, seedIndex))
+}
+
+func seedOutputFile(t *testing.T, seedIndex int) *os.File {
+	t.Helper()
+	file, err := createSeedOutputFile(t.Name(), seedIndex)
+	if err != nil {
+		t.Fatalf("create output file for %s seed %d: %v", t.Name(), seedIndex, err)
+	}
+	t.Logf("%s seed %d output: %s", t.Name(), seedIndex, file.Name())
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close output file for %s seed %d: %v", t.Name(), seedIndex, err)
+		}
+	})
+	return file
+}
+
 func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
 	t.Helper()
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
+	outputs := make([]*os.File, len(databases))
+	for index := range databases {
+		outputs[index] = seedOutputFile(t, index+1)
+	}
 	var seeds sync.WaitGroup
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -326,17 +356,13 @@ const seededPairs = `
 	                 group by 1, 2)
 	select (select count(*) from logged), (select count(*) from stored),
 	       (select count(*) from (select * from stored except all select * from logged) extra),
-	       (select count(*) from (select * from logged except all select * from stored) missing),
-	       (select count(*) from issue_sessions_fill)`
+	       (select count(*) from (select * from logged except all select * from stored) missing)`
 
 func checkSeededPairs(t testing.TB, database *store.Store) {
 	t.Helper()
-	var logged, stored, extra, missing, owed int
-	if err := database.Pool.QueryRow(context.Background(), seededPairs).Scan(&logged, &stored, &extra, &missing, &owed); err != nil {
+	var logged, stored, extra, missing int
+	if err := database.Pool.QueryRow(context.Background(), seededPairs).Scan(&logged, &stored, &extra, &missing); err != nil {
 		t.Fatalf("read the seeded pairs: %v", err)
-	}
-	if owed != 0 {
-		t.Errorf("issue_sessions_fill holds %d rows after the seed, want none: a database migrated on an empty log owes no fill", owed)
 	}
 	if stored == 0 {
 		t.Errorf("issue_sessions holds no pair after the seed, of the %d main's group by reads from its events", logged)
@@ -351,12 +377,10 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 // TestSeedPopulatesIssueSessionsThroughTheTrigger calls the seed's own event writer
 // (seedRun.writeEvents: its plan of the log, its COPY into events and the commit of each batch) on
 // a small fixture (writeFixtureEvents), on a fresh database migrated to this head on an empty log
-// (storetest.Open, the state Seed's own migration of an empty database leaves), so 20261204124952
-// wrote no progress row of the issue_sessions fill. The COPY writes every (issue, session) pair
-// through 20261204124951's insert trigger, which fires at the batch's commit, and no boot of a
-// server on the seeded database has a fill to run. The writer is held to issue_sessions_fill
-// holding no row and to issue_sessions equalling main's group by over events, with more than 0
-// pairs (checkSeededPairs).
+// (storetest.Open, the state Seed's own migration of an empty database leaves). The COPY writes
+// every (issue, session) pair through 20261204124951's insert trigger, which fires at the batch's
+// commit. The writer is held to issue_sessions equalling main's group by over events, with more
+// than 0 pairs (checkSeededPairs).
 //
 // The fixture is one project, one issue, two sessions and six events. Six is the most events whose
 // document share (artifactEventShare, 16%) rounds to none: the fixture holds no document, and
@@ -612,10 +636,8 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	assertNoOwedWork(t, database, staleExcerptCounts)
 
 	report := stdout.String()
-	for _, settled := range []string{"\n  document_search fill rows ", "\n  search items queue rows "} {
-		if !strings.Contains(report, settled) {
-			t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
-		}
+	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
+		t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
 	}
 	_, counted, found := strings.Cut(report, "\nrow counts\n")
 	counted, _, ended := strings.Cut(counted, "\ndistributions\n")
@@ -1203,12 +1225,22 @@ func checksumsOf(database *store.Store) ([]string, error) {
 	return sums, nil
 }
 
+const documentSearchOwed = `
+	select (select count(*) from document_search_backfill where not done),
+	       (select count(*) from (select artifact_id, max(number) as number from artifact_versions
+	                               where markdown is not null group by 1) latest
+	          left join document_search held using (artifact_id)
+	         where held.number is distinct from latest.number)`
+
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, documentSearchFills, documentSearchRows, stale, staleDocuments, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		t.Fatalf("count the owed work: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchFills, &documentSearchRows); err != nil {
+		t.Fatalf("count the document_search work owed: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		t.Fatalf("count the stale excerpts: %v", err)
@@ -1224,7 +1256,8 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
-		{"document_search fills not finished", docSearchFill},
+		{"document_search fills not marked done", documentSearchFills},
+		{"documents whose document_search row is missing or behind their latest version", documentSearchRows},
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
 		{"items owed a search table row", search},

@@ -192,8 +192,6 @@ For an issue in `merging`, or held from it but not for its children, a push to i
 daemon's start where the record owes it a read, each ask for a single merge-state read, with no
 ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
-A cancelled run of a [watched workflow](#legionyaml) triggers a read of the workflow's newest runs on its branch.
-The daemon reads them once more if the first read succeeds but finds no replacement.
 Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
 The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
 A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit.
@@ -387,7 +385,7 @@ and reset of the installation's REST core counter (`core_used`, `core_limit`, `c
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_permission`,
-`default_branch`, `role_file`, `watched_run`, `boot_links` (the boot's read of the pull requests
+`default_branch`, `role_file`, `boot_links` (the boot's read of the pull requests
 the running issues link), `launch` (a launch's spec and its credentials, a reviewer's base read
 among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
 read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
@@ -651,10 +649,8 @@ next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
 directories of its bundle as they were at the pod's creation.
 An issue launch names the owners for which its slot can use credentials in the pod it starts
-in. A new installation of the slot's App does not open an update round. The next pod mounts
-the new owner's files. If the slot changes Apps and lacks an owner of its new App, an update
-round replaces the pod. A pod made under narrowed credentials also opens a round if its slot
-lacks an owner of its current App.
+in. An owner that the pod lacks opens no update round. The next pod mounts the new owner's
+files.
 The controller has no update round. The daemon replaces its pod at the next launch when the
 review App gains an owner that the pod lacks.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
@@ -787,14 +783,20 @@ Dispatch read them, delete the files, then install every App from
   raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That
   disk is the pod's own: Kubernetes creates its claim with the pod, names it `<pod>-issue`, and
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
-  and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
-  conversation, which the session database holds.
-  The daemon releases a pod no live claim uses only when a read of its workspace finds no unpushed work, and saves and restores nothing.
+  and no longer. What outlives a pod is what was pushed to the issue's branch and each Oh My Pi or
+  Claude Code agent's conversation, which the session database holds. A Codex role's session home
+  is on the issue's disk, so it outlives the pod only where that disk does.
+  Ordinary issue teardown can delete the pod without reading its workspace.
+  A separate cleanup pass for a departed child's pod still standing while its tree runs on requires a clean workspace read or, when no path can read the disk, a valid recorded confirmation for that exact pod, subject to the close's pod and turn checks.
+  The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
   container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
+  but no launch deletes it; the same page says what a changed storage class or size does instead,
+  and a person's reset deletes it as it deletes any kept volume.
 - **Pod Security.** Pods run under the `restricted` profile: user 1000, no privilege escalation, all
   capabilities dropped, the `RuntimeDefault` seccomp profile, and no automounted API token.
 - **A ServiceAccount for the agents' pods**, named in `runtime.kubernetes.pod.service_account`
@@ -863,17 +865,7 @@ the kubeconfig it names exist and `LEGION_POSTGRES_DSN` (or `postgres_dsn`) name
 What each part is for:
 
 - **`project`** is the Dispatch project key, and it must also be a key of `projects`, which names
-  each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch). A project's
-  optional `slack_channels` lists Slack channel ids (`C…` or `G…`) whose
-  mentions of the Legion Slack app reach the project's controller, which answers in the thread. It
-  needs `controller: daemon` and `runtime.kubernetes.agent_secrets`, and the loader refuses it
-  otherwise: the controller replies with the Slack bot token, which the secrets broker grants it
-  only once the daemon enrolls it with the broker
-  ([Envoy](/legion/dispatch/envoy/#how-slack-mentions-arrive-and-how-an-agent-replies) says how
-  the mentions arrive and where the controller's reply token is stored). A channel belongs to one
-  project: the loader refuses one named twice. A daemon restarted with a changed list relaunches the
-  controller, which resumes its session hearing the new list, unless the session is older than
-  `controller_session_max_age_hours`, when the relaunch starts a fresh session.
+  each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch).
 - **`projects.<KEY>.production_check`** (optional) decides whether the close of one of the
   project's issues waits for a
   [production check](/legion/legion/concepts/#the-production-check) after its merge, and which
@@ -1110,72 +1102,6 @@ What each part is for:
   The loader refuses a name that is no `owner/name` and a repository the list names twice,
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
-- **`projects.<KEY>.watched_workflows`** (optional) names workflows to watch on their
-  repository's default branch.
-  The daemon sends failed runs to its [alert route](#alerts).
-  The controller watches none of these workflows.
-
-  ```yaml
-  projects:
-    WIDGETS:
-      watched_workflows:
-        - acme/widgets/nightly.yaml@schedule,workflow_dispatch
-        - acme/widgets/release.yml
-  ```
-
-  An entry is `<owner>/<repo>/<file>`: a repository, and the name of a file in its
-  `.github/workflows/`, of letters, digits, `.`, `_` and `-`, ending in `.yml` or `.yaml`.
-  It can end with `@` and the trigger events whose runs count, comma-separated, each written as a
-  workflow's `on:` writes it
-  ([GitHub's list](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)).
-  An entry with no `@` watches `schedule` runs alone, so `acme/widgets/release.yml` above hears its
-  scheduled runs and no other.
-  Write one entry a line, as above: in a flow list (`[…]`) a comma ends the entry, unless the entry
-  is quoted.
-  Write the owner and the repository as GitHub spells them, the repository's `full_name`
-  (`gh api repos/<owner>/<repo> --jq .full_name` prints it): Envoy names a run's topic with that
-  spelling, a topic is case-sensitive, and the loader cannot ask GitHub, so an entry spelled
-  otherwise loads and hears nothing.
-  Envoy publishes no run that a pull request names, so such a run never alerts, and neither does
-  a run on another branch, or one from a fork's branch that has the default branch's name.
-  The loader takes every trigger event, and an entry that names only events that never start a run
-  on the repository's own default branch — `pull_request`, `pull_request_target`,
-  `pull_request_review`, `pull_request_review_comment`, `merge_group` and `workflow_call`, and
-  `release` and `create` for a tag — hears nothing.
-  Its GitHub intake hears completed runs even on a repository no issue names.
-  A run fails when it ends `failure`, `timed_out`,
-  `startup_failure` or `cancelled`, and each failed run is an alert keyed
-  `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again is another failed run.
-  The failed runs of one workflow that end within 15 minutes of the first share the first run's
-  alert and its key, so an outage that fails every run posts one line rather than one for each run.
-  From the second run on, the alert's text is that run's, followed by how many failed runs share
-  the alert, when the first of them ended and which is the newest, whose link the alert carries.
-  A run delivered again keeps the alert it shared.
-  A failed run 15 minutes or more after the first opens a new alert, and so does the first failed
-  run that ends after a successful run of the workflow.
-  The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
-  opens a new alert.
-  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event the entry names, started before it ended.
-  The daemon decides whether to alert on the newer run when that run ends.
-  The daemon reads the workflow's newest runs from GitHub as the implement App.
-  GitHub can list the newer run after it reports the cancellation.
-  If the first read succeeds but finds no replacement, the daemon waits eight seconds and reads the list once more.
-  Both reads and the wait share a 20-second limit.
-  If the daemon cannot finish checking for a replacement, it still alerts and includes the reason.
-  An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
-  it gives the run up the controller is told, as for any message it gives up
-  ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-  A failed run with the variable unset is logged as undelivered and taken no more, since no retry reaches a person.
-  The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
-  takes effect at the daemon's next start.
-  The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
-  It compares event and workflow file names with case, and owner and repository names without case.
-  The refusal gives the key and the entry's place in the list.
-  It includes the entry itself only if its parts have the shapes above and it contains no token-shaped run.
-  A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case.
-  `legion config check` prints the project's entries, each with its events, and prints no such
-  line for a project that names none.
-  A daemon that predates the key refuses it at boot, as it does any key it does not know.
 - **`repository_renames`** (optional) tells the daemon that two names are one repository, for a
   repository that moved: after a transfer GitHub's events name the new repository while every tree
   Legion has already recorded names the old one.
@@ -1309,9 +1235,11 @@ What each part is for:
   but where a step runs again at its own place (`testing-implementing`, `reviewing-implementing`,
   `merging-implementing`, `step-implementing`, `step-step`, or any other of the 44 moves a task's
   line can make, such as `testing-reviewing` on a task whose reviewer step comes before its tester
-  step, or `testing-testing` and `reviewing-reviewing`, a tester's or a reviewer's fail with no
-  implementation step before it, which runs that step again, and `implementing-implementing`), or
+  step, or `implementing-implementing`), or
   the word `any`, which is also what a hook that leaves the key out takes.
+  A failed tester or reviewer can run again at the same step when no implementation step precedes it.
+  Use `testing-testing` to count those tester retries and `reviewing-reviewing` to count those reviewer retries.
+  [A failed attestation can send work back to an input task instead](/legion/legion/concepts/#review-signalling).
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
@@ -1439,6 +1367,10 @@ What each part is for:
   of the token
   ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/configuration.md#configuration)
   in docs/kubernetes/configuration.md).
+  The broker's auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`,
+  nonempty space- or comma-separated lists of the hub's project keys and configured listener machine ids.
+  Use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
+  Render both before deploying a broker that requires them; a missing, malformed, repeated or inconsistent list refuses its start.
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -2161,9 +2093,10 @@ Closing the terminal leaves the project without one, and the daemon logs
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with until it is replaced.
    A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
-   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
-   A release whose daemon can no longer serve an older pod raises the floor, and the round
-   that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
+   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
+   A release whose daemon can no longer serve an older pod raises the floor. The daemon keeps each
+   pod below it, so have the roles of those issues push, move the issues to `backlog` before you take
+   the release and to `todo` once it runs and their old pods are gone (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
    "Pinning a release that drops what a running pod still uses"). At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
    knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
@@ -2516,13 +2449,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
-  them was stored (`oldest unknown` when that message could not be read). A message is handled
+  them was stored (`oldest unknown` when that message is not known). A message is handled
   once the daemon acknowledged it, or terminated it once it gave the message up; a message put
   back to retry is not.
   `STALLED: none handled for <d>` ends the line when messages wait and the daemon has handled
   none of that consumer's for 60 seconds, since the last it handled (named) or, before the first,
-  since the daemon started. `unavailable: <error>` names what NATS did not answer in time (two
-  seconds for the consumer, one of them for its oldest message), or refused: alone on the line
+  since the daemon started. `unavailable: <reason>` names what NATS did not answer in time (two
+  seconds for the consumer, one of them for its oldest message), or refused, or says that the
+  daemon is still to receive the oldest message: alone on the line
   when the consumer's info could not be read, since nothing else is known then. A daemon with no
   workflow prints `durable consumers: none`.
   [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) says what each means
@@ -2612,9 +2546,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
   `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
-  stream time of the oldest waiting message and its age in whole seconds, both null when nothing
-  waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and
-  `unavailable`, present only when a NATS read failed),
+  stream time of the oldest waiting message and its age in whole seconds, never an estimate: both
+  are null when nothing waits or that message is not known; `lastHandledAt`, null before the first;
+  `stalled`; and `unavailable`, present only when a NATS read failed or the oldest waiting message
+  is not known, and saying which),
   `intakeGiveUps` (`consumers`, each consumer with an open give-up as `name`, `open` and
   `newestSeq`, and `newest`, the 50 open give-ups given up last, latest first, each with `id`,
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not
@@ -2665,13 +2600,11 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
-A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
-of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
-`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
-`outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
-microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
-number the old store used, and the created_at gives each of its alerts a line of its own on the
-same day.
+Each `claim-write-refused`, `session-store-fault`, `worker-stalled`, `stall-stopped` or
+`core-obligation-alert` notice has the key `outbox/<row id>/<created_at>`: the id and the
+created_at of its outbox row, in integer microseconds since the epoch. A store made afresh,
+restored or cloned counts its row ids on from a number the old store used, and the created_at
+gives each of its alerts a line of its own on the same day.
 
 A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
 `launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
@@ -2713,23 +2646,21 @@ Configure the receiver to accept the `legion` origin before updating the daemon.
 The message is a JSON object of nine strings (`programNotification` in
 `packages/daemon/internal/alertline/alertline.go`):
 `origin`, `legion`; `level`, `notification`; `subject`, `Legion daemon of <KEY>: ` and the
-summary; `url`, the alert's own link where it has one (a failed watched run's GitHub URL), else
-this section; `program`, `Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`,
-`firing`; `summary`, `<kind> on <issue>`, then `, role <role>` where the alert names a role, then
-`: <detail>` where named (such as `<owner>/<repo>/<file>` for a watched workflow); and
-`instructions`, the whole text.
+summary; `url`, this section; `program`, `Legion daemon of <KEY>`; `key`,
+`legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then `, role <role>`
+where the alert names a role; and `instructions`, the whole text.
 
 The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
 that is not a topic's full name stops the daemon at boot, naming the variable;
 `legion config check` does not read it. A publish that fails is tried again, so no alert is lost
-to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
-until the intake gives it up and tells the controller
-([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+to it: a notice's outbox row stays for its backoff, and the alert of a claim's fact left
+unapplied is tried again, at waits from five seconds doubling up to five minutes, until it lands
+or the daemon stops.
 With the variable unset, alerts reach no one and never the controller.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
-The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.
+Neither a notice's outbox row nor a fact's alert is tried again then.
 Set the variable before upgrading.
 
 ### Read a wait on a delivery issue
@@ -2766,7 +2697,7 @@ the controller does through its `legion` tool's `set_status`. Read the issue fir
 reading, and pass its `last_seq` as `--sequence`:
 
 ```sh
-dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
+dispatch api --path '/api/v1/issues/WIDGETS-12?referenced_by_count=none' | jq '{status, last_seq}'
 legion issue status WIDGETS-12 backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
 ```
 
@@ -2821,7 +2752,7 @@ two filters per GitHub kind other than `ci` and `stream`: `notifications.github.
 `notifications.github.<owner>.<repo>.<kind>.>`.
 Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`.
 Add the daemon's explicit Event Streams filter `notifications.github.<owner>.<repo>.stream.>`.
-Preserve watched-workflow filters and all other consumer settings.
+Preserve all other consumer settings.
 Remove the old singular `filter_subject` if present and put the replacement filters in `filter_subjects`.
 Apply the edited file and confirm the displayed diff:
 
@@ -2832,7 +2763,7 @@ nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json
 
 Read the final `consumer info` output.
 Check that each repository has both filters for each ordinary kind and the one `stream.>` filter.
-Check that watched-workflow filters are unchanged and that no filter overlaps `notifications.github.*.*.ci.>`.
+Check that no filter overlaps `notifications.github.*.*.ci.>`.
 A failed or unreadable info request is not a successful check.
 An older daemon can restore its broad filters when it starts, so repeat this check before enabling
 CI copies.

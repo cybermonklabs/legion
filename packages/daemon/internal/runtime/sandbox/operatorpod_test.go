@@ -71,21 +71,20 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		return "provider_keys names " + name + ", a Dispatch credential, under dispatch_token_broker: each role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one; remove the key"
 	}
 	const (
-		byRuntime    = "Legion's runtime sets in every pod"
-		byImage      = "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"
-		byIdentity   = "every launch sets (the git identity the role's GitHub App commits as)"
-		byRoles      = "every launch sets (the identities of the issue's roles, which the push step reads)"
-		byEnvoy      = "every launch sets (the pointer to the launch secret ENVOY_TOKEN)"
-		bySessions   = "the pod baseline sets, and it decides where Oh My Pi keeps the session a resume reads"
-		byStore      = "Legion sets to place the sessions a resume reads (runtime.kubernetes.session_store)"
-		byOverlays   = "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)"
-		byOperator   = "runtime.kubernetes.pod.env sets"
-		byController = "Legion's runtime sets for the controller it launches, from the project's slack_channels alone"
-		byClaude     = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
-		byBroker     = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
-		byResume     = "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session"
-		byProbe      = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
-		byLauncher   = "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built"
+		byRuntime  = "Legion's runtime sets in every pod"
+		byImage    = "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"
+		byIdentity = "every launch sets (the git identity the role's GitHub App commits as)"
+		byRoles    = "every launch sets (the identities of the issue's roles, which the push step reads)"
+		byEnvoy    = "every launch sets (the pointer to the launch secret ENVOY_TOKEN)"
+		bySessions = "the pod baseline sets, and it decides where Oh My Pi keeps the session a resume reads"
+		byStore    = "Legion sets to place the sessions a resume reads (runtime.kubernetes.session_store)"
+		byOverlays = "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)"
+		byOperator = "runtime.kubernetes.pod.env sets"
+		byClaude   = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
+		byBroker   = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
+		byResume   = "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session"
+		byProbe    = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
+		byLauncher = "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built"
 	)
 	fixture := operatorRouteFixture(t)
 	for _, tc := range []struct {
@@ -132,9 +131,6 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a provider key for the type of a role's step", keys: map[string]string{runtime.RoleTypeVariable: "type"},
 			want: keyNames(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
-		{name: "the controller's Slack channels", pod: env("LEGION_SLACK_CHANNELS", "C00000001"), want: envSets("LEGION_SLACK_CHANNELS", byController)},
-		{name: "a provider key for the controller's Slack channels", keys: map[string]string{"LEGION_SLACK_CHANNELS": "channels"},
-			want: keyNames("LEGION_SLACK_CHANNELS", byController)},
 		{name: "the image probe's run", pod: env("LEGION_IMAGE_PROBE_RUN", "build"), want: envSets("LEGION_IMAGE_PROBE_RUN", byProbe)},
 		{name: "a provider key for the image probe's run", keys: map[string]string{"LEGION_IMAGE_PROBE_RUN": "run"},
 			want: keyNames("LEGION_IMAGE_PROBE_RUN", byProbe)},
@@ -248,7 +244,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: `runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to "ftp://dispatch.example.org", which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
+			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange, false)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
@@ -290,7 +286,7 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 				}
 				want := strings.NewReplacer("{variable}", run.shown, "{pointer}", run.pointer).Replace(tc.want)
 				err := CheckPod(pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
-					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 				if err == nil || err.Error() != want {
 					t.Fatalf("CheckPod = %v, want %q", err, want)
 				}
@@ -304,7 +300,7 @@ func TestCheckPodRefusesPICodingAgentDir(t *testing.T) {
 	const who = "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)"
 	check := func(pod Pod, keys map[string]string) error {
 		return CheckPod(pod, claim.Roles, keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
-			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 	}
 	want := "runtime.kubernetes.pod.env sets PI_CODING_AGENT_DIR, which " + who
 	if err := check(Pod{Env: map[string]string{"PI_CODING_AGENT_DIR": "/srv/agent"}}, nil); err == nil || err.Error() != want {
@@ -328,7 +324,7 @@ func TestCheckPodHoldsDispatchPublicURLToTheAgentsRule(t *testing.T) {
 	}
 	check := func(value string) error {
 		return CheckPod(Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
-			[]string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+			[]string{"NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 	}
 	for _, value := range fixture.Valid {
 		if err := check(value); err != nil {
