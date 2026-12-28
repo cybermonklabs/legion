@@ -23,6 +23,7 @@ INT32_MAX = 2**31 - 1
 INT64_MAX = 2**63 - 1
 MAX_DURATION_SECONDS = 315_576_000_000
 GENERATED_LOG_MARKER = "Generated test.log (if the file is not UTF-8, then this may be unreadable):"
+BAZEL_LOG_END = b"INFO: Build Event Protocol files produced successfully."
 TEST_STATUSES = {
     "NO_STATUS", "PASSED", "FLAKY", "TIMEOUT", "FAILED", "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD",
     "TOOL_HALTED_BEFORE_TESTING",
@@ -76,6 +77,7 @@ def prepare(args):
     write_json(args.output / "request.json", {
         "workflow_sha": actual, "tested_sha": args.tested_sha,
         "labels": labels, "request_id": args.request_id, "evidence": args.evidence,
+        "requires_bazel_log_size": True,
     })
     (args.output / "labels.txt").write_text("".join(label + "\n" for label in labels))
 
@@ -131,8 +133,7 @@ def cache(args):
     ))
 
 
-def run(args):
-    request = request_at(args.output)
+def prepare_bazel_test(args, request):
     check_checkout(args.tested_checkout, args.output, request)
     for label in request["labels"]:
         query = subprocess.run(
@@ -160,7 +161,7 @@ def run(args):
         with (args.output / "bazel.log").open("a") as log:
             log.write(query.stderr)
         if query.returncode:
-            raise ValueError(f"Go producer query failed: {query.stderr}")
+            raise ValueError(f"Go producer query failed (exit {query.returncode}): {query.stderr}")
         natives = sorted({producer["native"] for producer in go_graph(args.output, request["labels"]).values()})
         expression = (
             'json.encode({"label":str(target.label),"archives":['
@@ -185,6 +186,22 @@ def run(args):
         ["bazel", "info", "--config=ci", "bazel-testlogs"], cwd=args.tested_checkout, text=True,
     )
     (args.output / "testlogs-path").write_text(logs.strip() + "\n")
+
+
+def run(args):
+    request = request_at(args.output)
+    for name in (
+        "bazel-prerequisite-error", "bazel-exit-code", "bazel-log-size", "bazel.log",
+        "command.json", "bep.json", "testlogs-path", "proof.json",
+        "go-producers-query.jsonl", "go-producers-cquery-command.json",
+        "go-producers-cquery.jsonl", "go-producers.json",
+    ):
+        (args.output / name).unlink(missing_ok=True)
+    try:
+        prepare_bazel_test(args, request)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        (args.output / "bazel-prerequisite-error").write_text(f"{error}\n")
+        raise
     command = [
         "bazel", "test", "--config=ci", "--nocache_test_results",
         f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
@@ -205,6 +222,8 @@ def run(args):
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
         status = process.wait()
+        log_size = log.tell()
+    (args.output / "bazel-log-size").write_text(f"{log_size}\n")
     (args.output / "bazel-exit-code").write_text(f"{status}\n")
     if status:
         raise ValueError(f"bazel test exited {status}; evidence remains in {args.output}")
@@ -229,6 +248,13 @@ def report_root(path):
         return ET.parse(path).getroot()
     except (LookupError, UnicodeError) as error:
         raise ValueError(f"cannot decode test.xml: {error}") from error
+
+
+def xml_skip_cases(root):
+    return [
+        {"name": case.get("name"), "classname": case.get("classname")}
+        for case in root.iter("testcase") if case.find("skipped") is not None
+    ]
 
 
 def validate_report(root):
@@ -439,7 +465,7 @@ def diagnostic_identity(label, relative):
     return identity
 
 
-def retain_diagnostic(output, logs, label, source, destination, identity, item=None):
+def retain_diagnostic(output, logs, label, source, destination, identity, item=None, *, reuse=False):
     package, target = label[2:].split(":")
     root = logs / package / target
     relative = source.relative_to(logs)
@@ -452,7 +478,7 @@ def retain_diagnostic(output, logs, label, source, destination, identity, item=N
         raise ValueError(f"diagnostic source is not a regular file: {source}")
     destination_relative = destination.relative_to(output)
     if (
-        destination.exists() or destination.is_symlink()
+        (destination.exists() and not reuse) or destination.is_symlink()
         or any((output / parent).is_symlink() for parent in destination_relative.parents)
         or not destination.resolve().is_relative_to(output)
     ):
@@ -477,12 +503,22 @@ def retain_diagnostic(output, logs, label, source, destination, identity, item=N
             handles.callback(os.close, destination_directory)
         created = False
         try:
-            descriptor = os.open(
-                destination.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o666, dir_fd=destination_directory,
-            )
-            with os.fdopen(descriptor, "wb") as retained:
+            try:
+                descriptor = os.open(
+                    destination.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o666, dir_fd=destination_directory,
+                )
+            except FileExistsError:
+                if not reuse:
+                    raise
+                descriptor = os.open(
+                    destination.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=destination_directory,
+                )
+            else:
                 created = True
+            with os.fdopen(descriptor, "wb" if created else "rb") as retained:
+                if not stat.S_ISREG(os.fstat(retained.fileno()).st_mode):
+                    raise ValueError(f"diagnostic destination is not a regular file: {destination_relative}")
                 descriptor = os.open(
                     source.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_directory,
                 )
@@ -490,9 +526,14 @@ def retain_diagnostic(output, logs, label, source, destination, identity, item=N
                     if not stat.S_ISREG(os.fstat(original.fileno()).st_mode):
                         raise ValueError(f"diagnostic source is not a regular file: {source}")
                     while chunk := original.read(65536):
-                        retained.write(chunk)
+                        if created:
+                            retained.write(chunk)
+                        elif retained.read(len(chunk)) != chunk:
+                            raise ValueError(f"retained diagnostic differs from source: {destination_relative}")
                         digest.update(chunk)
                         size += len(chunk)
+                    if not created and retained.read(1):
+                        raise ValueError(f"retained diagnostic differs from source: {destination_relative}")
             if item is not None:
                 if item.get("digest") and digest.hexdigest() != item["digest"]:
                     raise ValueError(f"diagnostic differs from BEP output digest: {source}")
@@ -562,7 +603,7 @@ def retain_bound_diagnostics(output, logs, labels, results, errors):
     return retained
 
 
-def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors):
+def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors, xml_skips):
     retained = []
     if logs is None:
         return retained
@@ -608,12 +649,23 @@ def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors):
                     try:
                         relative = source.relative_to(logs)
                         destination = output / "unverified-reports" / relative
-                        retained.append(retain_diagnostic(
-                            output, logs, label, source, destination,
-                            diagnostic_identity(label, source.relative_to(root)),
-                        ))
+                        identity = diagnostic_identity(label, source.relative_to(root))
+                        record = retain_diagnostic(output, logs, label, source, destination, identity, reuse=True)
+                        retained.append(record)
                     except (OSError, ValueError) as error:
                         (diagnostic_errors if diagnostic else errors).append(f"{label}: cannot retain {source}: {error}")
+                        continue
+                    if xml_skips is not None and not diagnostic and source.suffix == ".xml":
+                        try:
+                            skipped = xml_skip_cases(report_root(destination))
+                        except (OSError, ValueError, ET.ParseError) as error:
+                            diagnostic_errors.append(f"{label}: cannot read unverified XML skips: {error}")
+                            continue
+                        if skipped:
+                            xml_skips.append({
+                                "run": None, "shard": None, "attempt": None, **identity,
+                                "report": record["report"], "evidence": "UNVERIFIED", "cases": skipped,
+                            })
         except (OSError, ValueError) as error:
             errors.append(f"{label}: cannot retain diagnostics: {error}")
     return retained
@@ -648,6 +700,9 @@ def read_bep_event(line):
     for name in ("started", "configured", "completed", "buildMetadata", "finished", "testSummary", "testResult"):
         if name in event and not isinstance(event[name], dict):
             raise ValueError(f"BEP {name} must be an object")
+    if "started" in identity or "started" in event:
+        if identity != {"started": {}} or set(event) - {"id", "children", "lastMessage"} != {"started"}:
+            raise ValueError("BEP started identity must match its sole payload")
     if "buildFinished" in identity or "finished" in event:
         if identity != {"buildFinished": {}} or "finished" not in event:
             raise ValueError("BEP buildFinished identity and finished payload must match")
@@ -768,6 +823,28 @@ def attempt_lines(label, summary, attempts, records):
     return lines
 
 
+def check_bazel_console(output, exit_code, requires_size):
+    path = output / "bazel.log"
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as log:
+        if not stat.S_ISREG(os.fstat(log.fileno()).st_mode):
+            raise ValueError("Bazel console log is not a regular file")
+        if exit_code != 0:
+            return
+        size = log.seek(0, os.SEEK_END)
+        try:
+            recorded_size = int((output / "bazel-log-size").read_text().strip())
+        except FileNotFoundError:
+            if requires_size:
+                raise
+            log.seek(max(0, size - len(BAZEL_LOG_END) - 4))
+            if log.read().splitlines()[-1:] != [BAZEL_LOG_END]:
+                raise ValueError("Bazel console log is missing its completion line")
+        else:
+            if size == 0 or size != recorded_size:
+                raise ValueError("Bazel console log size differs from the command receipt")
+
+
 def collect(args):
     request = request_at(args.output)
     errors = []
@@ -791,7 +868,22 @@ def collect(args):
     completed = {}
     announced = set()
     producers = {}
-    if request["evidence"] == "go-cases":
+    prerequisite = args.output / "bazel-prerequisite-error"
+    try:
+        if prerequisite.exists():
+            termination = "prerequisite_failed"
+            execution_errors.append(f"Bazel test prerequisite failed: {prerequisite.read_text().strip()}")
+        else:
+            exit_code = int((args.output / "bazel-exit-code").read_text().strip())
+            if exit_code >= 0:
+                termination = "exited"
+                if exit_code != 0:
+                    execution_errors.append("Bazel did not exit successfully")
+            else:
+                execution_errors.append(f"Bazel client was interrupted (signal {-exit_code})")
+    except (OSError, ValueError) as error:
+        execution_errors.append(f"missing Bazel command result: {error}")
+    if termination != "prerequisite_failed" and request["evidence"] == "go-cases":
         try:
             producers = go_producers(args.output, request["labels"])
             if producers != json.loads((args.output / "go-producers.json").read_text()):
@@ -808,20 +900,9 @@ def collect(args):
         errors.append(f"missing Bazel testlogs path: {error}")
         logs = None
     try:
-        raw_exit = (args.output / "bazel-exit-code").read_text().strip()
-        parsed_exit = int(raw_exit)
-        if parsed_exit >= 0:
-            exit_code = parsed_exit
-            termination = "exited"
-            if exit_code != 0:
-                execution_errors.append("Bazel did not exit successfully")
-        else:
-            exit_code = parsed_exit
-            execution_errors.append(f"Bazel client was interrupted (signal {-parsed_exit})")
+        check_bazel_console(args.output, exit_code, "requires_bazel_log_size" in request)
     except (OSError, ValueError) as error:
-        execution_errors.append(f"missing Bazel command result: {error}")
-    if not (args.output / "bazel.log").is_file():
-        execution_errors.append("missing full Bazel console log")
+        execution_errors.append(f"invalid or missing full Bazel console log: {error}")
     try:
         with (args.output / "bep.json").open("rb") as stream:
             for line in stream:
@@ -838,7 +919,9 @@ def collect(args):
                 identity = event.get("id", {})
                 last_message = event.get("lastMessage", False)
                 if "started" in event:
-                    started = event["started"].get("command") == "test"
+                    if started or event["started"].get("command") != "test":
+                        execution_errors.append("BEP has an unexpected or duplicate test start")
+                    started = True
                 if "targetConfigured" in identity:
                     configured[identity["targetConfigured"]["label"]] = event.get("configured", {}).get("targetKind")
                 if "targetCompleted" in identity and event.get("completed", {}).get("success"):
@@ -877,8 +960,11 @@ def collect(args):
     finished = finished_count == 1 and finished_code == 0
     if not finished or not last_message or bep_malformed:
         execution_errors.append("BEP has no successful, complete buildFinished stream")
+    if termination == "exited" and not started:
+        execution_errors.append("BEP has no Bazel test start")
     if termination != "exited":
-        execution_errors.append("Bazel client was interrupted; BEP events are not trusted")
+        if termination == "interrupted":
+            execution_errors.append("Bazel client was interrupted; BEP events are not trusted")
         summaries.clear()
         results.clear()
         announced.clear()
@@ -948,10 +1034,7 @@ def collect(args):
                             raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
                         root = report_root(report)
-                        skipped = [
-                            {"name": case.get("name"), "classname": case.get("classname")}
-                            for case in root.iter("testcase") if case.find("skipped") is not None
-                        ]
+                        skipped = xml_skip_cases(root)
                         if skipped:
                             xml_skips.append({
                                 "label": label, "run": run_number, "shard": shard, "attempt": attempt,
@@ -1014,6 +1097,7 @@ def collect(args):
     )
     unverified = retain_unverified_reports(
         args.output, logs, request["labels"], errors, diagnostic_errors,
+        xml_skips if termination != "exited" else None,
     ) if errors else []
     if not errors:
         for label, attempts in candidates.items():

@@ -65,7 +65,9 @@ class TestTargetSharedCache(unittest.TestCase):
         return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
 
     def command_line(self, *args, succeeds=True):
-        result = subprocess.run([sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True)
+        result = subprocess.run(
+            [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True, timeout=10,
+        )
         return self.exited(result, succeeds)
 
     def exited(self, result, succeeds):
@@ -168,7 +170,7 @@ class TestTargetSharedCache(unittest.TestCase):
         (self.tested / "input").write_text("modified source")
         self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
 
-    def write_test_result(self, *, xml, exit_code=0, cached=False, include_result=True):
+    def write_test_result(self, *, xml, exit_code=0, cached=False, include_result=True, legacy=False):
         logs = self.root / "testlogs"
         report_dir = logs / "example" / "proof_test"
         report_dir.mkdir(parents=True)
@@ -203,7 +205,17 @@ class TestTargetSharedCache(unittest.TestCase):
         }, "lastMessage": True})
         (self.output / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
         (self.output / "testlogs-path").write_text(str(logs) + "\n")
-        (self.output / "bazel.log").write_text("bazel test output\n")
+        (self.output / "bazel.log").write_text(
+            "bazel test output\nINFO: Build Event Protocol files produced successfully.\n"
+        )
+        if legacy:
+            request_path = self.output / "request.json"
+            request = json.loads(request_path.read_text())
+            request.pop("requires_bazel_log_size", None)
+            request_path.write_text(json.dumps(request))
+        else:
+            log = self.output / "bazel.log"
+            (self.output / "bazel-log-size").write_text(f"{log.stat().st_size}\n")
         if exit_code is not None:
             (self.output / "bazel-exit-code").write_text(f"{exit_code}\n")
 
@@ -250,6 +262,131 @@ class TestTargetSharedCache(unittest.TestCase):
                     self.assertEqual((self.output / row["report"]).read_text(), skipped)
                 else:
                     self.assertEqual(proof["xml_skips"], [])
+
+    def test_collect_reports_unverified_skips_when_exit_receipt_is_missing(self):
+        self.prepare()
+        xml = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        self.write_test_result(xml=xml, exit_code=None)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertIn("missing Bazel command result", result.stderr)
+        self.assertEqual(proof["execution_status"], "unverified")
+        self.assertEqual(proof["cases"], {})
+        self.assertEqual(proof["report_evidence"], {})
+        row, = proof["xml_skips"]
+        self.assertEqual(row["label"], LABEL)
+        self.assertEqual(row["evidence"], "UNVERIFIED")
+        self.assertEqual(row["cases"], [{"name": "TestOptIn", "classname": None}])
+        self.assertEqual((self.output / row["report"]).read_text(), xml)
+        self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        repeated = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(repeated["xml_skips"], [row])
+
+    def test_collect_refuses_bad_start_identity_and_incomplete_console(self):
+        fixtures = self.root
+        native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        for problem in ("start identity", "mixed start", "log prefix", "log size", "missing log size", "log pipe"):
+            with self.subTest(problem):
+                self.root = fixtures / problem
+                self.output = self.root / "evidence"
+                self.prepare()
+                self.write_test_result(xml=native, legacy=problem == "log prefix")
+                bep = self.output / "bep.json"
+                log = self.output / "bazel.log"
+                if problem in {"start identity", "mixed start"}:
+                    events = bep.read_text().splitlines()
+                    start = json.loads(events[0])
+                    if problem == "start identity":
+                        start["id"] = {}
+                    else:
+                        start["buildMetadata"] = json.loads(events.pop(1))["buildMetadata"]
+                    events[0] = json.dumps(start)
+                    bep.write_text("\n".join(events) + "\n")
+                    error = "BEP started identity"
+                elif problem == "log prefix":
+                    log.write_bytes(log.read_bytes()[:16])
+                    error = "completion line"
+                elif problem == "log pipe":
+                    log.unlink()
+                    os.mkfifo(log)
+                    error = "regular file"
+                else:
+                    log.write_bytes(log.read_bytes().split(b"\n", 1)[1])
+                    if problem == "missing log size":
+                        (self.output / "bazel-log-size").unlink()
+                        error = "bazel-log-size"
+                    else:
+                        error = "console log size differs"
+                result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                           succeeds=False)
+                self.assertIn(error, result.stderr)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["execution_status"], "unverified")
+                self.assertEqual(proof["cases"], {})
+
+    def test_collect_reports_failed_bazel_query_as_a_prerequisite(self):
+        self.prepare()
+        path = self.fake_tool("bazel", '[ "$1" = query ] || exit 99\nprintf "no such target\\n" >&2\nexit 7\n')
+        with patch.dict(os.environ, PATH=path):
+            run = self.command_line("run", "--tested-checkout", self.tested, "--output", self.output,
+                                    succeeds=False)
+        self.assertIn("bazel query failed", run.stderr)
+        self.assertIn("no such target", (self.output / "bazel.log").read_text())
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["termination"], "prerequisite_failed")
+        self.assertEqual(proof["execution_status"], "unverified")
+        self.assertEqual(proof["cases"], {})
+        self.assertIsNone(proof["exit_code"])
+        self.assertIn(f"prerequisite failed: bazel query failed for {LABEL} (exit 7)", result.stderr)
+        self.assertNotIn("status=PASSED", result.stdout)
+
+    def test_failed_go_query_with_partial_output_is_reported(self):
+        self.prepare(evidence="go-cases")
+        path = self.fake_tool(
+            "bazel",
+            'case " $* " in\n'
+            '  *" --output=label_kind "*) printf "go_test rule //example:proof_test\\n";;\n'
+            '  *" --output=streamed_jsonproto "*) printf \'{"type":"RULE"}\\n\'; printf "query failed\\n" >&2; exit 7;;\n'
+            '  *) exit 99;;\nesac\n',
+        )
+        with patch.dict(os.environ, PATH=path):
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["termination"], "prerequisite_failed")
+        self.assertIn("Go producer query failed", proof["errors"][0])
+        self.assertEqual(proof["cases"], {})
+
+    def test_successful_retry_replaces_failed_prerequisite(self):
+        self.prepare()
+        self.write_test_result(xml='<testsuite><testcase name="TestAssertion"/></testsuite>')
+        bep = self.root / "source-bep.json"
+        shutil.copyfile(self.output / "bep.json", bep)
+        path = self.fake_tool("bazel", '[ "$1" = query ] || exit 99\nexit 7\n')
+        with patch.dict(os.environ, PATH=path):
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        self.assertIn("prerequisite failed", result.stderr)
+        self.assertNotIn("status=PASSED", result.stdout)
+        path = self.fake_tool(
+            "bazel",
+            'case "$1" in\n'
+            '  query) printf "sh_test rule //example:proof_test\\n";;\n'
+            '  info) printf "%s\\n" "$FIXTURE_ROOT/testlogs";;\n'
+            '  test) for arg do case "$arg" in\n'
+            '    --build_event_json_file=*) cp "$FIXTURE_ROOT/source-bep.json" "${arg#*=}";;\n'
+            '  esac; done; printf "new test output\\n";;\n'
+            '  *) exit 99;;\nesac\n',
+        )
+        with patch.dict(os.environ, PATH=path, FIXTURE_ROOT=str(self.root)):
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output)
+        self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["termination"], "exited")
+        self.assertEqual(proof["cases"], {LABEL: 1})
 
     def test_go_report_refusal_names_the_observed_problem(self):
         fixtures = self.root
