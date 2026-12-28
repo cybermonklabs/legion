@@ -17,7 +17,7 @@ repo=$work/repo
 bin=$work/bin
 mkdir -p "$bin" "$repo/scripts/e2e/lib" "$repo/scripts/e2e/docs" "$repo/.github/scripts" "$repo/bazel/tools/prepush-strace"
 cp "$root/scripts/e2e/daemon-go-job.sh" "$root/scripts/e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
-cp "$lib/daemon-go-job-bazel.py" "$repo/scripts/e2e/lib/"
+cp "$lib/daemon-go-job-bazel.py" "$lib/daemon-go-ci-only-report.jq" "$repo/scripts/e2e/lib/"
 printf 'exit 0\n' >"$repo/scripts/e2e/step.sh"
 # shellcheck disable=SC2016 # The backticks are Markdown's code marks.
 printf 'Tools: `bash`\nCases: `a-case`\n' >"$repo/scripts/e2e/docs/step.md"
@@ -40,6 +40,9 @@ case "$*" in
   *custom_fields.sha256*) printf '1 %064d\n' 0 ;;
   *' objects describe '*) echo 1 ;;
   *' cp '*/install-identity.json*) printf '{"inputs_sha256": "%064d", "binary_sha256": "%064d"}\n' 0 0 >"$4" ;;
+  *' cp gs://'*/verdict.tsv*) printf '1\tscripts/e2e/step.sh\tPASS\tscript\n' >"$4" ;;
+  *' cp gs://'*/run.json*) echo '{"step_exit_codes": [0], "build_dispatch": []}' >"$4" ;;
+  *' cp gs://'*) : >"$4" ;;
 esac
 BASH
 cat >"$bin/bazel" <<'BASH'
@@ -50,7 +53,19 @@ cat >"$bin/tar" <<'BASH'
 #!/usr/bin/env bash
 : >"$2"
 BASH
-printf '#!/usr/bin/env bash\n' >"$bin/kubectl"
+cat >"$bin/kubectl" <<'BASH'
+#!/usr/bin/env bash
+case " $* " in
+  *' --dry-run=server '*) printf kueue.x-k8s.io/multikueue ;;
+  *' create '*) printf a-job ;;
+  *' get job '*) echo '{"status": {"conditions": [{"type": "Complete", "status": "True"}]}}' ;;
+esac
+BASH
+cat >"$bin/envoy" <<'BASH'
+#!/usr/bin/env bash
+settings=$(jq '.worker.bucket = .bucket' "$LEGION_BUILD_JOB_SETTINGS") && printf '%s\n' "$settings" >"$LEGION_BUILD_JOB_SETTINGS"
+echo '[]'
+BASH
 chmod +x "$bin"/*
 export GCLOUD_CALLS=$work/gcloud-calls
 
@@ -63,14 +78,13 @@ client() {
   status=0
   PATH="$bin:$PATH" TMPDIR="$work" LEGION_BUILD_JOB_SETTINGS="$work/settings.json" \
     bash "$repo/scripts/e2e/daemon-go-job.sh" --no-nats --ref HEAD --step script:scripts/e2e/step.sh \
-    --session s --session-title t --out "$work/out" >"$work/client.log" 2>&1 || status=$?
+    --session s --session-title "${title-t}" --out "$work/out" >"$work/client.log" 2>&1 || status=$?
 }
 submit() {
   local name=$1
   client "$2"
-  check "$name: the client stages the run and asks the manager" \
-    "$([ "$status" = 3 ] && grep -q '^manager did not admit MultiKueue' "$work/client.log" && echo true || echo false)"
-  [ "$status" = 3 ] || cat "$work/client.log"
+  check "$name: the run passes" "$([ "$status" = 0 ] && grep -qx 'VERDICT pass' "$work/client.log" && echo true || echo false)"
+  [ "$status" = 0 ] || cat "$work/client.log"
   check "$name: it uploads to the shared bucket and the worker's" \
     "$([ -n "$(uploads_to example-shared)" ] && [ -n "$(uploads_to example-worker)" ] && echo true || echo false)"
 }
@@ -85,9 +99,13 @@ calls_on() { grep -F "gs://$1/" "$GCLOUD_CALLS" || true; }
 uploads_to() { calls_on "$1" | grep -F ' cp --if-generation-match=0 ' || true; }
 
 account='--impersonate-service-account=stager@example.test'
-submit account '{"cluster": "worker-a", "bucket": "example-worker", "account": "stager@example.test"}'
+worker='{"cluster": "worker-a", "bucket": "example-worker", "account": "stager@example.test"}'
+submit account "$worker"
 check "the worker's account: every call on the worker's bucket uses it" "$(is "$(calls_on example-worker | grep -vF -- "$account")" '')"
 check "the worker's account: no call on the shared bucket uses it" "$(is "$(calls_on example-shared | grep -F -- "$account")" '')"
+title='' submit changed-settings "$worker"
+check "settings that name the shared bucket for the worker after the client's check: no call on it uses the account" \
+  "$([ "$(jq -r .worker.bucket "$work/settings.json")" = example-shared ] && is "$(calls_on example-shared | grep -F -- "$account")" '')"
 submit no-account '{"cluster": "worker-a", "bucket": "example-worker"}'
 check 'no account in the settings: no call uses one' "$(is "$(grep -F -- --impersonate-service-account "$GCLOUD_CALLS")" '')"
 
@@ -96,6 +114,7 @@ refused 'an account for the shared bucket' "$same"
 refused 'an account for the shared bucket, written with a line break' "$same" $'example-shared\n'
 refused 'an account for the shared bucket, written with a slash' "$same" example-shared/
 refused 'an account that is a line break' '{"cluster": "worker-a", "bucket": "example-worker", "account": "\n"}'
+refused 'an account without a bucket for the worker' '{"cluster": "worker-a", "account": "stager@example.test"}'
 
 mkdir -p "$work/tested/scripts/e2e" "$work/step/artifacts"
 # shellcheck disable=SC2016 # The step's own shell expands this.

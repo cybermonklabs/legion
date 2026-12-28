@@ -144,6 +144,7 @@ tool_harness_test(
     timeout = "short",
     src = "daemon-go-job-credentials.test.sh",
     data = [
+        "daemon-go-ci-only-report.jq",
         "daemon-go-job-bazel.py",
         "daemon-go-job-run.sh",
         "//bazel/sh:test-lib.sh",
