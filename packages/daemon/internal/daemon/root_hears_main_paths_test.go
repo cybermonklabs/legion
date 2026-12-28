@@ -176,23 +176,41 @@ func (r *mainPathRig) decide(ask string) string {
 	return ref
 }
 
+// move applies a person's Dispatch status event of the root as the daemon's task path hands it to the workflow. For
+// a handed-over root that has run, that path first reads the root's Dispatch history since its last recorded event and
+// finds no close it did not see (task_admission.go), and the workflow takes a park or a todo of such a root only with
+// that read (Engine.TaskRootStatusWaitsForHistory).
+func (r *mainPathRig) move(id, status string) {
+	r.t.Helper()
+	recorded := r.issue()
+	fact := intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
+		Status: status, Title: "root", Rank: "A", HandedOver: true}
+	if recorded.TaskRootNeedsHistory(fact.Seq) {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+	}
+	r.apply(id, fact)
+}
+
 func (r *mainPathRig) park() {
 	r.t.Helper()
-	r.apply("backlog", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "A", HandedOver: true})
+	r.move("backlog", "backlog")
 	if got := r.issue(); got.Status != "backlog" || !got.Lingers() {
 		r.t.Fatalf("the parked root = %+v, want it out of the workflow with its tree lingering", got)
 	}
 }
 
+// handBack is a person's todo of the parked root. The todo re-admits the root at its next generation, and the
+// admission's next pass runs it again.
 func (r *mainPathRig) handBack() {
 	r.t.Helper()
 	before := r.issue().Generation
-	r.apply("todo-again", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: true})
-	got := r.issue()
-	if got.Generation != before+1 || got.Status != "in_progress" || got.Lingers() {
-		r.t.Fatalf("the re-admitted root = %+v, want generation %d running again", got, before+1)
+	r.move("todo-again", "todo")
+	if got := r.issue(); got.Generation != before+1 || got.Lingers() {
+		r.t.Fatalf("the root after a person's todo = %+v, want it re-admitted at generation %d", got, before+1)
+	}
+	r.admitPass()
+	if got := r.issue(); got.Status != "in_progress" {
+		r.t.Fatalf("the re-admitted root after the admission's pass = %+v, want generation %d running again", got, before+1)
 	}
 }
 

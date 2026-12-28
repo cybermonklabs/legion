@@ -89,11 +89,18 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	return token, machine
 }
 
+// moved applies a person's Dispatch status event as the daemon's task path hands it to the workflow. For a
+// handed-over root that has run, that path first reads the root's Dispatch history since its last recorded event
+// and finds no close it did not see (task_reconcile.go applyLifecycle), and the workflow takes a park or a todo of
+// such a root only with that read (Engine.TaskRootStatusWaitsForHistory).
 func (r *todoMoveRig) moved(key, parent, status string) {
 	r.t.Helper()
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
 		Rank: "U", Parent: parent, HandedOver: status == "todo"}
+	if recorded := readIssue(r.t, r.pool, key); parent == "" && recorded != nil && recorded.TaskRootNeedsHistory(fact.Seq) {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+	}
 	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission)
 }
 
