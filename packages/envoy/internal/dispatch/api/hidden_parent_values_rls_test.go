@@ -340,3 +340,110 @@ func TestThePlanOfAnIssueEndsAtAHiddenDescendant(t *testing.T) {
 		}
 	}
 }
+
+// Control: join priority_resolved to each thread in inboxsql.MyRepliesPageRestFor, and the plan groups it, or
+// reads it, once for each of the 13 threads.
+func TestAPageOfThreadsReadsItsPrioritiesOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	trace := &speedTrace{}
+	mounted := newRLSServer(t, database, true, testServerOptions{tracer: trace})
+	seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", new(1))
+	inherits := map[string]bool{}
+	for number := range 12 {
+		key := fmt.Sprintf("PUB-%d", number+1)
+		seedIssueWriteRow(t, database, key, "PRIV-1", "triage", fmt.Sprintf("B%02d", number), nil)
+		inherits[seedUnreadThread(t, mounted.handler, "/api/v1/issues/"+key+"/comments", "Inherits P1?")] = true
+	}
+	seedIssueWriteRow(t, database, "PUB-13", "", "triage", "C", nil)
+	inherits[seedUnreadThread(t, mounted.handler, "/api/v1/issues/PUB-13/comments", "No priority?")] = false
+	seedExec(t, database, "refresh the statistics", `analyze`)
+
+	type row struct {
+		Thread   string  `json:"thread_id"`
+		Priority *int    `json:"resolved_priority"`
+		From     *string `json:"priority_from"`
+	}
+	rowsOf := map[string]func([]byte) []row{
+		"/api/v1/me/replies?state=unread": func(body []byte) []row {
+			var page struct{ Rows []row }
+			if err := json.Unmarshal(body, &page); err != nil {
+				t.Fatal(err)
+			}
+			return page.Rows
+		},
+		"/api/v2/me/inbox?state=unread": func(body []byte) []row {
+			var page struct{ Items []struct{ Thread *row } }
+			if err := json.Unmarshal(body, &page); err != nil {
+				t.Fatal(err)
+			}
+			var rows []row
+			for _, item := range page.Items {
+				if item.Thread != nil {
+					rows = append(rows, *item.Thread)
+				}
+			}
+			return rows
+		},
+	}
+	for _, reader := range []struct {
+		name, source string
+		viewer       store.Viewer
+		calls        int
+	}{
+		{"a reader who sees every issue", "PRIV-1", store.Viewer{Person: "alice", Sees: []string{"PRIV", "PUB"}, Open: true}, 0},
+		{"a reader who misses the parent", "", store.Viewer{Person: "alice", Sees: []string{"PUB"}}, 1},
+	} {
+		if reader.source == "" {
+			makeProjectPrivateTo(t, database, mounted.served.deps.Events, "PRIV", "bob")
+		}
+		for path, rows := range rowsOf {
+			trace.take()
+			answer := issueWriteRequest(t, mounted, "alice", http.MethodGet, path, nil)
+			requireTaken(t, "read "+path, answer, http.StatusOK)
+			sent, _ := trace.take()
+			read := rows(answer.Body.Bytes())
+			if len(read) != len(inherits) {
+				t.Fatalf("%s reads %d threads by %s, want %d: %s", reader.name, len(read), path, len(inherits), cutBody(answer.Body.String()))
+			}
+			for _, thread := range read {
+				priority, from := 0, ""
+				if thread.Priority != nil {
+					priority = *thread.Priority
+				}
+				if thread.From != nil {
+					from = *thread.From
+				}
+				if inherited := inherits[thread.Thread]; inherited && (priority != 1 || from != reader.source) || !inherited && (thread.Priority != nil || thread.From != nil) {
+					t.Errorf("%s reads the priority %d from %q on a thread by %s, where it inherits: %t, want its source %q", reader.name, priority, from, path, inherited, reader.source)
+				}
+			}
+			objects, calls := 0, 0
+			for _, statement := range sent {
+				if !strings.Contains(statement.sql, "message_replies") {
+					continue
+				}
+				plan, text := analyzePlanOn(t, store.WithViewer(context.Background(), reader.viewer), mounted.served.deps.Store.Pool, statement.sql, statement.arguments...)
+				for _, node := range plan.everyNode() {
+					readsPriorities := node.CTEName == "priority_resolved" || node.NodeType == "Aggregate" && slices.ContainsFunc(node.Plans, func(child analyzedNode) bool {
+						return child.NodeType == "CTE Scan" && strings.HasPrefix(child.CTEName, "priority_resolved")
+					})
+					if node.FunctionName == inheritedValuesFunction {
+						calls += int(node.Loops)
+					}
+					if !readsPriorities || node.Loops == 0 {
+						continue
+					}
+					objects++
+					if node.Loops != 1 {
+						t.Errorf("%s: %s reads the priorities of its page %.0f times, want once:\n%s", reader.name, path, node.Loops, text)
+					}
+				}
+			}
+			if objects == 0 || calls != reader.calls {
+				t.Errorf("%s: %s reads its priorities at %d places and asks %d times for the values above hidden parents, want one place or more and %d", reader.name, path, objects, calls, reader.calls)
+			}
+		}
+	}
+}
