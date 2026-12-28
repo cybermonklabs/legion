@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -1228,7 +1229,7 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 		s.writeHandlerError(w, r, err)
 		return false
 	case roster.reason == model.RouteReasonRefilling:
-		writeEnvoyRefilling(w, r, roster.retryAfter)
+		s.writeEnvoyError(w, r, &envoy.RefillingError{RetryAfter: roster.retryAfter})
 		return false
 	}
 	accesslog.ClosedByClient(w, roster.err)

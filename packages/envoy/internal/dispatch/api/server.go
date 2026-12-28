@@ -2738,9 +2738,8 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 // so a service-account token's issuer outage (serviceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
 // reads as the sign-in issuer's.
 func (s *server) writeAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
-		code, message := identity.Refusal(err)
-		writeError(w, r, code, message)
+	if problem, mapped := authenticationProblem(requestContext(r), err); mapped {
+		writeProblem(w, problem)
 		return
 	}
 	s.writeHandlerError(w, r, err)
@@ -3578,7 +3577,9 @@ func refusalSite() string {
 	for {
 		frame, more := frames.Next()
 		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError":
+		case "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError",
+			"codeProblem", "contextRefusalPair", "handlerProblem", "authenticationProblem", "envoyProblem",
+			"brokerLookupProblem", "brokerRefusalProblem", "brokerUnansweredProblem", "ambiguousTargetProblem":
 		default:
 			return frame.File + ":" + strconv.Itoa(frame.Line)
 		}
