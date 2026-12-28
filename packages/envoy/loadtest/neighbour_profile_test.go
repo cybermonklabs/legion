@@ -788,14 +788,6 @@ func TestTheNeighbourProfileCheckRecomputesTheTier(t *testing.T) {
 	}
 }
 
-func everyNeighbourMinute(v float64) neighbourMinutes {
-	var out neighbourMinutes
-	for m := range out {
-		out[m] = v
-	}
-	return out
-}
-
 func TestTheNeighboursTierIsTheCheapestThatHoldsThenOneStepAtATime(t *testing.T) {
 	target := everyNeighbourMinute(25)
 	for m := range 3 {

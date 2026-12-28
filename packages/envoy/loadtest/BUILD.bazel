@@ -1462,6 +1462,7 @@ go_test(
 # gazelle:exclude stubidentity_test.go
 # gazelle:exclude stublegion_test.go
 # gazelle:exclude stubmergewindow_test.go
+# gazelle:exclude vector_identity_test.go
 # keep
 go_test(
     name = "loadtest_stand_ins_test",

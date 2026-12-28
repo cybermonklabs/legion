@@ -28,3 +28,11 @@ func nearNeighbourMinutes(got, want neighbourMinutes) bool {
 	}
 	return true
 }
+
+func everyNeighbourMinute(v float64) neighbourMinutes {
+	var out neighbourMinutes
+	for m := range out {
+		out[m] = v
+	}
+	return out
+}
