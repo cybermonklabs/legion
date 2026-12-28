@@ -34,7 +34,8 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
 A read GitHub refuses with a rate limit reaches the repair as that limit and not as GitHub's answer, so the repair publishes nothing for it.
 Such a refusal is any 429, with or without rate-limit headers, a 403 whose headers or body name the limit, or a status query answered 200 whose errors entries name the limit or whose headers ask for a wait while it holds no status.
 A 403 or 429 counts whether its body arrived whole or was cut off, once what names the limit has arrived, even inside a string GitHub cut off, and a cut-off 200 counts once a whole top-level message or a whole type or message of an errors entry names the limit.
-A body is cut off when GitHub ends the transfer before its declared length, or when the JSON object it starts does not parse to its end, and a type or message counts as its value after GitHub's JSON escapes are decoded.
+A body is cut off when GitHub ends the transfer before its declared length, or when the JSON object it starts does not parse to its end.
+In an answer to the status query, a type or message counts as its value after GitHub's JSON escapes are decoded.
 The error of a cut-off 403 or 429 says how many bytes of its body arrived, and no reader takes those bytes for GitHub's whole refusal.
 The client records a hold that later requests under the same limit check before they go out.
 The hold lasts the refusal's `Retry-After`, else the time to its `X-RateLimit-Reset` when no request is left, else a minute.
