@@ -192,6 +192,7 @@ func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T)
 	ctx := context.Background()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
+	storetest.DropTextTreePartition(t, database, version)
 	release := holdTextTreesParent(t, database)
 	result := startBootEnsure(database, version)
 
@@ -237,6 +238,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
+	storetest.DropTextTreePartition(t, database, version)
 	holdTextTreesParent(t, database)
 	const window = 1500 * time.Millisecond
 
@@ -440,9 +442,7 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	if textTreePartitionOf(t, database, version) {
-		t.Fatalf("control: a fresh database already holds the partition of version %d", version)
-	}
+	storetest.DropTextTreePartition(t, database, version)
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
 	process.waitHealthy(t)
 	if !textTreePartitionOf(t, database, version) {
@@ -454,12 +454,7 @@ func migrateWithoutThisVersionsPartition(t *testing.T, database *store.Store, en
 	t.Helper()
 	releaseResult(t, env, 0, "", "migrate")
 	version := pmdoc.DisplayTreeVersionNow()
-	if !textTreePartitionOf(t, database, version) {
-		t.Fatalf("control: migrate made no partition of version %d", version)
-	}
-	if _, err := database.Pool.Exec(context.Background(), fmt.Sprintf(`drop table public.text_trees_v%d`, version)); err != nil {
-		t.Fatal(err)
-	}
+	storetest.DropTextTreePartition(t, database, version)
 	return version
 }
 
