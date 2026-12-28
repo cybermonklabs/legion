@@ -253,5 +253,5 @@ const ciGapRowsLock = "ci_event_gaps"
 // So they write one after the other, also before the intake has stored a position, and each reads
 // the rows the one before it committed.
 func LockCIGapRows(ctx context.Context, tx pgx.Tx) error {
-	return lockReceiptObject(ctx, tx, ciGapRowsLock)
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, ciGapRowsLock)
 }
