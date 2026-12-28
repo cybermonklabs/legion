@@ -1060,7 +1060,9 @@ _SEALED_BROWSER_DATA = _BUILT_DATA + [
     "e2e/sealed-browser-run.sh",
 ]
 
-_SEALED_BROWSER_BEFORE = "date +'startup phase %s.%N workspace copied' >&2\n" + _HOST_BROWSER_BEFORE
+_WORKSPACE_COPIED = "date +'startup phase %s.%N workspace copied' >&2\n"
+
+_SEALED_BROWSER_BEFORE = _WORKSPACE_COPIED + _HOST_BROWSER_BEFORE
 
 bun_script_test(
     name = "e2e_chromium_alone",
@@ -1211,10 +1213,19 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+e2e_import_closure(
+    name = "e2e_embedder_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = _E2E_READERS,
+    specs = ["e2e/search-tiers.e2e.ts"],
+    stack = "real",
+)
+
 bun_script_test(
     name = "e2e_embedder",
     size = "small",
-    before = _SEALED_BROWSER_BEFORE,
+    before = _WORKSPACE_COPIED,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1225,13 +1236,17 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "embedder",
     ],
-    data = _SEALED_BROWSER_DATA + [
-        "e2e/search-tiers.e2e.ts",
+    data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+        "e2e/name-files.hosts",
+        "e2e/name-files.resolv.conf",
+        "e2e/name-files.sh",
+        "e2e/sealed-browser-run.sh",
+        ":e2e_group_command",
         ":layout_postgres_template",
     ],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    overlay = API_GENERATED,
+    overlay = ":e2e_embedder_closure",
     tags = [
         "cpu:2",
         "requires-userns",
