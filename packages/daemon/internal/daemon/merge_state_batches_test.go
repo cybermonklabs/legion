@@ -1726,6 +1726,10 @@ func TestAStaleRetargetKeepsTheLeaseUntilTheNewBaseAnswers(t *testing.T) {
 	if pr := recordedPull(t, pool, "CAPTURE-1"); pr.Base != "main" || pr.HeadSHA != "head-86" || pr.StateReadAt.After(pr.MergeReadFence) {
 		t.Fatalf("the stale answer changed the recorded pull or satisfied the fence: %+v", pr)
 	}
+	rig.w.followOnBase(*recordedPull(t, pool, "CAPTURE-1"))
+	if held, _ := rig.w.heldUnder(ownWork("CAPTURE-1")); held != baseReadKey(ghrepo.MustParse("acme/widgets"), "release") {
+		t.Fatalf("an ordinary read moved the held lease to %q, want it to remain on release", held)
+	}
 
 	letReleaseAnswer()
 	testwait.Eventually(t, "the leased read to apply and leave the outbox", func() bool {
@@ -1740,6 +1744,99 @@ func TestAStaleRetargetKeepsTheLeaseUntilTheNewBaseAnswers(t *testing.T) {
 	if len(reads) != 2 || reads[0]["base"] != "main" || reads[1]["base"] != "release" {
 		t.Fatalf("the leased read logged %v, want main then release", reads)
 	}
+}
+
+func TestARetargetedLeaseKeepsADraftRefusalAtTheCurrentHeadPending(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := isolatedOutboxPool(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+	recordCapture(t, pool, func(pr *record.PullRequest) { pr.HeadUpdatedAt = captureHeadUpdated })
+	readingRelease := make(chan struct{})
+	release := make(chan struct{})
+	letReleaseAnswer := sync.OnceFunc(func() { close(release) })
+	defer letReleaseAnswer()
+	rig := newBatchRig(t, pool, func(query int32, asked []int, _ http.Header) (int, string) {
+		node := batchNode(86, "head-new", "UNKNOWN", "DRAFT")
+		if query == 1 {
+			node = batchNode(86, "head-elsewhere", "UNKNOWN", "UNKNOWN")
+			node["updatedAt"] = captureHeadUpdated.Add(-time.Minute)
+		} else if query == 2 {
+			close(readingRelease)
+			<-release
+		}
+		node["baseRefName"] = "release"
+		return http.StatusOK, batchAnswer(t, asked, node)
+	})
+	row, _ := claimBaseReviewRead(t, ctx, rig.w)
+	runner := rig.w.newOutbox(nil, nil, nil, nil, false)
+	finished := make(chan error, 1)
+	go func() { finished <- runner.execute(ctx, row) }()
+	testwait.Receive(t, "the leased read on release", readingRelease)
+	recordCapture(t, pool, func(pr *record.PullRequest) {
+		pr.HeadSHA = "head-new"
+		pr.HeadUpdatedAt = captureHeadUpdated.Add(time.Minute)
+	})
+	readyAt := time.Now().Add(time.Minute)
+	if _, err := pool.Exec(ctx, `update pull_requests set draft = false, draft_changed_at = $1 where issue = 'CAPTURE-1'`, readyAt); err != nil {
+		t.Fatal(err)
+	}
+	if pr := recordedPull(t, pool, "CAPTURE-1"); pr.HeadSHA != "head-new" || pr.Draft || !pr.DraftChangedAt.After(time.Now()) {
+		t.Fatalf("the store did not record the new ready head before the reply: %+v", pr)
+	}
+	letReleaseAnswer()
+
+	if err := testwait.Receive(t, "the declined leased read to return", finished); !errors.Is(err, errUnapplied) {
+		t.Errorf("the read returned %v, want the declined answer to leave the target retryable", err)
+	}
+	var outcomes []string
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(outcome), '{}') from base_merge_read_outcomes where outbox_id = $1`, row.ID).Scan(&outcomes); err != nil || len(outcomes) != 0 {
+		t.Fatalf("the read stored terminal outcomes %v for the declined draft answer, want none: %v", outcomes, err)
+	}
+}
+
+func TestARetargetedLeaseSurvivesAFollowRequestOnAThirdBase(t *testing.T) {
+	t.Parallel()
+	w, repo, first, reading := retargetedBaseForHandoffTest()
+	w.queueBaseReads(repo, "staging", []baseRequest{{pull: reading.pull, head: "head-new"}}, false)
+	key, _ := w.heldUnder(reading.pull)
+	if want := baseReadKey(repo, "staging"); key != want {
+		t.Fatalf("the follow request is held by %q, want %q", key, want)
+	}
+	if got := w.baseReads[key].owed[reading.pull].first; !slices.Equal(got, []*baseFirstRead{first}) {
+		t.Fatal("the handoff dropped the pending first read")
+	}
+	w.retireLeasedBaseRead(baseReadKey(repo, "release"), reading, errors.New("a late error from the old batch"), 0)
+	select {
+	case <-first.done:
+		t.Fatal("the handoff or old batch completed the transferred first read without an answer")
+	default:
+	}
+}
+
+func TestARetargetedLeaseKeepsACoalescedFollowDuringRetry(t *testing.T) {
+	t.Parallel()
+	w, repo, _, reading := retargetedBaseForHandoffTest()
+	w.queueBaseReads(repo, "main", []baseRequest{{pull: reading.pull, head: reading.pr.HeadSHA}}, false)
+	key := baseReadKey(repo, "release")
+	w.sendBack(t.Context(), key, reading, errors.New("GitHub returned 503"), 0, false, true)
+	if !w.baseReads[key].owed[reading.pull].background {
+		t.Fatal("retrying the durable read dropped the coalesced follow request")
+	}
+}
+
+func retargetedBaseForHandoffTest() (*workflowRuntime, ghrepo.Repository, *baseFirstRead, baseReading) {
+	w := readRuntime(nil, "", quietLogger())
+	repo := ghrepo.MustParse("acme/widgets")
+	first := &baseFirstRead{base: "main", done: make(chan struct{})}
+	reading := baseReading{pull: ownWork("CAPTURE-1"), pr: record.PullRequest{Issue: "CAPTURE-1", Base: "main", HeadSHA: "head-86"}}
+	w.queueBaseReads(repo, "main", []baseRequest{{pull: reading.pull, first: first}}, true)
+	main := baseReadKey(repo, "main")
+	place := w.baseReads[main].owed[reading.pull]
+	place.head = reading.pr.HeadSHA
+	w.moveBase(main, reading, place, repo, "release")
+	reading.owed = w.baseReads[baseReadKey(repo, "release")].owed[reading.pull]
+	return w, repo, first, reading
 }
 
 func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {

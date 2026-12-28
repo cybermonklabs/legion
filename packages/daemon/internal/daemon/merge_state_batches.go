@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -55,6 +56,7 @@ type baseFirstRead struct {
 	done     chan struct{}
 	err      error
 	row      record.OutboxRow
+	base     string
 	target   record.BaseReadTarget
 	failures int
 }
@@ -63,6 +65,18 @@ func (place baseOwed) finishFirstRead(err error) {
 	for _, first := range place.first {
 		first.finish(err)
 	}
+}
+
+func (place baseOwed) pendingFirstReads() []*baseFirstRead {
+	var pending []*baseFirstRead
+	for _, first := range place.first {
+		select {
+		case <-first.done:
+		default:
+			pending = append(pending, first)
+		}
+	}
+	return pending
 }
 
 func (first *baseFirstRead) finish(err error) {
@@ -101,7 +115,7 @@ func (w *workflowRuntime) queueDurableBaseBatch(ctx context.Context, row record.
 	for _, target := range targets {
 		pull := pullReadOf(target.Repo, target.Number)
 		requests = append(requests, baseRequest{pull: pull, once: target.Once,
-			first: &baseFirstRead{done: make(chan struct{}), row: row, target: target}})
+			first: &baseFirstRead{done: make(chan struct{}), row: row, base: work.Branch, target: target}})
 	}
 	if len(requests) == 0 {
 		return nil, nil
@@ -170,7 +184,7 @@ func (w *workflowRuntime) finishBaseReadTarget(ctx context.Context, reading base
 		owned, current := false, false
 		for _, first := range reading.owed.first {
 			eligible := pr != nil && pr.State == record.PullRequestOpen && pr.Issue == reading.pr.Issue &&
-				pr.Base == reading.pr.Base && pr.MergeReadFence.Equal(first.target.Fence)
+				pr.Base == first.base && pr.MergeReadFence.Equal(first.target.Fence)
 			if eligible && outcome == record.BaseReadUnanswered {
 				eligible = !pr.StateReadAt.After(first.target.Fence)
 			}
@@ -241,15 +255,33 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 	w.mergeStateMu.Lock()
 	for _, request := range requests {
 		pull, head := request.pull, request.head
+		destinationRepo, destinationBase := repo, base
+		heldKey := w.baseReadOf[pull]
+		read := w.baseReads[heldKey]
 		var place baseOwed
-		held := false
-		if read := w.baseReads[key]; read != nil && w.baseReadOf[pull] == key {
-			place, held = read.owed[pull], true
+		var firstReads []*baseFirstRead
+		var held bool
+		if read != nil {
+			current := read.owed[pull]
+			firstReads = current.pendingFirstReads()
+			held = heldKey == key || len(firstReads) != 0
+			if held {
+				place = current
+			}
+			if heldKey != key && slices.ContainsFunc(firstReads, func(first *baseFirstRead) bool {
+				return baseReadKey(read.repo, first.base) == key
+			}) {
+				if request.first == nil && (head == "" || head == current.head) && (!current.once || request.once) {
+					current.background = true
+					read.owed[pull] = current
+					continue
+				}
+				destinationRepo, destinationBase = read.repo, read.base
+			}
 		}
-		firstReads := place.first
 		background := request.first == nil || held && (place.background || len(firstReads) == 0)
 		if request.first != nil {
-			firstReads = append(slices.Clone(firstReads), request.first)
+			firstReads = append(firstReads, request.first)
 		}
 		switch {
 		case request.once:
@@ -271,7 +303,7 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 		}
 		place.first = firstReads
 		place.background = background
-		_, start := w.putLocked(repo, base, pull, place)
+		_, start := w.putLocked(destinationRepo, destinationBase, pull, place)
 		starts = starts || start
 	}
 	w.mergeStateMu.Unlock()
@@ -284,7 +316,7 @@ func (w *workflowRuntime) putLocked(repo ghrepo.Repository, base string, pull pu
 	key := baseReadKey(repo, base)
 	read, running := w.batchLocked(repo, base)
 	if w.baseReadOf[pull] != key {
-		w.leaveBaseLocked(pull)
+		w.removeBaseLocked(pull)
 	}
 	w.baseAsks++
 	place.asked = w.baseAsks
@@ -316,18 +348,25 @@ func (w *workflowRuntime) batchLocked(repo ghrepo.Repository, base string) (*bas
 }
 
 func (w *workflowRuntime) leaveBaseLocked(pull pullRead) {
+	w.removeBaseLocked(pull).finishFirstRead(nil)
+}
+
+func (w *workflowRuntime) removeBaseLocked(pull pullRead) baseOwed {
 	key, owed := w.baseReadOf[pull]
 	if !owed {
-		return
+		return baseOwed{}
 	}
 	delete(w.baseReadOf, pull)
-	if read := w.baseReads[key]; read != nil {
-		read.owed[pull].finishFirstRead(nil)
-		delete(read.owed, pull)
-		if len(read.owed) == 0 {
-			nudge(read.wake)
-		}
+	read := w.baseReads[key]
+	if read == nil {
+		return baseOwed{}
 	}
+	place := read.owed[pull]
+	delete(read.owed, pull)
+	if len(read.owed) == 0 {
+		nudge(read.wake)
+	}
+	return place
 }
 
 func (w *workflowRuntime) ownsLocked(key string, pull pullRead, asked uint64) bool {
@@ -366,7 +405,7 @@ func (w *workflowRuntime) moveBase(key string, r baseReading, place baseOwed, re
 	if w.baseWake != nil && w.ownsLocked(key, r.pull, place.asked) {
 		read := w.baseReads[key]
 		from = read.base
-		delete(read.owed, r.pull)
+		place.background = place.background || read.owed[r.pull].background
 		destination, starts = w.putLocked(repo, base, r.pull, place)
 	}
 	w.mergeStateMu.Unlock()
@@ -383,8 +422,29 @@ func (w *workflowRuntime) setOwed(key string, pull pullRead, asked uint64, place
 	w.mergeStateMu.Lock()
 	defer w.mergeStateMu.Unlock()
 	if w.ownsLocked(key, pull, asked) {
+		place.background = place.background || w.baseReads[key].owed[pull].background
 		w.baseReads[key].owed[pull] = place
 	}
+}
+
+func (w *workflowRuntime) retireLeasedBaseRead(key string, r baseReading, err error, after time.Duration) {
+	w.mergeStateMu.Lock()
+	defer w.mergeStateMu.Unlock()
+	owns := w.ownsLocked(key, r.pull, r.owed.asked)
+	if err == nil || owns {
+		r.owed.finishFirstRead(err)
+	}
+	if !owns {
+		return
+	}
+	read := w.baseReads[key]
+	place := read.owed[r.pull]
+	if !place.background {
+		w.leaveBaseLocked(r.pull)
+		return
+	}
+	place.head = ""
+	read.owed[r.pull] = w.nextPlace(place, "", w.ladderClock().Now().UTC(), after)
 }
 
 func (w *workflowRuntime) readBaseMergeStates(ctx context.Context) {
@@ -536,6 +596,13 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 		if !place.climb && place.due.After(now) {
 			continue
 		}
+		if len(place.first) != 0 {
+			place.first = place.pendingFirstReads()
+			if len(place.first) == 0 && !place.background {
+				w.leaveBase(key, pull, place.asked)
+				continue
+			}
+		}
 		pr, err := w.pullRequestRow(ctx, pull)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -548,7 +615,7 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 			continue
 		}
 		held := pr
-		if pr != nil && place.head != "" && !place.climb && pr.HeadSHA != place.head {
+		if pr != nil && len(place.first) == 0 && place.head != "" && !place.climb && pr.HeadSHA != place.head {
 			pr = nil
 		}
 		if pr == nil || pr.State != record.PullRequestOpen {
@@ -634,7 +701,7 @@ func (w *workflowRuntime) reaskLeasedBaseRead(ctx context.Context, reading baseR
 			return err
 		}
 		for _, first := range reading.owed.first {
-			if !baseTargetNeedsRead(pr, reading.pr.Base, first.target.Fence) {
+			if !baseTargetNeedsRead(pr, first.base, first.target.Fence) {
 				continue
 			}
 			held, err := w.records.LockPendingBaseReadTarget(ctx, tx, first.row, first.target)
@@ -655,10 +722,10 @@ func (w *workflowRuntime) failBaseFirstReads(key string, pull pullRead, attempte
 	}
 	w.mergeStateMu.Lock()
 	defer w.mergeStateMu.Unlock()
-	read := w.baseReads[key]
-	if read == nil || w.baseReadOf[pull] != key {
+	if !w.ownsLocked(key, pull, attempted.asked) {
 		return baseOwed{}, false
 	}
+	read := w.baseReads[key]
 	live := read.owed[pull]
 	var exhausted []*baseFirstRead
 	for _, first := range live.first {
@@ -670,7 +737,7 @@ func (w *workflowRuntime) failBaseFirstReads(key string, pull pullRead, attempte
 		}
 	}
 	if len(exhausted) == 0 {
-		return attempted, live.asked == attempted.asked
+		return attempted, true
 	}
 	live.first = slices.DeleteFunc(slices.Clone(live.first), func(first *baseFirstRead) bool {
 		return slices.Contains(exhausted, first)
@@ -683,7 +750,7 @@ func (w *workflowRuntime) failBaseFirstReads(key string, pull pullRead, attempte
 	for _, first := range exhausted {
 		first.finish(cause)
 	}
-	return live, keep && live.asked == attempted.asked
+	return live, keep
 }
 
 type chunkOutcome struct {
@@ -719,7 +786,6 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		"asked", len(numbers), "answered", len(got.answers))
 	for _, r := range part {
 		if !w.owns(key, r.pull) {
-			r.owed.finishFirstRead(nil)
 			continue
 		}
 		answer, ok := got.answers[r.pr.Number]
@@ -727,7 +793,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			w.log.Warn("github: GitHub answered nothing for a pull request owed a merge-state read",
 				"issue", r.pr.Issue, "repo", repo.String(), "pullRequest", r.pr.Number, "error", got.unanswered[r.pr.Number])
 			if len(r.owed.first) != 0 {
-				w.finishUnansweredBaseRead(ctx, key, r, got.contextRetryAfter)
+				w.finishUnansweredBaseRead(ctx, key, r, got.contextRetryAfter, "")
 				continue
 			}
 			w.sendBack(ctx, key, r, nil, got.contextRetryAfter, r.owed.alone, false)
@@ -736,8 +802,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		var fact intake.PullRequestMergeability
 		if len(r.owed.first) != 0 {
 			applied, observed, err := w.takeLeasedBaseAnswer(ctx, r, got.github, answer, got.readAt)
-			if errors.Is(err, errUnapplied) && !r.owed.once && answer.State == "open" && !answer.Merged &&
-				observed.HeadSHA != "" && observed.HeadSHA != r.pr.HeadSHA {
+			if errors.Is(err, errWrongBaseReadHead) && !r.owed.once {
 				switch {
 				case base == r.pr.Base && answer.Base.Ref != "" && answer.Base.Ref != base:
 					next := w.nextPlace(r.owed, r.pr.HeadSHA, nextReadAt, got.contextRetryAfter)
@@ -745,12 +810,16 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 					w.moveBase(key, r, next, repo, answer.Base.Ref)
 					continue
 				case base != r.pr.Base:
-					w.finishUnansweredBaseRead(ctx, key, r, got.contextRetryAfter)
+					w.finishUnansweredBaseRead(ctx, key, r, got.contextRetryAfter, storetext.Text(answer.Head.SHA))
 					continue
 				}
 			}
-			r.owed.finishFirstRead(err)
-			if err != nil || !applied || answer.Merged || answer.State == "closed" {
+			if err != nil || !applied {
+				w.retireLeasedBaseRead(key, r, err, got.contextRetryAfter)
+				continue
+			}
+			r.owed.finishFirstRead(nil)
+			if answer.Merged || answer.State == "closed" {
 				w.leaveBase(key, r.pull, r.owed.asked)
 				continue
 			}
@@ -808,17 +877,22 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 	return chunkOutcome{unminted: got.contextMintFailed, after: got.contextRetryAfter, err: got.contextErr}
 }
 
-func (w *workflowRuntime) finishUnansweredBaseRead(ctx context.Context, key string, r baseReading, after time.Duration) {
+func (w *workflowRuntime) finishUnansweredBaseRead(ctx context.Context, key string, r baseReading, after time.Duration, wrongHead string) {
 	applied, err := w.finishBaseReadTarget(ctx, r, record.BaseReadUnanswered, time.Time{}, func(ctx context.Context, pr *record.PullRequest) error {
+		if wrongHead != "" && pr.HeadSHA == wrongHead {
+			return errUnapplied
+		}
 		return w.recordUnreadMergeState(ctx, *pr)
 	})
-	r.owed.finishFirstRead(err)
 	if err != nil || !applied {
-		w.leaveBase(key, r.pull, r.owed.asked)
+		w.retireLeasedBaseRead(key, r, err, after)
 		return
 	}
+	r.owed.finishFirstRead(nil)
 	w.missed(key, r.pull, &r.pr, r.owed, after, r.owed.alone, false)
 }
+
+var errWrongBaseReadHead = errors.New("the leased base read answered for another head")
 
 func (w *workflowRuntime) takeLeasedBaseAnswer(ctx context.Context, reading baseReading, github githubrest.Client, answer githubPullRequest, at time.Time) (bool, intake.PullRequestMergeability, error) {
 	prepared := reading.pr
@@ -845,6 +919,9 @@ func (w *workflowRuntime) takeLeasedBaseAnswer(ctx context.Context, reading base
 			if err != nil {
 				return err
 			}
+		}
+		if head := storetext.Text(answer.Head.SHA); head != "" && head != current.HeadSHA {
+			return errWrongBaseReadHead
 		}
 		fact, err = w.applyMergeabilityAnswer(ctx, current, answer, at, w.mergeabilityEventID(current, at))
 		return err
