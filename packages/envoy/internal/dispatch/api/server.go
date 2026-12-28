@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -53,7 +54,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -1695,7 +1695,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
+	handler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -1720,6 +1720,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
 	handler = s.gateCallerRuleLate(route, handler)
+	if decoder == nil {
+		handler = s.checkOwnerlessCommentAtBodyRead(route, handler)
+	}
 	if decoder != nil {
 		// After the decoder has read the body and outside the keyed layer, so a value the
 		// credential lacks the scope for is refused before the handler runs and claims no
@@ -1730,6 +1733,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
 		handler = s.gateCredentialCreationStates(route, handler)
+		handler = s.refuseOwnerlessCommentAfterDecoder(route, handler)
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
@@ -2711,8 +2715,8 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 	}
 	origin := supplied.Origin
 	lined := *origin
-	lined.Host, lined.Machine, lined.Cwd = pmdoc.LineFeeds(origin.Host), pmdoc.LineFeeds(origin.Machine), pmdoc.LineFeeds(origin.Cwd)
-	lined.Tmux, lined.Pane, lined.SessionTitle = pmdoc.LineFeeds(origin.Tmux), pmdoc.LineFeeds(origin.Pane), pmdoc.LineFeeds(origin.SessionTitle)
+	lined.Host, lined.Machine, lined.Cwd = lineending.ToLF(origin.Host), lineending.ToLF(origin.Machine), lineending.ToLF(origin.Cwd)
+	lined.Tmux, lined.Pane, lined.SessionTitle = lineending.ToLF(origin.Tmux), lineending.ToLF(origin.Pane), lineending.ToLF(origin.SessionTitle)
 	if lined == *origin {
 		return supplied
 	}
@@ -3453,6 +3457,9 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 			return nil, tooLarge
 		}
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+	}
+	if err := checkCommentAfterBody(r); err != nil {
+		return nil, err
 	}
 	return read.Bytes(), nil
 }

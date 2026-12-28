@@ -46,7 +46,7 @@ func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
 			update delivery_intents
 			set created_at = created_at - make_interval(secs => $2), next_attempt_at = null
 			where post_id = any($1::uuid[])
-		`, posts, (model.IntentMaxRetryAge + time.Minute).Seconds())
+		`, posts, (model.IntentSendWindow + time.Minute).Seconds())
 	}
 	settle := func(t *testing.T, intent model.DeliveryIntent, state string) model.DeliveryIntent {
 		t.Helper()
@@ -373,7 +373,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 	t.Run("a first try that no send made", func(t *testing.T) {
 		const stamped = `
 			update delivery_intents set last_error = $2, attempt_count = $3 where post_id = $1 and attempt = 1 and state = 'failed'`
-		exec(t, stamped, refusedMessage, intentPastBoundText, 0)
+		exec(t, stamped, refusedMessage, fmt.Sprintf(intentPastBoundFormat, int(model.IntentSendWindow/time.Hour)), 0)
 		_, stop, _ := strings.Cut(intentTimes(t, rig.database, refusedMessage, refuses, 1), ", stop ")
 		requireTimes(t, "the message", world.readNow(t, messageAt+refusedMessage), refusedMessage, refuses, 1, "first try left out, stop "+stop)
 		exec(t, stamped, comment, mentionSupersededError, 1)

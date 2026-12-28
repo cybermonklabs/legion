@@ -120,6 +120,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
   What the text alone names, and the cut of a Dispatch event for its reader, are in the package `internal/frameprojects`, which knows neither the subject nor the reader, so that another program can judge a stored message by the same rule.
   A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`copyScope.ownDirectMessage`).
+  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`directPostSession`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
@@ -258,7 +259,7 @@ The bound is the longest role keep of any listener build that ran after that dep
 A role copy such a listener kept can be drained, and a forward it stored can be delivered, after it leaves; the drain's forward of a `legion-outbox:` copy, and each such forward's hand-off and wake, take the daemon's ids for one more duplicate window.
 A permissive writer that returns restarts that bound at its later departure.
 
-Every listener but an edge one holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
+Every listener but an edge one and the one beside Dispatch holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no such list: its start refuses broker authentication beside the setting, so it takes no broker token, and it relays no session. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
 
 ## Session state
 
@@ -2187,10 +2188,12 @@ the age limit removes an older message from its subject. The record ages out wit
 The sweep does not read the kept lane for a role absent from its walk unless a takeover pass
 may have written a copy there. A copy stored after the walk's bound remains for the next sweep
 if no handover reaches it first. The claim route still drains the kept lane after its passes.
-A listener whose NATS user holds none of the session consumers' calls, Dispatch's and a host's,
-runs no pass and reads no record. Its grant probe uses a bounded consumer list, and it retries
-a refusal after ten minutes. A role release, a reaper's delete of its claim, or a claim no read
-answers leaves its records where they are.
+A host's listener, whose NATS user holds none of the session consumers' calls, runs no pass and
+reads no record. Its grant probe uses a bounded consumer list, and it retries a refusal after ten
+minutes. The listener beside Dispatch, whose configuration says that its user holds none of them
+(`ENVOY_NO_SESSION_CONSUMER_GRANT`), runs no pass, reads no record and sends no probe. A role
+release, a reaper's delete of its claim, or a claim no read answers leaves its records where they
+are.
 
 A successful registration, answered consumer cleanup or grant probe caches a positive answer for
 ten minutes and clears the prior refusal episode. A cleanup that makes no consumer request leaves
@@ -2203,7 +2206,9 @@ that names `topic` or `role` under more than one key or under a key that differs
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there
 rather than leaving its role as it is, a frame with a top-level `__proto__` key, and a Dispatch
 frame whose payload is no event of a project the token lists, unless it is a person's message to
-the session in its own conversation on its own agent subject (`directMessageSession`). It then
+the session in its own conversation (`directMessageSession`) or a post to the session that a later
+Dispatch build writes as a comment with no issue and no document (`directPostSession`), on its own
+agent subject. It then
 judges a role message by its role only when its topic is a role lane or an agent subject in the old
 form or in the new form under one of the token's projects (`roleFrameVerdict`,
 `roleMarkOnAgentSubject`); a role-marked frame with any other topic, or none, it judges by its
