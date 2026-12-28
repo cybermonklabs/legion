@@ -225,6 +225,9 @@ func TestGenericCodeIsARegistrarWhereItNamesRunInAnInterface(t *testing.T) {
 		"package p\n\ntype I interface{ Run() }\n":                                                        false,
 		"package p\n\ntype I interface{ Do(a, b int) bool }\n\nfunc Run(a, b int) bool { return true }\n": false,
 		"package p\n\nfunc f(v any) { _ = v.(interface{ error; comparable; Run(a, b int) (c bool) }) }\n": true,
+		// A function type in a constraint is an element of the interface with no name.
+		"package p\n\nfunc F[T interface{ func(string, int) bool }]() {}\n":                        false,
+		"package p\n\nfunc F[T interface{ func(int); Run(a, b int) bool }](t T) { t.Run(1, 2) }\n": true,
 	} {
 		f, err := parser.ParseFile(token.NewFileSet(), "p.go", source, parser.SkipObjectResolution)
 		if err != nil {

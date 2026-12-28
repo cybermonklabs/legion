@@ -42,8 +42,9 @@ func MayHoldRegistrars(files []*ast.File) bool {
 				return !found
 			}
 			for _, m := range i.Methods.List {
+				// A function type in a constraint is an element with no name.
 				sig, ok := m.Type.(*ast.FuncType)
-				found = found || ok && m.Names[0].Name == "Run" && sig.Params.NumFields() == 2 && sig.Results.NumFields() == 1
+				found = found || ok && len(m.Names) == 1 && m.Names[0].Name == "Run" && sig.Params.NumFields() == 2 && sig.Results.NumFields() == 1
 			}
 			return !found
 		})
