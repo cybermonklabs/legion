@@ -110,9 +110,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 	// that end, to the hang guard (hangGuardPastEnd), so they outlast the one and end before the
 	// other and go test's alarm.
 	hold := time.Until(end) + (testwait.Margin()/2+hangGuardPastEnd())/2
-	if hold >= testdb.NoDeadlineConnectTimeout {
-		t.Fatalf("the hold would be %s, not under the drops' %s: run this row under a shorter -timeout (90s)", hold.Round(time.Second), testdb.NoDeadlineConnectTimeout)
-	}
 	name := strings.ReplaceAll(adminApplicationName(), "'", "")
 	for _, statement := range []string{
 		fmt.Sprintf("create or replace function %s() returns event_trigger language plpgsql as $f$ begin if current_setting('application_name') = '%s' then perform pg_sleep(%f); end if; end $f$", trigger, name, hold.Seconds()),

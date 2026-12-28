@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -580,7 +581,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
-		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
+		input.Suggestion.ReplaceWith = lineending.ToLF(input.Suggestion.ReplaceWith)
 	}
 	visibility := graphstore.VisibilityProject
 	if input.Visibility != "" {
@@ -1022,7 +1023,7 @@ func (s *server) queueIssueComment(
 func (s *server) queueIssueCommentAs(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id, key string, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body = pmdoc.LineFeeds(body)
+	body = lineending.ToLF(body)
 	if strings.TrimSpace(body) == "" {
 		return nil, "", fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
 	}

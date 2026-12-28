@@ -81,6 +81,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		return fmt.Errorf("raise event ids: %w", err)
+	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
 	}

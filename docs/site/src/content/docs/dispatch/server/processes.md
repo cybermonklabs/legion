@@ -198,6 +198,11 @@ What the two processes share, and what each keeps to itself:
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
 
+- The subscriber routes read the listener's filtered queries alone.
+  The `/api/v1` and `/api/v2` issue and document subscriber lists ask the listener `GET /v1/interests/?subject=` for each base subject of their owner, whose rows the listener narrows to the topics that deliver it, and `GET /v1/sessions?ids=` for the sessions those rows name, in groups of at most 200, never either whole list (`api/subscribers.go`).
+  A removal reads `GET /v1/interests/{session}?subject=` for each base subject.
+  An answer that names a session the read did not ask for, a listener's that ignores `ids=`, is refused with `503 ENVOY_UNAVAILABLE` and logged at Error (`envoy.Client.SessionsByID`).
+
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
@@ -417,11 +422,24 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
 - **Issue close and reopen.**
   Migration `20261101181500`'s trigger notifies `dispatch_issue_open_changed` when an issue's `closed_at` changes, whichever process or build wrote it.
-  Every process of this build then closes its rooms of the issue's documents, and their browsers reconnect read-only or read-write as the issue now allows.
+  Each process reads the issue's current state and closes a room only if that changes its recorded issue state or a connection was admitted under the other state.
+  Its browsers then reconnect read-only or read-write as the issue now allows.
+  A repeated wake leaves a room and its correctly admitted connections open, including a room a settlement loaded after the close with no browser.
+  The listener's reconnect applies the same rule to every loaded resident room and every room record held in the process, including sockets whose admission has not yet joined a loaded room.
+  Admission holds the room's record before reading the issue, and issue reads are ordered by when they started, so a delayed read cannot replace a newer one.
+  A socket registered before it joins is cancelled when its admission is revoked, even if the room's close fails.
+  A room with no record still closes on a wake.
+  A wake closes only the room that was loaded or loading when it began to apply the change, so a room that a browser loads later stays open.
+  If a settlement of the document is running, the wake lets it finish before it closes the room.
+  The close leaves the document's stored latest editor as it is: each stored edit named its own editor in its own transaction.
   A browser's append also reads the issue's state in its own transaction.
   The append is refused when its room took the edit more than 2 seconds (`closeMargin`) after the close committed.
   The issue-close test admits an edit that the room took before then, even when its append reaches the database after the close.
   Once stored, the document's next settlement saves it, whether or not the issue is closed.
+  An append the issue refuses closes the room instance that took it, even if the issue reopened before the close ran.
+  If that instance is already gone, the refusal changes nothing, and the issue's own wake ends the connections whose admission it revokes.
+  For a known room instance, it pins that document before recording the refusal and closes only that instance, so an idle unload cannot swap in a replacement room before the close.
+  Its earlier issue read cannot replace a newer read recorded by a waiting admission.
   A close through `PATCH` stamps `closed_at` again after it has written the blocks of the asks it withdraws, just before its events and its commit, so the 2 seconds count from about the commit.
   The issue-close test admits an edit typed while the close's transaction runs, however long the close takes to withdraw the issue's open asks.
   The `issue.closed` event takes `closed_at` from the row, so it carries the stored stamp, and so do the response and every later read.
@@ -443,6 +461,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
   A rebuild asks whether any member holds the room.
   It answers `409 DOCUMENT_LIVE` when this process holds one, or when a member that answered holds one.
+  While a rebuild runs, its process refuses to load the document's room, so a browser that joins then must try again and cannot load the history that the rebuild replaces.
 
 - **Reads.**
   A read compares the room with the stored head.
@@ -584,6 +603,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
+  One query key is an exception: `reference` on `GET /api/v2/projects/{key}/artifacts`.
+  The `dispatch` command sends it before every process declares it (`listProjectDocuments`, `packages/envoy-client/src/dispatch-http.ts`).
+  An older process refuses the read with `400 QUERY_KEY_UNKNOWN` and names the key in the answer's `key`.
+  The command then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true` instead, and matches the id, slug or file name itself.
+  Only its lookup of deleted documents adds `include_deleted=true`.
 
 - **History capability probes across builds.**
   Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (`apicode.QueryKeyUnknown`, [API errors](/legion/dispatch/server/api-errors/)).

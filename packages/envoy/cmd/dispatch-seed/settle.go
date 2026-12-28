@@ -116,8 +116,8 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	for done := 0; ; {
 		var taken int
 		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			taken, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form)
+			batch, err := store.DrainSearchItemsQueueIn(ctx, tx, r.form, store.SearchItemsQueueBatch)
+			taken = batch.Taken
 			return err
 		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
