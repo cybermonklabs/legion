@@ -194,6 +194,7 @@ func answerByPrefix(frame relayedFrame) []string {
 type relayView struct {
 	id, owner                string
 	started, reading         bool
+	restarted                bool
 	boundary, priorDelivered uint64
 	open, sends              int
 	identities, kept         []uint64
@@ -212,7 +213,7 @@ func viewOf(record *relayRecord) relayView {
 		view.priorDelivered = max(view.priorDelivered, position.priorDelivered)
 	}
 	if record.owner != nil {
-		view.owner = record.owner.id
+		view.owner, view.restarted = record.owner.id, record.owner.restartedAt.Load() != 0
 	}
 	for key, identity := range record.identities {
 		if identity.phase.settled() {
@@ -271,7 +272,7 @@ func (r *outcomeRig) restartedView(t *testing.T, standIn *sessionStandIn, sessio
 	before, _ := r.relayOf(sessionID)
 	awaitSessionConsumerStored(t, r.harness.client.Conn, sessionID)
 	r.subscribe(t, registration)
-	r.awaitRelay(t, sessionID, "begin another run", func(view relayView) bool { return view.owner != before.owner })
+	r.awaitRelay(t, sessionID, "start its consumer in another run", func(view relayView) bool { return view.owner != before.owner && view.restarted })
 	relayPassedTo(t, r.relayRig, standIn, sessionID)
 	view, _ := r.relayOf(sessionID)
 	return view
@@ -2027,10 +2028,11 @@ func TestASweepOfABoundsWorthOfAdjacentMessagesReadsTheConsumer(t *testing.T) {
 
 // A message a done marked withheld settles keeps its record until the floor passes it, and adjacent
 // settled sequences join one done range, so the relay's read of its consumer counts the records it
-// keeps beside its done ranges. The bound is set low, and the session answers each of a bound and
-// one adjacent messages done, marked withheld by its answer alone, as an edge socket that holds the
-// message's project does: past the bound the relay starts a read of its consumer, and the next
-// message's frame applies the floor that read offers, which drops each kept record at or below it.
+// keeps beside its done ranges. The bound is set low, and the session answers each of a bound's
+// worth of adjacent messages done, marked withheld by its answer alone, as an edge socket that holds
+// the message's project does. Only the last passes the bound, beside the one done range: the relay
+// then starts a read of its consumer, and the next message's frame applies the floor that read
+// offers, which drops each kept record at or below it.
 // Control: a read that counts the done ranges alone starts none.
 func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) {
 	t.Parallel()
@@ -2041,8 +2043,8 @@ func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) 
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return nil })
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
-	for range bound + 1 {
-		item, _ := storeAs(t, rig.relayRig, sessionID, "held-")
+	for range bound {
+		item, seq := storeAs(t, rig.relayRig, sessionID, "held-")
 		frame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, item)
 		withheld := &natsgo.Msg{Subject: frame.msg.Reply, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyDone)}
@@ -2051,15 +2053,16 @@ func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) 
 		if err := standIn.conn.PublishMsg(withheld); err != nil {
 			t.Fatalf("answer the frame done, marked withheld: %v", err)
 		}
+		awaitAcked(t, rig.consumers, sessionID, seq)
 	}
-	awaitCounts(t, rig.met, outcomeCounts{refusedOutcome: bound + 1})
+	awaitCounts(t, rig.met, outcomeCounts{refusedOutcome: bound})
 	view, _ := rig.relayOf(sessionID)
 	if len(view.done) != 1 {
-		t.Fatalf("UNKNOWN: the relay of %s holds done ranges %v, want the %d adjacent settled sequences in one", sessionID, view.done, bound+1)
+		t.Fatalf("UNKNOWN: the relay of %s holds done ranges %v, want the %d adjacent settled sequences in one", sessionID, view.done, bound)
 	}
 	if !view.reading && view.pending.created.IsZero() {
 		t.Fatalf("after %d adjacent withheld dones the relay of %s keeps the records %v in one done range and neither reads its consumer nor holds a floor from a read; want a read begun past the bound %d",
-			bound+1, sessionID, view.kept, bound)
+			bound, sessionID, view.kept, bound)
 	}
 	floor := rig.awaitRelay(t, sessionID, "end its read of its consumer", func(view relayView) bool { return !view.reading }).pending.ackFloor
 	if floor == 0 {
