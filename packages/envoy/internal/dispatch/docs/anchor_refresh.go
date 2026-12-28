@@ -36,12 +36,22 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 		`, commentMarkType(target.table), target.table, target.anchoredOn(), target.open)
 }
 
+// openAnchoredMarksQueries holds openAnchoredMarksQuery of each of anchorTargets, in their order,
+// built once: every edit lists the anchored marks, and a query formatted per edit allocates for it.
+var openAnchoredMarksQueries = func() []string {
+	queries := make([]string, len(anchorTargets))
+	for index, target := range anchorTargets {
+		queries[index] = openAnchoredMarksQuery(target)
+	}
+	return queries
+}()
+
 func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	tables := make([][]anchoredMark, len(anchorTargets))
 	b := &pgx.Batch{}
 	for index, target := range anchorTargets {
-		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(func(rows pgx.Rows) error {
+		b.Queue(openAnchoredMarksQueries[index], artifactID).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				var mark anchoredMark
 				var encoded []byte

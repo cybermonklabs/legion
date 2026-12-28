@@ -49,12 +49,16 @@ func (d *SparseDocument) node() *Node {
 	return d.doc
 }
 
+// errWholeStandIn is Whole's refusal. Callers probe Whole to choose between the whole path and a
+// read by block, so the refusal is made once rather than on every edit that read in part.
+var errWholeStandIn = fmt.Errorf("%w: a reader wants the whole document, and this edit read only the blocks it touched", ErrStandIn)
+
 // Whole is the document as a whole tree, and ErrStandIn where it holds a block no edit read: a
 // reader of the whole document would answer for another document there.
 func (d *SparseDocument) Whole() (*Node, error) {
 	doc := d.node()
 	if holdsStandIn(doc) {
-		return nil, fmt.Errorf("%w: a reader wants the whole document, and this edit read only the blocks it touched", ErrStandIn)
+		return nil, errWholeStandIn
 	}
 	return doc, nil
 }
