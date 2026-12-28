@@ -471,7 +471,7 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	edit := startEditInFlight(t, service, artifactID, model.EditOp{
 		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 	})
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
+	heavy := model.Actor{Kind: "user", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 	if _, err := service.MarkQuote(edit.ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-heavy", By: heavy}, "Bravo", nil); !errors.Is(err, ErrDocumentTooLarge) {
 		t.Fatalf("the heavy mark answered %v, want the growth refusal that abandons the fork", err)
 	}

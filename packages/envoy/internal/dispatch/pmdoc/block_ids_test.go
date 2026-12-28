@@ -101,7 +101,7 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 	}
 }
 
-func markedText(text string, ids ...string) *Node {
+func commentedText(text string, ids ...string) *Node {
 	node := &Node{Type: "text", Text: text}
 	for _, id := range ids {
 		node.Marks = append(node.Marks, Mark{Type: "proofComment", Attrs: decodeMarkAttrs("proofComment", map[string]any{"id": id}, false)})
@@ -112,15 +112,15 @@ func markedText(text string, ids ...string) *Node {
 func TestABatchOfRangesGetsTheBlockIDsEachRangeGetsAlone(t *testing.T) {
 	t.Parallel()
 	tree := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{markedText("Alpha", "alpha", "across")}},
-		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{markedText("Beta", "beta", "across")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{commentedText("Alpha", "alpha", "across")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{commentedText("Beta", "beta", "across")}},
 		{Type: "bullet_list", Attrs: Attrs{BlockID: Some("list")}, Children: []*Node{{
 			Type: "list_item", Attrs: Attrs{BlockID: Some("item")}, Children: []*Node{
-				{Type: "paragraph", Children: []*Node{markedText("Gamma", "gamma", "nested")}},
-				{Type: "paragraph", Attrs: Attrs{BlockID: Some("delta")}, Children: []*Node{markedText("Delta", "nested")}},
+				{Type: "paragraph", Children: []*Node{commentedText("Gamma", "gamma", "nested")}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("delta")}, Children: []*Node{commentedText("Delta", "nested")}},
 			},
 		}}},
-		{Type: "paragraph", Children: []*Node{markedText("Epsilon", "epsilon")}},
+		{Type: "paragraph", Children: []*Node{commentedText("Epsilon", "epsilon")}},
 	}}
 	tests := []struct {
 		mark        string
@@ -193,12 +193,12 @@ func TestTextblocksForRangesAnswersEachRangeInItsOwnPlace(t *testing.T) {
 	paragraph := func(text *Node) *Node { return &Node{Type: "paragraph", Children: []*Node{text}} }
 	item := func(text *Node) *Node { return &Node{Type: "list_item", Children: []*Node{paragraph(text)}} }
 	tree := &Node{Type: "doc", Children: []*Node{
-		paragraph(markedText("Alpha", "alpha", "wide")),
+		paragraph(commentedText("Alpha", "alpha", "wide")),
 		{Type: "bullet_list", Children: []*Node{
-			item(markedText("One", "items", "wide")),
-			item(markedText("Two", "items", "wide", "two")),
+			item(commentedText("One", "items", "wide")),
+			item(commentedText("Two", "items", "wide", "two")),
 		}},
-		paragraph(markedText("Omega", "omega")),
+		paragraph(commentedText("Omega", "omega")),
 	}}
 	tests := []struct {
 		mark string

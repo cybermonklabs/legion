@@ -1276,38 +1276,53 @@ test("a notice whose key another sender's message holds is sent again under a ne
   expect(published[1]?.idempotencyKey).not.toBe(published[0]?.idempotencyKey);
 });
 
-test("a notice no session held the architect role for is published again by the run's next reminder, under the same key", async () => {
-  let attempt = 0;
-  const { reminder, timers, entries, published, warnings } = rig({
-    publish: async () => {
-      attempt += 1;
-      if (attempt > 1) return {};
-      throw new EnvoyApiError({
-        method: "POST",
-        url: "http://listener.test/v1/messages/publish",
-        status: 404,
-        responseBody: JSON.stringify({
-          error: "no holder for role architect",
-          reason: "unclaimed",
-        }),
-      });
-    },
-  });
+test.each([
+  ["", undefined],
+  [" after a first try that may be stored", { error: "may be stored", code: "maybe_stored" }],
+])(
+  "a notice no session held the architect role for%s is published again by the run's next reminder, under the same key",
+  async (_name, first) => {
+    let attempt = 0;
+    const { reminder, timers, entries, published, warnings } = rig({
+      publish: async () => {
+        attempt += 1;
+        if (attempt > 1) return {};
+        const refusal = new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: 404,
+          responseBody: JSON.stringify({
+            error: "no holder for role architect",
+            reason: "unclaimed",
+          }),
+        });
+        if (first === undefined) throw refusal;
+        const earlier = new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: 503,
+          responseBody: JSON.stringify(first),
+        });
+        earlier.cause = refusal;
+        throw earlier;
+      },
+    });
 
-  expect(await reminder.settle(said("Pushed."))).toBeString();
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(1);
-  expect(warnings).toEqual([]);
-  const refused = entries.at(-1);
-  expect(refused).toMatchObject({ count: 2, reported: false });
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect(warnings).toEqual([]);
+    const refused = entries.at(-1);
+    expect(refused).toMatchObject({ count: 2, reported: false });
 
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(2);
-  expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
-  expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
-});
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
+    expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
+  }
+);
 
 test("a reminder the host failed to deliver is not counted, and the next is armed", async () => {
   let deliveries = 0;
@@ -1574,7 +1589,9 @@ test("only the adopted owed reply records wait authority", async () => {
       reading.resolve();
       return owedReply;
     },
-    observeOwedWait: (waitId) => { observations.push(waitId); },
+    observeOwedWait: (waitId) => {
+      observations.push(waitId);
+    },
     now: () => DECLARED_NOW,
   });
   const settling = reminder.settle(said("Waiting for CI."));
