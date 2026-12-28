@@ -49,7 +49,7 @@ func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 		process.waitHealthy(t)
 	}
 	if _, err := pair.database.Pool.Exec(t.Context(), `insert into people (email, member_kind)
-		values ('alice', 'full'), ('bob', 'full'), ('carol', 'full'), ('dave', 'full') on conflict do nothing`); err != nil {
+		values ('alice', 'full'), ('bob@example.com', 'full'), ('carol@example.com', 'full'), ('dave@example.com', 'full') on conflict do nothing`); err != nil {
 		t.Fatalf("seed the readers: %v", err)
 	}
 	served["api"].createProject(t, "VAULT", "Turns private")
@@ -72,12 +72,12 @@ func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 		_, _, err := access.SetOwner(ctx, tx, events.NewBroker(), "VAULT", "alice", alice)
 		return err
 	})
-	for _, listed := range []string{"carol", "dave"} {
+	for _, listed := range []string{"carol@example.com", "dave@example.com"} {
 		served["api"].call(t, http.MethodPut, "/api/v2/projects/VAULT/access/persons/"+listed, "", http.StatusOK)
 	}
 
 	readers := map[string]*docstest.Peer{}
-	for _, login := range []string{"alice", "bob", "carol", "dave"} {
+	for _, login := range []string{"alice", "bob@example.com", "carol@example.com", "dave@example.com"} {
 		readers[login] = served["rooms"].openEditorAs(t, login, artifactID, "Kept in the vault.\n")
 	}
 	open := func(login string) bool {
@@ -110,21 +110,21 @@ func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 	}
 	writeAccess("turn VAULT private", func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), "VAULT", model.ProjectPrivate, alice, another.Restrict)
-		if err == nil && !open("bob") {
-			t.Errorf("bob's document socket ended before VAULT was private: %s", readers["bob"].Ending())
+		if err == nil && !open("bob@example.com") {
+			t.Errorf("bob's document socket ended before VAULT was private: %s", readers["bob@example.com"].Ending())
 		}
 		return err
 	})
-	requireEnds("VAULT turned private", "bob", "alice", "carol", "dave")
+	requireEnds("VAULT turned private", "bob@example.com", "alice", "carol@example.com", "dave@example.com")
 
-	served["api"].call(t, http.MethodDelete, "/api/v2/projects/VAULT/access/persons/carol", "", http.StatusOK)
-	requireEnds("the api process took carol off VAULT", "carol", "alice", "dave")
+	served["api"].call(t, http.MethodDelete, "/api/v2/projects/VAULT/access/persons/carol@example.com", "", http.StatusOK)
+	requireEnds("the api process took carol off VAULT", "carol@example.com", "alice", "dave@example.com")
 
-	removed, err := pair.database.Pool.Exec(t.Context(), `delete from project_access where project_key = 'VAULT' and principal = 'dave'`)
+	removed, err := pair.database.Pool.Exec(t.Context(), `delete from project_access where project_key = 'VAULT' and principal = 'dave@example.com'`)
 	if err != nil || removed.RowsAffected() != 1 {
 		t.Fatalf("take dave off VAULT with no notice: %v, %d rows", err, removed.RowsAffected())
 	}
-	requireEnds("dave was taken off VAULT with no notice", "dave", "alice")
+	requireEnds("dave was taken off VAULT with no notice", "dave@example.com", "alice")
 
 	listener, err := bus.ConnectOwningStream([]string{pair.nats}, bus.WithName("visibility-listener"))
 	if err != nil {
