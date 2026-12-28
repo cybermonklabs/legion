@@ -614,12 +614,13 @@ each issue's pod (every role of it alike) and the image probe's.
   token`, or `agent-secrets: the token login failed; retrying` with the class the failure was sorted into, the schedule that class takes and the cause), and `GET /legion/v1/state`'s `agentSecretsLogin` reads its `state`:
   `none` before the first login finishes, `issued` while a credential that has not expired is held (a renewal that failed beside it included), or `failed` (daemon API contract 22).
   Pod enrollment fails closed and retries until a login succeeds.
-  After a login given no HTTP answer, or a 408, a 429 or a 5xx from the broker or its front door, the daemon waits 2 s before the next, doubling each time to at most 10 s, so it logs in again within about 10 s of the broker serving; after a 429, at least its `Retry-After`, at most 5 minutes; after a 503, at least its `Retry-After`, at most a minute.
+
+- After a login given no HTTP answer, or a 408, a 429 or a 5xx from the broker or its front door, the daemon waits 2 s before the next, doubling each time to at most 10 s, so it logs in again within about 10 s of the broker serving; after a 429, at least its `Retry-After`, at most 5 minutes; after a 503, at least its `Retry-After`, at most a minute.
   Every other transport failure — a refused or reset connection, a timeout, an unreachable network, a resolver that failed for any other reason — is the broker out of reach too, and takes that same short wait.
   After a login the broker refused (any other 4xx), one a fault on the daemon's own side ended (a TLS handshake that failed or a TLS alert, or a host name that does not resolve), or a token file it could not read, it waits 30 s, doubling each time to at most 5 minutes, because no wait of seconds changes any of those: its trust store, its broker URL or its resolver has to change.
   On both schedules it waits whether or not it still holds a credential, and a successful login resets both waits.
   One line is logged per failed login: its class (`broker-unavailable`, `daemon-side-fault`, `broker-refusal` or `login-not-made`), the schedule that class takes (`short` or `long`), the wait before the next login, and the cause.
-  Running the daemon off the cluster (the Stage 4a live proof), `token_file` holds a token the operator mints, at most an hour long, for a ServiceAccount of the proof's own that `BROKER_SERVICE_LOGINS` lists for `legion-daemon` and no running daemon uses, with `kubectl create token <account> -n <namespace> --audience <the broker's audience> --duration 1h`:
+  Running the daemon off the cluster (the Stage 4a live proof), `token_file` holds a token the operator mints, at most an hour long, for a ServiceAccount of the proof's own that `BROKER_SERVICE_LOGINS` lists for the service that `launcher_service` names and no running daemon uses, with `kubectl create token <account> -n <namespace> --audience <the broker's audience> --duration 1h`:
   each account holds one credential, so a proof logging in as a running daemon's account would take that daemon's credential.
 
 - A broker that cannot read the discovery document or the key set of the token's issuer answers each route that checks a token of that issuer `503 ISSUER_UNAVAILABLE` with `Retry-After`: the token is not refused, only not checked yet.
@@ -650,7 +651,8 @@ each issue's pod (every role of it alike) and the image probe's.
   Every deploy order keeps every pod renewing:
   an older broker ignores the token, and this one accepts a renewal without it from a pod no enrollment of which has sent one.
   That is liveness, not exposure: a grant lasts until its session ends, so replace every old-image issue pod before or right after the broker deploys (the operate page names the steps).
-  The broker ends a pod enrollment only for the launcher credential that made it.
+
+- The broker ends a pod enrollment only for the launcher credential that made it.
   The daemon's token login keeps its account's one credential across restarts, so it ends every pod it enrolled;
   an enrollment another credential made (a service login a person approved through a code before token logins) is refused `NOT_ENROLLING_CREDENTIAL`, and the daemon logs `supervise: agent-secrets: enrollment revocation refused; its lease ends it once its pod stops renewing`:
   it ends one lease after its pod's renewer stops, or at once when someone revokes that login on Dispatch's machine-login page by its **Credential** id (the broker's operate page, "The renew token check", gives the query that finds it), never by its machine name.
@@ -793,8 +795,9 @@ If the volume fills, a new key write can fail for any slot without deleting the 
   Anything in that role's namespaces that knows the broker's URL can renew it, though:
   the role's key directory is bound there and in no sibling's, the broker's projected token is mounted in the pod, the broker accepts a renewal on the key's proof and that pod's current token, and `agent-secrets renew`, which the image ships, needs only that URL, the key directory and the token file.
   So the enrollment can stay live until the pod is replaced, at the latest when its issue closes, plus one lease (`BROKER_LEASE_SECONDS`).
-  To end it at once, anyone signed in to Dispatch revokes the daemon's login on Dispatch's machine-login page (`/credentials/machine`), the row `<launcher_service> on <namespace>/<account>` (`legion-daemon on <namespace>/<account>` where the block sets no `launcher_service`) whose **Approved by** reads `No one:` and the daemon's ServiceAccount, which ends every session it enrolled;
-  the daemon logs in again with its token under a new credential, which enrolls the pods it launches next, and a pod already running stays without secrets until it is replaced (`docs/site/src/content/docs/broker/guides/revoke-a-session.md`, "End a machine's login").
+  To end it at once, anyone signed in to Dispatch revokes the daemon's logins on Dispatch's machine-login page (`/credentials/machine`), each row `<launcher_service> on <namespace>/<account>` (`legion-daemon on <namespace>/<account>` where the block sets no `launcher_service`) whose **Approved by** reads `No one:` and the daemon's ServiceAccount, which ends every session that row's login enrolled.
+  Revoke every such row of the account: a daemon whose own pod was replaced leaves the login of its earlier pod as a row of its own, of the same name with another **Credential** id, and the sessions that login enrolled end only with its row.
+  The daemon then logs in again with its token under a new credential, which enrolls the pods it launches next, and a pod already running stays without secrets until it is replaced (`docs/site/src/content/docs/broker/guides/revoke-a-session.md`, "End a machine's login").
 
 - **Moving the daemon's pods to another ServiceAccount under the secrets broker.**
   The broker holds each session name for the principal that claimed it, and a pod's principal is the account its projected token proves, so a role whose next pod runs as the new account is refused its own session name (`403 SESSION_HELD`):

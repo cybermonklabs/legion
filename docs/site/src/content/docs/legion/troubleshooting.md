@@ -3299,8 +3299,9 @@ tells nothing: that completion decides the issue.
   succeeds. The answer says why: `ACCOUNT_NOT_LISTED` (the broker's `BROKER_SERVICE_LOGINS` does not
   name the daemon's ServiceAccount for the service the line's `service` names, which is the block's
   `launcher_service`, `legion-daemon` where it sets none, or its entry does not name the issuer of
-  the daemon's own cluster: list the account for that service and redeploy the broker, or set
-  `launcher_service` to the service the broker lists the account for), `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
+  the daemon's own cluster: add the account for that service, or the issuer to its entry, and
+  redeploy the broker, or set `launcher_service` to the service the broker lists the account for),
+  `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
   token file is stale, or not a token of an issuer the broker's `BROKER_K8S_OIDC_ISSUER` names for
   its audience: check the daemon's projected-token volume), `ISSUER_UNAVAILABLE` (a `503` with
   `Retry-After`: the broker has not read the issuer of the daemon's cluster yet, which its boot line
