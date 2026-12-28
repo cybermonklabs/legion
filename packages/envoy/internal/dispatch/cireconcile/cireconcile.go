@@ -243,6 +243,8 @@ type Reconciler struct {
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks
+	// headWriteLimit replaces headWriteTimeout in a test's Reconciler. Zero keeps headWriteTimeout.
+	headWriteLimit time.Duration
 	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
 	// it, and each pass starts it afresh.
 	recordAge recordAge
