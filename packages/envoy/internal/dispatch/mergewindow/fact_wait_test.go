@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -59,8 +60,8 @@ func (r *verdictRig) requireNotJudged(t *testing.T, step string, n int, fact str
 // A fact Dispatch has not read writes nothing to the check run until it has been missing for
 // GitHubReadBound: a head with no check run gets none, a posted one stays, and the pass asks to run
 // again at the moment the fact reaches the bound. Then the window posts Not judged. It holds for
-// each kind of fact: the pull request's own, another pull request's, the conflict worker's answer
-// and the merge bot's facts.
+// the pull request's own fact, the conflict worker's answer and the merge bot's facts here, and for
+// another pull request's in TestTheBoundCountsForEachFactAlone.
 //
 // Fails where only a peer's fact waits: the window posts Not judged in the first pass.
 func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
@@ -135,6 +136,8 @@ func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 		r.requireRun(t, "with the worker down", top, "success", freeTitle(1))
 		r.requireNotJudged(t, "with the worker down", 2, "the conflict of #2 with #1")
 		r.requireNoRun(t, "with the worker down", low)
+		r.later(bound)
+		r.requireRun(t, "with the worker down for the bound", low, "failure", "Not judged: the conflict of #2 with #1")
 		r.h.Evaluator.Worker = worker
 		r.later(time.Minute)
 		r.requireRun(t, "with the worker back", low, "failure", "Held by #1")
@@ -177,6 +180,173 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 	}
 	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
 	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: the checks of #5")
+}
+
+// The time a fact has been missing from is the repository's, not a process's: replicas take the
+// passes in turn, and a worker restarts at each deploy.
+//
+// Fails where each process keeps its own times: the second replica posts nothing at the bound, and
+// the first one posts Not judged for a fact that was missing for a moment, long after it last was.
+func TestTheBoundCountsAcrossReplicas(t *testing.T) {
+	t.Parallel()
+	const bound = mergewindow.GitHubReadBound
+	twoReplicas := func(t *testing.T) (r *verdictRig, first, second *mergewindow.Evaluator, head string) {
+		r = factWaitRig(t)
+		r.issue("ACME-1", "ACME", 1, "0010")
+		head = r.open(1, "ACME-1", true, "s.txt")
+		r.pass(true)
+		r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+		first = r.h.Evaluator
+		second = replica(first)
+		second.Bot, second.ClaimRepos, second.OnEvaluation = first.Bot, first.ClaimRepos, first.OnEvaluation
+		first.Bot = botWithNoFacts{first.Bot}
+		return r, first, second, head
+	}
+
+	t.Run("a fact one replica found missing reaches the bound in the other's pass", func(t *testing.T) {
+		t.Parallel()
+		r, first, second, head := twoReplicas(t)
+		second.Bot = first.Bot
+		r.later(time.Second)
+		r.requireNotJudged(t, "the first replica's pass", 1, "the merge bot's groups")
+		r.h.Evaluator = second
+		r.later(bound - time.Second)
+		r.requireRun(t, "the second replica's pass a second before the bound", head, "success", freeTitle(1))
+		r.later(time.Second)
+		r.requireRun(t, "the second replica's pass at the bound", head, "failure", "Not judged: the merge bot's groups")
+	})
+
+	t.Run("a fact the other replica read counts afresh", func(t *testing.T) {
+		t.Parallel()
+		r, first, second, head := twoReplicas(t)
+		r.later(time.Second)
+		r.requireNotJudged(t, "the first replica's pass", 1, "the merge bot's groups")
+		r.h.Evaluator = second
+		r.later(5 * time.Minute)
+		r.requireFree(t, "the second replica's pass", 1)
+		r.h.Evaluator = first
+		r.later(bound)
+		r.requireNotJudged(t, "the first replica's next pass", 1, "the merge bot's groups")
+		r.requireRun(t, "the first replica's next pass", head, "success", freeTitle(1))
+	})
+}
+
+// A pass that cannot read the merge bot's facts judges no pull request on anything else, so it says
+// nothing of the facts missing before it: their times go on.
+//
+// Fails where that pass drops them: the checks of #1 count from the pass after it, and nothing is
+// posted at the bound.
+func TestAPassWithoutTheBotsFactsKeepsTheOtherTimes(t *testing.T) {
+	t.Parallel()
+	const bound = mergewindow.GitHubReadBound
+	r := factWaitRig(t)
+	r.issue("ACME-1", "ACME", 1, "0010")
+	head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
+	r.h.OpenLinked(1, "ACME-1", head, "b1", "main")
+	r.h.Approve(1, head)
+	r.h.Pass()
+	r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+	bot := r.h.Evaluator.Bot
+	r.h.Evaluator.Bot = botWithNoFacts{bot}
+	r.later(10 * time.Minute)
+	r.requireNotJudged(t, "with the bot's facts unread", 1, "the merge bot's groups")
+	r.h.Evaluator.Bot = bot
+	r.later(time.Minute)
+	r.requireNotJudged(t, "with the bot's facts read again", 1, "the checks of #1")
+	r.requireNoRun(t, "with the bot's facts read again", head)
+	r.later(bound - 11*time.Minute)
+	r.requireRun(t, "at the bound", head, "failure", "Not judged: the checks of #1")
+}
+
+// A hold the worker confirmed is posted at once and named, also while another conflict question of
+// the pull request has no answer. The verdict stays Not judged, since what reads a hold's holders
+// takes them as the whole list.
+//
+// Fails where the unanswered question makes the head wait: #3's success stays.
+func TestAKnownHoldIsPostedWhileAnotherQuestionHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	files := map[int]string{1: "s.txt", 2: "t.txt", 3: "s.txt t.txt"}
+	head := map[int]string{}
+	for n := 1; n <= 3; n++ {
+		key := fmt.Sprintf("ACME-%d", n)
+		r.issue(key, "ACME", n, fmt.Sprintf("00%d0", n))
+		head[n] = r.open(n, key, n == 3, strings.Fields(files[n])...)
+	}
+	r.pass(true)
+	r.requireRun(t, "before #1 and #2 are approved", head[3], "success", freeTitle(3))
+
+	worker := r.h.Evaluator.Worker
+	r.h.Evaluator.Worker = workerWithoutAnswersOn(t, worker, head[2])
+	r.h.Approve(1, head[1])
+	r.h.Approve(2, head[2])
+	r.later(time.Second)
+	r.requireNotJudged(t, "with no answer about #2", 3, "the conflict of #3 with #2")
+	run := r.requireRun(t, "with no answer about #2", head[3], "failure", "Held by #1")
+	if run.Title != "Held by #1" || !strings.Contains(run.Summary, "#1 merges first") || !strings.Contains(run.Summary, "Not read yet: the conflict of #3 with #2") {
+		t.Errorf("the check run is %+v, want it to name #1 as the holder and the question with no answer", run)
+	}
+	r.h.Evaluator.Worker = worker
+	r.later(time.Minute)
+	r.requireHeld(t, "with every answer", 3, 1, 2)
+	r.requireRun(t, "with every answer", head[3], "failure", "Held by #1, #2")
+}
+
+// A head is held only where each of its top pull requests is. #31, the upper layer of stack 7, and
+// #33 share a head and a rank, and #33 is free, so a whole pass frees the head although #31's lower
+// layer conflicts with #20. While #31's own comparison has no answer the head is Not judged, and its
+// title names no holder.
+func TestASharedHeadNamesNoHolderItsOtherTopIsFreeOf(t *testing.T) {
+	t.Parallel()
+	s := window(pull(20, issueAt("ACME", 5)),
+		pull(30, issueAt("ACME", 10), layerOf(7, "main")),
+		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
+		pull(33, issueAt("ACME", 10), atHead(headOf(31))))
+	whole := answer(s, edge{headOf(30), headOf(20)})
+	if h, _ := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 33); h.Conclusion != "success" {
+		t.Fatalf("the shared head in the whole pass: %+v, want a success", h)
+	}
+	for key, a := range whole {
+		if key.Head == headOf(31) && key.Below == headOf(30) {
+			whole[key] = deadlineError(a.Question)
+		}
+	}
+	if h, _ := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 31); h.Conclusion != "failure" || !strings.HasPrefix(h.Title, "Not judged: ") {
+		t.Fatalf("the shared head without #31's own comparison: %+v, want a failure titled Not judged", h)
+	}
+	alone := window(s.PullRequests[:3]...)
+	whole = answer(alone, edge{headOf(30), headOf(20)})
+	for key, a := range whole {
+		if key.Head == headOf(31) && key.Below == headOf(30) {
+			whole[key] = deadlineError(a.Question)
+		}
+	}
+	if h, _ := verdictOf(t, mergewindow.Evaluate(alone, whole).Heads, 31); h.Title != "Held by #20" {
+		t.Fatalf("control: #31 alone at its head: %+v, want the title Held by #20", h)
+	}
+}
+
+func workerWithoutAnswersOn(t *testing.T, worker *conflicts.Client, protected string) *conflicts.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var asked conflicts.Request
+		if err := json.NewDecoder(req.Body).Decode(&asked); err != nil {
+			t.Errorf("read the request to the conflict worker: %v", err)
+		}
+		res, err := worker.Conflicts(req.Context(), asked)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		for k, a := range res.Answers {
+			if a.Question.Protected == protected {
+				res.Answers[k] = deadlineError(a.Question)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+	t.Cleanup(server.Close)
+	return conflicts.NewClient(server.URL, server.Client())
 }
 
 // Where a ruleset requires the window's check, a missing fact is posted at once: a success left

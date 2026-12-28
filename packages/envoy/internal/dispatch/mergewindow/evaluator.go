@@ -45,7 +45,7 @@ const (
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
 	verdictRowLife        = 7 * 24 * time.Hour
-	verdictRules          = 22
+	verdictRules          = 23
 )
 
 const _ = uint64(postSettled - postSendBy - githubWorks - clockSkew)
@@ -86,7 +86,6 @@ type Evaluator struct {
 	asks             map[string]*askState
 	mintFailures     map[string]mintFailure
 	botInputs        map[string]string
-	missingSince     map[string]map[string]time.Time
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
@@ -603,7 +602,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			}
 		}
 	}
-	factWake := sooner(peerWake, e.waitForFacts(s, evaluation, decisionAt))
+	factWake := sooner(peerWake, e.waitForFacts(ctx, lease, s, evaluation, decisionAt))
 	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
 	m.labelsSet = true
 	if e.OnEvaluation != nil {

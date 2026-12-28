@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 		{name: "one of two facts missing for the bound", head: head("failure", lacks(young, old))},
 		{name: "one fact named by two pull requests of the head", head: head("failure", lacks(young), lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
 		{name: "a hold beside a missing fact", head: head("failure", PullRequestVerdict{Kind: Held}, lacks(young))},
+		{name: "a hold known beside an unanswered question", head: head("failure", PullRequestVerdict{Kind: NotJudged, Unread: []string{young}, confirmed: []Holder{{Number: 3}}})},
 		{name: "a wait for a queue place beside a missing fact", head: head("failure", PullRequestVerdict{Kind: WaitsForCap}, lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
 		{name: "a pass beside a missing fact", head: head("failure", PullRequestVerdict{Kind: Free}, lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
 		{name: "a queued pull request at the head", head: head("success", PullRequestVerdict{Kind: Queued}, lacks(young))},
@@ -37,12 +39,10 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			e := &Evaluator{}
 			s := Snapshot{Repo: "o/r", RequiredChecks: row.required}
-			e.waitForFacts(s, Evaluation{Heads: []HeadVerdict{head("failure", lacks(old))}}, start)
 			now := start.Add(GitHubReadBound)
 			v := Evaluation{Heads: []HeadVerdict{{Head: "other", Conclusion: "failure", PullRequests: []PullRequestVerdict{lacks(old)}}, row.head}}
-			wake := e.waitForFacts(s, v, now)
+			wake := v.waitForFacts(s, missingSince(s, v, map[string]time.Time{old: start}, now), now, GitHubReadBound)
 			var want time.Time
 			if row.wake > 0 {
 				want = now.Add(row.wake)
@@ -52,25 +52,36 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 			}
 		})
 	}
+}
 
-	t.Run("a fact read in between counts afresh, and each repository counts alone", func(t *testing.T) {
-		t.Parallel()
-		e := &Evaluator{}
-		waits := func(repo string, at time.Duration, facts ...string) bool {
-			v := Evaluation{Heads: []HeadVerdict{head("failure", lacks(facts...))}}
-			e.waitForFacts(Snapshot{Repo: repo}, v, start.Add(at))
-			return len(v.Heads[0].waitsFor) > 0
-		}
-		waits("o/r", 0, old)
-		if !waits("o/other", 15*time.Minute, old) {
-			t.Error("a fact missing in one repository aged the same fact of another")
-		}
-		waits("o/r", 10*time.Minute, young)
-		if !waits("o/r", 16*time.Minute, old) {
-			t.Error("a fact that was read at 10 minutes and missing again at 16 counts from the first time")
-		}
-		if waits("o/r", 31*time.Minute, old) {
-			t.Error("a fact missing from 16 to 31 minutes still waits")
-		}
-	})
+func TestAFactIsMissingFromTheFirstJudgementOfAnUnbrokenRun(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_700_000_000, 0).UTC()
+	const checks, reviews, bot = "the checks of #1", "the reviews of #2", "the merge bot's groups"
+	lacking := func(facts ...string) Evaluation {
+		return Evaluation{Heads: []HeadVerdict{{Head: "h", Conclusion: "failure", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: facts}}}}}
+	}
+	at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
+	prior := map[string]time.Time{checks: at(0), reviews: at(4)}
+	for _, row := range []struct {
+		name string
+		s    Snapshot
+		v    Evaluation
+		want map[string]time.Time
+	}{
+		{"still missing", Snapshot{}, lacking(checks, reviews), prior},
+		{"one read since", Snapshot{}, lacking(checks), map[string]time.Time{checks: at(0)}},
+		{"one new", Snapshot{}, lacking(checks, bot), map[string]time.Time{checks: at(0), bot: at(10)}},
+		{"every fact read", Snapshot{}, lacking(), map[string]time.Time{}},
+		{"the bot's facts unread, which hides the others", Snapshot{Bot: &BotFacts{Unread: bot}}, lacking(bot), map[string]time.Time{checks: at(0), reviews: at(4), bot: at(10)}},
+		{"the repository unread, which hides the others", Snapshot{Unread: bot}, lacking(bot), map[string]time.Time{checks: at(0), reviews: at(4), bot: at(10)}},
+		{"the repository given way, which names each fact", Snapshot{Unread: bot, GiveWay: true}, lacking(bot, checks), map[string]time.Time{checks: at(0), bot: at(10)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := missingSince(row.s, row.v, prior, at(10)); !maps.EqualFunc(got, row.want, time.Time.Equal) {
+				t.Errorf("missing since %v, want %v", got, row.want)
+			}
+		})
+	}
 }

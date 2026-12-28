@@ -29,7 +29,8 @@ The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `re
 
 GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a return to an earlier tip.
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
-The branch's saved file lists stay where it does, and are dropped where it does not or GitHub no longer holds the stored commit.
+The branch's saved file lists stay where it does, and are dropped where it does not or where GitHub proves that it no longer holds the stored commit.
+Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
@@ -141,8 +142,10 @@ GitHub answers the queue in pages, so a queue that moves between two of them can
 
 While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, and a head with none gets none.
 So a posted `Not judged` means that one of the facts it names stayed unread for 15 minutes, or that a ruleset requires the check.
-The time counts for each fact in the evaluator's memory, so it starts again when Dispatch's worker restarts or another replica takes the window over.
-A confirmed hold is posted at once, and where a ruleset requires the window's check nothing waits, because GitHub could merge on the success that a wait leaves standing.
+The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
+It stands in the repository's pass row (`merge_window_passes.missing_since`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
+A hold that the conflict worker confirmed is posted at once and names its holder, also while another conflict question of that pull request has no answer.
+Where a ruleset requires the window's check nothing waits, because GitHub could merge on the success that a wait leaves standing; the window reads no branch protection rule, so require the check by a ruleset.
 The label, the decision journal and what the merge bot takes keep their own rules, so the label can differ from the check run in that time.
 The `waits_for` field of a `dispatch: merge window: computed the check-run plan` line names the facts a head waits for.
 
@@ -158,7 +161,7 @@ For a snapshot read in the legacy serving mode, the view keeps an answer only if
 
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.
-No other unread fact sets such a retry.
+No other unread fact sets such a retry; a fact that a head waits for only has the pass run again when it has been missing for 15 minutes.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 

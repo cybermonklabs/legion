@@ -1781,6 +1781,9 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	}
 }
 
+// A pass whose questions reach the worker's deadline still ends and posts Not judged for them, once
+// they have had no answer for their bound (FactWait is negative here, which is no wait;
+// TestAMissingFactPostsNotJudgedOnlyAfterTheBound has the wait).
 func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.FactWait = -1
