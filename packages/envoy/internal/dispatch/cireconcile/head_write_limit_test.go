@@ -103,6 +103,7 @@ func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
 	}
 
 	slow.wait = func(context.Context, int) error { return nil }
+	h.reconciler.headWriteLimit = 0
 	advance(verifyRetryAfter(1))
 	h.pass()
 	h.requireBothSuites()

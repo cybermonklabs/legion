@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -92,5 +93,41 @@ func sitIdle(t *testing.T, tx pgx.Tx, _ uint32) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `set local idle_in_transaction_session_timeout = 100`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAWaitingTransactionMaySitIdleForTheWorksLimitAnd15Seconds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := openEmptyTestStore(t).Pool
+	for _, own := range []string{"0", "7s"} {
+		t.Run("from a bound of "+own, func(t *testing.T) {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(ctx) })
+			if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = '`+own+`'`); err != nil {
+				t.Fatal(err)
+			}
+			requireBound := func(when, want string) {
+				t.Helper()
+				var bound string
+				if err := tx.QueryRow(ctx, `select current_setting('idle_in_transaction_session_timeout')`).Scan(&bound); err != nil {
+					t.Fatal(err)
+				}
+				if bound != want {
+					t.Errorf("%s, the transaction may sit idle for %s, want %s", when, bound, want)
+				}
+			}
+			if err := AllowIdleDuring(ctx, tx, 5*time.Second, func() { requireBound("in a wait of 5s", "20s") }); err != nil {
+				t.Fatal(err)
+			}
+			requireBound("after the wait", own)
+			if err := AllowIdle(ctx, tx, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			requireBound("after AllowIdle for 1m", "75s")
+		})
 	}
 }

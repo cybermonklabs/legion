@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -150,11 +149,15 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, review func(context.Context) error) error {
 	err := store.Within(ctx, s.log(), limit, "the review of a command run's plan", review)
+	var commit *commitUnknownError
+	unknown := errors.As(err, &commit)
 	if !errors.Is(err, store.ErrLimitReached) {
+		if unknown {
+			return commit.err
+		}
 		return err
 	}
-	var commit *commitPastBoundError
-	if errors.As(err, &commit) {
+	if unknown {
 		return errorf(apicode.TransactionOutcomeUnknown,
 			"the review ran past its limit of %s while its commit ran, so it may have been applied: read the plan to see", limit)
 	}
@@ -256,11 +259,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err := reader.release(ctx, &next); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		var stepFailed *store.BeforeCommitError
-		if ctx.Err() != nil && !pgconn.SafeToRetry(err) && !errors.As(err, &stepFailed) {
-			return nil, &commitPastBoundError{err: err}
-		}
+	if err := commitMarkingUnknown(ctx, tx); err != nil {
 		return nil, err
 	}
 	return &next, nil
