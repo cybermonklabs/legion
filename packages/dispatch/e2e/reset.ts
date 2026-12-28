@@ -278,11 +278,11 @@ const storeDeletes = [
 
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
-  { table: "search_upkeep_state", set: "marking = true, activated_at = NULL" },
   {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
+  { table: "search_upkeep_state", set: "marking = true, activated_at = NULL" },
 ];
 
 function scopedTables(): string {
