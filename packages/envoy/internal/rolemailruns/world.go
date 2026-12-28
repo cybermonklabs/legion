@@ -128,8 +128,8 @@ type answered struct {
 }
 
 type going struct {
-	at         time.Time
-	used, seen int
+	at   time.Time
+	used int
 }
 
 type sent struct {
@@ -183,6 +183,7 @@ type world struct {
 	beatCause  int
 	beaten     bool
 	beatAt     time.Time
+	beatOwed   bool
 
 	record map[string]Answer
 	asked  map[string]int
@@ -217,14 +218,21 @@ type present struct {
 	underWay []*hostCall
 	working  bool
 
-	back, taken, carried int
-	putOffAt             *uint64
-	lastOff              time.Time
+	back, taken, carried, onWay int
+	putOffAt                    *uint64
+	lastOff                     time.Time
 
-	heard        uint64
+	heard, goes  uint64
+	readFor      int
+	mayHear      uint64
+	handsBack    bool
+	gone         bool
 	noLease      bool
+	unsure       bool
 	barred       bool
 	mayClaim     bool
+	lost         bool
+	asked        string
 	mayLose      bool
 	supersededOf string
 	supersededAt time.Time
@@ -238,7 +246,14 @@ type present struct {
 }
 
 type known struct {
-	waits, untaken, brought, inWork map[string]bool
+	goneAt                         time.Time
+	beatNot                        time.Time
+	waits, untaken, brought, ready map[string]bool
+	// ends holds, for each message whose receipt or refusal the library owes and that is not settled, the
+	// epoch that the last one named, or 0 while none went out.
+	ends map[string]uint64
+	// mayWait is how long the library may wait with a call for which the service named a wait.
+	mayWait map[string]time.Time
 
 	went     map[string]going
 	lastSent map[string]time.Time
@@ -320,12 +335,12 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	role, epoch, copyOf, err := readCall(verb, body)
 	l := w.letter(role)
 	if err != nil || l == "" {
-		w.fail("wire", "%s %s cannot be read: %v", verb, body, err)
+		w.fail("the limits", "%s %s cannot be read, or names no role of the file: %v", verb, body, err)
 		return
 	}
 	if w.calls++; w.calls >= mostCalls {
 		if w.calls == mostCalls {
-			w.fail("no spin", "%d calls go out in one run", mostCalls)
+			w.fail("the limits", "%d calls go out in one run", mostCalls)
 		}
 		return
 	}
@@ -382,17 +397,45 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	case "answer_lost":
 		serve(half, nothing)
 	case "answer_late":
-		serve(half, func(raw []byte) { reply(raw, f.After.d()) })
+		serve(half, func(raw []byte) { reply(raw, f.After.d()+slow) })
 	case "answer_unreadable":
-		serve(half, func([]byte) { reply(unreadable(verb, body), half) })
+		serve(half, func([]byte) { reply(unreadable(verb, body), half+slow) })
 	case "answer_unavailable":
-		reply(unavailable(verb, f.After.d()), 2*half)
+		reply(unavailable(verb, f.After.d()), 2*half+slow)
 	case "connection_breaks":
 		serve(half, nothing)
 		w.later(half, w.breakConnection)
+	case "host_lets_go", "host_hands_back":
+		serve(half, answered)
+		w.later(half, func() { o.letGo(l, f.Name == "host_hands_back") })
 	default:
 		serve(half, answered)
 	}
+}
+
+func (o *Outside) letGo(l string, handBack bool) {
+	w := o.world
+	w.mu.Lock()
+	if o != w.out || !w.of[l].wanted {
+		w.mu.Unlock()
+		return
+	}
+	w.say("== the host lets role %s go, handed back: %v", l, handBack)
+	w.givesUp(l, handBack)
+	client := w.client
+	w.mu.Unlock()
+	if handBack {
+		client.HandBack(w.Named(l))
+	} else {
+		client.Release(w.Named(l))
+	}
+}
+
+func (w *world) givesUp(l string, handBack bool) {
+	w.moves(l)
+	w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
+	w.of[l].handsBack, w.of[l].gone = handBack, false
+	w.of[l].told = ""
 }
 
 func (w *world) breakConnection() {
@@ -608,9 +651,12 @@ func (o *Outside) Handle(r Role, c native.RoleMailCopy, number int, answer func(
 		return true
 	}
 	l := w.letter(r)
-	i := slices.IndexFunc(w.of[l].mail, func(m *stored) bool { return m.copy.Copy == c.Copy })
+	i := -1
+	if l != "" {
+		i = slices.IndexFunc(w.of[l].mail, func(m *stored) bool { return m.copy.Copy == c.Copy })
+	}
 	if i < 0 {
-		w.fail("order", "the host gets a message that role %s never had", l)
+		w.fail("the limits", "the host gets a message that role %s never had", r)
 		return true
 	}
 	m := w.of[l].mail[i]
@@ -639,6 +685,10 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 		return true
 	}
 	l := w.letter(r)
+	if l == "" {
+		w.fail("the limits", "the host gets a gap of %s, which is no role of the file", r)
+		return true
+	}
 	w.say("host gets a gap of %s with %d", l, number)
 	key := fmt.Sprintf("gap %s %d", l, at)
 	w.judgeGap(l, key, at)
@@ -698,7 +748,7 @@ func (w *world) arrives(o *Outside, l string, c *hostCall) {
 			w.mu.Lock()
 			w.putOff(o, l, []*hostCall{c})
 		})
-	case c.mood.fails && w.asked[c.what] < c.mood.off && w.record[c.what] == "":
+	case w.fails(c):
 		w.later(c.mood.takes.d(), func() {
 			w.mu.Lock()
 			if w.isOpen(l, c.what) {
@@ -725,9 +775,18 @@ func (w *world) behind(l string, c *hostCall) []*hostCall {
 func (w *world) row(l string) []*hostCall {
 	row := slices.SortedFunc(slices.Values(w.of[l].open), func(x, y *hostCall) int { return cmp.Compare(x.place, y.place) })
 	row = slices.DeleteFunc(row, func(c *hostCall) bool { return !c.arrived })
-	return slices.DeleteFunc(row, func(c *hostCall) bool {
+	row = slices.DeleteFunc(row, func(c *hostCall) bool {
 		return slices.ContainsFunc(w.of[l].underWay, func(x *hostCall) bool { return x.place < c.place })
 	})
+	if i := slices.IndexFunc(row, w.fails); i >= 0 {
+		row = row[:i]
+	}
+	return row
+}
+
+// fails says that the host's call c fails 1 second after it arrived, whatever is open before it.
+func (w *world) fails(c *hostCall) bool {
+	return c.mood.fails && w.asked[c.what] < c.mood.off && w.record[c.what] == ""
 }
 
 func (w *world) work(o *Outside, l string) {
@@ -797,12 +856,14 @@ func (w *world) answers(o *Outside, l string, calls []*hostCall) {
 		if a == NotNow {
 			w.of[l].underWay = append(w.of[l].underWay, c)
 		}
+		w.of[l].onWay++
 		w.later(w.data.World.TakenInAfter[l].d(), func() {
 			w.mu.Lock()
 			if o != w.out {
 				w.mu.Unlock()
 				return
 			}
+			w.of[l].onWay--
 			w.judgeTaken(l, c, a)
 			w.mu.Unlock()
 			number := c.answer(a)
@@ -915,11 +976,14 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 	}
 	w.say("%s", kind)
 	f := w.fault(kind, "")
+	first := !w.ended
 	w.judgeBeat(end)
+	w.judgeAgain(o, end, first)
 	if !w.up {
 		return
 	}
 	conn, half, key := w.conn, w.data.World.AnswerAfter.d()/2, o.env.Session+o.env.Process
+	under := w.reconnects
 	serve := func(after time.Duration) {
 		w.later(after, func() {
 			w.mu.Lock()
@@ -939,6 +1003,12 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 				return
 			}
 			w.say("     %s: %s", kind, b)
+			if b == Stands || b == Ended || b == Refused {
+				w.beatOwed = false
+			}
+			if b == Unavailable && !end && under == w.reconnects {
+				w.beatNot = time.Now().Add(min(retry, longestBeatWait))
+			}
 			w.mu.Unlock()
 			answer(b, retry)
 		})
@@ -977,7 +1047,7 @@ func (w *world) forget() {
 		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
-		waits: map[string]bool{}, untaken: map[string]bool{}, brought: map[string]bool{}, inWork: map[string]bool{},
+		waits: map[string]bool{}, untaken: map[string]bool{}, brought: map[string]bool{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
 		went: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }

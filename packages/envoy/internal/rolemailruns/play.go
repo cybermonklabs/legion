@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Outcome is what one run showed: the statements that did not hold, all that happened, and what the host
@@ -146,10 +148,6 @@ func (w *world) step(s Step) {
 				}
 			}
 		})
-	case "try_take":
-		if x := w.of[l].lease; w.of[l].wanted && w.of[l].told == ToldHeld && (x == nil || x.released) {
-			w.fail("epoch", "another session gets role %s by a soft claim, and the host takes it for held", l)
-		}
 	case "take_own":
 		w.beat[w.session()+"other process"] = now
 		w.of[l].lease = &lease{session: w.session(), process: "other process", epoch: w.nextEpoch(), at: now}
@@ -165,28 +163,26 @@ func (w *world) step(s Step) {
 		}
 	case "host_claim":
 		w.moves(l)
+		w.of[l].asked = native.RoleClaimModeSoft
 		w.of[l].asks++
 		w.of[l].barred = false
 		w.of[l].wanted = true
 		if s.ByForce {
-			w.of[l].forced = now
+			w.of[l].forced, w.of[l].asked = now, native.RoleClaimModeHard
 		}
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
 	case "host_release":
-		w.of[l].wanted, w.of[l].gaveUp = false, now
-		w.of[l].told = ""
+		w.givesUp(l, false)
 		after = func() { client.Release(w.Named(l)) }
 	case "host_hand_back":
-		w.moves(l)
 		w.of[l].asks++
 		w.of[l].barred = false
-		w.of[l].wanted, w.of[l].gaveUp = false, now
-		w.of[l].told = ""
+		w.givesUp(l, true)
 		after = func() { client.HandBack(w.Named(l)) }
 	case "stop":
 		w.stopping = true
 		after = func() { client.Stop(s.Within.d()) }
-		if s.Within > 0 {
+		if s.Within > 0 && running {
 			w.goneAfter(s.Within.d())
 		}
 	case "break":

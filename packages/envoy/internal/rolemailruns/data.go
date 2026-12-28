@@ -111,6 +111,9 @@ func Read(raw []byte) (Runs, error) {
 		return runs, err
 	}
 	for _, s := range runs.Scripts {
+		if len(s.Hit) < runs.Mixed.Faults {
+			return runs, fmt.Errorf("script %q hits %d calls, and a mixed run needs %d", s.Name, len(s.Hit), runs.Mixed.Faults)
+		}
 		for _, call := range s.Hit {
 			if len(runs.faultsAt(call)) == 0 {
 				return runs, fmt.Errorf("script %q hits %q, which no fault is for", s.Name, call)

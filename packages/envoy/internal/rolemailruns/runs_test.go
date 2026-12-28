@@ -45,6 +45,22 @@ func TestTheSampleClientHoldsInEveryRun(t *testing.T) {
 	}
 }
 
+func TestARunWhoseCallNeverGoesOutFails(t *testing.T) {
+	runs := read(t)
+	script := runs.Scripts[0]
+	for _, run := range []rolemailruns.Run{
+		{Script: script, Stuck: "release a"},
+		{Script: script, Faults: []rolemailruns.At{{Call: "claim a 99", Fault: runs.Faults[0]}}},
+	} {
+		t.Run(run.String(), func(t *testing.T) {
+			out := rolemailruns.Play(t, runs, run, sampleWaits, start(""))
+			if len(out.Broken) != 1 || !strings.HasPrefix(out.Broken[0], "the run: ") {
+				t.Errorf("the run fails by %q, and it should by its call alone", out.Broken)
+			}
+		})
+	}
+}
+
 func TestTheHostAnswersAsTheFileSays(t *testing.T) {
 	runs := read(t)
 	for _, s := range runs.Scripts {
@@ -83,6 +99,12 @@ func TestEachBrokenClientIsFound(t *testing.T) {
 }
 
 var brokenClients = []struct{ how, run, statement string }{
+	{"claims a lost role on a new connection", "a lost role/as it stands", "epoch"},
+	{"claims a lost role under new rights", "a lost role/as it stands", "epoch"},
+	{"claims a role that it has just lost", "a lost role/claim a 3, answer_unavailable", "epoch"},
+	{"claims softly a lost role that a late claim brought", "a lost role/claim a 1, request_late", "epoch"},
+	{"leaves the late claim of a lost role as it is", "a lost role/claim b 1, request_late", "epoch"},
+	{"says lost after its read named its own session", "another process of the session/read a 1, answer_late", "epoch"},
 	{"goes on after not_allowed", "the rights shrink/claim b 1, answer_late", "only what it may get"},
 	{"goes on with a page from before new rights", "hidden mail in front/as it stands", "only a new read"},
 	{"keeps the rights from the start", "hidden mail in front/claim a 3, answer_unavailable", "only what it may get"},
@@ -102,6 +124,9 @@ var brokenClients = []struct{ how, run, statement string }{
 	{"releases its roles at the program's end", "the program ends/receipt a 4, connection_breaks", "the end"},
 	{"forgets a release that got no definite answer", "the host gives a role up/claim a 2, request_twice", "one at a time"},
 	{"releases before the open calls end", "the host gives a role up/claim b 3, answer_lost", "the end"},
+	{"releases a new epoch without its receipts", "the leases are lost/claim a 3, host_lets_go", "the end"},
+	{"keeps the receipts of a role that it gives up at the old epoch", "the leases are lost/claim a 2, host_lets_go", "the end"},
+	{"frees at a late hold what the host handed back", "the rights shrink/catchup a 3, host_hands_back", "the end"},
 	{"forgets a gap that was put off", "a gap alone/heartbeat 2, connection_breaks", "at the end"},
 	{"keeps the first gap alone", "gaps/host a 4, host_not_given", "at the end"},
 	{"claims before the first heartbeat", "start with waiting mail/as it stands", "heartbeat first"},
@@ -145,4 +170,42 @@ var brokenClients = []struct{ how, run, statement string }{
 	{"keeps its receipts after a loss", "another process of the session/receipt a 1, answer_unreadable", "epoch"},
 	{"tells of a newer message at each read", "start with waiting mail/read a 1, answer_unavailable", "only what it has to hear"},
 	{"reads on from its last place at a new hold", "hidden mail in front/catchup a 8, page_misses_one", "order"},
+	{"sends receipts that cannot be read", "gaps/as it stands", "each on its own"},
+	{"asks two thousand times", "gaps/as it stands", "the limits"},
+	{"does not wait as long as a heartbeat's answer says", "the rights shrink/heartbeat 2, answer_unavailable", "heartbeat again"},
+	{"waits for more than 30 seconds with a heartbeat", "the rights shrink/heartbeat 2, answer_unavailable", "heartbeat again"},
+	{"waits with the end as long as the service names", "the program ends/end 1, answer_unavailable", "heartbeat again"},
+	{"gives a claim up after three tries", "the program ends in a hurry/claim b 2, answer_unreadable", "at the end"},
+	{"does not repeat a heartbeat without an answer", "the rights change twice/heartbeat, never answered", "heartbeat again"},
+	{"sends heartbeats in a burst", "gaps/as it stands", "no spin"},
+	{"sends no heartbeat after a refused one", "gaps beside a loss/heartbeat 3, answer_refused", "heartbeat first"},
+	{"never claims again", "the host gives a role up/as it stands", "at the end"},
+	{"does not say that a role is held", "a gap alone/as it stands", "epoch"},
+	{"says late that a role is held", "gaps/as it stands", "epoch"},
+	{"gives a gap after a loss", "gaps beside a loss/as it stands", "epoch"},
+	{"says pending for a role that is not allowed", "the rights shrink/as it stands", "only what it may get"},
+	{"leaves the epoch out of a claim by force", "the holder changes/read b 2, request_lost", "epoch"},
+	{"says lost while it holds the role", "gaps/as it stands", "at the end"},
+	{"says nothing of a loss", "the holder changes/as it stands", "at the end"},
+	{"looks at a gap only beside messages", "a gap alone/host a, never answered", "the run"},
+	{"lets one role hold up the other", "the holder changes/as it stands", "each on its own"},
+	{"waits for each receipt", "the host puts off/receipt b 6, answer_lost", "each on its own"},
+	{"gives a gap beside its open call", "gaps/as it stands", "order"},
+	{"gives the host a broken message", "start with waiting mail/as it stands", "only what it may get"},
+	{"gives the host a newer message", "start with waiting mail/as it stands", "no loss"},
+	{"waits for a newer message", "start with waiting mail/as it stands", "at the end"},
+	{"takes a refusal for done", "start with waiting mail/refuse b 1, answer_unavailable", "the run"},
+	{"refuses what the host handled", "gaps/as it stands", "no loss"},
+	{"drops what was put off", "the host puts off/as it stands", "the number"},
+	{"gives a wrong count back", "the rights shrink/as it stands", "the number"},
+	{"forgets a refusal at a reconnect", "start with waiting mail/receipt a 1, connection_breaks", "at the end"},
+	{"does not read on a new connection", "the leases are lost/catchup a 2, connection_breaks", "only a new read"},
+	{"waits without end for the open calls", "the program ends in a hurry/as it stands", "the end"},
+	{"repeats a receipt after the end", "the program ends/receipt b, never answered", "the end"},
+	{"sends the end only once", "the program ends/end 1, answer_lost", "heartbeat again"},
+	{"claims while its release is open", "the holder changes/read a 3, answer_late", "epoch"},
+	{"sends receipts that cannot be read", "gaps/as it stands", "the limits"},
+	{"names a role that the host does not have", "a new session/as it stands", "the limits"},
+	{"names a role that the host does not have", "a gap alone/as it stands", "the limits"},
+	{"gives seventeen messages at a time", "the host puts off/as it stands", "the limits"},
 }
