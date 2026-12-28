@@ -91,6 +91,23 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 	for _, v := range values {
 		a.values[v.Question] = v.Value
 	}
+	// A value that the engine hands over can be of the state before an edit, and a look at the same binary of the one after it.
+	// So the looks that this request needs come before its first answer, and every answer goes by them.
+	for _, q := range questions {
+		of := ""
+		switch {
+		case q.kind == "own" && q.of == kindBinary:
+			of = q.name
+		case q.kind == "own" && (q.of == kindCode || q.of == kindPlace):
+			of = a.asker
+		}
+		if of == "" {
+			continue
+		}
+		if _, err := a.get(of); err != nil {
+			return err
+		}
+	}
 	answers := make([]any, len(questions))
 	for i, q := range questions {
 		var err error

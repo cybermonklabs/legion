@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -132,6 +133,41 @@ func TestALongLivedPluginReadsTheTreeAgain(t *testing.T) {
 	h.edit("shape/shape.go", "return s.Side * s.Side", "return s.Side * s.Side * 1")
 	if after, _ := c.ask(asker, area); after[0] == before[0] {
 		t.Errorf("the answer is still %s after an edit", after[0])
+	}
+}
+
+// One request can hold an old question and the list of units, in either order. A source can also change just after the engine
+// found that a value still holds, which it then hands over.
+func TestAllAnswersOfOneRequestAreOfOneLook(t *testing.T) {
+	const asker = "example.com/project"
+	area, list := own(kindCode, "example.com/project/shape.(Square).Area"), question{kind: "units"}
+	binary, packages := own(kindBinary, asker), own(kindPackages, "./...")
+	for name, order := range map[string][]question{"the old question first": {area, list}, "the units first": {list, area}} {
+		for _, stale := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, handed an old value: %t", name, stale), func(t *testing.T) {
+				h := newHost(t)
+				c := h.start()
+				answers := func(held map[question]json.RawMessage) (of string, more bool) {
+					texts, _ := c.askWith(asker, held, order...)
+					units := texts[slices.Index(order, list)]
+					return texts[slices.Index(order, area)], strings.Contains(units, "TestMore")
+				}
+				before, more := answers(map[question]json.RawMessage{})
+				if before == "null" || before == "false" || more {
+					t.Fatalf("before the edit the answer is %s, and TestMore is there: %t", before, more)
+				}
+				held := map[question]json.RawMessage{}
+				if stale {
+					_, values := c.ask(asker, packages, binary)
+					held[packages], held[binary] = values[0], values[1]
+				}
+				h.edit("shape/shape.go", "return s.Side * s.Side", "return s.Side * s.Side * 1")
+				h.write("more_test.go", "package project\n\nimport \"testing\"\n\nfunc TestMore(t *testing.T) {}\n")
+				if after, more := answers(held); after == before || !more {
+					t.Errorf("after the edit the old question has a new answer: %t, and the units hold the new test: %t", after != before, more)
+				}
+			})
+		}
 	}
 }
 
