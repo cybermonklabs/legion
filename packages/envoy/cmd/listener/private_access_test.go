@@ -679,6 +679,8 @@ func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 			edge.delivery.admissions.admit(sessionID, row.projects)
 			if got := edge.edgeWithholds(sessionID, message); got.action != row.edge {
 				t.Errorf("an edge listener's relay answers %d (%q), want %d", got.action, got.reason, row.edge)
+			} else if got.action == frameDrop && got.reason != withheldProjectNotHeld {
+				t.Errorf("an edge listener's relay drops the record as %q, want %q", got.reason, withheldProjectNotHeld)
 			}
 			socket := socketOver(t, rig.relayRig, sessionID, row.projects)
 			shown, scope := bus.RelayFrameSubjects(message.Subject, bus.KeepOf(message.Subject, message.Header).Origin)

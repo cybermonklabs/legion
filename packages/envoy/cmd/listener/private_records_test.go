@@ -418,37 +418,45 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		subject string
+		fields  string
+		reason  string
 		change  func(*contracts.Envelope)
 	}{
-		{name: "wrapper_project", subject: "private.INFRA.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"},
-		{name: "wrapper_type", subject: "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.comment.created"},
-		{name: "carried_topic", change: func(item *contracts.Envelope) {
+		{name: "topic_twice", fields: `"topic":"notifications.dispatch.record.PRIV.PRIV-1.plan.recorded",`, reason: withheldAmbiguousKey},
+		{name: "source_twice", fields: `"source":"agent",`, reason: withheldAmbiguousKey},
+		{name: "role_twice", fields: `"role":"PRIV.planner","role":"PRIV.reviewer",`, reason: withheldAmbiguousKey},
+		{name: "event_project_twice", reason: withheldAmbiguousKey, change: func(item *contracts.Envelope) {
+			item.Payload = `{"project":"PRIV",` + item.Payload[1:]
+		}},
+		{name: "wrapper_project", subject: "private.INFRA.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", reason: withheldProjectNotHeld},
+		{name: "wrapper_type", subject: "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.comment.created", reason: withheldProjectNotHeld},
+		{name: "carried_topic", reason: withheldDispatchProjectUnread, change: func(item *contracts.Envelope) {
 			item.Topic = "notifications.dispatch.record.INFRA.INFRA-1.plan.recorded"
 		}},
-		{name: "source", change: func(item *contracts.Envelope) {
+		{name: "source", reason: withheldDispatchProjectUnread, change: func(item *contracts.Envelope) {
 			item.Source = "agent"
 		}},
-		{name: "carried_project", change: func(item *contracts.Envelope) {
+		{name: "carried_project", reason: withheldDispatchProjectUnread, change: func(item *contracts.Envelope) {
 			event := issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"})
 			event.Project = "INFRA"
 			item.Payload = payloadJSON(t, event)
 		}},
-		{name: "carried_issue", change: func(item *contracts.Envelope) {
+		{name: "carried_issue", reason: withheldDispatchProjectUnread, change: func(item *contracts.Envelope) {
 			event := issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"})
 			issue := "PRIV-2"
 			event.IssueKey = &issue
 			item.Payload = payloadJSON(t, event)
 		}},
-		{name: "carried_type", change: func(item *contracts.Envelope) {
+		{name: "carried_type", reason: withheldDispatchProjectUnread, change: func(item *contracts.Envelope) {
 			item.Payload = payloadJSON(t, issueEvent("PRIV", "step.recorded", map[string]string{"body": "private"}))
 		}},
-		{name: "targeted_payload", change: func(item *contracts.Envelope) {
+		{name: "targeted_payload", reason: withheldDispatchProjectUnread, change: func(item *contracts.Envelope) {
 			item.Payload = payloadJSON(t, map[string]any{
 				"event":    issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}),
 				"delivery": map[string]any{"attempt": 1, "mode": "steer"},
 			})
 		}},
-		{name: "malformed_payload", change: func(item *contracts.Envelope) {
+		{name: "malformed_payload", reason: withheldDispatchProjectUnread, change: func(item *contracts.Envelope) {
 			item.Payload = "{"
 		}},
 	} {
@@ -461,6 +469,7 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			data = append([]byte("{"+row.fields), data[1:]...)
 			physical := subject
 			if row.subject != "" {
 				physical = row.subject
@@ -468,8 +477,8 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 			for _, copied := range []*privateProjects{listedCopy(), nil} {
 				relays := &sessionRelays{sessions: rig.deps.sessions, private: copied}
 				for _, sessionID := range []string{"ses_record_owner", "ses_record_service", "ses_record_missing"} {
-					if verdict := relays.privateWithholds(sessionID, bus.SessionMessage{Subject: physical, Data: data}); verdict.action != frameDrop {
-						t.Errorf("%s with listing object %t: action %d (%q), want a malformed-frame drop", sessionID, copied != nil, verdict.action, verdict.reason)
+					if verdict := relays.privateWithholds(sessionID, bus.SessionMessage{Subject: physical, Data: data}); verdict.action != frameDrop || verdict.reason != row.reason {
+						t.Errorf("%s with listing object %t: action %d (%q), want a drop (%q)", sessionID, copied != nil, verdict.action, verdict.reason, row.reason)
 					}
 				}
 			}
