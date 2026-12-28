@@ -6,7 +6,6 @@ import (
 	"context"
 	"maps"
 	"net/http"
-	"strconv"
 	"sync"
 	"testing"
 
@@ -77,17 +76,17 @@ func decodeCapFiller() []byte {
 	tourDecodeCapFiller.once.Do(func() {
 		writer := crdt.New(crdt.WithClientID(docstest.CapHistoryClient))
 		writer.Transact(func(transaction *crdt.Transaction) {
-			fillDecodeCapMap(transaction, "decode-cap-filler", docs.MaxUpdateItems()-tourDecodeCapMargin)
+			fillDecodeCap(transaction, "decode-cap-filler", docs.MaxUpdateItems()-tourDecodeCapMargin)
 		})
 		tourDecodeCapFiller.update = crdt.EncodeStateAsUpdateV1(writer, nil)
 	})
 	return tourDecodeCapFiller.update
 }
 
-func fillDecodeCapMap(transaction *crdt.Transaction, name string, items int) {
-	filler := transaction.GetMap(name)
-	for entry := range items {
-		filler.Set(transaction, strconv.Itoa(entry), true)
+func fillDecodeCap(transaction *crdt.Transaction, name string, items int) {
+	filler := transaction.GetArray(name)
+	for range items {
+		filler.Insert(transaction, 0, []any{true})
 	}
 }
 
@@ -108,7 +107,7 @@ func (tour *routeTour) atTheDecodeCap(t *testing.T, artifactID string) {
 	}
 	if topUp > 0 {
 		if err := docs.AppendStoredChangeForTest(t.Context(), tour.database, artifactID, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-			fillDecodeCapMap(transaction, "decode-cap-top-up", topUp)
+			fillDecodeCap(transaction, "decode-cap-top-up", topUp)
 			return nil
 		}); err != nil {
 			t.Fatalf("top document %s up to the decode-cap filler's margin: %v", artifactID, err)
