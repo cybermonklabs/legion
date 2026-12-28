@@ -16,6 +16,10 @@ interface Waiting {
 
 let batch: Map<string, Waiting[]> | undefined;
 
+export function resetKnownSessions(): void {
+  batch = undefined;
+}
+
 function flush(): void {
   const taken = batch;
   batch = undefined;

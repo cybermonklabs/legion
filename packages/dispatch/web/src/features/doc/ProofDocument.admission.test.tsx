@@ -846,12 +846,9 @@ test("ProofDocument shows the deleted document's view and keeps every saved edit
       })
     );
   try {
-    const { callbacks, connections, editors, margin, sync, view } = renderProofDocument();
+    const { callbacks, connections, editors, placed, sync, view } = renderProofDocument();
     await sync();
-    await onRealTurns(
-      () => margin.current?.placementsReported === true,
-      "the margin's initial placement report"
-    );
+    await placed();
     expect(editors).toHaveLength(1);
     expect(await storedRowCount(artifact.id)).toBe(2);
 
