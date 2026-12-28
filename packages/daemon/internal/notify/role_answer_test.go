@@ -65,7 +65,7 @@ func TestEachAnswerOfTheRoleServiceHasTheOutcomeOfItsTwin(t *testing.T) {
 		"refused as unclaimed":                               {is: ErrNoHolder, refused: true},
 		"refused as sender_mismatch":                         waits,
 		"refused as forbidden_caller":                        {as: setupFault(FaultCaller, "ENVOY_ROLE_TRUSTED_SCOPES"), refused: true},
-		"refused as topic_not_in_project":                    {as: setupFault(FaultProject, "ENVOY_ROLE_TRUSTED_SCOPES"), refused: true},
+		"refused as topic_not_in_project":                    {as: releasesFault(FaultProject), refused: true},
 		"refused as forbidden_mode":                          {is: ErrRefusedByHolder{}, refused: true},
 		"refused as no_source_session":                       waits,
 		"refused as key_taken":                               waits,
@@ -131,6 +131,12 @@ func setupFault(fault, names string) func(error) bool {
 	return func(err error) bool {
 		setup := (*SetupError)(nil)
 		return errors.As(err, &setup) && strings.Contains(setup.Fault, fault) && strings.Contains(err.Error(), names) && (fault == "" || setup.Role == "legion-demo-demo-1-tester")
+	}
+}
+
+func releasesFault(fault string) func(error) bool {
+	return func(err error) bool {
+		return setupFault(fault, "do not fit")(err) && !strings.Contains(err.Error(), "ENVOY_ROLE_TRUSTED_SCOPES")
 	}
 }
 

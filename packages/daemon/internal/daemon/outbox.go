@@ -2674,7 +2674,7 @@ func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role
 
 func holderNamed(holder notify.Holder) string {
 	if holder.Session == "" {
-		return "nobody holds it"
+		return "no holder"
 	}
 	return fmt.Sprintf("%s names holder %s, %s", holder.Side, holder.Session, holder.State)
 }

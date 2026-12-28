@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const callerFix = "the role service does not take this daemon as a caller: its row in ENVOY_ROLE_TRUSTED_SCOPES at the role service is missing, or is not the scope that the daemon states"
+const callerFix = "the role service does not take this daemon as a caller: its row in ENVOY_ROLE_TRUSTED_SCOPES at the role service is missing, or is not the scope that the daemon states. If the row is right, the releases of the daemon and of the role service do not fit"
 
 func roleOf(topic string) string { return strings.TrimPrefix(topic, RoleTopicPrefix) }
 
@@ -54,13 +54,13 @@ func refusal(role string, a native.RoleSendAnswer) error {
 	case native.RoleSendRefusalForbiddenCaller:
 		return &SetupError{Fault: FaultCaller, Role: role, Fix: callerFix}
 	case native.RoleSendRefusalTopicNotInProject:
-		return &SetupError{Fault: FaultProject, Role: role, Fix: "this daemon's row in ENVOY_ROLE_TRUSTED_SCOPES at the role service does not name the project of the role"}
+		return &SetupError{Fault: FaultProject, Role: role, Fix: "a listener refused the project of the role, which is this daemon's own, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send` of this message, and leave the daemon's row there as it is"}
 	}
 	return errors.New("the message waits, and goes out again as a new one")
 }
 
 func unreadableRequest(role string) error {
-	return &SetupError{Fault: FaultRequest, Role: role, Fix: "the role service cannot read what this daemon sends, so the releases of the daemon and of the role service do not fit"}
+	return &SetupError{Fault: FaultRequest, Role: role, Fix: "the role service or a listener cannot read a message of this daemon, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send` of this message, which says who refused it"}
 }
 
 func sendError(topic string, code int, text string) error {

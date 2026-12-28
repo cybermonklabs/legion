@@ -841,8 +841,8 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			if err := r.runner.pool.QueryRow(t.Context(), `select last_error from outbox where id = $1`, r.id).Scan(&lastError); err != nil {
 				t.Fatalf("the message is lost: %v", err)
 			}
-			if want := map[bool]string{true: "do not fit", false: "ENVOY_ROLE_TRUSTED_SCOPES"}[reply.Code != 0]; !strings.Contains(lastError, want) {
-				t.Fatalf("the error of the waiting message is %q, want it to name %s", lastError, want)
+			if names, want := strings.Contains(lastError, "ENVOY_ROLE_TRUSTED_SCOPES"), reply.Name == serviceCaller.Name; names != want || !strings.Contains(lastError, "do not fit") {
+				t.Fatalf("the error of the waiting message is %q, want it to name releases that do not fit, and the setting: %t", lastError, want)
 			}
 
 			r.service.Answers(rolestandin.Delivers("ses_live", 0))
