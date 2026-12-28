@@ -141,7 +141,8 @@ Each receipt quotes, under `reported`, the `reported` entries of every step that
 
 On every store of the old commit that records no later version, the run reads each class of the cold upgrade check: the stored stop, pause, release, queued start and wait state that the upgrade's migrations delete or rewrite, each class with the migrations that change it, whether it refuses, and its rows and issue keys, those of issues in the workflow and those out of it (`triage`, `icebox`, `backlog` or `done`).
 `cold_class_rows` in the script holds each class's predicate as the cold check has it, one whole query per class that returns `issue`; `cold_classes_sql` joins them, and the effect oracle below reads the same entries, so each predicate has one copy.
-The run stops before any case where `cold_class_values` lists a class with no predicate, or `cold_class_rows` holds one it does not list.
+The classes, the migrations each one names (`file:line`), what the upgrade does to its rows and whether it refuses come from one table, `packages/daemon/internal/store/testdata/cold-path-classes.txt` in the checkout that holds the script, which the store package's Go tests read too; the run reads its rows from order 10 on.
+The run stops before any case where that table lists a class with no predicate, or `cold_class_rows` holds one it does not list.
 Six classes refuse: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`.
 The rig leaves out the cold check's version classes and its legacy agent wait, which the command reads its own way.
 After each such run of the command:
