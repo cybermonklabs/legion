@@ -1,0 +1,8 @@
+test(dispatch): reuse stamped rolling fixtures (INFRA-9347)
+
+Use the existing stamped fixture for the rolling and stale-schema cases,
+so each fresh process uses its link-time build identity instead of
+reading its entire executable. Keep the unstamped release tests.
+
+Keep page updates independently runnable, wait for a two-process fleet
+pass, and send independently applicable writes at each stale-schema stage.

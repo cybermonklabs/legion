@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/cmd/dispatch/page_update_check_multiprocess_test.go b/packages/envoy/cmd/dispatch/page_update_check_multiprocess_test.go
+--- a/packages/envoy/cmd/dispatch/page_update_check_multiprocess_test.go
++++ b/packages/envoy/cmd/dispatch/page_update_check_multiprocess_test.go
+@@ -338,6 +338,7 @@ func checkOwnApplies(t *testing.T, s *checkedPageStack) {
+ 	project := s.project(t)
+ 	for _, row := range checkedPageRefusalRows() {
+ 		t.Run(row.name, func(t *testing.T) {
++			t.Parallel()
+ 			id, earlier := s.documentIn(t, project, checkedPageSeed)
+ 			sender := openStatusPeer(t, s.pair.a, dispatchTestLogin, id)
+ 			others := []*statusPeer{openStatusPeer(t, s.pair.a, "bob", id), openStatusPeer(t, s.pair.b, "carol", id)}

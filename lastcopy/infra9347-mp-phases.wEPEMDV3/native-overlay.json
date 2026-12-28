@@ -1,0 +1,12 @@
+{
+  "Replace": {
+    "/work/src/legion-wt/infra-9347-multiprocess-M0R8lsJi/packages/envoy/cmd/dispatch/main.go": "/work/.tmp/infra9347-mp-phases.wEPEMDV3/tree/packages/envoy/cmd/dispatch/main.go",
+    "/work/src/legion-wt/infra-9347-multiprocess-M0R8lsJi/packages/envoy/cmd/dispatch/multiprocess_test.go": "/work/.tmp/infra9347-mp-phases.wEPEMDV3/tree/packages/envoy/cmd/dispatch/multiprocess_test.go",
+    "/work/src/legion-wt/infra-9347-multiprocess-M0R8lsJi/packages/envoy/cmd/dispatch/page_update_check_multiprocess_test.go": "/work/.tmp/infra9347-mp-phases.wEPEMDV3/tree/packages/envoy/cmd/dispatch/page_update_check_multiprocess_test.go",
+    "/work/src/legion-wt/infra-9347-multiprocess-M0R8lsJi/packages/envoy/cmd/dispatch/schema_versions_multiprocess_test.go": "/work/.tmp/infra9347-mp-phases.wEPEMDV3/tree/packages/envoy/cmd/dispatch/schema_versions_multiprocess_test.go",
+    "/work/src/legion-wt/infra-9347-multiprocess-M0R8lsJi/packages/envoy/cmd/dispatch/shutdown_test.go": "/work/.tmp/infra9347-mp-phases.wEPEMDV3/tree/packages/envoy/cmd/dispatch/shutdown_test.go",
+    "/work/src/legion-wt/infra-9347-multiprocess-M0R8lsJi/packages/envoy/cmd/dispatch/startup_database.go": "/work/.tmp/infra9347-mp-phases.wEPEMDV3/tree/packages/envoy/cmd/dispatch/startup_database.go",
+    "/work/src/legion-wt/infra-9347-multiprocess-M0R8lsJi/packages/envoy/internal/cmdtest/cmdtest.go": "/work/.tmp/infra9347-mp-phases.wEPEMDV3/tree/packages/envoy/internal/cmdtest/cmdtest.go",
+    "/work/src/legion-wt/infra-9347-multiprocess-M0R8lsJi/packages/envoy/internal/dispatch/store/storetest/storetest.go": "/work/.tmp/infra9347-mp-phases.wEPEMDV3/tree/packages/envoy/internal/dispatch/store/storetest/storetest.go"
+  }
+}

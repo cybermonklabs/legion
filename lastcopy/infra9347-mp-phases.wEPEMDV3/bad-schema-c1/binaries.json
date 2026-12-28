@@ -1,0 +1,1 @@
+[{"command":"envoy-dispatch-c1","binaries":[{"flags":["-tags","testhooks","-ldflags","-X main.buildCommit=c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"],"path":"c1"}]}]

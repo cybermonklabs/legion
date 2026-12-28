@@ -1,0 +1,1 @@
+[{"command":"envoy-dispatch","binaries":[{"flags":["-tags","testhooks"],"path":"plain"}]}]

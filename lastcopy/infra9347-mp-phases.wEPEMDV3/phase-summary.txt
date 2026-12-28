@@ -1,0 +1,226 @@
+
+Shard 3: TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess
+wall=35.354s slot-wait=12.976s own=22.378s
+  pid=120052  listen  3.085s setup=0.006s child CPU lifetime=1.140s
+    term: 0.275s
+  pid=120053  listen  3.070s setup=0.001s child CPU lifetime=1.050s
+    term: 0.312s
+  pid=121098  listen  1.087s setup=0.000s child CPU lifetime=0.929s
+    term: 0.074s
+  pid=121099  listen  1.232s setup=0.001s child CPU lifetime=0.811s
+    term: 0.074s
+  pid=121292  listen  1.187s setup=0.002s child CPU lifetime=0.824s
+    term: 0.069s
+  pid=121293  listen  1.137s setup=0.001s child CPU lifetime=0.818s
+    term: 0.069s
+  pid=121714  listen  1.149s setup=0.002s child CPU lifetime=0.833s
+    cleanup-kill: 0.028s
+  pid=121715  listen  1.367s setup=0.001s child CPU lifetime=0.837s
+    cleanup-kill: 0.041s
+  pid=121821  listen  1.292s setup=0.000s child CPU lifetime=0.824s
+    term: 0.060s
+  pid=121822  listen  1.124s setup=0.000s child CPU lifetime=0.842s
+    term: 0.055s
+  pid=122103  listen  0.950s setup=0.000s child CPU lifetime=0.852s
+    term: 0.118s
+  pid=122105  listen  1.158s setup=0.000s child CPU lifetime=0.829s
+    term: 0.120s
+  pid=122247  listen  1.053s setup=0.000s child CPU lifetime=0.853s
+    term: 0.051s
+  pid=122248  listen  1.190s setup=0.000s child CPU lifetime=0.819s
+    term: 0.059s
+  pid=122552  listen  0.952s setup=0.000s child CPU lifetime=0.789s
+    term: 0.233s
+  pid=122553  listen  0.913s setup=0.000s child CPU lifetime=0.805s
+    term: 0.216s
+  pid=122610  listen  1.699s setup=0.000s child CPU lifetime=0.870s
+    cleanup-kill: 0.120s
+  pid=122611  listen  1.907s setup=0.000s child CPU lifetime=0.823s
+    cleanup-kill: 0.106s
+  pid=122991  listen  3.129s setup=0.002s child CPU lifetime=0.870s
+    term: 0.075s
+  pid=122992  listen  2.754s setup=0.000s child CPU lifetime=0.868s
+    term: 0.076s
+  pid=124110  listen  1.356s setup=0.000s child CPU lifetime=0.808s
+    cleanup-kill: 0.037s
+  pid=124111  listen  1.196s setup=0.000s child CPU lifetime=0.812s
+    cleanup-kill: 0.044s
+phase wall unions (overlap; do not add): clone=0.697s child setup=0.020s boot=14.229s listen-to-health-observed=0.916s stop=1.007s cleanup-kill=0.377s scenario=35.218s
+  child stage open-database                 n=22 max 1.876s sum 17.522s
+  child stage migrate-for-serving           n=22 max 1.196s sum 10.925s
+  child stage prepare-server                n=22 max 1.008s sum 11.670s
+  child stage openapi-render                n=22 max 0.879s sum 10.230s
+  child stage open-server-store             n=22 max 0.765s sum 4.691s
+  child stage text-tree-and-search-indexes  n=22 max 0.330s sum 0.556s
+  child stage install-block-schema          n=22 max 0.133s sum 0.379s
+  child stage release-prerequisites         n=22 max 0.127s sum 0.967s
+  child stage release-4                     n=22 max 0.087s sum 0.492s
+  child stage stop-github-loops             n=16 max 0.064s sum 0.219s
+  child stage start-delivery                n=22 max 0.037s sum 0.311s
+  child stage release-1                     n=22 max 0.031s sum 0.082s
+  child stage release-2                     n=22 max 0.021s sum 0.103s
+  child stage connect-message-bus           n=22 max 0.019s sum 0.152s
+  child stage prepare-startup               n=22 max 0.017s sum 0.084s
+  child stage pools-wakes-store-github      n=22 max 0.014s sum 0.108s
+  child stage release-0                     n=22 max 0.010s sum 0.036s
+  child stage outbox-and-background         n=22 max 0.010s sum 0.018s
+  child stage app-context                   n=22 max 0.006s sum 0.032s
+  child stage release-3                     n=22 max 0.003s sum 0.010s
+  child stage tokens-runtime-leases         n=22 max 0.001s sum 0.008s
+  child stage prepare-services              n=22 max 0.000s sum 0.003s
+  child stage registry-before-loops         n=22 max 0.000s sum 0.000s
+  child stage start-issuers                 n=22 max 0.000s sum 0.000s
+
+Shard 5: TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart
+wall=10.620s slot-wait=0.000s own=10.620s
+  pid=128682  listen  3.133s setup=0.000s child CPU lifetime=0.804s
+    cleanup-kill: 0.019s
+  pid=128683  listen  2.494s setup=0.000s child CPU lifetime=0.863s
+    cleanup-kill: 0.015s
+  pid=129610  refuse  0.826s setup=0.001s child CPU lifetime=0.727s
+    refused-boot-term: 0.019s
+  pid=129720  refuse  0.689s setup=0.000s child CPU lifetime=0.665s
+    refused-boot-term: 0.022s
+  pid=129889  listen  0.622s setup=0.000s child CPU lifetime=0.631s
+    cleanup-kill: 0.016s
+phase wall unions (overlap; do not add): clone=0.182s child setup=0.002s boot=5.271s listen-to-health-observed=0.658s stop=0.041s cleanup-kill=0.050s scenario=10.517s
+  child stage open-database                 n=5 max 2.125s sum 4.289s
+  child stage migrate-for-serving           n=5 max 1.294s sum 2.471s
+  child stage prepare-server                n=5 max 1.089s sum 2.504s
+  child stage openapi-render                n=5 max 0.934s sum 2.183s
+  child stage open-server-store             n=5 max 0.720s sum 1.430s
+  child stage release-prerequisites         n=5 max 0.126s sum 0.246s
+  child stage text-tree-and-search-indexes  n=5 max 0.053s sum 0.091s
+  child stage release-4                     n=5 max 0.047s sum 0.110s
+  child stage start-delivery                n=5 max 0.032s sum 0.070s
+  child stage install-block-schema          n=5 max 0.023s sum 0.051s
+  child stage connect-message-bus           n=5 max 0.018s sum 0.051s
+  child stage release-0                     n=5 max 0.014s sum 0.026s
+  child stage release-1                     n=5 max 0.014s sum 0.017s
+  child stage pools-wakes-store-github      n=5 max 0.007s sum 0.018s
+  child stage release-2                     n=5 max 0.005s sum 0.013s
+  child stage stop-github-loops             n=2 max 0.002s sum 0.003s
+  child stage prepare-startup               n=5 max 0.002s sum 0.006s
+  child stage app-context                   n=5 max 0.001s sum 0.003s
+  child stage release-3                     n=5 max 0.001s sum 0.001s
+  child stage outbox-and-background         n=5 max 0.000s sum 0.001s
+  child stage tokens-runtime-leases         n=5 max 0.000s sum 0.002s
+  child stage prepare-services              n=5 max 0.000s sum 0.001s
+  child stage start-issuers                 n=5 max 0.000s sum 0.000s
+  child stage registry-before-loops         n=5 max 0.000s sum 0.000s
+
+Shard 6: TestTwoProcessesNeverAdmitAStaleSchemaWrite
+wall=19.446s slot-wait=0.000s own=19.446s
+  pid=116567  listen  6.122s setup=0.000s child CPU lifetime=0.980s
+    cleanup-kill: 0.073s
+  pid=116591  listen  5.968s setup=0.025s child CPU lifetime=0.989s
+    term: 0.101s
+  pid=119210  listen  4.249s setup=0.001s child CPU lifetime=0.873s
+    cleanup-kill: 0.022s
+phase wall unions (overlap; do not add): clone=0.205s child setup=0.027s boot=10.371s listen-to-health-observed=0.191s stop=0.101s cleanup-kill=0.095s scenario=19.289s
+  child stage open-database                 n=3 max 3.325s sum 7.949s
+  child stage prepare-server                n=3 max 2.828s sum 6.114s
+  child stage openapi-render                n=3 max 2.662s sum 5.694s
+  child stage migrate-for-serving           n=3 max 2.397s sum 5.477s
+  child stage open-server-store             n=3 max 0.660s sum 1.646s
+  child stage release-prerequisites         n=3 max 0.202s sum 0.406s
+  child stage release-4                     n=3 max 0.152s sum 0.264s
+  child stage text-tree-and-search-indexes  n=3 max 0.108s sum 0.206s
+  child stage start-delivery                n=3 max 0.105s sum 0.169s
+  child stage install-block-schema          n=3 max 0.086s sum 0.213s
+  child stage stop-github-loops             n=1 max 0.032s sum 0.032s
+  child stage pools-wakes-store-github      n=3 max 0.030s sum 0.051s
+  child stage release-1                     n=3 max 0.015s sum 0.022s
+  child stage connect-message-bus           n=3 max 0.015s sum 0.028s
+  child stage release-2                     n=3 max 0.012s sum 0.023s
+  child stage app-context                   n=3 max 0.011s sum 0.014s
+  child stage release-0                     n=3 max 0.010s sum 0.016s
+  child stage prepare-startup               n=3 max 0.006s sum 0.013s
+  child stage release-3                     n=3 max 0.005s sum 0.012s
+  child stage tokens-runtime-leases         n=3 max 0.000s sum 0.001s
+  child stage prepare-services              n=3 max 0.000s sum 0.000s
+  child stage outbox-and-background         n=3 max 0.000s sum 0.000s
+  child stage start-issuers                 n=3 max 0.000s sum 0.000s
+  child stage registry-before-loops         n=3 max 0.000s sum 0.000s
+
+Shard 8: TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn
+wall=20.177s slot-wait=0.000s own=20.177s
+  pid=119356  listen  4.401s setup=0.003s child CPU lifetime=0.839s
+    term: 0.320s
+  pid=119357  listen  4.226s setup=0.003s child CPU lifetime=0.893s
+    term: 0.070s
+  pid=120417  listen  1.660s setup=0.002s child CPU lifetime=0.819s
+    term: 0.045s
+  pid=120740  listen  1.035s setup=0.000s child CPU lifetime=0.807s
+    term: 0.046s
+  pid=120950  listen  0.654s setup=0.000s child CPU lifetime=0.870s
+    term: 0.080s
+  pid=121053  listen  0.975s setup=0.002s child CPU lifetime=0.799s
+    term: 0.082s
+  pid=122758  listen  3.312s setup=0.003s child CPU lifetime=0.858s
+    cleanup-kill: 0.023s
+  pid=123857  listen  1.417s setup=0.004s child CPU lifetime=0.784s
+    cleanup-kill: 0.035s
+phase wall unions (overlap; do not add): clone=0.282s child setup=0.017s boot=13.455s listen-to-health-observed=0.226s stop=0.642s cleanup-kill=0.058s scenario=20.067s
+  child stage open-database                 n=8 max 2.728s sum 9.191s
+  child stage migrate-for-serving           n=8 max 1.704s sum 5.717s
+  child stage prepare-server                n=8 max 1.647s sum 6.166s
+  child stage openapi-render                n=8 max 1.510s sum 5.568s
+  child stage open-server-store             n=8 max 0.866s sum 2.607s
+  child stage release-prerequisites         n=8 max 0.177s sum 0.501s
+  child stage release-4                     n=8 max 0.116s sum 0.273s
+  child stage install-block-schema          n=8 max 0.069s sum 0.194s
+  child stage text-tree-and-search-indexes  n=8 max 0.056s sum 0.170s
+  child stage start-delivery                n=8 max 0.053s sum 0.153s
+  child stage connect-message-bus           n=8 max 0.023s sum 0.059s
+  child stage release-0                     n=8 max 0.019s sum 0.037s
+  child stage release-1                     n=8 max 0.017s sum 0.030s
+  child stage prepare-startup               n=8 max 0.017s sum 0.034s
+  child stage stop-github-loops             n=6 max 0.015s sum 0.062s
+  child stage pools-wakes-store-github      n=8 max 0.010s sum 0.039s
+  child stage release-2                     n=8 max 0.007s sum 0.023s
+  child stage app-context                   n=8 max 0.005s sum 0.012s
+  child stage release-3                     n=8 max 0.003s sum 0.006s
+  child stage tokens-runtime-leases         n=8 max 0.002s sum 0.004s
+  child stage outbox-and-background         n=8 max 0.000s sum 0.001s
+  child stage prepare-services              n=8 max 0.000s sum 0.001s
+  child stage start-issuers                 n=8 max 0.000s sum 0.000s
+  child stage registry-before-loops         n=8 max 0.000s sum 0.000s
+
+Shard 9: TestTwoProcessesAnnounceTheirBuildOnce
+wall=12.561s slot-wait=0.000s own=12.561s
+  pid=122773  listen  2.769s setup=0.006s child CPU lifetime=0.812s
+    term: 0.062s
+  pid=123743  listen  1.628s setup=0.001s child CPU lifetime=0.733s
+    term: 0.281s
+  pid=124136  listen  1.211s setup=0.001s child CPU lifetime=0.686s
+    term: 0.347s
+  pid=124498  listen  1.337s setup=0.001s child CPU lifetime=0.681s
+    cleanup-kill: 0.026s
+  pid=124933  listen  0.737s setup=0.001s child CPU lifetime=0.641s
+    cleanup-kill: 0.024s
+phase wall unions (overlap; do not add): clone=0.217s child setup=0.009s boot=7.682s listen-to-health-observed=0.029s stop=0.689s cleanup-kill=0.050s scenario=12.449s
+  child stage prepare-server                n=5 max 1.529s sum 3.192s
+  child stage openapi-render                n=5 max 1.415s sum 2.887s
+  child stage open-database                 n=5 max 0.995s sum 2.999s
+  child stage migrate-for-serving           n=5 max 0.881s sum 2.710s
+  child stage release-prerequisites         n=5 max 0.063s sum 0.156s
+  child stage text-tree-and-search-indexes  n=5 max 0.035s sum 0.058s
+  child stage start-delivery                n=5 max 0.028s sum 0.069s
+  child stage release-4                     n=5 max 0.020s sum 0.069s
+  child stage open-server-store             n=5 max 0.015s sum 0.038s
+  child stage connect-message-bus           n=5 max 0.014s sum 0.035s
+  child stage pools-wakes-store-github      n=5 max 0.014s sum 0.029s
+  child stage install-block-schema          n=5 max 0.011s sum 0.036s
+  child stage release-1                     n=5 max 0.010s sum 0.012s
+  child stage release-0                     n=5 max 0.010s sum 0.011s
+  child stage prepare-startup               n=5 max 0.008s sum 0.011s
+  child stage stop-github-loops             n=3 max 0.008s sum 0.013s
+  child stage release-2                     n=5 max 0.005s sum 0.013s
+  child stage app-context                   n=5 max 0.002s sum 0.004s
+  child stage tokens-runtime-leases         n=5 max 0.000s sum 0.002s
+  child stage release-3                     n=5 max 0.000s sum 0.001s
+  child stage outbox-and-background         n=5 max 0.000s sum 0.000s
+  child stage prepare-services              n=5 max 0.000s sum 0.001s
+  child stage registry-before-loops         n=5 max 0.000s sum 0.000s
+  child stage start-issuers                 n=5 max 0.000s sum 0.000s

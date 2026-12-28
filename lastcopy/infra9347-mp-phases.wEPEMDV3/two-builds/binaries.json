@@ -1,0 +1,1 @@
+[{"command":"envoy-dispatch","binaries":[{"flags":["-tags","testhooks"],"path":"plain"}]},{"command":"envoy-dispatch-decisions-b","binaries":[{"flags":["-tags","testhooks","-ldflags","-X main.buildCommit=decisions-build-b"],"path":"decisions-b"}]}]
