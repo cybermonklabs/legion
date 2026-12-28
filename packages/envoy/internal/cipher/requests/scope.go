@@ -47,7 +47,7 @@ func ScopeDigest(set *policy.Set, recordID string, identifiers []string, signed 
 	raw, err := json.Marshal(document)
 	if err != nil {
 		panic(err)
-	} // The document contains only JSON primitives and slices of them.
+	}
 	digest := sha256.Sum256(raw)
 	return hex.EncodeToString(digest[:])
 }

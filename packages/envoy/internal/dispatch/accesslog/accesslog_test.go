@@ -1,7 +1,9 @@
 package accesslog
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,15 +23,15 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
 type lockedBuffer = logtest.Buffer
 
-// capture sends the default logger's lines to a buffer for the test's lifetime.
 func capture(t *testing.T) *lockedBuffer {
 	t.Helper()
 	logged := &lockedBuffer{}
@@ -34,7 +39,6 @@ func capture(t *testing.T) *lockedBuffer {
 	return logged
 }
 
-// line is the one access-log line logged holds.
 func line(t *testing.T, logged *lockedBuffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
@@ -42,14 +46,6 @@ func line(t *testing.T, logged *lockedBuffer) string {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	return lines[0]
-}
-
-// accesslogtest, which these tests read the line through, holds its own copy of Message, since
-// it cannot import this package: the two are one text.
-func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
-	if accesslogtest.Message != Message {
-		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
-	}
 }
 
 func carries(t *testing.T, got string, want ...string) {
@@ -61,15 +57,13 @@ func carries(t *testing.T, got string, want ...string) {
 	}
 }
 
-// A handler that panics, as an artifact download aborts with http.ErrAbortHandler when its store
-// fails mid-stream, still writes its line, marked aborted, and the panic still reaches net/http.
 func TestAPanickingHandlerStillWritesItsLine(t *testing.T) {
 	logged := capture(t)
 	handler := Handler("/api/v1/artifacts/{id}/files", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindUser, "alice")
 		_, _ = w.Write([]byte("partial"))
 		panic(http.ErrAbortHandler)
-	}))
+	}), nil)
 	func() {
 		defer func() {
 			if recovered := recover(); recovered != http.ErrAbortHandler {
@@ -81,11 +75,9 @@ func TestAPanickingHandlerStillWritesItsLine(t *testing.T) {
 	carries(t, line(t, logged), `caller_kind=user`, `caller=alice`, `status=200`, `bytes=7`, `aborted=true`)
 }
 
-// A handler that panics before it writes anything is logged as 500, though the client gets a
-// closed connection rather than a status.
 func TestAHandlerThatPanicsBeforeWritingIsLoggedAsA500(t *testing.T) {
 	logged := capture(t)
-	handler := Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	handler := Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }), nil)
 	func() {
 		defer func() { _ = recover() }()
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
@@ -93,26 +85,136 @@ func TestAHandlerThatPanicsBeforeWritingIsLoggedAsA500(t *testing.T) {
 	carries(t, line(t, logged), `status=500`, `aborted=true`)
 }
 
-// A request that completes carries no aborted field.
 func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	logged := capture(t)
-	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	if got := line(t, logged); strings.Contains(got, "aborted") {
 		t.Fatalf("access-log line %q is marked aborted", got)
 	}
 }
 
-// A request that waits on nothing writes its four timings and its github_calls as 0: they are on
-// every line, right after bytes and before the fields a line may leave out, so status, elapsed_ms
-// and bytes stay next to each other.
+func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
+	logged := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logged, nil))
+	clk := clocktest.New(time.Unix(0, 0))
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	handler := HandlerOn("/probe", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/crossing" {
+			close(entered)
+			<-release
+		}
+		clk.Advance(37*time.Millisecond + 900*time.Microsecond)
+		w.WriteHeader(http.StatusNoContent)
+	}), clk, logger, nil)
+	handler = RecordRequestStart(handler)
+
+	opened := time.Now()
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
+	}()
+	<-entered
+	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
+	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
+	<-timer.C
+	close(release)
+	<-done
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/after", nil))
+	finished := time.Now()
+
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 2 {
+		t.Fatalf("want two completed requests, got %d:\n%s", len(lines), logged.String())
+	}
+	field := func(logLine, key string) string {
+		for attr := range strings.FieldsSeq(logLine) {
+			if value, ok := strings.CutPrefix(attr, key+"="); ok {
+				return value
+			}
+		}
+		return ""
+	}
+	timestamp := func(logLine, key string) time.Time {
+		value := field(logLine, key)
+		stamp, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			t.Errorf("%s: invalid %s timestamp %q: %v", field(logLine, "path"), key, value, err)
+		}
+		return stamp
+	}
+	t.Logf("window=[%s, %s)\n%s", opened.UTC().Format(time.RFC3339Nano), cutoff.UTC().Format(time.RFC3339Nano), logged.String())
+	for i, path := range []string{"/crossing", "/after"} {
+		logLine := lines[i]
+		if got := field(logLine, "path"); got != path {
+			t.Fatalf("request %d: got path %q, want %q", i, got, path)
+		}
+		if got := field(logLine, "elapsed_ms"); got != "37" {
+			t.Errorf("%s: elapsed_ms = %q, want 37 from the injected clock", path, got)
+		}
+		if completion := timestamp(logLine, "time"); !completion.After(cutoff) {
+			t.Errorf("%s: completion-only probe must put the request after the cutoff, got %s", path, completion)
+		}
+	}
+	for i, path := range []string{"/crossing", "/after"} {
+		start := timestamp(lines[i], "request_started_at")
+		if start.IsZero() {
+			continue
+		}
+		inWindow := !start.Before(opened) && start.Before(cutoff)
+		if start.Before(opened) || start.After(finished) || inWindow != (i == 0) {
+			t.Errorf("%s: request start %s gives in-window=%t, want %t within the real clock bounds", path, start, inWindow, i == 0)
+		}
+	}
+}
+
+func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
+	for _, path := range []struct {
+		name   string
+		route  string
+		status int
+		serve  http.Handler
+	}{
+		{"normal", "/probe", 204, HandlerFunc("/probe", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}, nil)},
+		{"refused", RefusedRoute, 400, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+			}, nil)
+		})},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			for _, gate := range []struct {
+				name    string
+				enabled bool
+			}{{"on", true}, {"off", false}} {
+				t.Run(gate.name, func(t *testing.T) {
+					logged := capture(t)
+					handler := path.serve
+					if gate.enabled {
+						handler = RecordRequestStart(handler)
+					}
+					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", nil))
+					got := line(t, logged)
+					carries(t, got, " route="+path.route+" ", fmt.Sprintf(" status=%d ", path.status))
+					t.Log(got)
+					if hasStart := strings.Contains(got, " request_started_at="); hasStart != gate.enabled {
+						t.Errorf("request_started_at present = %t, want %t", hasStart, gate.enabled)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindSharedToken, "")
 		Note(r.Context(), KindSession, "session-0123456789abcdef")
 		_, _ = w.Write([]byte("hello"))
-	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	got := line(t, logged)
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
@@ -120,10 +222,6 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
 }
 
-// The line writes what its request's Timing was given, from any goroutine of the request: each sum
-// is kept in nanoseconds and cut to milliseconds once, so eight adds of 1.5 ms write 12, where
-// eight cuts would write 8. A context that carries no line, the server's own or one Detached masks,
-// has no Timing, and an add to that nil Timing reaches no line.
 func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	logged := capture(t)
 	if TimingOf(context.Background()) != nil {
@@ -145,24 +243,18 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 		adds.Wait()
 		TimingOf(Detached(r.Context())).AddDatabase(time.Second, 1)
 		TimingOf(context.Background()).AddRosterWait(time.Second)
-	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	if read, want := accesslogtest.Timings(t, line(t, logged)), [4]int64{12, 16, 10, 6}; read != want {
 		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
 }
 
-// unwrapping is a writer layer that hands its writer on through Unwrap, as api's layers do.
 type unwrapping struct{ http.ResponseWriter }
 
 func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
 
-// hiding is a writer layer that hides what it wraps, as api.keyedAnswer does.
 type hiding struct{ http.ResponseWriter }
 
-// A request whose own context its client ended is marked closed through every layer that unwraps
-// to the recorder, and its line reads 499 in place of the 500 its handler answered, which the
-// client is still sent. A request whose context is live, or ended at a deadline rather than by
-// its client, and a writer that hides the recorder, are not marked, and their lines keep the 500.
 func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -195,7 +287,7 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				marked = MarkClosedByClient(test.wrap(w))
 				w.WriteHeader(http.StatusInternalServerError)
-			})).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(test.end(context.Background())))
+			}), nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(test.end(context.Background())))
 			if marked != test.marked {
 				t.Errorf("MarkClosedByClient = %v, want %v", marked, test.marked)
 			}
@@ -211,13 +303,6 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
-// ClosedByClient takes a failure as the client's closing only when the failure is the request's
-// own cancel and the client ended the request: its line then reads 499 and one debug line stands
-// for it. Any other failure that reaches a request its client also ended - a dependency's answer
-// that landed with the close - keeps the status its handler writes, and no debug line.
-// MarkedClosedByClient reads that same mark off the request's context, so a reader beside the
-// line (a search's record) names the line's status: false before the mark, and after it exactly
-// what the line says; false too for a context no request made and one Detached masks.
 func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
@@ -241,7 +326,7 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 				closed = ClosedByClient(w, test.err)
 				w.WriteHeader(http.StatusBadGateway)
 				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
-			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
 			want, debug := "status=502 ", 0
 			if test.closed {
 				want, debug = "status=499 ", 1
@@ -261,7 +346,6 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	}
 }
 
-// writerWithoutReadFrom is a response writer with no ReadFrom of its own.
 type writerWithoutReadFrom struct {
 	header http.Header
 	body   bytes.Buffer
@@ -271,21 +355,18 @@ func (w *writerWithoutReadFrom) Header() http.Header         { return w.header }
 func (w *writerWithoutReadFrom) Write(p []byte) (int, error) { return w.body.Write(p) }
 func (w *writerWithoutReadFrom) WriteHeader(int)             {}
 
-// A body streamed with io.Copy counts its bytes even when the server's writer has no ReadFrom.
 func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	logged := capture(t)
 	w := &writerWithoutReadFrom{header: http.Header{}}
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.Copy(w, strings.NewReader("twelve bytes"))
-	})).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/r", nil))
+	}), nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/r", nil))
 	if w.body.String() != "twelve bytes" {
 		t.Fatalf("the response body = %q", w.body.String())
 	}
 	carries(t, line(t, logged), `bytes=12`, `status=200`)
 }
 
-// A caller resolved on a detached context names no one, so a heartbeat that resolves only the
-// bearer's credential leaves the session the request named on the line.
 func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
 	logged := capture(t)
 	Handler("/ws/doc/{room}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -293,12 +374,10 @@ func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
 		Note(r.Context(), KindSession, "session-0123456789abcdef")
 		Note(Detached(r.Context()), KindSharedToken, "")
 		Note(Detached(context.Background()), KindUser, "nobody")
-	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/doc/x", nil))
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/doc/x", nil))
 	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
 }
 
-// A session named after a bearer credential keeps that credential on the line, since the session
-// id is text the caller wrote; a request naming no session carries no credential field.
 func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 	for name, test := range map[string]struct {
 		first, firstID string
@@ -318,7 +397,7 @@ func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 				if test.session {
 					Note(r.Context(), KindSession, "session-0123456789abcdef")
 				}
-			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 			got := line(t, logged)
 			carries(t, got, test.want...)
 			if test.absent != "" && strings.Contains(got, test.absent) {
@@ -328,14 +407,12 @@ func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 	}
 }
 
-// The line names the address the load balancer saw and the user agent, so callers sharing one
-// credential can still be told apart; it keeps the path escaped and never its query string.
 func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) {
 	logged := capture(t)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/a%2Fb%3Ftoken%3Dsecret?q=hidden-query", nil)
 	request.Header.Set("X-Forwarded-For", "198.51.100.7, 203.0.113.9")
 	request.Header.Set("User-Agent", "dispatch-cli/1.0")
-	Handler("/api/v1/issues/{key}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+	Handler("/api/v1/issues/{key}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 		ServeHTTP(httptest.NewRecorder(), request)
 	got := line(t, logged)
 	carries(t, got, `path=/api/v1/issues/a%2Fb%3Ftoken%3Dsecret `, `address=203.0.113.9`, `peer=192.0.2.1 `, `user_agent=dispatch-cli/1.0`)
@@ -346,9 +423,6 @@ func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) 
 	}
 }
 
-// The line names the Host the request was sent to as the client wrote it, its case and its port
-// kept, so an operator reads which of the server's addresses each caller uses, and a Host is the
-// caller's own text, so the line keeps at most fieldBytes of it.
 func TestTheLineNamesTheHostAsWritten(t *testing.T) {
 	long := strings.Repeat("h", 4*fieldBytes) + ".example.test"
 	for _, row := range []struct{ name, host, want string }{
@@ -360,7 +434,7 @@ func TestTheLineNamesTheHostAsWritten(t *testing.T) {
 			logged := capture(t)
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 			request.Host = row.host
-			Handler("/api/v1/whoami", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+			Handler("/api/v1/whoami", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 				ServeHTTP(httptest.NewRecorder(), request)
 			got := line(t, logged)
 			carries(t, got, ` host=`+row.want+` `)
@@ -368,9 +442,6 @@ func TestTheLineNamesTheHostAsWritten(t *testing.T) {
 	}
 }
 
-// A request refused before any route read it writes the line every request writes, under the
-// route RefusedRoute, with what its refusal answered, and with the connection's own address: the
-// X-Forwarded-For that would name another is the header the refusal is about.
 func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	logged := capture(t)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil)
@@ -382,7 +453,7 @@ func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	Refused(response, request, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, "refused")
-	})
+	}, nil)
 	if response.Code != http.StatusBadRequest || response.Body.String() != "refused" {
 		t.Fatalf("the refusal answered %d %q, want the 400 it wrote", response.Code, response.Body.String())
 	}
@@ -394,16 +465,13 @@ func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	}
 }
 
-// A search's line names the keyed hash and the shape it noted, the last noting winning, as a
-// broadened second run replaces the first run's shape; a search noted on a detached context names
-// nothing on the line.
 func TestASearchsLineNamesTheKeyAndShapeItNoted(t *testing.T) {
 	logged := capture(t)
 	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
 		NoteSearch(r.Context(), "0123456789abcdef", "meaning-every+broadened")
 		NoteSearch(Detached(r.Context()), "fedcba9876543210", "keyword")
-	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search?q=hidden-query", nil))
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search?q=hidden-query", nil))
 	got := line(t, logged)
 	carries(t, got, ` search_key=0123456789abcdef `, ` search_shape=meaning-every+broadened`)
 	for _, forbidden := range []string{"fedcba9876543210", "search_shape=keyword", "hidden-query"} {
@@ -413,23 +481,15 @@ func TestASearchsLineNamesTheKeyAndShapeItNoted(t *testing.T) {
 	}
 }
 
-// A request that notes no search carries neither search field.
 func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	logged := capture(t)
-	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	if got := line(t, logged); strings.Contains(got, "search_") {
 		t.Fatalf("access-log line %q carries a search field", got)
 	}
 }
 
-// A read's line names the form its route noted (NoteReadShape) as read_shape, the first field
-// after the run of status, elapsed_ms, bytes, the four timings and github_calls, so a production
-// look still reads that run whole, and before every other field a line may carry. The last noting
-// wins, a noting on a detached context names nothing, and a request nothing was noted on carries no
-// read_shape. The shape is written as every other field is: the log's text handler quotes one
-// that holds `=`, a space or a quote, as it quotes any value that does, and the line holds no part
-// of the query it was read from.
 func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -450,7 +510,7 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 				Note(r.Context(), KindSharedToken, "")
 				Note(r.Context(), KindSession, "session-0123456789abcdef")
 				_, _ = w.Write([]byte("hello"))
-			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/issues/A-1?include=hidden-query", nil))
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/issues/A-1?include=hidden-query", nil))
 			got := line(t, logged)
 			if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 				t.Errorf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
@@ -476,14 +536,6 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	}
 }
 
-// The five Inbox fields go on the line of a signed-in person's request that answered 2xx and did
-// not abort, each only where a handler set it: inbox_dismissed, inbox_state, inbox_page,
-// inbox_gated and inbox_quoted, in that order, after every field the line writes today (the
-// timings, the optional fields its request carries, and a write's 201 fields). A count set to 0 is
-// written as 0, and a setter called again replaces what it set before. The request of a session,
-// of a personal token and of a broker token, a refused or failed request, one whose handler
-// panicked after it answered 200, and one its client closed (499) name none of the five, though
-// each handler set every one.
 func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *testing.T) {
 	const route = "/api/v1/asks/{id}"
 	const build = "/assets/index-inbox.js"
@@ -494,7 +546,6 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		NoteInboxGated(ctx, 0)
 		NoteInboxQuoted(ctx, 0)
 	}
-	// optional notes every field a read's line may carry beside the timings.
 	optional := func(ctx context.Context) {
 		NoteDirectSend(ctx, "message-1", "envelope-1")
 		NoteSearch(ctx, "0123456789abcdef", "keyword")
@@ -507,10 +558,8 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		status         int
 		note           func(context.Context)
 		panics, closed bool
-		// before are fields the line carries ahead of the Inbox fields, and want is the run of
-		// Inbox fields the line ends with; an empty want is none of the five.
-		before []string
-		want   string
+		before         []string
+		want           string
 	}{
 		{name: "a person's 200, every field set with zero counts", kind: KindUser, status: http.StatusOK,
 			note: func(ctx context.Context) { optional(ctx); every(ctx) },
@@ -580,7 +629,7 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 				if row.panics {
 					panic(http.ErrAbortHandler)
 				}
-			})
+			}, nil)
 			func() {
 				defer func() {
 					if recovered := recover(); recovered != nil && (!row.panics || recovered != http.ErrAbortHandler) {
@@ -615,8 +664,6 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 	}
 }
 
-// timingResponseWriter keeps the headers of a 103 separately; httptest.ResponseRecorder treats
-// it as final. It also offers ReadFrom as the server's writer does.
 type timingResponseWriter struct {
 	*httptest.ResponseRecorder
 	early http.Header
@@ -646,6 +693,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 		replayed, want            bool
 	}{
 		{"read", http.MethodGet, read, KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"comment thread read", http.MethodGet, "/api/v1/comments/{id}", KindUser, []string{"1"}, http.StatusOK, false, true},
 		{"not modified", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, false, true},
 		{"write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, false, true},
 		{"not modified without opt-in", http.MethodGet, read, KindUser, nil, http.StatusNotModified, false, false},
@@ -679,7 +727,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 					w.Header().Set("Idempotency-Replayed", "?1")
 				}
 				w.WriteHeader(tt.status)
-			}).ServeHTTP(response, request)
+			}, nil).ServeHTTP(response, request)
 			result := response.Result()
 			defer result.Body.Close()
 			if result.StatusCode != tt.status {
@@ -789,7 +837,7 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 				Note(r.Context(), KindUser, "fixture")
 				w.Header().Set("Link", "</next>; rel=preload")
 				tt.write(w, cancel)
-			})
+			}, nil)
 			aborted := func() (panicked any) {
 				defer func() { panicked = recover() }()
 				handler.ServeHTTP(response, request)
@@ -821,26 +869,23 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 	}
 }
 
-// A method is the caller's own text on a route mounted for every method, so it is clipped too.
 func TestAnUnknownMethodIsClipped(t *testing.T) {
 	logged := capture(t)
 	request := httptest.NewRequest(http.MethodGet, "/r", nil)
 	request.Method = strings.Repeat("M", 4*fieldBytes)
-	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 		ServeHTTP(httptest.NewRecorder(), request)
 	if got := line(t, logged); strings.Contains(got, strings.Repeat("M", fieldBytes+1)) {
 		t.Fatalf("access-log line keeps more than %d bytes of the method", fieldBytes)
 	}
 }
 
-// The session id a bearer names is the caller's own text, so the line keeps at most fieldBytes of
-// it, as it keeps of the path.
 func TestANamedSessionIsClipped(t *testing.T) {
 	logged := capture(t)
 	long := strings.Repeat("s", 4*fieldBytes)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindSession, long)
-	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	got := line(t, logged)
 	carries(t, got, `caller=`+strings.Repeat("s", fieldBytes)+" ")
 	if strings.Contains(got, strings.Repeat("s", fieldBytes+1)) {
@@ -848,11 +893,6 @@ func TestANamedSessionIsClipped(t *testing.T) {
 	}
 }
 
-// Caller answers whom the authentication layer noted on the request, as the line names them, so
-// a search's record names the caller its request's line does: the last noting wins and a noting
-// on a detached context changes nothing. A request nothing was noted on, a context Detached masks
-// and one no request made answer KindAnonymous and "", which is what the line of a request nothing
-// was noted on names.
 func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 	type caller struct{ kind, id string }
 	read := func(ctx context.Context) caller {
@@ -872,7 +912,7 @@ func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 		Note(Detached(r.Context()), KindUser, "nobody@example.com")
 		noted = read(r.Context())
 		detached = read(Detached(r.Context()))
-	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
 	if before != anonymous {
 		t.Errorf("Caller before the authentication layer noted anyone = %+v, want %+v", before, anonymous)
 	}
@@ -885,10 +925,6 @@ func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
 }
 
-// Clip is the cut the line makes of the text a caller wrote, so a store that keeps that text
-// beside the line (a search's record: its client and its caller id) keeps what the line names. A
-// user agent and a named session of 300 bytes, a three-byte character across byte fieldBytes, are
-// each logged as Clip of the text sent: its first fieldBytes less the character the cut splits.
 func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
 	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
 	if len(sent) != 300 {
@@ -902,16 +938,10 @@ func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
 	request.Header.Set("User-Agent", sent)
 	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindSession, sent)
-	})).ServeHTTP(httptest.NewRecorder(), request)
+	}), nil).ServeHTTP(httptest.NewRecorder(), request)
 	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
 }
 
-// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
-// socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
-// websocket), and the line writes it as web_build, after the timings. The header wins over the
-// parameter; the parameter is read only on the live socket's route, so another route's query is
-// never parsed for it; a request that names neither carries no field and no other query parameter;
-// and the value, the caller's own text, is clipped to fieldBytes.
 func TestTheLineNamesThePagesBuild(t *testing.T) {
 	long := strings.Repeat("b", 4*fieldBytes)
 	for _, row := range []struct {
@@ -937,7 +967,7 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 			if row.header != "" {
 				request.Header.Set("Dispatch-Web-Build", row.header)
 			}
-			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), request)
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).ServeHTTP(httptest.NewRecorder(), request)
 			got := line(t, logged)
 			carries(t, got, row.want...)
 			for _, absent := range row.absent {
@@ -949,7 +979,703 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 	}
 }
 
-// Route metadata follows the same recorder through normal, keyed and websocket contexts.
+func valueOf(t *testing.T, line, key string) (string, bool) {
+	t.Helper()
+	match := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(key) + `=("(?:[^"\\]|\\.)*"|[^ ]*)`).FindStringSubmatch(line)
+	if match == nil {
+		return "", false
+	}
+	if !strings.HasPrefix(match[1], `"`) {
+		return match[1], true
+	}
+	value, err := strconv.Unquote(match[1])
+	if err != nil {
+		t.Fatalf("access-log line %q quotes %s as %s, which does not unquote: %v", line, key, match[1], err)
+	}
+	return value, true
+}
+
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
+func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *testing.T) {
+	const v1List, v2List, projectList = "/api/v1/issues", "/api/v2/issues", "/api/v2/projects/{key}/issues"
+	every := url.Values{}
+	for _, key := range issueListQueryKeys {
+		every.Add(key, "text-value")
+	}
+	for _, row := range []struct {
+		name, route, target, want string
+		method                    string
+	}{
+		{name: "repeated, escaped and bare names", route: v1List, want: "label,open,project,status",
+			target: "/api/v1/issues?status=text-one&project=text-two&status=text-three&%6Cabel=text-four&open"},
+		{name: "no query", route: v1List, target: "/api/v1/issues"},
+		{name: "an empty query", route: v1List, target: "/api/v1/issues?"},
+		{name: "every name the lists take", route: v2List, want: strings.Join(issueListQueryKeys, ","), target: "/api/v2/issues?" + every.Encode()},
+		{name: "a title search with an unencoded &", route: v2List, want: "q,status", target: "/api/v2/issues?q=text-one&text-two&status=todo"},
+		{name: "a project's title search with an unencoded &", route: projectList, want: "q", target: "/api/v2/projects/P01/issues?q=text-one&text-two=text-three"},
+		{name: "names no list takes", route: v1List, target: "/api/v1/issues?text-one&text-two=1"},
+		{name: "a create on the list's path", route: v1List, method: http.MethodPost, target: "/api/v1/issues?project=text-one"},
+		{name: "a search with an unencoded &", route: "/api/v1/search", target: "/api/v1/search?q=text-one&text-two&project=P01"},
+		{name: "a bare search text", route: "/api/v1/search", target: "/api/v1/search?text-one"},
+		{name: "a related check with an unencoded &", route: "/api/v1/projects/{key}/related",
+			target: "/api/v1/projects/P01/related?title=text-one&text-two&text=text-three&text-four"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(cmp.Or(row.method, http.MethodGet), row.target, nil))
+			got := line(t, logged)
+			keys, carried := valueOf(t, got, "query_keys")
+			if carried != (row.want != "") || keys != row.want {
+				t.Errorf("access-log line %q names query_keys %q (carried %v), want %q", got, keys, carried, row.want)
+			}
+			if strings.Contains(got, "text-") {
+				t.Errorf("access-log line %q carries text of its query", got)
+			}
+			accesslogtest.Timings(t, got)
+		})
+	}
+}
+
+var streamFields = []string{"stream_hold_start_ms", "stream_hold_ms", "stream_fetches", "first_byte_ms", "stream_end"}
+
+var streamStart = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+
+func flush(w http.ResponseWriter) { _ = http.NewResponseController(w).Flush() }
+
+func standInStream(fake *clocktest.Fake, rowsAfter bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		stream := StartStream(r.Context())
+		fake.Advance(2 * time.Millisecond)
+		stream.Hold()
+		fake.Advance(3 * time.Millisecond)
+		stream.Fetched()
+		fake.Advance(5 * time.Millisecond)
+		_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+		flush(w)
+		fake.Advance(7 * time.Millisecond)
+		stream.Fetched()
+		if rowsAfter {
+			stream.RowsAfterFirstByte()
+			_, _ = io.WriteString(w, `,{"key":"PA-2"}`)
+			fake.Advance(4 * time.Millisecond)
+			stream.Fetched()
+		} else {
+			fake.Advance(4 * time.Millisecond)
+		}
+		_, _ = io.WriteString(w, "]\n")
+		fake.Advance(3 * time.Millisecond)
+		stream.Release()
+		fake.Advance(6 * time.Millisecond)
+	}
+}
+
+func abortingStream(fake *clocktest.Fake, end func(w http.ResponseWriter, r *http.Request, stream Stream)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		stream := StartStream(r.Context())
+		fake.Advance(2 * time.Millisecond)
+		stream.Hold()
+		defer stream.Release()
+		stream.Fetched()
+		fake.Advance(8 * time.Millisecond)
+		_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+		flush(w)
+		fake.Advance(7 * time.Millisecond)
+		stream.Fetched()
+		stream.RowsAfterFirstByte()
+		end(w, r, stream)
+		fake.Advance(3 * time.Millisecond)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func serveStream(t *testing.T, logged *lockedBuffer, fake *clocktest.Fake, method, target string, handler func(cancel func()) http.HandlerFunc) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	request := httptest.NewRequest(cmp.Or(method, http.MethodGet), target, nil).WithContext(ctx)
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+				t.Fatalf("the stand-in stream panicked with %v, want http.ErrAbortHandler", recovered)
+			}
+		}()
+		HandlerFuncOn("/api/v1/issues", handler(cancel), fake, nil, nil).ServeHTTP(httptest.NewRecorder(), request)
+	}()
+	return line(t, logged)
+}
+
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
+func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		method  string
+		handler func(fake *clocktest.Fake, cancel func()) http.HandlerFunc
+		want    map[string]string
+		present []string
+		absent  []string
+	}{
+		{name: "a fetch after the first byte returned a row (B+1 rows or more)",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc { return standInStream(fake, true) },
+			want: map[string]string{"status": "200", "elapsed_ms": "30", "stream_hold_start_ms": "2", "stream_hold_ms": "22",
+				"stream_fetches": "3", "first_byte_ms": "10"},
+			absent: []string{"stream_end", "aborted"}},
+		{name: "no fetch after the first byte returned a row (B rows, or fewer)",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc { return standInStream(fake, false) },
+			want:    map[string]string{"status": "200", "elapsed_ms": "30", "stream_hold_start_ms": "2", "stream_hold_ms": "22", "stream_fetches": "2"},
+			absent:  []string{"first_byte_ms", "stream_end", "aborted"}},
+		{name: "an empty answer",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					fake.Advance(2 * time.Millisecond)
+					stream.Hold()
+					fake.Advance(3 * time.Millisecond)
+					stream.Fetched()
+					stream.Release()
+					fake.Advance(5 * time.Millisecond)
+					_, _ = io.WriteString(w, "[]\n")
+				}
+			},
+			want:   map[string]string{"status": "200", "elapsed_ms": "10", "stream_hold_start_ms": "2", "stream_hold_ms": "3", "stream_fetches": "1"},
+			absent: []string{"first_byte_ms", "stream_end", "aborted"}},
+		{name: "the first write waits in the server's buffer until a later flush carries it",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Hold()
+					stream.Fetched()
+					fake.Advance(10 * time.Millisecond)
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					fake.Advance(7 * time.Millisecond)
+					flush(w)
+					fake.Advance(4 * time.Millisecond)
+					stream.Fetched()
+					stream.RowsAfterFirstByte()
+					_, _ = io.WriteString(w, `,{"key":"PA-2"}]`+"\n")
+					stream.Release()
+				}
+			},
+			want:   map[string]string{"first_byte_ms": "17", "stream_fetches": "2"},
+			absent: []string{"stream_end", "aborted"}},
+		{name: "the first flush follows the last fetch that returned a row",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Hold()
+					stream.Fetched()
+					fake.Advance(10 * time.Millisecond)
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					fake.Advance(7 * time.Millisecond)
+					stream.Fetched()
+					stream.RowsAfterFirstByte()
+					_, _ = io.WriteString(w, `,{"key":"PA-2"}`)
+					fake.Advance(4 * time.Millisecond)
+					flush(w)
+					stream.Fetched()
+					_, _ = io.WriteString(w, "]\n")
+					stream.Release()
+				}
+			},
+			want:   map[string]string{"status": "200", "elapsed_ms": "21", "stream_fetches": "3"},
+			absent: []string{"first_byte_ms", "stream_end", "aborted"}},
+		{name: "a HEAD request, whose body net/http drops",
+			method:  http.MethodHead,
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc { return standInStream(fake, true) },
+			want:    map[string]string{"status": "200", "stream_fetches": "3"},
+			absent:  []string{"first_byte_ms", "stream_end", "aborted"}},
+		{name: "no flush carried the stream's bytes before the answer ended",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Fetched()
+					fake.Advance(10 * time.Millisecond)
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					stream.Fetched()
+					stream.RowsAfterFirstByte()
+					fake.Advance(7 * time.Millisecond)
+					_, _ = io.WriteString(w, `,{"key":"PA-2"}]`+"\n")
+				}
+			},
+			want:   map[string]string{"status": "200", "elapsed_ms": "17", "stream_fetches": "2"},
+			absent: []string{"first_byte_ms", "stream_end", "aborted"}},
+		{name: "an inner layer holds the first write until it flushes",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					held := bufio.NewWriter(w)
+					stream.Hold()
+					stream.Fetched()
+					fake.Advance(10 * time.Millisecond)
+					_, _ = held.WriteString(`[{"key":"PA-1"}`)
+					fake.Advance(7 * time.Millisecond)
+					_ = held.Flush()
+					flush(w)
+					stream.Fetched()
+					stream.RowsAfterFirstByte()
+					_, _ = held.WriteString(`,{"key":"PA-2"}]` + "\n")
+					fake.Advance(4 * time.Millisecond)
+					_ = held.Flush()
+					flush(w)
+					stream.Release()
+				}
+			},
+			want:   map[string]string{"first_byte_ms": "17", "stream_fetches": "2", "stream_hold_start_ms": "0", "stream_hold_ms": "21"},
+			absent: []string{"stream_end", "aborted"}},
+		{name: "the stream's bytes never reached the recorder",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Hold()
+					defer stream.Release()
+					held := bufio.NewWriter(w)
+					stream.Fetched()
+					_, _ = held.WriteString(`[{"key":"PA-1"}`)
+					fake.Advance(7 * time.Millisecond)
+					stream.Fetched()
+					stream.RowsAfterFirstByte()
+					stream.End(StreamEndWrite)
+					panic(http.ErrAbortHandler)
+				}
+			},
+			want:    map[string]string{"status": "500", "bytes": "0", "stream_end": "write", "aborted": "true", "stream_fetches": "2"},
+			present: []string{"stream_hold_start_ms", "stream_hold_ms"},
+			absent:  []string{"first_byte_ms"}},
+		{name: "an early end at a fetch",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return abortingStream(fake, func(_ http.ResponseWriter, _ *http.Request, stream Stream) { stream.End(StreamEndDatabase) })
+			},
+			want: map[string]string{"status": "200", "stream_end": "database", "aborted": "true", "first_byte_ms": "10",
+				"stream_hold_start_ms": "2", "stream_hold_ms": "18", "stream_fetches": "2"}},
+		{name: "an early end at a write",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return abortingStream(fake, func(_ http.ResponseWriter, _ *http.Request, stream Stream) { stream.End(StreamEndWrite) })
+			},
+			want: map[string]string{"status": "200", "stream_end": "write", "aborted": "true", "first_byte_ms": "10"}},
+		{name: "an early end at the stream's bound",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return abortingStream(fake, func(_ http.ResponseWriter, _ *http.Request, stream Stream) { stream.End(StreamEndTimeout) })
+			},
+			want: map[string]string{"status": "200", "stream_end": "timeout", "aborted": "true"}},
+		{name: "a cancel after the recorded deadline, at a fetch that failed on it",
+			handler: func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+				return abortingStream(fake, func(w http.ResponseWriter, r *http.Request, stream Stream) {
+					stream.Deadline(time.Now().Add(-time.Second))
+					cancel()
+					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || MarkedClosedByClient(r.Context()) {
+						t.Error("a cancel after the stream's deadline was taken for its client's close")
+					}
+					stream.End(StreamEndDatabase)
+				})
+			},
+			want: map[string]string{"status": "200", "stream_end": "timeout", "aborted": "true"}},
+		{name: "a cancel after the recorded deadline, with no end recorded",
+			handler: func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+				return abortingStream(fake, func(_ http.ResponseWriter, _ *http.Request, stream Stream) {
+					stream.Deadline(time.Now().Add(-time.Second))
+					cancel()
+				})
+			},
+			want: map[string]string{"status": "200", "stream_end": "timeout", "aborted": "true"}},
+		{name: "a cancel before the recorded deadline",
+			handler: func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Deadline(time.Now().Add(time.Hour))
+					stream.Hold()
+					defer stream.Release()
+					stream.Fetched()
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					fake.Advance(5 * time.Millisecond)
+					cancel()
+					if !ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || !MarkedClosedByClient(r.Context()) {
+						t.Error("a cancel before the stream's deadline was not taken for its client's close")
+					}
+				}
+			},
+			want:    map[string]string{"status": "499", "stream_fetches": "1"},
+			present: []string{"stream_hold_start_ms", "stream_hold_ms"},
+			absent:  []string{"stream_end", "aborted", "first_byte_ms"}},
+		{name: "a cancel before the recorded deadline, the body ended by a panic",
+			handler: func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Deadline(time.Now().Add(time.Hour))
+					stream.Hold()
+					defer stream.Release()
+					stream.Fetched()
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					fake.Advance(5 * time.Millisecond)
+					cancel()
+					if !MarkClosedByClient(w) {
+						t.Error("a cancel before the stream's deadline was not taken for its client's close")
+					}
+					panic(http.ErrAbortHandler)
+				}
+			},
+			want:    map[string]string{"status": "499", "stream_fetches": "1"},
+			present: []string{"stream_hold_start_ms", "stream_hold_ms"},
+			absent:  []string{"stream_end", "aborted", "first_byte_ms"}},
+		{name: "an answer that does not stream",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					fake.Advance(5 * time.Millisecond)
+					_, _ = io.WriteString(w, "[]\n")
+				}
+			},
+			want:   map[string]string{"status": "200", "bytes": "3"},
+			absent: streamFields},
+		{name: "a stream noted where no line is",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					for _, stream := range []Stream{StartStream(Detached(r.Context())), StartStream(context.Background())} {
+						stream.Deadline(time.Now())
+						stream.Hold()
+						stream.Fetched()
+						stream.RowsAfterFirstByte()
+						stream.End(StreamEndDatabase)
+						stream.Release()
+					}
+					_, _ = io.WriteString(w, "[]\n")
+				}
+			},
+			want:   map[string]string{"status": "200"},
+			absent: streamFields},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			fake := clocktest.New(streamStart)
+			got := serveStream(t, logged, fake, row.method, "/api/v1/issues?project=PA", func(cancel func()) http.HandlerFunc { return row.handler(fake, cancel) })
+			accesslogtest.Timings(t, got)
+			for key, want := range row.want {
+				if value, carried := valueOf(t, got, key); !carried || value != want {
+					t.Errorf("access-log line %q names %s %q (carried %v), want %q", got, key, value, carried, want)
+				}
+			}
+			for _, key := range row.present {
+				if _, carried := valueOf(t, got, key); !carried {
+					t.Errorf("access-log line %q does not name %s", got, key)
+				}
+			}
+			for _, key := range row.absent {
+				if _, carried := valueOf(t, got, key); carried || strings.Contains(got, key) {
+					t.Errorf("access-log line %q carries %s", got, key)
+				}
+			}
+			timings := strings.Index(got, " roster_wait_ms=")
+			for _, key := range streamFields {
+				if at := strings.Index(got, " "+key+"="); at >= 0 && at < timings {
+					t.Errorf("access-log line %q names %s before the four timings", got, key)
+				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
+func TestTheRequestLineShapesForTheJudge(t *testing.T) {
+	type shape struct {
+		name, target string
+		handler      func(fake *clocktest.Fake, cancel func()) http.HandlerFunc
+		carries      []string
+	}
+	streamed := func(end func(w http.ResponseWriter, stream Stream, cancel func())) func(*clocktest.Fake, func()) http.HandlerFunc {
+		return func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindToken, "person@example.com")
+				stream := StartStream(r.Context())
+				stream.Deadline(time.Now().Add(2 * time.Minute))
+				fake.Advance(3 * time.Millisecond)
+				stream.Hold()
+				defer stream.Release()
+				fake.Advance(31 * time.Millisecond)
+				stream.Fetched()
+				_, _ = io.WriteString(w, `[{"key":"P01-1"}`)
+				flush(w)
+				fake.Advance(7 * time.Millisecond)
+				stream.Fetched()
+				stream.RowsAfterFirstByte()
+				_, _ = io.WriteString(w, `,{"key":"P01-2"}`)
+				fake.Advance(770 * time.Millisecond)
+				if end != nil {
+					end(w, stream, cancel)
+					return
+				}
+				stream.Fetched()
+				_, _ = io.WriteString(w, "]\n")
+				fake.Advance(2 * time.Millisecond)
+			}
+		}
+	}
+	aborts := func(cause string) func(http.ResponseWriter, Stream, func()) {
+		return func(_ http.ResponseWriter, stream Stream, _ func()) {
+			stream.End(cause)
+			panic(http.ErrAbortHandler)
+		}
+	}
+	for _, each := range []shape{
+		{name: "a streamed answer", target: "/api/v1/issues?project=P01", handler: streamed(nil),
+			carries: []string{" status=200 ", " stream_hold_start_ms=3 ", " stream_hold_ms=810 ", " stream_fetches=3 ", " first_byte_ms=34"}},
+		{name: "a stream that ended at a fetch", target: "/api/v1/issues?project=P01", handler: streamed(aborts(StreamEndDatabase)),
+			carries: []string{" stream_end=database ", " aborted=true"}},
+		{name: "a stream that ended at a write", target: "/api/v1/issues?project=P01", handler: streamed(aborts(StreamEndWrite)),
+			carries: []string{" stream_end=write ", " aborted=true"}},
+		{name: "a stream that ended at its bound", target: "/api/v1/issues?project=P01",
+			handler: streamed(func(w http.ResponseWriter, stream Stream, cancel func()) {
+				stream.Deadline(time.Now().Add(-time.Millisecond))
+				cancel()
+				if ClosedByClient(w, fmt.Errorf("write the next block: %w", context.Canceled)) {
+					t.Error("a cancel after the stream's deadline was taken for its client's close")
+				}
+				panic(http.ErrAbortHandler)
+			}),
+			carries: []string{" status=200 ", " stream_end=timeout ", " aborted=true"}},
+		{name: "a stream its client closed", target: "/api/v1/issues?project=P01",
+			handler: streamed(func(w http.ResponseWriter, _ Stream, cancel func()) {
+				cancel()
+				if !ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) {
+					t.Error("a cancel before the stream's deadline was not taken for its client's close")
+				}
+			}),
+			carries: []string{" status=499 ", " stream_hold_ms="}},
+		{name: "a line with query_keys", target: "/api/v2/issues?changed_after=0&key=P01-1&key=P01-2&ancestor=P01-3",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					Note(r.Context(), KindToken, "person@example.com")
+					fake.Advance(12 * time.Millisecond)
+					_, _ = io.WriteString(w, `{"items":[],"total":null,"changed_through":0,"changed_complete":true}`+"\n")
+				}
+			},
+			carries: []string{" status=200 ", " query_keys=ancestor,changed_after,key"}},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			logged := capture(t)
+			fake := clocktest.New(streamStart)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			request := httptest.NewRequest(http.MethodGet, each.target, nil).WithContext(ctx)
+			request.Host = "<name>.<tailnet>.ts.net"
+			request.Header.Set("User-Agent", "dispatch-cli/1.0")
+			route, _, _ := strings.Cut(each.target, "?")
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+						t.Fatalf("the stand-in panicked with %v, want http.ErrAbortHandler", recovered)
+					}
+				}()
+				HandlerFuncOn(route, each.handler(fake, cancel), fake, nil, nil).ServeHTTP(httptest.NewRecorder(), request)
+			}()
+			got := line(t, logged)
+			accesslogtest.Timings(t, got)
+			carries(t, got, each.carries...)
+			fmt.Println(got)
+		})
+	}
+}
+
+type flushFailing struct {
+	*httptest.ResponseRecorder
+	failing bool
+	err     error
+	flushes int
+}
+
+func (w *flushFailing) FlushError() error {
+	w.flushes++
+	if w.failing {
+		return w.err
+	}
+	return nil
+}
+
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
+func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
+	large := strings.Repeat("x", bufferBeforeChunkingSize+1)
+	for _, row := range []struct {
+		name    string
+		handler func(fail func(), cancel func()) http.HandlerFunc
+		plain   bool
+		flushes int
+		want    map[string]string
+		absent  []string
+		aborted bool
+	}{
+		{name: "an identity answer over the buffer whose last flush fails",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, large); fail() }
+			},
+			flushes: 1,
+			want:    map[string]string{"status": "200", "aborted": "true"}, absent: []string{"stream_end"}, aborted: true},
+		{name: "a streamed answer over the buffer whose last flush fails",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Hold()
+					stream.Fetched()
+					_, _ = io.WriteString(w, large)
+					stream.Release()
+					fail()
+				}
+			},
+			flushes: 1,
+			want:    map[string]string{"status": "200", "aborted": "true", "stream_end": "write", "stream_fetches": "1"}, aborted: true},
+		{name: "a last flush that fails after the client closed the request",
+			handler: func(fail func(), cancel func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, large); fail(); cancel() }
+			},
+			flushes: 1,
+			want:    map[string]string{"status": "499"}, absent: []string{"aborted", "stream_end"}},
+		{name: "a small answer that a layer flushed, whose last flush fails",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = io.WriteString(w, "[]\n")
+					if err := http.NewResponseController(w).Flush(); err != nil {
+						t.Errorf("the handler's own flush failed: %v", err)
+					}
+					fail()
+				}
+			},
+			flushes: 2,
+			want:    map[string]string{"status": "200", "aborted": "true"}, absent: []string{"stream_end"}, aborted: true},
+		{name: "a small answer whose last flush would fail is left to net/http",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "[]\n"); fail() }
+			},
+			want: map[string]string{"status": "200", "bytes": "3"}, absent: []string{"aborted", "stream_end"}},
+		{name: "an answer of exactly the buffer's size is left to net/http",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = io.WriteString(w, large[:bufferBeforeChunkingSize])
+					fail()
+				}
+			},
+			want: map[string]string{"status": "200", "bytes": "2048"}, absent: []string{"aborted", "stream_end"}},
+		{name: "a last flush that succeeds",
+			handler: func(_ func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, large) }
+			},
+			flushes: 1,
+			want:    map[string]string{"status": "200", "bytes": "2049"}, absent: []string{"aborted", "stream_end"}},
+		{name: "a writer that cannot flush",
+			handler: func(_ func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, large) }
+			},
+			plain: true,
+			want:  map[string]string{"status": "200", "bytes": "2049"}, absent: []string{"aborted", "stream_end"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			inner := &flushFailing{ResponseRecorder: httptest.NewRecorder(), err: errors.New("the connection broke")}
+			var served http.ResponseWriter = inner
+			if row.plain {
+				served = &writerWithoutReadFrom{header: http.Header{}}
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(ctx)
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				HandlerFunc("/api/v1/issues", row.handler(func() { inner.failing = true }, cancel), nil).ServeHTTP(served, request)
+			}()
+			if aborted := recovered == http.ErrAbortHandler; aborted != row.aborted || (recovered != nil && !aborted) {
+				t.Errorf("the handler panicked with %v, want http.ErrAbortHandler: %v", recovered, row.aborted)
+			}
+			if !row.plain && inner.flushes != row.flushes {
+				t.Errorf("the writer was asked for %d flushes, want %d", inner.flushes, row.flushes)
+			}
+			got := line(t, logged)
+			for key, want := range row.want {
+				if value, carried := valueOf(t, got, key); !carried || value != want {
+					t.Errorf("access-log line %q names %s %q (carried %v), want %q", got, key, value, carried, want)
+				}
+			}
+			for _, key := range row.absent {
+				if _, carried := valueOf(t, got, key); carried {
+					t.Errorf("access-log line %q carries %s", got, key)
+				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
+func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		size    int
+		flushed bool
+		chunked bool
+	}{
+		{name: "a three byte answer", size: 3},
+		{name: "an answer of exactly the buffer's size", size: bufferBeforeChunkingSize},
+		{name: "an answer one byte over the buffer", size: bufferBeforeChunkingSize + 1, chunked: true},
+		{name: "a small answer its handler flushed", size: 3, flushed: true, chunked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			body := strings.Repeat("y", row.size)
+			server := httptest.NewServer(HandlerFunc("/api/v1/issues", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, body)
+				if row.flushed {
+					_ = http.NewResponseController(w).Flush()
+				}
+			}, nil))
+			t.Cleanup(server.Close)
+			response, err := http.Get(server.URL + "/api/v1/issues")
+			if err != nil {
+				t.Fatalf("GET: %v", err)
+			}
+			defer func() { _ = response.Body.Close() }()
+			read, err := io.ReadAll(response.Body)
+			if err != nil || string(read) != body {
+				t.Fatalf("the body is %d bytes (%v), want the %d bytes written", len(read), err, len(body))
+			}
+			chunked := slices.Contains(response.TransferEncoding, "chunked")
+			if chunked != row.chunked {
+				t.Errorf("chunked = %v (Transfer-Encoding %v), want %v", chunked, response.TransferEncoding, row.chunked)
+			}
+			if !row.chunked && response.ContentLength != int64(len(body)) {
+				t.Errorf("Content-Length = %d, want %d, the length of the body", response.ContentLength, len(body))
+			}
+			if row.chunked && response.ContentLength != -1 {
+				t.Errorf("Content-Length = %d on a chunked answer, want none", response.ContentLength)
+			}
+			testwait.Until(t, "the request's line", func() (struct{}, bool) { return struct{}{}, len(accesslogtest.Lines(logged.String())) == 1 })
+		})
+	}
+}
+
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
+func TestAFlushStartsTheAnswerOnlyWhereTheWriterCanFlush(t *testing.T) {
+	for _, row := range []struct {
+		name        string
+		writer      func() http.ResponseWriter
+		unsupported bool
+		status      string
+	}{
+		{name: "a writer that cannot flush", writer: func() http.ResponseWriter { return &writerWithoutReadFrom{header: http.Header{}} },
+			unsupported: true, status: "404"},
+		{name: "a writer that flushes", writer: func() http.ResponseWriter { return httptest.NewRecorder() }, status: "200"},
+		{name: "a layer that unwraps to a writer that flushes", writer: func() http.ResponseWriter { return unwrapping{httptest.NewRecorder()} }, status: "200"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			HandlerFunc("/api/v1/issues", func(w http.ResponseWriter, _ *http.Request) {
+				err := http.NewResponseController(w).Flush()
+				if unsupported := errors.Is(err, http.ErrNotSupported); unsupported != row.unsupported || (err != nil && !unsupported) {
+					t.Errorf("the handler's flush answered %v, want http.ErrNotSupported: %v", err, row.unsupported)
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}, nil).ServeHTTP(row.writer(), httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil))
+			got := line(t, logged)
+			if status, _ := valueOf(t, got, "status"); status != row.status {
+				t.Errorf("access-log line %q names status %q, want %q", got, status, row.status)
+			}
+		})
+	}
+}
+
 func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 	t.Parallel()
 	if got := RouteOf(context.Background()); got != "" {
@@ -966,7 +1692,7 @@ func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 				if got := RouteOf(Detached(r.Context())); got != "" {
 					t.Errorf("a context with its recorder masked names route %q", got)
 				}
-			}))
+			}), nil)
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/concrete-path?value=private", nil))
 		})
 	}

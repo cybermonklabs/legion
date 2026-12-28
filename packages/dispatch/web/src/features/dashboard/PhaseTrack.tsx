@@ -10,23 +10,12 @@ import { buildIssuePath } from "../refs/page-routes";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";
 import { type RoundHandoff, roundCounts, type StepRounds } from "./round-counts";
 
-/** A step's pill: its shape, and its palette, the ink where the state marks it. A step that is a
- *  link wears it on the link and every other step on its `<li>`, so the two draw one pill. */
 function pillClasses(marked: boolean): string {
   return `inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs leading-6 ${
     marked ? `${pageInkBorder} font-semibold ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
   }`;
 }
 
-/**
- * Dashboard's first part: the eight steps of Legion's
- * track, the step the issue's Legion state gives marked, Planning, Implementing, Testing and
- * Reviewing each with its count of rounds where it has one, and the words a phase draws beside
- * the track. An issue Legion does not run draws none of it. A counted step that has a round is
- * a link to its phase's newest handoff (`/issues/<KEY>/handoffs/<id>`), and every other step is
- * its word alone; the track lists no handoff and reads no query of its own. Only a drawn link
- * reads the router, so a track with no round draws with no router around it.
- */
 export function PhaseTrack({
   handoffs,
   issueKey,
@@ -64,9 +53,6 @@ export function PhaseTrack({
                 </li>
               );
             }
-            // The `<li>` lays its link out to fill it, and the row's stretch makes the `<li>` as
-            // tall as its line, so a link that takes the touch floor of `styles.css` and a plain
-            // step of one line draw one height.
             return (
               <li aria-current={marked ? "step" : undefined} className="flex" key={step}>
                 <Link

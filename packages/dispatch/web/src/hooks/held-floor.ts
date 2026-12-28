@@ -6,7 +6,6 @@ interface HeldFloorOptions {
   readonly shouldRelease: (box: HTMLElement, height: number) => boolean;
 }
 
-/** The inline floor the hold replaces, so a release gives the box exactly its own style back. */
 interface HeldRange {
   readonly box: HTMLElement;
   readonly priority: string;
@@ -14,8 +13,6 @@ interface HeldRange {
   height: number;
 }
 
-/** Holds a box's inline minimum height until the caller's geometry makes release safe.
- *  Writing and starting its watches are separate so the floor can precede a DOM commit. */
 export class HeldFloor {
   private held: HeldRange | null = null;
   private sizes: ResizeObserver | undefined;

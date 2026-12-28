@@ -5,12 +5,8 @@ import (
 	"testing"
 )
 
-// none is the list of a unit that serves, needs or waits on none.
 var none = []string{}
 
-// v-work 10: "Two units each wait on a statement that the other unit serves. Dispatch refuses the
-// second wait." R29: "a wait on a statement counts as a wait on each unit that serves that
-// statement".
 func TestTwoUnitsThatWaitOnEachOthersStatementsCloseACycle(t *testing.T) {
 	t.Parallel()
 	expectCycle(t, []Unit{
@@ -24,7 +20,6 @@ func TestAUnitThatWaitsOnItsOwnStatementIsACycle(t *testing.T) {
 	expectCycle(t, []Unit{{ID: "u-a", Serves: []string{"s-a"}, Needs: none, WaitsOn: []string{"s-a"}}}, []string{"u-a", "s-a", "u-a"})
 }
 
-// A unit that needs another unit waits on it directly, so its step names no statement.
 func TestNeedsAndWaitsJoin(t *testing.T) {
 	t.Parallel()
 	expectCycle(t, []Unit{
@@ -33,7 +28,6 @@ func TestNeedsAndWaitsJoin(t *testing.T) {
 	}, []string{"u-a", "u-b", "s-a", "u-a"})
 }
 
-// A chain of waits ends at a unit that waits on a statement that no unit serves.
 func TestNoCycle(t *testing.T) {
 	t.Parallel()
 	expectCycle(t, []Unit{
@@ -43,9 +37,6 @@ func TestNoCycle(t *testing.T) {
 	}, nil)
 }
 
-// Of several cycles, WaitCycle gives the shortest one from the smallest unit that is on a cycle,
-// whatever the order of the units: u-b's two units are on no cycle, and u-c is on a cycle of three
-// units and on one of two.
 func TestTheShortestCycleFromTheSmallestUnit(t *testing.T) {
 	t.Parallel()
 	units := []Unit{
@@ -63,7 +54,6 @@ func TestTheShortestCycleFromTheSmallestUnit(t *testing.T) {
 	expectCycle(t, units, want)
 }
 
-// expectCycle fails the test unless WaitCycle(units) is want, with no error.
 func expectCycle(t *testing.T, units []Unit, want []string) {
 	t.Helper()
 	if got, err := WaitCycle(units); err != nil || !slices.Equal(got, want) || (got == nil) != (want == nil) {
@@ -71,13 +61,6 @@ func expectCycle(t *testing.T, units []Unit, want []string) {
 	}
 }
 
-// A unit that sets no id would read as a unit named "", one of no letter and no digit as a unit
-// named nothing, one that does not set serves, needs or waits_on as one with none, and a name of
-// no letter and no digit in them as a statement or a unit that nothing else names, each of which
-// hides a cycle of waits (R29); and a unit with the id of a unit before it would read as one unit
-// with the relations of both, which can close a cycle that the units do not have, as u-a here,
-// which would wait on its own statement. WaitCycle refuses each, in the words of the reader of
-// units.json, and gives no cycle. The control row closes a cycle.
 func TestWaitCycleRefusesAUnitThatIsNotWhole(t *testing.T) {
 	t.Parallel()
 	other := Unit{ID: "u-a", Serves: []string{"s-a"}, Needs: none, WaitsOn: []string{"s-b"}}

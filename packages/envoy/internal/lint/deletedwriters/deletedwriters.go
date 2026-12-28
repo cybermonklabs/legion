@@ -1,20 +1,3 @@
-// Package deletedwriters holds the rule that the two writers of a second copy of an ask's answer
-// stay undeclared, and that the two functions kept beside them stay declared.
-//
-// An answer is held once, on the ask node (cmd/dispatch/one_answer_test.go,
-// TestAnAnswerIsHeldOnceOnTheAskNode, holds a whole release of it end to end). No function holds a
-// second copy of it on the ask's block, so neither package internal/dispatch/docs nor
-// internal/dispatch/pmdoc declares a function or method named setAskServerAttributes or
-// IsAnswerAttribute, the two writers that held one. Two functions stay beside them:
-// rollWindowAskAttributes (internal/dispatch/docs/ask_roll_window.go), which keeps the block's
-// copy in step with the asks row while two builds serve, so it opens with its fleet guard,
-// `if !<ident> { return nil }`, and returns nothing on a fleet of one build; and
-// restoresApprovedText (internal/dispatch/docs/approval_carry.go). Either may be declared in docs
-// or in pmdoc.
-//
-// The rule reads the non-test files of the two packages. Package pmdoc gives the pass of docs,
-// which imports it, the kept functions it declares as a fact, so the pass of docs judges whether
-// either package declares each.
 package deletedwriters
 
 import (
@@ -28,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports a declaration of a deleted writer of an ask's answer in docs or pmdoc, a
-// rollWindowAskAttributes that does not open with its fleet guard, and a kept function neither
-// package declares.
 var Analyzer = &analysis.Analyzer{
 	Name:      "deletedwriters",
 	Doc:       "reports a declaration of setAskServerAttributes or IsAnswerAttribute in a non-test file of internal/dispatch/docs or internal/dispatch/pmdoc, a rollWindowAskAttributes that does not open with `if !<ident> { return nil }`, and a rollWindowAskAttributes or restoresApprovedText that neither package declares",
@@ -39,20 +19,14 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// docsPackage and pmdocPackage are the two packages the rule reads; docs imports pmdoc.
 	docsPackage  = "github.com/sjawhar/envoy/internal/dispatch/docs"
 	pmdocPackage = "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	// rollWindow is the kept roll-window helper, which opens with its fleet guard, and
-	// approvedText the other kept function.
 	rollWindow   = "rollWindowAskAttributes"
 	approvedText = "restoresApprovedText"
 )
 
-// deleted are the two writers of an ask's answer that docs and pmdoc no longer declare.
 var deleted = []string{"setAskServerAttributes", "IsAnswerAttribute"}
 
-// keptFunctions is the fact package pmdoc exports when it declares a kept function: their names,
-// sorted.
 type keptFunctions struct {
 	Names []string
 }
@@ -116,7 +90,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// opensWithFleetGuard is whether function's first statement is `if !<ident> { return nil }`.
 func opensWithFleetGuard(function *ast.FuncDecl) bool {
 	if function.Body == nil || len(function.Body.List) == 0 {
 		return false

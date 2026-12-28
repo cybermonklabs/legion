@@ -78,7 +78,8 @@ jj -R "$LEGION_WORKSPACE" new legion/<KEY> main@origin -m "merge: resolve confli
 
 Merge from the bookmark, never from `@`: `@` is often an empty, undescribed commit, and `jj git
 push` refuses to push any commit without a description. Before sjawhar/legion#2354 a handoff split
-left `@` in that state, and the daemon's adoption of the working copy for the next role still can.
+left `@` in that state, and until cybermonklabs/legion#11698 the daemon's adoption of the working
+copy for the next role could too.
 If it conflicts, resolve it directly in that one commit — edit the markers; there is nothing to
 squash, since the merge is the only new commit, and never `jj abandon` a stray working-copy commit
 in the shared workspace.

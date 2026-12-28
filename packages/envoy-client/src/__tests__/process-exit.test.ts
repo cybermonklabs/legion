@@ -1,6 +1,3 @@
-// exitProcess (`../process-exit`) is the way out of a Bun command whose last output must reach its
-// reader: its answer, its usage or refusal line. What it already wrote to stdout and stderr must
-// reach the reader all the same, even when the reader is slow and the pipe is full.
 import { expect, test } from "bun:test";
 import { closeSync, constants, createReadStream, existsSync, openSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -12,8 +9,6 @@ const MIB = 1024 * 1024;
 const scratch = temporaryDirectory("envoy-client-process-exit");
 
 test("a process ended by exitProcess first writes out everything queued on stdout and stderr", async () => {
-  // The child says when it has queued its output and reached exitProcess, with nobody reading
-  // its pipes yet: the pipe is full, and the rest waits in the writer.
   const queued = join(scratch, "queued");
   const script = `
     import { writeFileSync } from "node:fs"
@@ -26,11 +21,7 @@ test("a process ended by exitProcess first writes out everything queued on stdou
     writeFileSync(${JSON.stringify(queued)}, "")
     await exitProcess(0)
   `;
-  // This process's own Bun, by its path: PATH need not name a `bun` at all.
   const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
-  // A reader that starts only once the child has queued what it wrote and called exitProcess. A
-  // child that exits first, as one whose exit drops what it queued does, ends the wait too, and
-  // the lengths below say what it dropped.
   await until("the child's output queued, and exitProcess called", () => {
     return existsSync(queued) || child.exitCode !== null || child.signalCode !== null;
   });
@@ -47,15 +38,6 @@ test("a process ended by exitProcess first writes out everything queued on stdou
   expect(err.length).toBe(MIB);
 });
 
-// An exit with a flush bound (a command's exit inside the grace of whatever stops it): the line
-// that says why must reach a reader that takes it, and a reader that takes nothing must not keep
-// the process past the bound, since what stops the process is close behind.
-
-/**
- * A named pipe for a child's stderr, with a reader held open that reads nothing: a pipe nobody
- * drains fills, as Bun.spawn's own pipe does not (this process reads it as the child writes).
- * `release` closes that reader.
- */
 function undrainedPipe(name: string): { readonly path: string; release(): void } {
   const path = join(scratch, name);
   const made = Bun.spawnSync(["mkfifo", path]);
@@ -64,8 +46,6 @@ function undrainedPipe(name: string): { readonly path: string; release(): void }
   return { path, release: () => closeSync(idle) };
 }
 
-/** A child that queues a mebibyte and then the line on `stderr`, a pipe nobody drains, then calls
- *  exitProcess(1, flushMs): it says so in `queued` once it has. */
 function childExitingOnABound(queued: string, stderr: string, flushMs: number) {
   const script = `
     import { writeFileSync } from "node:fs"
@@ -86,8 +66,6 @@ test("an exit on a flush bound writes out what is queued for a reader that takes
   const queued = join(scratch, "queued-bounded");
   const pipe = undrainedPipe("stderr-read");
   try {
-    // A bound past anything the reader below takes to start: what the row reads is that the exit
-    // waits for the flush, not how long the flush took.
     const child = childExitingOnABound(queued, pipe.path, 600_000);
     await until("the child's output queued, and exitProcess called", () => existsSync(queued));
     const chunks: Buffer[] = [];
@@ -115,7 +93,6 @@ test("an exit on a flush bound exits on the bound when the reader takes nothing"
   try {
     const child = childExitingOnABound(queued, pipe.path, 200);
     await until("the child's output queued, and exitProcess called", () => existsSync(queued));
-    // Nobody reads the full pipe: the flush never ends, and only its bound lets the child exit.
     expect(await settled("the child's exit on its flush bound", child.exited)).toBe(1);
   } finally {
     pipe.release();

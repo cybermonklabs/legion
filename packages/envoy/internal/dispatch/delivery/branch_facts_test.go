@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// The read of a repository's default branch keeps what the same answer says of the repository:
-// whether it is a fork, and whether GitHub names it otherwise than the name read, compared
-// without case as GitHub compares names. A read that fails keeps the facts of the last read that
-// named the branch, as it keeps the branch, and a repository never read has no facts. The REST
-// repository read answers every field the struct holds from the one answer.
 func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	t.Parallel()
 	var failing atomic.Bool

@@ -40,6 +40,186 @@ function definitionOf(words = "lease"): Definition {
   };
 }
 
+test("a pending Define reads its completion after the draft stream ends", async () => {
+  const definition = { ...definitionOf(), state: "defined" as const };
+  const pending = { ...definition, definitions: [], state: "defining" as const };
+  const post = spyOn(api, "defineWords").mockResolvedValue(pending);
+  const stream = spyOn(api, "readStream").mockResolvedValue(
+    new Response(
+      'event: draft\ndata: {"definitions":[{"words":"lease","meaning":"A timed"}]}\n\n' +
+        "event: end\ndata: {}\n\n"
+    )
+  );
+  const get = spyOn(api, "getDefinition").mockResolvedValue(definition);
+  restores.push(post, stream, get);
+  const completed = await runningDefine(signedIn(), { ask_id: "ask-1" }, "lease").definition;
+  expect(completed).toBe(definition);
+  expect(stream.mock.calls[0]?.[0]).toBe("/api/v1/definitions/definition-lease/stream");
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+test("a silent draft stream cannot hide a definition another server finished", async () => {
+  await onFakeClock(async () => {
+    const done = { ...definitionOf(), state: "defined" as const };
+    const post = spyOn(api, "defineWords").mockResolvedValue({
+      ...done,
+      definitions: [],
+      state: "defining",
+    });
+    const stream = spyOn(api, "readStream").mockResolvedValue(new Response(new ReadableStream()));
+    const get = spyOn(api, "getDefinition").mockResolvedValue(done);
+    restores.push(post, stream, get);
+    const client = signedIn();
+    const result = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+      (error: unknown) => error
+    );
+    try {
+      await settle();
+      expect(stream).toHaveBeenCalledTimes(1);
+      expect(get).not.toHaveBeenCalled();
+      await tick(5_000);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(await result).toBe(done);
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(true);
+    } finally {
+      writesOf(client).signedOut("alice");
+      await settle();
+    }
+  });
+});
+
+test("a transient final read retries without losing a later stream draft", async () => {
+  await onFakeClock(async () => {
+    const done = { ...definitionOf(), state: "defined" as const };
+    const post = spyOn(api, "defineWords").mockResolvedValue({
+      ...done,
+      definitions: [],
+      state: "defining",
+    });
+    let sender!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = spyOn(api, "readStream").mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            sender = controller;
+          },
+        })
+      )
+    );
+    const get = spyOn(api, "getDefinition")
+      .mockRejectedValueOnce(new RequestTimeoutError("/definitions/definition-lease", 100))
+      .mockResolvedValueOnce(done);
+    restores.push(post, stream, get);
+    const client = signedIn();
+    const run = runningDefine(client, { ask_id: "ask-1" }, "lease");
+    const result = run.definition.catch((error: unknown) => error);
+    try {
+      await settle();
+      await tick(5_000);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(false);
+      sender.enqueue(
+        new TextEncoder().encode(
+          'event: draft\ndata: {"definitions":[{"words":"lease","meaning":"Still writing"}]}\n\n'
+        )
+      );
+      await settle();
+      expect(run.drafts.current()?.[0]?.meaning).toBe("Still writing");
+      expect(get).toHaveBeenCalledTimes(1);
+      await tick(1_000);
+      expect(await result).toBe(done);
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(true);
+    } finally {
+      writesOf(client).signedOut("alice");
+      await settle();
+    }
+  });
+});
+
+test("a dropped Define stream clears the old draft before the recovered attempt writes", async () => {
+  await onFakeClock(async () => {
+    const done = { ...definitionOf(), state: "defined" as const };
+    const pending = { ...done, definitions: [], state: "defining" as const };
+    const post = spyOn(api, "defineWords").mockResolvedValue(pending);
+    const first = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const successor = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const stream = spyOn(api, "readStream")
+      .mockResolvedValueOnce(new Response(new ReadableStream({ start: first.resolve })))
+      .mockResolvedValueOnce(new Response(new ReadableStream({ start: successor.resolve })));
+    const saved = Promise.withResolvers<Definition>();
+    const get = spyOn(api, "getDefinition")
+      .mockResolvedValueOnce(pending)
+      .mockReturnValue(saved.promise);
+    restores.push(post, stream, get);
+    const client = signedIn();
+    const run = runningDefine(client, { ask_id: "ask-1" }, "lease");
+    const result = run.definition.catch((error: unknown) => error);
+    const draft = Promise.withResolvers<string>();
+    const recovered = Promise.withResolvers<string>();
+    const unsubscribe = run.drafts.subscribe(() => {
+      const meaning = run.drafts.current()?.[0]?.meaning;
+      if (meaning === "Old draft") draft.resolve(meaning);
+      if (meaning === "Recovered draft") recovered.resolve(meaning);
+    });
+    try {
+      await settle();
+      expect(stream).toHaveBeenCalledTimes(1);
+      const oldStream = await first.promise;
+      const encoder = new TextEncoder();
+      oldStream.enqueue(
+        encoder.encode(
+          'event: draft\ndata: {"definitions":[{"words":"lease","meaning":"Old draft"}]}\n\n'
+        )
+      );
+      expect(await draft.promise).toBe("Old draft");
+      oldStream.close();
+      await settle();
+      await tick(1_000);
+      expect(stream).toHaveBeenCalledTimes(2);
+      expect(run.drafts.current()).toBeUndefined();
+      const newStream = await successor.promise;
+      newStream.enqueue(
+        encoder.encode(
+          'event: draft\ndata: {"definitions":[{"words":"lease","meaning":"Recovered draft"}]}\n\n'
+        )
+      );
+      expect(await recovered.promise).toBe("Recovered draft");
+      saved.resolve(done);
+      expect(await result).toBe(done);
+    } finally {
+      unsubscribe();
+      writesOf(client).signedOut("alice");
+      await settle();
+    }
+  });
+});
+
+test("an old server's state-less read does not end a known pending Define", async () => {
+  await onFakeClock(async () => {
+    const done = { ...definitionOf(), state: "defined" as const };
+    const oldRead = { ...definitionOf(), definitions: [] };
+    const post = spyOn(api, "defineWords").mockResolvedValue({ ...oldRead, state: "defining" });
+    const stream = spyOn(api, "readStream").mockResolvedValue(new Response(new ReadableStream()));
+    const get = spyOn(api, "getDefinition").mockResolvedValueOnce(oldRead).mockResolvedValue(done);
+    restores.push(post, stream, get);
+    const client = signedIn();
+    const run = runningDefine(client, { ask_id: "ask-1" }, "lease");
+    const result = run.definition.catch((error: unknown) => error);
+    try {
+      await settle();
+      await tick(5_000);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(false);
+      await tick(1_000);
+      expect(await result).toBe(done);
+    } finally {
+      writesOf(client).signedOut("alice");
+      await settle();
+    }
+  });
+});
+
 test("a second press of the same words in the same place joins the running Define", async () => {
   const answer = Promise.withResolvers<Definition>();
   const send = spyOn(api, "defineWords").mockReturnValue(answer.promise);
@@ -280,4 +460,26 @@ test("sign-out drops the running Define and the next press starts anew", async (
   expect(await joined.definition).toBe(definition);
   held.resolve(definition);
   await settle();
+});
+
+test("sign-out closes a Define stream even after the POST has settled", async () => {
+  const completed = definitionOf();
+  const post = spyOn(api, "defineWords")
+    .mockResolvedValueOnce({ ...completed, definitions: [], state: "defining" })
+    .mockResolvedValueOnce(completed);
+  const opened = Promise.withResolvers<AbortSignal>();
+  const stream = spyOn(api, "readStream").mockImplementation(async (_path, signal) => {
+    opened.resolve(signal);
+    return new Response(new ReadableStream());
+  });
+  restores.push(post, stream);
+  const client = signedIn();
+  const place = { ask_id: "ask-1" };
+  const stopped = runningDefine(client, place, "lease").definition.catch((error: unknown) => error);
+  const signal = await opened.promise;
+  writesOf(client).signedOut("alice");
+  expect(signal.aborted).toBe(true);
+  expect(await stopped).toBeInstanceOf(DefineFailedError);
+  expect(await runningDefine(client, place, "lease").definition).toBe(completed);
+  expect(post).toHaveBeenCalledTimes(2);
 });

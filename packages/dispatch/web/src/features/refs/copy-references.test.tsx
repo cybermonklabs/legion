@@ -17,30 +17,13 @@ import type { CitedPost } from "./post-citation";
 import { ReferenceNamesProvider } from "./reference-names";
 import { WHOLE_TEXT } from "./task-comments";
 
-/**
- * A copy of a selection that holds a reference the body renderer drew writes the reference's
- * address into the plain text, so a person who pastes it into Dispatch gets a reference that
- * opens, and keeps the reference's link in the rich text. The copy reads the whole selection, so
- * one that starts outside every body, or runs from one body into the next, keeps the address of
- * each reference it holds. It does so on every surface of the renderer, a preview's line as well
- * as a body, and for the references a row's own pass draws (`RowText`). The rows copy out of what
- * the page draws, as a reader's copy does, and read what the copy event was given.
- *
- * Everything here is made up: this repository is public, so nothing names a real person or
- * project.
- */
-
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 const COMMENT_ID = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
 const COMMENT = `dispatch://CORE-1/comment/${COMMENT_ID}`;
-/** The page the comment opens on this Dispatch, as the copy's rich text links it. */
 const COMMENT_PAGE = `${TEST_ORIGIN}/issues/CORE-1/comments/${COMMENT_ID}`;
-/** What a bare address of the comment reads as: its citation. */
 const CITATION = "CORE-1 · comment by alice";
 const PERSON = "dispatch://person/dana@example.test";
 
@@ -84,7 +67,6 @@ function commentRead(): CommentRead {
   } as unknown as CommentRead;
 }
 
-/** The spies a row put on the API client, taken off again once it ends. */
 const spies: { mockRestore(): void }[] = [];
 
 beforeEach(() => {
@@ -94,7 +76,6 @@ beforeEach(() => {
     spyOn(api, "getReferences").mockRejectedValue(
       new ApiError(404, { code: "NOT_FOUND", error: "no block" })
     ),
-    // Dispatch knows the person, so their reference reads as their login.
     spyOn(api, "listUsers").mockResolvedValue([{ login: "dana@example.test" }])
   );
 });
@@ -106,7 +87,6 @@ afterEach(() => {
   }
 });
 
-/** `content` drawn as a page draws it, each body in it through the body renderer. */
 function page(content: ReactNode) {
   return render(
     <QueryClientProvider
@@ -117,12 +97,10 @@ function page(content: ReactNode) {
   );
 }
 
-/** `markdown` drawn by the body renderer, as a comment, a message or a document's body is. */
 function body(markdown: string) {
   return page(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 }
 
-/** The `n`th paragraph the body drew. */
 function paragraph(container: HTMLElement, n = 0): HTMLParagraphElement {
   const found = container.querySelectorAll("p")[n];
   if (found === undefined) {
@@ -131,8 +109,6 @@ function paragraph(container: HTMLElement, n = 0): HTMLParagraphElement {
   return found;
 }
 
-/** What a reader's copy of `range` gives the clipboard: the event, sent where the browser sends
- *  it (the element the selection starts in), and what it was given in each format. */
 function copy(range: Range) {
   const selection = document.getSelection();
   if (selection === null) {
@@ -155,14 +131,12 @@ function copy(range: Range) {
   };
 }
 
-/** A range over the whole of `node`'s contents. */
 function whole(node: Node): Range {
   const range = document.createRange();
   range.selectNodeContents(node);
   return range;
 }
 
-/** The markup a copy wrote, read back as elements. */
 function markup(html: string): HTMLElement {
   const element = document.createElement("div");
   element.innerHTML = html;
@@ -215,7 +189,6 @@ test("a person, drawn as their login with no link, is copied as their address", 
     const copied = copy(whole(paragraph(view.container)));
     expect(copied.prevented).toBe(true);
     expect(copied.text).toBe(`Ask ${PERSON} about the mirror.`);
-    // No page shows a person, so the rich text holds their login as it is drawn, with no link.
     expect(markup(copied.html).querySelector("a")).toBeNull();
     expect(markup(copied.html).textContent).toBe("Ask dana@example.test about the mirror.");
   } finally {
@@ -229,8 +202,6 @@ test("a selection that holds no reference is left to the browser's own copy", as
     await waitFor(() =>
       expect(paragraph(view.container).textContent).toBe(`See ${CITATION} first.`)
     );
-    // A paragraph of the same body that holds the reference is copied by the handler, so the row
-    // below reads the selection, not the body.
     expect(copy(whole(paragraph(view.container))).prevented).toBe(true);
     const copied = copy(whole(paragraph(view.container, 1)));
     expect(copied.prevented).toBe(false);
@@ -331,9 +302,6 @@ test("a selection that runs from one body into the next copies each body's refer
   }
 });
 
-// The issue page's Conversation draws a comment as its collapsed card, whose words are a preview
-// of the comment's body (`MarkdownPreview`, `ThreadCard`'s `CollapsedRootPreview`) inside the
-// button that opens its thread: a copy of it keeps each reference's address as a body's does.
 test("a reference a preview drew, as the Conversation's collapsed card draws a comment, is copied as its address", async () => {
   const view = page(
     <button type="button">
@@ -358,12 +326,8 @@ test("a reference a preview drew, as the Conversation's collapsed card draws a c
   }
 });
 
-// A row of the issue page, and a thread or a waiting item of Dashboard, draws its text's
-// references with a pass of the row's own (`RowText`'s `linkRowReferences`), which the renderer
-// is given nothing of: a copy of one keeps its address all the same, in place of its citation.
 test("a reference a row's own pass drew is copied as its address in the text, and as a link to its page in the rich text", async () => {
   const text = `See ${COMMENT} first.`;
-  // The page's batched read named the comment and its author, as it names every post it cites.
   const published = publishedNames(new Map([[COMMENT, COMMENT_BODY]]), {
     cited: new Map<string, CitedPost>([[COMMENT, { author: { id: "alice", kind: "user" } }]]),
   });

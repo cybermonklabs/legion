@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A read of a parked next change's checks that fails leaves the change's stored wait as the park
-// left it (R2): a person's backlog parks the change in implementing at done, the change still named
-// open, and no judge reads its checks (checksJudged). Before the park a counted read of the change's
-// generation stands, so a failed read of a change the close judges would keep that read's terms in
-// the stored wait (keepFailedRead). The fault it catches is the failed-read capture written into a
-// parked change's wait (its control: keepsFailure read as a verifying issue or one on its next
-// change, record.OnNextChange, which writes a Failed capture over the park).
 func TestAParkedChangeKeepsItsStoredWaitThroughAFailedRead(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,36 +25,21 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// This file holds the apply-order test. The runner applies every version schema_migrations
-// lacks, in version order, so a migration a pull request adds below a version its base already
-// holds runs after that version on a deployed database, which ran the base's release first, and
-// before it on a fresh one. compareApplyOrders applies both orders to clones of one seeded
-// database and compares their schemas and rows; seedEveryTable writes the rows the real set is
-// compared over.
-
-// applyOrderPair is one reordered pair: a migration the head adds, and a migration of the base
-// with a higher version. A deployed database applied the base's migration first, and a fresh
-// database applies the added one first.
 type applyOrderPair struct {
 	added, base pgmigrate.Migration
 }
 
-// applyOrderPairs reads the reordered pairs of a base's set and a head's set: the added
-// migrations are the head's forward migrations whose versions the base lacks, in version order,
-// and each is paired with every migration of the base whose version is above its own, the pairs
-// of each added one in version order. Only the base is read, never the divergence point of the
-// head's branch, since every migration of the base ran on a deployed database before the added
-// ones, whichever branch merged it. A version the base holds and the head lacks is an error: a
-// run's tree holds its base, and the edit check refuses a deleted migration, so such a head is
-// not one this test can judge.
 func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, added []pgmigrate.Migration, err error) {
 	inBase := make(map[int]bool, len(base))
 	for _, migration := range base {
@@ -82,50 +69,22 @@ func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, 
 			}
 		}
 	}
+	slices.SortStableFunc(pairs, func(a, b applyOrderPair) int { return cmp.Compare(b.base.Version, a.base.Version) })
 	return pairs, added, nil
 }
 
-// applyOrderResult is what compareApplyOrders found: the reordered pairs, the run-varying columns,
-// and the difference between the two orders, "" when they agree. A test that expects a difference
-// reads it here rather than failing on it.
 type applyOrderResult struct {
-	pairs      []applyOrderPair
-	varying    runVaryingColumns
+	pairs   []applyOrderPair
+	varying runVaryingColumns
+	// replay replays one pair as the comparison does after a whole-set difference in rows, not in
+	// the schemas (replayApplyOrderPair with schemaMismatch false), with the whole set's
+	// run-varying columns and tables; nil where the comparison found no pair.
+	replay     func(context.Context, applyOrderPair) (applyOrderEvidence, error)
 	difference string
 }
 
-// afterApply runs on each clone of compareApplyOrders once its order has been applied, before any
-// of it is read: order is "deployed" or "fresh". It is how a test changes what one order left.
 type afterApply func(ctx context.Context, order string, store *Store) error
 
-// compareApplyOrders applies a head's added migrations and each migration of the base above the
-// lowest of them in both orders, over the same rows, and compares the two databases:
-//
-//  1. It logs the base it read, the count of reordered pairs (applyOrderPairs) and each pair's two
-//     files. With no pair both orders are one order, and it returns at once.
-//  2. It makes one fresh database, migrates it through the prefix, the base's migrations below the
-//     lowest added version, which both orders share, writes seed's rows, logs each table's row
-//     count, and closes every connection to it (seededDatabase).
-//  3. It clones that database three times, so the three hold the same rows with equal values: a
-//     value the prefix or a default filled with now() or gen_random_uuid() is the same in all
-//     three, so a seeded column is not read as run-varying and keeps its full comparison. Two
-//     clones take the deployed order, the base's set and then the head's, and one the fresh order,
-//     the head's set, each through the runner; then hook, when not nil, runs on each.
-//  4. In each clone, each version's applied_checksum must be the sha256 of the text of the file
-//     that clone applied for it (appliedChecksumMismatches): in the deployed order the base's file
-//     for each version of the base and the head's for each added one, in the fresh order the
-//     base's file for each version of the prefix and the head's for every other.
-//  5. The run-varying columns are those whose values differ between the two clones of the deployed
-//     order (runVaryingOf); each is logged as <table>.<column>.
-//  6. It compares a clone of the deployed order with the fresh one (applyOrderDifference): the
-//     schemas, and the rows of every table with each run-varying column read as whether it is
-//     null and schema_migrations on its version and recorded identity (comparedRows).
-//  7. On a difference it applies each pair alone to find the pair that differs
-//     (divergentPair), and the result's difference names it.
-//
-// A fault of the comparison itself (a database it cannot make, a set it cannot load or apply)
-// fails t; a difference between the orders, or an applied_checksum that is not its text's, is the
-// result's, for the caller to judge.
 func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, seed func(context.Context, *pgx.Conn) error, hook afterApply) applyOrderResult {
 	t.Helper()
 	baseSet, err := pgmigrate.LoadBuilt(base, "migrations")
@@ -204,32 +163,53 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	for _, migration := range added {
 		deployedFiles[migration.Version] = freshFiles[migration.Version]
 	}
+	for version, pinned := range pinnedByThePrefix(baseSet, lowestAdded) {
+		deployedFiles[version], freshFiles[version] = pinned, pinned
+	}
 	var differences []string
 	for i, store := range deployed {
 		differences = append(differences, appliedChecksumMismatches(t, ctx, store, fmt.Sprintf("the deployed order's clone %d", i+1), deployedFiles)...)
 	}
 	differences = append(differences, appliedChecksumMismatches(t, ctx, fresh, "the fresh order's clone", freshFiles)...)
 
-	result.varying = runVaryingOf(t, ctx, deployed[0], deployed[1])
+	wholeTables, err := comparedTableNames(ctx, deployed[0].Pool)
+	if err != nil {
+		t.Fatalf("list the tables to read run-varying columns from: %v", err)
+	}
+	if result.varying, err = runVaryingOf(ctx, deployed[0], deployed[1], wholeTables); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range slices.Sorted(maps.Keys(result.varying)) {
 		for _, column := range slices.Sorted(maps.Keys(result.varying[table])) {
 			t.Logf("apply order: run-varying column %s.%s, compared on whether each value is null", table, column)
 		}
 	}
-	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference != "" {
-		differences = append(differences, divergentPair(t, ctx, admin, seeded, head, pairs, result.varying, difference))
+	result.replay = func(ctx context.Context, pair applyOrderPair) (applyOrderEvidence, error) {
+		return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, wholeTables, false)
+	}
+	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference.summary != "" {
+		t.Logf("apply order: whole-set difference: %s", difference.summary)
+		schemaMismatch := difference.schemas != [2]string{}
+		report := divergentPair(t, ctx, pairs, difference, func(ctx context.Context, pair applyOrderPair) (applyOrderEvidence, error) {
+			return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, wholeTables, schemaMismatch)
+		})
+		differences = append(differences, report)
 	}
 	result.difference = strings.Join(differences, "\n")
 	return result
 }
 
-// appliedFile is the file a database applied for a version, and the sha256 of its text
-// (pgmigrate.Checksum), read from the set's own file rather than from the loader.
 type appliedFile struct {
-	name, checksum string
+	name, checksum, baseline string
 }
 
-// appliedFileOf is migration's file in fsys, the set it was loaded from.
+func (f appliedFile) clause() string {
+	if f.baseline != "" {
+		return fmt.Sprintf("the baseline it started from, %s, pins the checksum %s for %s", f.baseline, f.checksum, f.name)
+	}
+	return fmt.Sprintf("the file it applied, %s, has the checksum %s", f.name, f.checksum)
+}
+
 func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appliedFile {
 	t.Helper()
 	text, err := fs.ReadFile(fsys, "migrations/"+migration.Name)
@@ -239,12 +219,24 @@ func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appl
 	return appliedFile{name: migration.Name, checksum: pgmigrate.Checksum(text)}
 }
 
-// appliedChecksumMismatches is one line for each version store's schema_migrations records whose
-// applied_checksum is not the checksum of the file that database applied for it (applied, by
-// version), each naming the database (which), the version, the file and the two checksums. The
-// two orders may apply two texts of one version, a prose-only edit with its replaces line, so this
-// is held in each database apart, and the comparison across the orders leaves applied_checksum
-// out (comparedRows).
+func pinnedByThePrefix(baseSet []pgmigrate.Migration, lowestAdded int) map[int]appliedFile {
+	var prefix []pgmigrate.Migration
+	for _, migration := range baseSet {
+		if migration.Version < lowestAdded {
+			prefix = append(prefix, migration)
+		}
+	}
+	pinned := map[int]appliedFile{}
+	baseline := pgmigrate.PlanRun(prefix, nil, pgmigrate.Through(math.MaxInt)).Baseline
+	if baseline == nil {
+		return pinned
+	}
+	for _, covered := range baseline.Baseline.Covers {
+		pinned[covered.Version] = appliedFile{name: covered.Identity.Name, checksum: covered.Applied, baseline: baseline.Name}
+	}
+	return pinned
+}
+
 func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, which string, applied map[int]appliedFile) []string {
 	t.Helper()
 	read, err := store.Pool.Query(ctx, "select version, applied_checksum from schema_migrations order by version")
@@ -260,11 +252,9 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 		case !ok:
 			mismatches = append(mismatches, fmt.Sprintf("%s records version %d, and it applied no file of that version", which, version))
 		case checksum == nil:
-			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with no applied_checksum, and the file it applied, %s, has the checksum %s",
-				which, version, file.name, file.checksum))
+			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with no applied_checksum, and %s", which, version, file.clause()))
 		case *checksum != file.checksum:
-			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with the applied_checksum %s, and the file it applied, %s, has the checksum %s",
-				which, version, *checksum, file.name, file.checksum))
+			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with the applied_checksum %s, and %s", which, version, *checksum, file.clause()))
 		}
 		return nil
 	}); err != nil {
@@ -273,15 +263,9 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 	return mismatches
 }
 
-// seededDatabase makes a fresh database, migrates it through prefix, writes seed's rows on a
-// connection of its own, logs each table's row count, and closes every connection to it, since
-// Postgres copies no database a session is connected to. It answers the database's name, which
-// the test drops when it ends.
 func seededDatabase(t *testing.T, ctx context.Context, prefix fstest.MapFS, seed func(context.Context, *pgx.Conn) error) string {
 	t.Helper()
 	store := openEmptyTestStore(t)
-	// An empty prefix holds no migrations directory, which the runner refuses to read; the
-	// database then holds no table until the orders apply theirs.
 	if len(prefix) > 0 {
 		if err := store.migrate(ctx, prefix); err != nil {
 			t.Fatalf("migrate the database to seed through the prefix: %v", err)
@@ -308,8 +292,6 @@ func seededDatabase(t *testing.T, ctx context.Context, prefix fstest.MapFS, seed
 	return name
 }
 
-// migrationSubset is the files of fsys's migrations directory whose version keep holds, each file
-// of a version (its up and down files) together, as a set the runner reads.
 func migrationSubset(t *testing.T, fsys fs.FS, keep func(version int) bool) fstest.MapFS {
 	t.Helper()
 	entries, err := fs.ReadDir(fsys, "migrations")
@@ -335,42 +317,27 @@ func migrationSubset(t *testing.T, fsys fs.FS, keep func(version int) bool) fste
 	return subset
 }
 
-// migrateSubset applies the migrations of fsys whose version keep holds and store has not
-// recorded, in version order, through the runner; with none, it applies nothing.
-func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, keep func(version int) bool) {
+func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, keep func(version int) bool) error {
 	t.Helper()
 	subset := migrationSubset(t, fsys, keep)
 	if len(subset) == 0 {
-		return
+		return nil
 	}
-	if err := store.migrate(ctx, subset); err != nil {
-		t.Fatalf("apply %s: %v", strings.Join(slices.Sorted(maps.Keys(subset)), ", "), err)
-	}
+	return store.migrate(ctx, subset)
 }
 
-// runVaryingOf names the run-varying columns of two databases the deployed order brought from one
-// seeded database: each column of each application table, every table but schema_migrations,
-// whose values, taken as a multiset, differ between the two, as a column a migration fills with
-// now() or gen_random_uuid() does. The multiset is read as the md5 of the column's values, each as
-// its row's jsonb holds it (null as null), sorted and joined; a column one database's table holds
-// and the other's does not is run-varying too. schema_migrations is no application table: the
-// comparisons leave its applied_at and applied_checksum out (comparedRows), and read its version
-// and recorded identity whole.
-func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
-	t.Helper()
-	tables, err := comparedTableNames(ctx, first.Pool)
-	if err != nil {
-		t.Fatalf("list the tables to read run-varying columns from: %v", err)
-	}
-	multisets := func(store *Store, table string) map[string]string {
+// runVaryingOf names, among tables, the columns whose values differ between first and second, two
+// databases one order built from one seeded database (runVaryingColumns).
+func runVaryingOf(ctx context.Context, first, second *Store, tables []string) (runVaryingColumns, error) {
+	multisets := func(store *Store, table string) (map[string]string, error) {
 		rows, err := comparedRows(ctx, store.Pool, table, nil)
 		if err != nil {
-			t.Fatalf("read the columns of %s: %v", table, err)
+			return nil, fmt.Errorf("read the columns of %s: %w", table, err)
 		}
 		read, err := store.Pool.Query(ctx, `select e.key, md5(string_agg(e.value::text, E'\n' order by e.value::text collate "C"))
 			from (`+rows+`) r cross join lateral jsonb_each(to_jsonb(r)) e group by e.key`)
 		if err != nil {
-			t.Fatalf("read the values of each column of %s: %v", table, err)
+			return nil, fmt.Errorf("read the values of each column of %s: %w", table, err)
 		}
 		values := map[string]string{}
 		var column, digest string
@@ -378,19 +345,29 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 			values[column] = digest
 			return nil
 		}); err != nil {
-			t.Fatalf("read the values of each column of %s: %v", table, err)
+			return nil, fmt.Errorf("read the values of each column of %s: %w", table, err)
 		}
-		return values
+		return values, nil
 	}
 	varying := runVaryingColumns{}
 	for _, table := range tables {
 		if table == versionTable {
 			continue
 		}
-		one, other := multisets(first, table), multisets(second, table)
+		one, err := multisets(first, table)
+		if err != nil {
+			return nil, err
+		}
+		other, err := multisets(second, table)
+		if err != nil {
+			return nil, err
+		}
 		columns := maps.Clone(one)
 		maps.Copy(columns, other)
 		for column := range columns {
+			if table == "graph_tuples" && column == "seq" {
+				continue
+			}
 			if one[column] != other[column] {
 				if varying[table] == nil {
 					varying[table] = map[string]bool{}
@@ -399,98 +376,295 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 			}
 		}
 	}
-	return varying
+	return varying, nil
 }
 
-// applyOrderDifference compares deployed, a database of the deployed order, with fresh, one of
-// the fresh order: their schemas (schemaDump, schemaDiff), then the rows of every table
-// (rowDigests), each run-varying column of varying read as whether it is null and
-// schema_migrations on its version and recorded identity (comparedRows). Each side's list of
-// tables is held to the catalog's (requireEveryTable). It answers "" when the two agree, else the
-// schemas' diff or the first table whose rows differ with that table's first differing row on
-// each side (firstRowDifference).
-func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) string {
-	t.Helper()
-	deployedSchema := schemaDump(t, deployed.Pool.Config().ConnString())
-	freshSchema := schemaDump(t, fresh.Pool.Config().ConnString())
+type applyOrderEvidence struct {
+	summary string
+	schemas [2]string
+	tables  map[string][2]rowDigest
+	// learned is, of a replay, the run-varying columns of the tables its databases hold and the
+	// whole set's do not, read from a second database in the deployed order (replayApplyOrderPair).
+	learned runVaryingColumns
+}
+
+func applyOrderSchemaDifference(ctx context.Context, deployed, fresh *Store) (applyOrderEvidence, error) {
+	deployedSchema, err := dbcompare.SchemaDump(ctx, deployed.Pool.Config().ConnString())
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	freshSchema, err := dbcompare.SchemaDump(ctx, fresh.Pool.Config().ConnString())
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
 	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
-		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
+		return applyOrderEvidence{
+			summary: "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff,
+			schemas: [2]string{deployedSchema, freshSchema},
+		}, nil
+	}
+	return applyOrderEvidence{}, nil
+}
+
+func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) applyOrderEvidence {
+	t.Helper()
+	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, varying)
+	if _, missing := errors.AsType[*exec.Error](err); missing {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and the schema comparisons dump each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidence
+}
+
+func readApplyOrderDifference(ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) (applyOrderEvidence, error) {
+	if evidence, err := applyOrderSchemaDifference(ctx, deployed, fresh); err != nil || evidence.summary != "" {
+		return evidence, err
 	}
 	deployedRows, deployedTables, err := rowDigests(ctx, deployed.Pool, varying)
 	if err != nil {
-		t.Fatalf("digest the rows of the deployed order: %v", err)
+		return applyOrderEvidence{}, fmt.Errorf("digest the rows of the deployed order: %w", err)
 	}
-	requireEveryTable(t, ctx, deployed.Pool, deployedTables)
+	if err := checkEveryTable(ctx, deployed.Pool, deployedTables); err != nil {
+		return applyOrderEvidence{}, err
+	}
 	freshRows, freshTables, err := rowDigests(ctx, fresh.Pool, varying)
 	if err != nil {
-		t.Fatalf("digest the rows of the fresh order: %v", err)
+		return applyOrderEvidence{}, fmt.Errorf("digest the rows of the fresh order: %w", err)
 	}
-	requireEveryTable(t, ctx, fresh.Pool, freshTables)
+	if err := checkEveryTable(ctx, fresh.Pool, freshTables); err != nil {
+		return applyOrderEvidence{}, err
+	}
+	evidence := applyOrderEvidence{}
+	var summaries []string
 	for _, table := range deployedTables {
-		if deployedRows[table] != freshRows[table] {
-			return fmt.Sprintf("the rows of %s differ: %d in the deployed order and %d in the fresh order; %s",
-				table, deployedRows[table].rows, freshRows[table].rows, firstRowDifference(ctx, deployed.Pool, fresh.Pool, table, varying))
+		left, right := deployedRows[table], freshRows[table]
+		if left == right {
+			continue
 		}
+		if evidence.tables == nil {
+			evidence.tables = make(map[string][2]rowDigest)
+		}
+		summaries = append(summaries, fmt.Sprintf("the rows of %s differ: %d in the deployed order and %d in the fresh order; %s",
+			table, left.rows, right.rows, firstRowDifference(ctx, deployed.Pool, fresh.Pool, table, varying)))
+		evidence.tables[table] = [2]rowDigest{left, right}
 	}
-	return ""
+	evidence.summary = strings.Join(summaries, "\n")
+	return evidence, nil
 }
 
-// divergentPair applies each pair of pairs alone, in version order, to find the pair whose two
-// orders differ: two clones of the seeded database each apply every migration of the head below
-// the base's migration of the pair but the added one, then one applies the base's migration and
-// then the added one (the deployed order) and the other the added one and then the base's (the
-// fresh order), and the two are compared as the whole orders were (applyOrderDifference), with
-// the run-varying columns the two clones hold. It answers the first such pair with its two files
-// and its difference; where no pair alone differs, every pair, with the difference of the whole
-// orders (whole). Each pair's clones are dropped once compared.
-func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pairs []applyOrderPair, varying runVaryingColumns, whole string) string {
+func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, whole applyOrderEvidence, replay func(context.Context, applyOrderPair) (applyOrderEvidence, error)) string {
 	t.Helper()
+	const replayBudget = 2 * time.Minute
+	deadline := time.Now().Add(replayBudget)
+	if givingUpAt, bounded := testwait.MainGiveUpAt(); bounded && givingUpAt.Before(deadline) {
+		deadline = givingUpAt
+	}
+	replayCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	attempted := 0
 	for _, pair := range pairs {
-		added, merged := pair.added.Version, pair.base.Version
-		below := func(version int) bool { return version < merged && version != added }
-		deployed := openTemplateCopy(t, admin, seeded)
-		fresh := openTemplateCopy(t, admin, seeded)
-		for _, store := range []*Store{deployed, fresh} {
-			migrateSubset(t, ctx, store, head, below)
+		if replayCtx.Err() != nil {
+			break
 		}
-		migrateSubset(t, ctx, deployed, head, func(v int) bool { return below(v) || v == merged })
-		migrateSubset(t, ctx, deployed, head, func(v int) bool { return below(v) || v == merged || v == added })
-		migrateSubset(t, ctx, fresh, head, func(v int) bool { return below(v) || v == added })
-		migrateSubset(t, ctx, fresh, head, func(v int) bool { return below(v) || v == added || v == merged })
-		difference := applyOrderDifference(t, ctx, deployed, fresh, varyingIn(t, ctx, deployed, varying))
+		attempted++
+		difference, err := replay(replayCtx, pair)
+		if err != nil {
+			t.Logf("apply order: could not replay %s and %s: %v", pair.added.Name, pair.base.Name, err)
+			continue
+		}
+		t.Logf("apply order: replay of %s and %s: %s",
+			pair.added.Name, pair.base.Name, cmp.Or(difference.summary, "orders agree"))
+		if difference.schemas == whole.schemas && maps.Equal(difference.tables, whole.tables) {
+			return fmt.Sprintf("the pair %s and %s reproduces the whole-set difference: %s",
+				pair.added.Name, pair.base.Name, whole.summary)
+		}
+	}
+	if err := replayCtx.Err(); err != nil {
+		return fmt.Sprintf("Pair replay stopped after attempting %d of %d pairs (%v). Whole-set difference: %s",
+			attempted, len(pairs), err, whole.summary)
+	}
+	return "The whole set differs and no pair reproduced the whole orders' difference: " + whole.summary
+}
+
+// replayApplyOrderPair applies to two copies of the seeded database the migrations below pair's
+// base file and then the pair, in the deployed order and in the fresh one. With schemaMismatch,
+// it compares their schemas alone, and where those differ it applies the remaining migrations to
+// both and compares the schemas again. Otherwise it compares them as the whole set's databases are
+// compared, each column of varying, the whole set's run-varying columns, read on whether it is
+// null. A table the whole set's databases do not hold, as one a later migration drops, has no
+// column in varying, though a migration can fill it with now() as it fills one the whole set
+// holds: where the replay's deployed-order database holds such a table, a third copy, migrated in
+// the deployed order, names its run-varying columns (runVaryingOf), as the whole set's second
+// deployed clone names those of the tables it holds. A column of a table the whole set holds is
+// still read as the whole set reads it: a clock column a later migration drops or rewrites is
+// read by value.
+func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, wholeTables []string, schemaMismatch bool) (applyOrderEvidence, error) {
+	t.Helper()
+	added, merged := pair.added.Version, pair.base.Version
+	below := func(version int) bool { return version < merged && version != added }
+	throughAdded := func(version int) bool { return below(version) || version == added }
+	throughMerged := func(version int) bool { return below(version) || version == merged }
+	throughBoth := func(version int) bool { return throughMerged(version) || version == added }
+	type replayCopy struct {
+		name  string
+		store *Store
+	}
+	var copies []replayCopy
+	defer func() {
+		for _, copy := range copies {
+			if err := dropApplyOrderReplayCopy(admin, copy.name, copy.store); err != nil {
+				t.Logf("apply order: drop replay database %s: %v", copy.name, err)
+				t.Cleanup(func() {
+					if err := dropApplyOrderReplayCopy(admin, copy.name, nil); err != nil {
+						t.Errorf("retry drop of replay database %s: %v", copy.name, err)
+					}
+				})
+			}
+		}
+	}()
+	open := func() (*Store, error) {
+		name, err := testdb.NewDatabaseName("dispatch_test")
+		if err != nil {
+			return nil, err
+		}
+		copies = append(copies, replayCopy{name: name})
+		if err := execOnReplayAdmin(ctx, admin, name,
+			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{seeded}.Sanitize()+" strategy file_copy",
+			testdb.WithoutJIT(name)); err != nil {
+			return nil, fmt.Errorf("create replay database: %w", err)
+		}
+		store, err := Open(ctx, testdb.DatabaseURL(admin, name))
+		if err != nil {
+			return nil, fmt.Errorf("open replay database: %w", err)
+		}
+		copies[len(copies)-1].store = withTestDeadline(t, store)
+		return copies[len(copies)-1].store, nil
+	}
+	deployed, err := open()
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	fresh, err := open()
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	for _, step := range []struct {
+		store *Store
+		keep  func(int) bool
+	}{
+		{deployed, below},
+		{fresh, below},
+		{deployed, throughMerged},
+		{deployed, throughBoth},
+		{fresh, throughAdded},
+		{fresh, throughBoth},
+	} {
+		if err := migrateSubset(t, ctx, step.store, head, step.keep); err != nil {
+			return applyOrderEvidence{}, err
+		}
+	}
+	if schemaMismatch {
+		prefix, err := applyOrderSchemaDifference(ctx, deployed, fresh)
+		if err != nil || prefix.summary == "" {
+			return prefix, err
+		}
 		for _, store := range []*Store{deployed, fresh} {
-			name := store.Pool.Config().ConnConfig.Database
+			if err := store.migrate(ctx, head); err != nil {
+				return applyOrderEvidence{}, fmt.Errorf("apply the remaining migrations: %w", err)
+			}
+		}
+		return applyOrderSchemaDifference(ctx, deployed, fresh)
+	}
+	held, err := varyingIn(ctx, deployed, varying)
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	tables, err := comparedTableNames(ctx, deployed.Pool)
+	if err != nil {
+		return applyOrderEvidence{}, fmt.Errorf("list the replay's tables: %w", err)
+	}
+	unheld := slices.DeleteFunc(tables, func(table string) bool { return slices.Contains(wholeTables, table) })
+	var learned runVaryingColumns
+	if len(unheld) > 0 {
+		again, err := open()
+		if err != nil {
+			return applyOrderEvidence{}, err
+		}
+		for _, keep := range []func(int) bool{below, throughMerged, throughBoth} {
+			if err := migrateSubset(t, ctx, again, head, keep); err != nil {
+				return applyOrderEvidence{}, err
+			}
+		}
+		if learned, err = runVaryingOf(ctx, deployed, again, unheld); err != nil {
+			return applyOrderEvidence{}, err
+		}
+		for _, table := range slices.Sorted(maps.Keys(learned)) {
+			for _, column := range slices.Sorted(maps.Keys(learned[table])) {
+				t.Logf("apply order: replay of %s and %s: run-varying column %s.%s, of a table the whole set does not hold, compared on whether each value is null",
+					pair.added.Name, pair.base.Name, table, column)
+			}
+		}
+		maps.Copy(held, learned)
+	}
+	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, held)
+	evidence.learned = learned
+	return evidence, err
+}
+
+const lockReplayCopySQL = "select pg_advisory_lock(hashtextextended('apply order replay:' || $1, 0))"
+
+func execOnReplayAdmin(ctx context.Context, admin url.URL, name string, statements ...string) error {
+	conn, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		return fmt.Errorf("connect to the Postgres server at %s: %w", admin.Host, err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, lockReplayCopySQL, name); err != nil {
+		return fmt.Errorf("lock replay database name: %w", err)
+	}
+	for _, statement := range statements {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func dropApplyOrderReplayCopy(admin url.URL, name string, store *Store) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var closed chan struct{}
+	if store != nil {
+		closed = make(chan struct{})
+		go func() {
 			store.Pool.Close()
-			adminExec(t, admin, "drop database if exists "+name+" with (force)")
-		}
-		if difference != "" {
-			return fmt.Sprintf("the pair %s and %s leaves different databases in its two orders: %s then %s, as a deployed database applies them, against %s then %s, as a fresh database does: %s",
-				pair.added.Name, pair.base.Name, pair.base.Name, pair.added.Name, pair.added.Name, pair.base.Name, difference)
+			close(closed)
+		}()
+	}
+	err := execOnReplayAdmin(ctx, admin, name, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+	if closed != nil {
+		select {
+		case <-closed:
+		case <-ctx.Done():
+			err = errors.Join(err, fmt.Errorf("close replay pool: %w", ctx.Err()))
 		}
 	}
-	var names []string
-	for _, pair := range pairs {
-		names = append(names, pair.added.Name+" and "+pair.base.Name)
-	}
-	return fmt.Sprintf("the two orders of the whole set differ, and no pair alone does, so the whole set differs; its pairs are %s; the whole orders' difference: %s",
-		strings.Join(names, "; "), whole)
+	return err
 }
 
-// varyingIn is the run-varying columns of varying that store's tables hold: a pair is compared
-// before the migrations above it have run, so a table or a column one of them adds is not there
-// yet, and rowDigests refuses a run-varying column the database lacks.
-func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryingColumns) runVaryingColumns {
-	t.Helper()
+func varyingIn(ctx context.Context, store *Store, varying runVaryingColumns) (runVaryingColumns, error) {
 	held := runVaryingColumns{}
 	for table, columns := range varying {
 		read, err := store.Pool.Query(ctx, `select a.attname::text from pg_attribute a
 			where a.attrelid = to_regclass($1) and a.attnum > 0 and not a.attisdropped`, table)
 		if err != nil {
-			t.Fatalf("read the columns of %s: %v", table, err)
+			return nil, fmt.Errorf("read the columns of %s: %w", table, err)
 		}
 		names, err := pgx.CollectRows(read, pgx.RowTo[string])
 		if err != nil {
-			t.Fatalf("read the columns of %s: %v", table, err)
+			return nil, fmt.Errorf("read the columns of %s: %w", table, err)
 		}
 		for column := range columns {
 			if slices.Contains(names, column) {
@@ -501,40 +675,30 @@ func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryi
 			}
 		}
 	}
-	return held
+	return held, nil
 }
 
-// applyOrderSeedEntry is one entry of applyOrderSeedValues. A table's entry, keyed by the table's
-// name, gives its rows (rows), each as column → SQL literal: two rows, or one for a table that
-// holds one row at most. A column's entry, keyed `<table>.<column>`, gives the literal every row
-// of the table takes in that column (literal). meets names the constraint, the trigger or the type
-// the entry meets. A column the entry names that the table does not have at the schema being
-// seeded is left out, and so is an entry of a table that schema does not hold, so one entry fits
-// an older prefix too.
 type applyOrderSeedEntry struct {
 	meets   string
 	rows    []map[string]string
 	literal string
 }
 
-// seedCommitSHA is a commit's sha as GitHub writes it, forty lower-case hex digits.
 const seedCommitSHA = "'0123456789abcdef0123456789abcdef01234567'"
 
-// applyOrderSeedValues are the values of seedEveryTable that a column's type cannot give: each
-// where the schema refuses the seed's own values, by a check, a unique key or a trigger, or where
-// the seed has no value for the column's type, written after the seed named the table and the
-// constraint, trigger or type it met. A table that already holds rows when the seed reaches it,
-// rows its migration or a trigger wrote, needs no entry, and nor does a later row that the
-// table's own unique or check constraint refuses once an earlier row of it has landed, which the
-// seed drops (seedRows). Any other refusal of a row rolls its table back, and a pull request whose
-// table, constraint, trigger or column type so leaves a table with no row adds its entry here.
 var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"access_groups": {
 		meets: "access_groups_name_check, a lower-case name, unique as the key",
 		rows:  []map[string]string{{"name": "'seed-group-1'"}, {"name": "'seed-group-2'"}},
 	},
 	"agent_read_tokens.scopes": {meets: "agent_read_tokens_scopes_check", literal: "'{read}'"},
-	"artifact_reviews.state":   {meets: "artifact_reviews_state_check", literal: "'approved'"},
+	"artifact_version_forms": {
+		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row",
+		rows: []map[string]string{
+			{"text_form": "null", "delta_base": "null", "delta": "null", "text_sha256": "null", "text_length": "null", "schema_version": "1"},
+			{"text_form": "2", "delta_base": "2", "delta": "'[[0, 1]]'", "text_sha256": "sha256(''::bytea)", "text_length": "1", "schema_version": "1"},
+		},
+	},
 	"artifacts": {
 		meets: "artifacts_kind_check; artifacts_one_owner, a project's document with no session; artifacts_role_check and " +
 			"artifacts_role_is_an_issue_document, an issue's plan; the second row's project named here since the seed leaves its nullable columns null",
@@ -571,13 +735,16 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":   {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
-	"check_results.commit_sha":  {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
-	"check_results.role":        {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":     {meets: "check_results_verdict_check", literal: "'pass'"},
-	"check_state_sets.head_sha": {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
-	"check_states.head_sha":     {meets: "check_states_head_sha_check", literal: seedCommitSHA},
-	"check_states.state":        {meets: "check_states_state_check", literal: "'yes'"},
+	"check_results.commit_sha":       {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
+	"check_results.role":             {meets: "check_results_role_check", literal: "'tester'"},
+	"check_state_sets.head_sha":      {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
+	"check_state_serials.basis_owed": {meets: "the transaction that made an issue owe Verification repair", literal: "'1'::xid8"},
+	"check_state_serials.parent_verification_owed": {
+		meets:   "the transaction that made an issue owe the parent Verification repair",
+		literal: "'1'::xid8",
+	},
+	"check_states.head_sha":  {meets: "check_states_head_sha_check", literal: seedCommitSHA},
+	"ci_event_parked.reason": {meets: "ci_event_parked_reason_check", literal: "'no_handler'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
@@ -586,13 +753,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "comment_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
 	},
-	"comment_deliveries.delivery": {meets: "comment_deliveries_delivery_check", literal: "'btw'"},
-	"comment_deliveries.state":    {meets: "comment_deliveries_state_check", literal: "'sent'"},
+	"comment_deliveries.state": {meets: "comment_deliveries_state_check", literal: "'sent'"},
 	"comment_fallback_copies": {
 		meets: "comment_fallback_copies_check, a session's copy or a target's, never both",
 		rows:  []map[string]string{{"target": "null"}, {"session_id": "'seed-session'"}},
 	},
-	"comment_mentions.delivery": {meets: "comment_mentions_delivery_check", literal: "'btw'"},
 	"comments": {
 		meets: "comments_one_owner, an issue's comment and an artifact's; comments_turn_value, a turn on a comment of an ask",
 		rows: []map[string]string{
@@ -600,7 +765,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
+	"component_depends": {
+		meets: "component_depends_kind_check: a build edge, and an edge with a null kind, as every edge stored before the kinds holds",
+		rows:  []map[string]string{{"kind": "'build'"}, {}},
+	},
 	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
@@ -611,22 +779,20 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
 	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
-	"delivery_runs.kind":           {meets: "delivery_runs_kind_check", literal: "'deploy'"},
 	"delivery_settings": {
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},
 	},
-	"deploys.commit_sha":           {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
-	"deploys.image_digest":         {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
-	"deploys.program":              {meets: "deploys_program_check", literal: "'dispatch'"},
-	"deploys.source":               {meets: "deploys_source_check", literal: "'route'"},
-	"design_gates.step":            {meets: "design_gates_step_check", literal: "'spec'"},
-	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
-	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
+	"deploys.commit_sha":   {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
+	"deploys.image_digest": {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
+	"deploys.program":      {meets: "deploys_program_check", literal: "'dispatch'"},
+	"deploys.source":       {meets: "deploys_source_check", literal: "'route'"},
+	"design_gates.step":    {meets: "design_gates_step_check", literal: "'spec'"},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
+	"file_text.state": {meets: "file_text_state_check and file_text_text_in_state_text, a row in state text with the text the seed writes", literal: "'text'"},
 	"github_connections": {
 		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
 			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",
@@ -643,6 +809,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
+	"going_plans": {
+		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
+		rows:  []map[string]string{{"approver_kind": "'sign_in'"}, {}},
+	},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{
@@ -650,9 +820,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
 		},
 	},
+	"going_run_grants.kind": {meets: "going_run_grants_kind_check", literal: "'header'"},
+	"going_runs.kind":       {meets: "going_runs_kind_check", literal: "'new_issue'"},
+	"going_runs.level":      {meets: "going_runs_level_check", literal: "'fast'"},
+	"going_runs.line":       {meets: "going_runs_line_check", literal: "'ask'"},
+	"going_runs.mode":       {meets: "going_runs_mode_check", literal: "'ask'"},
+	"going_runs.state":      {meets: "going_runs_state_check", literal: "'queued'"},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
-	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
@@ -660,19 +834,28 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":                 {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_role_holders.role":          {meets: "issue_role_holders_role_check", literal: "'implementer'"},
-	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
+	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issues": {
+		meets: "issues_key_has_project_prefix, a key that begins with the key of the project the seed's key gives its row",
+		rows:  []map[string]string{{"key": "'SEEDA-1'"}, {"key": "'SEEDB-2'"}},
+	},
+	"item_person_mentions": {
+		meets: "item_person_mentions_check, a comment's mention and a message's",
+		rows: []map[string]string{
+			{"ask_id": "null", "message_id": "null"},
+			{"message_id": "(select id from messages order by id limit 1)"},
+		},
+	},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
-	"merge_bot_merges.refused_kind":  {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
-	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
-	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
-	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+
+	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
+	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
+
+	"merge_bot_run_causes.verdict": {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -701,7 +884,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"lender_pr": "102"},
 		},
 	},
-	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
 	"message_blocks": {
 		meets: "message_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
@@ -715,8 +897,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{},
 		},
 	},
-	"message_deliveries.delivery": {meets: "message_deliveries_delivery_check", literal: "'btw'"},
-	"message_deliveries.state":    {meets: "message_deliveries_state_check", literal: "'sent'"},
+	"message_deliveries.state": {meets: "message_deliveries_state_check", literal: "'sent'"},
 	"messages": {
 		meets: "messages_issue_or_target, an issue's message and a target's",
 		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
@@ -733,7 +914,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
-	"outbox_role_undelivered_notes.reason": {meets: "outbox_role_undelivered_notes_reason_check", literal: "'expired'"},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",
 		rows: []map[string]string{
@@ -748,8 +928,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind":  {meets: "project_access_principal_kind_check", literal: "'person'"},
-	"project_rank_orders.rank_order": {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
+	"project_privacy_preparations.revision": {meets: "project_privacy_preparations_revision_check", literal: "1"},
+	"project_rank_orders.rank_order":        {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
 		rows:  []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},
@@ -762,9 +942,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"rule": "'idle'", "idle_since": "'2026-01-03 00:00:00+00'"},
 		},
 	},
-	"pull_request_heads.state":       {meets: "pull_request_heads_state_check", literal: "'open'"},
-	"pull_request_reads_owed.reason": {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
-	"pull_request_reviews.state":     {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
 	"question_owner_revisions": {
 		meets: "question_owner_revisions_one_owner, an issue's revision and an artifact's",
 		rows: []map[string]string{
@@ -772,10 +949,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"issue_key": "null", "artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
-	"refs_decisions_forms_seed_owed.kind": {meets: "refs_decisions_forms_seed_owed_kind_check", literal: "'comment'"},
-	"refs_result_forms_owed.kind":         {meets: "refs_result_forms_owed_kind_check", literal: "'comment'"},
-	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
 			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",
@@ -793,17 +966,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "route_roster_id_check, one row; route_roster_session_projects_sync reads its sessions as an array",
 		rows:  []map[string]string{{"sessions": "'[]'"}},
 	},
-	"search_items.kind":                     {meets: "search_items_kind_check", literal: "'issue'"},
-	"search_records.fallback_reason":        {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
-	"search_records.source":                 {meets: "search_records_source_check", literal: "'/api/v1/search'"},
-	"search_records.status":                 {meets: "search_records_status_check", literal: "'ok'"},
-	"search_term_totals.snapshot":           {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
-	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
-	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
-	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
-	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
-	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
-	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
+	"search_records.fallback_reason":       {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
+	"search_term_totals.snapshot":          {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
+	"search_text_versions.body_from":       {meets: "search_text_versions_body_from_check", literal: "'row'"},
+	"server_processes.owner_lock_protocol": {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
+	"spec_check_results.commit_sha":        {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_run_reads": {
 		meets: "spec_check_run_reads_outcome_check; spec_check_run_reads_reason, a refused read with its reason and no " +
 			"results, and a recorded one with neither",
@@ -824,6 +991,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source": "'define'"},
 		},
 	},
+	"workflow_run_reports": {
+		meets: "workflow_run_reports_state_check and the return reason check",
+		rows:  []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
+	},
 	"write_suggestions": {
 		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
 		rows: []map[string]string{
@@ -831,83 +1002,33 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source_issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"write_suggestions.role":        {meets: "write_suggestions_role_check", literal: "'related'"},
-	"write_suggestions.source_kind": {meets: "write_suggestions_source_kind_check", literal: "'issue'"},
-	"writing_check_events.outcome":  {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
+	"writing_check_events.outcome": {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
 }
 
-// seedTable is one table seedEveryTable writes, as the catalog describes it.
 type seedTable struct {
-	// name is the table as regclass prints it, which the seed's statements name it by; schema
-	// and relname are its pg_namespace.nspname and pg_class.relname, which a refusal names it by
-	// (pgconn.PgError's SchemaName and TableName).
 	name, schema, relname string
 	columns               []seedColumn
 	keys                  []seedForeignKey
-	// triggered says the table has an insert trigger of its own: a pg_trigger row that is not
-	// tgisinternal and whose tgtype has the INSERT bit. The internal triggers of a foreign key,
-	// which every table with one has, do not count.
-	triggered bool
+	triggered             bool
 }
 
-// seedColumn is one column of a seedTable, read from pg_attribute, pg_type and
-// information_schema.columns: typed catalog columns, never a constraint's or a default's text.
 type seedColumn struct {
-	name    string
-	notNull bool
-	// filled says the table fills the column itself: a default, an identity or a generated
-	// column, which the seed leaves to it.
-	filled bool
-	// typeName is pg_type.typname (int4, text, uuid), and category pg_type.typcategory (A for an
-	// array).
+	name               string
+	notNull            bool
+	filled             bool
 	typeName, category string
-	// sqlType is the column's type as format_type prints it, which a value is cast to.
-	sqlType string
-	// maxLength is a character column's length bound, 0 for none; typmod is the column's type
-	// modifier, a vector's width.
-	maxLength, typmod int
+	sqlType            string
+	maxLength, typmod  int
+	listed             []string
 }
 
-// seedForeignKey is one foreign key of a seedTable (pg_constraint contype f): its columns, from
-// conkey, and the parent's columns each refers to, from confkey, in the key's order.
 type seedForeignKey struct {
 	name, parent           string
 	columns, parentColumns []string
 }
 
-// seedEpoch is the time a seeded time column counts its days from.
 var seedEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// seedEveryTable is a seed that writes rows into every table of the database conn is connected to
-// but schema_migrations, so a migration of a reordered pair reads and rewrites rows as it does on
-// a deployed database rather than an empty table, and logs through logf, each line starting
-// "seed: ". It writes the tables in seedOrder's order: each after the tables its foreign keys
-// (pg_constraint contype f) take a parent row from, but for a key whose columns its entry gives in
-// every row (seedWritesKey). A table that already holds rows when the seed reaches it, rows its
-// migration or a trigger wrote, gets none; every other table gets two rows, or the rows its entry
-// of applyOrderSeedValues gives, less a later row that the table's own unique or check constraint
-// refuses once an earlier row of the table has landed (seedRows). Each value of a row comes, in
-// this order, from:
-//
-//  1. the table's entry, or the column's, in applyOrderSeedValues;
-//  2. the table itself, where the column has a default (identity and generated columns
-//     included), which it keeps;
-//  3. nothing, in the second row, for a nullable column: so both a value and a null reach each
-//     migration, but in a table the seed leaves with one row, which is compared on that row
-//     alone, with no null row for its nullable columns;
-//  4. a parent's row, for a column of a foreign key: the key's columns of the parent's first or
-//     second row, sorted by their text, as the row is the table's first or second. A nullable
-//     column of a key to the table itself is left null, and a NOT NULL one needs a table entry;
-//  5. the column's type and the row's ordinal (seedTypeValue).
-//
-// A table on a cycle of foreign keys needs a table entry whose rows set the key that closes it. A
-// row fires the table's triggers, as production's writes do, and seedOrder says which tables its
-// order lets a trigger fill before the seed reaches them. Each table is written in a transaction
-// of its own; a refusal that the seed does not drop rolls the table back and is logged, and the
-// seed goes on with the next table, whose trigger may still fill it. Once every table is written,
-// the seed answers an error that names each table holding no row, each with its refusal where it
-// had one: the table, the constraint or trigger Postgres names and the error. So one run names
-// every table it cannot fill. No constraint's text is read: the fix of such a refusal is an entry.
 func seedEveryTable(logf func(format string, args ...any)) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
 		tables, err := seedTables(ctx, conn)
@@ -943,8 +1064,6 @@ func seedEveryTable(logf func(format string, args ...any)) func(context.Context,
 	}
 }
 
-// seedTables reads every table the seed writes, comparedTables' list without schema_migrations,
-// with its columns, its foreign keys and whether it has an insert trigger of its own.
 func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, error) {
 	read, err := conn.Query(ctx, `select c.oid::regclass::text, n.nspname::text, c.relname::text, a.attname::text, a.attnotnull,
 			a.atthasdef or a.attidentity <> '' or a.attgenerated <> '',
@@ -1009,10 +1128,57 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 	}); err != nil {
 		return nil, fmt.Errorf("read the insert triggers of the tables to seed: %w", err)
 	}
+	checks, err := conn.Query(ctx, `select c.conrelid::regclass::text, a.attname::text, quote_ident(a.attname), pg_get_expr(c.conbin, c.conrelid)
+		from pg_constraint c
+		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+		where c.contype = 'c' and cardinality(c.conkey) = 1
+		order by c.conname`)
+	if err != nil {
+		return nil, fmt.Errorf("read the check constraints of the tables to seed: %w", err)
+	}
+	var name, quoted, expression string
+	if _, err := pgx.ForEachRow(checks, []any{&table, &name, &quoted, &expression}, func() error {
+		listed, ok := checkListed(quoted, expression)
+		if !ok || tables[table] == nil {
+			return nil
+		}
+		for i := range tables[table].columns {
+			column := &tables[table].columns[i]
+			if column.name != name || (column.typeName != "text" && column.typeName != "varchar") {
+				continue
+			}
+			if column.maxLength > 0 {
+				listed = slices.DeleteFunc(listed, func(value string) bool { return len([]rune(value)) > column.maxLength })
+			}
+			if column.listed == nil {
+				column.listed = listed
+			} else {
+				column.listed = slices.DeleteFunc(column.listed, func(value string) bool { return !slices.Contains(listed, value) })
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the check constraints of the tables to seed: %w", err)
+	}
 	return tables, nil
 }
 
-// seedEntryRows is table's rows as its entry gives them, and whether it has a table entry.
+func checkListed(column, expression string) ([]string, bool) {
+	const literal = `'(?:[^']|'')*'::(?:text|character varying(?:\(\d+\))?)`
+	list := literal + `(?:, ` + literal + `)*`
+	subject := `(?:` + regexp.QuoteMeta(column) + `|\(` + regexp.QuoteMeta(column) + `\)::text)`
+	form := regexp.MustCompile(`^\(` + subject + ` = (` + literal + `|ANY \((?:ARRAY\[` + list + `\]|\(ARRAY\[` + list + `\]\)::text\[\])\))\)$`)
+	match := form.FindStringSubmatch(expression)
+	if match == nil {
+		return nil, false
+	}
+	var listed []string
+	for _, quotedValue := range regexp.MustCompile(`'((?:[^']|'')*)'`).FindAllStringSubmatch(match[1], -1) {
+		listed = append(listed, strings.ReplaceAll(quotedValue[1], "''", "'"))
+	}
+	return listed, true
+}
+
 func seedEntryRows(table string) ([]map[string]string, bool) {
 	entry, ok := applyOrderSeedValues[table]
 	if !ok || entry.rows == nil {
@@ -1021,8 +1187,6 @@ func seedEntryRows(table string) ([]map[string]string, bool) {
 	return entry.rows, true
 }
 
-// seedEntryValue is the literal an entry gives column of table in row, a row of table's entry or
-// nil, and whether one does.
 func seedEntryValue(table, column string, row map[string]string) (string, bool) {
 	if literal, ok := row[column]; ok {
 		return literal, true
@@ -1033,9 +1197,6 @@ func seedEntryValue(table, column string, row map[string]string) (string, bool) 
 	return "", false
 }
 
-// seedWritesKey says whether the seed takes key's columns of table from a parent's row: not when
-// its entries give every column of the key in every row, which then names no parent row the
-// order must put first.
 func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	rows, ok := seedEntryRows(table.name)
 	if !ok {
@@ -1051,28 +1212,6 @@ func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	return false
 }
 
-// seedOrder is the tables in the order the seed writes them. A table comes after every table its
-// foreign keys take a parent row from (seedWritesKey), and a key to the table itself orders
-// nothing. Among the tables whose parents are placed, it takes first a table of tier 0, one with
-// an insert trigger of its own (triggered); then one of tier 1, a table that a tier-0 table needs
-// through those keys, at any depth (needed); then one of tier 2, any other; within a tier, the
-// first by name. Every table that a table of tier 0 or 1 needs is itself in tier 0 or 1, so every
-// table of those tiers comes before every table of tier 2.
-//
-// The order reads the catalog alone, so it does not know which table a trigger fills. A table
-// with no insert trigger of its own that an insert trigger fills, and that no tier-0 table needs,
-// is in tier 2: it comes after the trigger's table, so it already holds the rows the trigger
-// wrote when the seed reaches it. A table that an insert trigger fills but that has an insert
-// trigger of its own, or that a tier-0 table needs, is in tier 0 or 1, and the seed can reach it
-// before the trigger's table.
-//
-// An entry's literal that reads another table through a subquery, as
-// `(select id from artifacts order by id limit 1)` does, reads that table as the seed has left
-// it. The table is written first where it, and each table it needs through those keys at any
-// depth, is either a table the entry's table needs or in a lower tier than the entry's table, or
-// in its tier and before it by name; elsewhere the entry can read it empty.
-//
-// Tables on a cycle of such keys are an error that names them.
 func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	parents := map[string][]string{}
 	for name, table := range tables {
@@ -1082,8 +1221,6 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 			}
 		}
 	}
-	// needed is every table that a table with an insert trigger needs through those keys, at any
-	// depth.
 	needed := map[string]bool{}
 	var next []string
 	for name, table := range tables {
@@ -1099,7 +1236,6 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 			next = append(next, parents[name]...)
 		}
 	}
-	// tier is the rank of a table whose parents are placed: the lowest is written first.
 	tier := func(name string) int {
 		switch {
 		case tables[name].triggered:
@@ -1138,8 +1274,6 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	return order, nil
 }
 
-// reachesItself says whether table is its own ancestor through parents, among the tables not yet
-// placed.
 func reachesItself(table string, parents map[string][]string, placed map[string]bool) bool {
 	seen := map[string]bool{}
 	next := slices.Clone(parents[table])
@@ -1158,23 +1292,6 @@ func reachesItself(table string, parents map[string][]string, placed map[string]
 	return false
 }
 
-// seedRows writes table's rows (seedEveryTable) and logs through logf. It first reads whether the
-// table already holds rows, before it reads anything of the table's column types for a row: a
-// table that holds rows when the seed reaches it, rows its migration or a trigger wrote, gets
-// none, and the log names it with the count of its rows. Every other table is written in one
-// transaction, and each row in a savepoint of it (pgx.BeginFunc on the transaction), so a refused
-// row is rolled back alone. A row that a unique constraint (SQLSTATE 23505) or a check constraint
-// (23514) of the table itself refuses while the table already holds a row is dropped, and the log
-// names the table, the row's number, the constraint and the error: the table held no row when the
-// seed reached it, so it holds one exactly when an earlier row of this table's seed has landed.
-// The error must name a constraint and match the table's schema and relname (seedTable).
-// The code alone, or a constraint of another table, is not enough to drop the row.
-// A refusal while no row has landed, any other refusal, and a refusal at the commit roll the
-// whole transaction back and are the error seedRows answers, naming the table, the row or the
-// commit, the error and the constraint or trigger Postgres names. A deferred constraint trigger
-// fires at that commit, after the rows' savepoints, so a row it refuses is never dropped. The log
-// also names each table the seed leaves with one row, the one row it wrote, which is compared on
-// that row alone, with no null row for its nullable columns.
 func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(format string, args ...any)) error {
 	var held int
 	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
@@ -1250,8 +1367,6 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 	return fmt.Errorf("%s refuses the seed %s: %w", table.name, at, err)
 }
 
-// parentKeys is key's parent columns of the parent's first two rows whose columns of the key are
-// all set, each as its text, sorted by that text.
 func parentKeys(ctx context.Context, conn *pgx.Conn, key seedForeignKey) ([][]string, error) {
 	texts := make([]string, len(key.parentColumns))
 	set := make([]string, len(key.parentColumns))
@@ -1260,8 +1375,6 @@ func parentKeys(ctx context.Context, conn *pgx.Conn, key seedForeignKey) ([][]st
 		texts[i] = quoted + "::text"
 		set[i] = quoted + " is not null"
 	}
-	// The keys are sorted by the array of their texts, the select's first column: an output name
-	// in an order by expression would read a column of the parent of the same name instead.
 	read, err := conn.Query(ctx, "select array["+strings.Join(texts, ", ")+"] from "+key.parent+
 		" where "+strings.Join(set, " and ")+" order by 1 limit 2")
 	if err != nil {
@@ -1270,9 +1383,6 @@ func parentKeys(ctx context.Context, conn *pgx.Conn, key seedForeignKey) ([][]st
 	return pgx.CollectRows(read, pgx.RowTo[[]string])
 }
 
-// seedInsert is the insert of table's row numbered ordinal (seedEveryTable's sources, in order),
-// with its arguments: an entry's literal stands in the statement as written, and every other value
-// is an argument cast from its text to the column's type.
 func seedInsert(table *seedTable, row map[string]string, ordinal int, parentRows map[string][][]string) (string, []any, error) {
 	var columns, values []string
 	var args []any
@@ -1309,6 +1419,10 @@ func seedInsert(table *seedTable, row map[string]string, ordinal int, parentRows
 			value(column, parents[min(ordinal, len(parents))-1][slices.Index(key.columns, column.name)])
 			continue
 		}
+		if len(column.listed) > 0 {
+			value(column, column.listed[0])
+			continue
+		}
 		text, err := seedTypeValue(table.name, column, ordinal)
 		if err != nil {
 			return "", nil, err
@@ -1321,7 +1435,6 @@ func seedInsert(table *seedTable, row map[string]string, ordinal int, parentRows
 	return "insert into " + table.name + " (" + strings.Join(columns, ", ") + ") values (" + strings.Join(values, ", ") + ")", args, nil
 }
 
-// seedKeyOf is the first of table's foreign keys, by name, that column belongs to.
 func seedKeyOf(table *seedTable, column string) (seedForeignKey, bool) {
 	for _, key := range table.keys {
 		if slices.Contains(key.columns, column) {
@@ -1331,15 +1444,6 @@ func seedKeyOf(table *seedTable, column string) (seedForeignKey, bool) {
 	return seedForeignKey{}, false
 }
 
-// seedTypeValue is the text of the value the seed gives column of table in the row numbered
-// ordinal, from the column's type alone: an integer or a number the ordinal; text, bytea and
-// tsvector `<table>.<column> <ordinal>`, cut to the column's length; a boolean true in the first
-// row and false in the second; a uuid made from the table, the column and the ordinal; a time
-// seedEpoch plus the ordinal in days; json `{"seed": <ordinal>}`; an array empty; a vector or a
-// halfvec zeros of its width. bytea and tsvector read the text as their own input does (its
-// bytes, its words): the schema holds many columns of each, and an entry for each would meet no
-// constraint, only the type. A type it has no value for is an error naming the table, the column
-// and the type.
 func seedTypeValue(table string, column seedColumn, ordinal int) (string, error) {
 	text := fmt.Sprintf("%s.%s %d", table, column.name, ordinal)
 	if column.category == "A" {
@@ -1373,15 +1477,10 @@ func seedTypeValue(table string, column seedColumn, ordinal int) (string, error)
 	return "", fmt.Errorf("%s.%s is of type %s, which the seed has no value for: give the column an entry in applyOrderSeedValues", table, column.name, column.sqlType)
 }
 
-// seedStatements is a seed that runs each statement on the seeded database: the crafted rows
-// write their own, into tables their sets create with no row, so a comparison that left the seed
-// out would find both orders empty and pass a pair that diverges.
 func seedStatements(statements ...string) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error { return applyStatements(ctx, conn, statements) }
 }
 
-// craftedSet is a set of migrations, each file's name under migrations/ to its text, with the
-// files of more added to it.
 func craftedSet(files map[string]string, more ...map[string]string) fstest.MapFS {
 	set := fstest.MapFS{}
 	for _, group := range append([]map[string]string{files}, more...) {
@@ -1392,7 +1491,6 @@ func craftedSet(files map[string]string, more ...map[string]string) fstest.MapFS
 	return set
 }
 
-// requirePairs fails t unless result's pairs are want, each an added file and the base's file.
 func requirePairs(t *testing.T, result applyOrderResult, want ...[2]string) {
 	t.Helper()
 	var got [][2]string
@@ -1404,7 +1502,6 @@ func requirePairs(t *testing.T, result applyOrderResult, want ...[2]string) {
 	}
 }
 
-// requireDifferenceNames fails t unless result found a difference whose text holds each of want.
 func requireDifferenceNames(t *testing.T, result applyOrderResult, want ...string) {
 	t.Helper()
 	if result.difference == "" {
@@ -1418,9 +1515,6 @@ func requireDifferenceNames(t *testing.T, result applyOrderResult, want ...strin
 	}
 }
 
-// seedProbe makes an empty database, creates a crafted row's tables in it with statements
-// (applyStatements), and runs seedEveryTable on it with a log function that records each line and
-// passes it to t.Log. It answers the database, the lines the seed logged and the seed's error.
 func seedProbe(t *testing.T, statements ...string) (*Store, []string, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -1442,7 +1536,6 @@ func seedProbe(t *testing.T, statements ...string) (*Store, []string, error) {
 	return store, lines, seeded
 }
 
-// requireSeedRows fails t unless each table of want holds its count of rows in store.
 func requireSeedRows(t *testing.T, store *Store, want map[string]int) {
 	t.Helper()
 	for _, table := range slices.Sorted(maps.Keys(want)) {
@@ -1456,8 +1549,6 @@ func requireSeedRows(t *testing.T, store *Store, want map[string]int) {
 	}
 }
 
-// requireSeedError fails t unless seeded, the seed's error, is not nil and its text holds each of
-// want.
 func requireSeedError(t *testing.T, seeded error, want ...string) {
 	t.Helper()
 	if seeded == nil {
@@ -1472,7 +1563,6 @@ func requireSeedError(t *testing.T, seeded error, want ...string) {
 	}
 }
 
-// requireSeedLine fails t unless one line of lines, the seed's log, holds each of want.
 func requireSeedLine(t *testing.T, lines []string, want ...string) {
 	t.Helper()
 	for _, line := range lines {
@@ -1483,7 +1573,6 @@ func requireSeedLine(t *testing.T, lines []string, want ...string) {
 	t.Errorf("no line of the seed's log holds each of %q; it logged:\n%s", want, strings.Join(lines, "\n"))
 }
 
-// requireNoSeedLine fails t for each line of lines, the seed's log, that holds text.
 func requireNoSeedLine(t *testing.T, lines []string, text string) {
 	t.Helper()
 	for _, line := range lines {
@@ -1498,10 +1587,11 @@ func requireNoSeedLine(t *testing.T, lines []string, text string) {
 // or writes: an empty table hides an order difference, an `insert … select` from it among them.
 // The test fails naming each table the seed leaves with no row, with the constraint, trigger or
 // type that refused it. A table that already holds rows when the seed reaches it, rows its
-// migration or a trigger wrote, needs no entry in applyOrderSeedValues, and nor does a later row
-// that the table's own unique or check constraint refuses, which the seed drops; a pull request
-// whose table, constraint, trigger or column type refuses any other row, and so leaves a table
-// with no row, adds its entry (seedEveryTable, seedRows). The crafted rows hold the seed to its
+// migration or a trigger wrote, needs no entry in applyOrderSeedValues, nor does a text column
+// whose own check lists the values it allows, which the seed reads (checkListed), nor a later row that
+// the table's own unique or check constraint refuses, which the seed drops; a pull request whose
+// table, constraint, trigger or column type refuses any other row, and so leaves a table with no
+// row, adds its entry (seedEveryTable, seedRows). The crafted rows hold the seed to its
 // rules on tables of their own, each in an empty database and named by no entry, so each refusal
 // comes from the crafted tables themselves.
 func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
@@ -1536,10 +1626,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		t.Logf("the seed wrote rows into %d tables", len(tables)-1-len(empty))
 	})
 
-	// The shape of issue_resolved_fill: the creating statements insert the table's one row, whose
-	// xid8 column the seed has no value for. A seed that read the column's type for a row of the
-	// table would log a refusal of its row 1 in place of the line that it writes the table none;
-	// the seed itself would still pass, since the table holds its own row when the seed judges it.
 	t.Run("a table its migration fills passes with no entry", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1552,8 +1638,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_filled already holds 1 row(s)", "the seed writes it none")
 	})
 
-	// The shape of issue_sessions_fill: a singleton key that defaults to true and must be true, so
-	// the seed's second row meets its first on the key.
 	t.Run("a second row that a unique constraint refuses is dropped", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1567,8 +1651,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			"compared on that row alone, with no null row for its nullable columns")
 	})
 
-	// A one-row table of another shape: a key that must be 1, which the seed's second row, 2,
-	// breaks.
 	t.Run("a second row that a check constraint refuses is dropped", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t, "create table seed_probe_check (id smallint primary key check (id = 1), note text not null)")
@@ -1580,8 +1662,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_check is left with the one row the seed wrote into it")
 	})
 
-	// seedRows drops a refused row only while the table already holds a row: a check constraint
-	// that refuses the first row fails the table, and the error names the constraint.
 	t.Run("a first row that a check constraint refuses fails the table naming the constraint", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t, "create table seed_probe_first_check (n integer not null check (n < 0))")
@@ -1591,14 +1671,40 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireNoSeedLine(t, lines, "seed_probe_first_check drops")
 	})
 
-	// A second row refused for any other reason is not dropped: the refusal rolls the table's
-	// transaction back, so the table ends with no row, and the seed's error names it with the
-	// refusal. Each refusal comes from the table, by a sequence's volatile default or a trigger,
-	// never from an entry of applyOrderSeedValues, which the tests share while they run in
-	// parallel. A unique or a check violation's code is not enough for a drop: a trigger that
-	// raises one names no constraint, and a trigger's insert that another table's key refuses
-	// names that table, by its relname and its schema, so the source is refused and rolled back,
-	// and the other table, written later, takes the seed's own two rows.
+	t.Run("a text column whose check lists its values takes the first of them with no entry", func(t *testing.T) {
+		t.Parallel()
+		store, _, seeded := seedProbe(t, `create table seed_probe_listed (
+			state text not null check (state in ('waiting', 'done')),
+			kind varchar(16) not null check (kind in ('short', 'long')),
+			width varchar(4) not null check (width in ('impossible', 'seed')),
+			mode text not null check (mode = 'only'),
+			"rate'code'raw" text not null check ("rate'code'raw" in ('good')),
+			level text not null check (level in ('low', 'mid', 'high')) check (level in ('top', 'high', 'mid')),
+			note text not null check (note in ('it''s', 'its')))`)
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		read, err := store.Pool.Query(context.Background(), `select array[state, kind, width, mode, "rate'code'raw", level, note] from seed_probe_listed`)
+		if err != nil {
+			t.Fatalf("read the seeded rows: %v", err)
+		}
+		rows, err := pgx.CollectRows(read, pgx.RowTo[[]string])
+		if err != nil {
+			t.Fatalf("read the seeded rows: %v", err)
+		}
+		want := []string{"waiting", "short", "seed", "only", "good", "mid", "it's"}
+		if len(rows) != 2 || !slices.Equal(rows[0], want) || !slices.Equal(rows[1], want) {
+			t.Errorf("the seed wrote %q, want two rows of %q", rows, want)
+		}
+	})
+
+	t.Run("a list check on a column that is not text is not read", func(t *testing.T) {
+		t.Parallel()
+		store, _, seeded := seedProbe(t, "create table seed_probe_listed_numeric (code numeric(2,0) not null check (code::text in ('2', '1.00')))")
+		requireSeedError(t, seeded, "seed_probe_listed_numeric refuses the seed in its row 1: ", "the constraint is seed_probe_listed_numeric_code_check")
+		requireSeedRows(t, store, map[string]int{"seed_probe_listed_numeric": 0})
+	})
+
 	for _, refused := range []struct {
 		reason, table string
 		statements    []string
@@ -1703,8 +1809,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		})
 	}
 
-	// A trigger's raise can name the seeded table's own schema and table and a unique violation's
-	// code, yet name no constraint, so the seed does not drop the row it refuses.
 	t.Run("a trigger's raise that names its own table but no constraint is not dropped", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1725,9 +1829,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireNoSeedLine(t, lines, "seed_probe_named_raise drops")
 	})
 
-	// The store's README: a deferred constraint trigger fires at the table's commit, after each
-	// row's savepoint, so the seed drops no row that such a trigger refuses, even with a unique
-	// violation's code: the refusal rolls back every row of the table.
 	t.Run("a deferred constraint trigger's refusal is not dropped", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1755,12 +1856,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_unknown refuses the seed in its row 1: ", "of type point")
 	})
 
-	// The order rule: seed_probe_order_c_source's insert trigger fills seed_probe_order_a_filled,
-	// which has no foreign key to it and sorts first by name, and seed_probe_order_c_source needs
-	// a row of seed_probe_order_b_parent, which has no trigger and sorts after the filled table.
-	// The seed writes the parent and the source first, so the filled table holds the trigger's two
-	// rows when the seed reaches it and takes none of the seed's: four rows would mean the seed
-	// wrote it first.
 	t.Run("a trigger's table and the parent it needs are written before the table its trigger fills", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1781,10 +1876,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_order_a_filled already holds 2 row(s)")
 	})
 
-	// The order counts only the insert triggers that pg_trigger marks not tgisinternal
-	// (seedTables): a filled table whose foreign key gives it an internal insert trigger, and
-	// which sorts before the source, is still written after the source, so it holds the
-	// trigger's two rows and none of the seed's.
 	t.Run("a filled table's internal foreign-key trigger does not move it first", func(t *testing.T) {
 		t.Parallel()
 		store, _, seeded := seedProbe(t,
@@ -1804,12 +1895,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedRows(t, store, map[string]int{"seed_probe_it_a_parent": 2, "seed_probe_it_b_filled": 2, "seed_probe_it_c_source": 2})
 	})
 
-	// The order's tiers: seed_probe_tier_a_filled has no trigger and sorts first by name, and
-	// seed_probe_tier_c_child, which has an insert trigger, needs a row of it, so it is a table a
-	// trigger's table needs. seed_probe_tier_b_source's insert trigger fills it, and the source,
-	// whose parents are placed from the start, is written before it all the same: the filled
-	// table holds only the source's two rows when the seed reaches it, and the child takes its
-	// two rows from them. Four rows in the filled table would mean the seed wrote it first.
 	t.Run("a ready trigger's table is written before a table another trigger's table needs", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1836,9 +1921,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_tier_a_filled already holds 2 row(s)")
 	})
 
-	// The order counts only the triggers whose tgtype has the INSERT bit (seedTables): a filled
-	// table with an update trigger of its own, which sorts before the source, is still written
-	// after the source, so it holds the trigger's two rows and none of the seed's.
 	t.Run("a filled table's update trigger does not move it first", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1864,11 +1946,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_upd_a_filled already holds 2 row(s)")
 	})
 
-	// The judgment at the end: seed_probe_late_a_filled and seed_probe_late_b_source each have an
-	// insert trigger, so the name order reaches the filled table first, while it is empty, and
-	// refuses the seed's row, since the seed has no value for its xid8 column. The source's
-	// trigger then fills it, so once every table is written the seed answers no error; the refusal
-	// is in its log.
 	t.Run("a table refused when the seed reaches it and filled by a later table's trigger passes", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1905,8 +1982,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 // commit id.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
-	// This comparison reads the fetched commits, so every git child stands in the checkout
-	// rather than Bazel's runfiles directory and writes nothing there.
 	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
 		root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
 		commit := testbaseline.Git(t, root, "rev-parse", "--verify", revision+"^{commit}")
@@ -1941,13 +2016,8 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	}
 }
 
-// applyOrderPackage is this package's directory below the repository's root, where a commit and
-// the change base's repository hold its migrations/.
 const applyOrderPackage = "packages/envoy/internal/dispatch/store"
 
-// migrationSetDigest is the count of the files of set's migrations/ and the sha256 of the lines
-// `<the file's sha256>  <its name>`, one a file in name order, as sha256sum writes them, so a
-// reader recomputes it with git and sha256sum for the commit it expects the test to have compared.
 func migrationSetDigest(t *testing.T, set fs.FS) string {
 	t.Helper()
 	entries, err := fs.ReadDir(set, "migrations")
@@ -1965,8 +2035,6 @@ func migrationSetDigest(t *testing.T, set fs.FS) string {
 	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String())))
 }
 
-// dropCensusCompanions leaves out of a base's files the census companions that a base predating
-// their removal still holds, which its loader accepted; the head must satisfy today's loader.
 func dropCensusCompanions(files fstest.MapFS) {
 	for name := range files {
 		if strings.HasSuffix(name, ".census.sql") {
@@ -1975,13 +2043,6 @@ func dropCensusCompanions(files fstest.MapFS) {
 	}
 }
 
-// changeBaseMigrations reads the change base's migrations from @dispatch_migrations_base
-// (bazel/change_base.bzl), the repository that MODULE.bazel fills from LEGION_BASE_SHA, the change
-// base CI names (.github/scripts/with-legion-base.sh), and whose state file
-// DISPATCH_MIGRATION_BASE_STATE names in the test's runfiles: under state base, each file of the
-// base's migrations/, served as migrations/, and a line naming it for the log. A run with no such
-// repository, or whose repository holds no base (state none or unset), named no base, which skips
-// the test outside CI and fails it in CI.
 func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	t.Helper()
 	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
@@ -2021,6 +2082,20 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	}
 	dropCensusCompanions(files)
 	return files, "the change base's migrations in @dispatch_migrations_base"
+}
+
+// TestTheApplyOrderTestPrioritizesNewerMergedMigrations checks the order across multiple additions.
+func TestTheApplyOrderTestPrioritizesNewerMergedMigrations(t *testing.T) {
+	t.Parallel()
+	base := []pgmigrate.Migration{{Version: 3, Name: "older"}, {Version: 5, Name: "newer"}}
+	head := []pgmigrate.Migration{{Version: 1, Name: "first"}, {Version: 2, Name: "second"}, base[0], base[1]}
+	pairs, _, err := applyOrderPairs(base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePairs(t, applyOrderResult{pairs: pairs},
+		[2]string{"first", "newer"}, [2]string{"second", "newer"},
+		[2]string{"first", "older"}, [2]string{"second", "older"})
 }
 
 // The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and
@@ -2107,8 +2182,8 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 		t.Fatal("pg_dump with no --restrict-key wrote two equal dumps, so the test shows no restrict key left out")
 	}
 
-	if difference := applyOrderDifference(t, ctx, first, second, nil); difference != "" {
-		t.Errorf("one order applied twice differs: %s", difference)
+	if difference := applyOrderDifference(t, ctx, first, second, nil); difference.summary != "" {
+		t.Errorf("one order applied twice differs: %s", difference.summary)
 	}
 }
 
@@ -2141,7 +2216,6 @@ func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.
 
 	t.Run("each order's own text passes", func(t *testing.T) {
 		t.Parallel()
-		// The hook runs on one clone at a time, so the map needs no lock.
 		recorded := map[string][]string{}
 		result := compare(t, func(ctx context.Context, order string, store *Store) error {
 			var checksum string
@@ -2254,13 +2328,31 @@ func TestTheApplyOrderTestFindsAPairWhoseOrdersLeaveDifferentSchemas(t *testing.
 	base := map[string]string{
 		"0001_t.up.sql":         "create table t (c integer)",
 		"0003_default_2.up.sql": "alter table t alter column c set default 2",
+		"0004_later.up.sql":     "create table later (x integer)",
 	}
 	result := compareApplyOrders(t, context.Background(), craftedSet(base),
 		craftedSet(base, map[string]string{"0002_default_1.up.sql": "alter table t alter column c set default 1"}),
 		seedStatements("insert into t (c) values (0)"), nil)
-	requirePairs(t, result, [2]string{"0002_default_1.up.sql", "0003_default_2.up.sql"})
-	requireDifferenceNames(t, result, "0002_default_1.up.sql", "0003_default_2.up.sql",
+	requirePairs(t, result, [2]string{"0002_default_1.up.sql", "0004_later.up.sql"},
+		[2]string{"0002_default_1.up.sql", "0003_default_2.up.sql"})
+	requireDifferenceNames(t, result, "the pair 0002_default_1.up.sql and 0003_default_2.up.sql",
 		"\n-    c integer DEFAULT 1\n", "\n+    c integer DEFAULT 2\n")
+}
+
+// TestTheApplyOrderTestKeepsSchemaObjectIdentity distinguishes the same edit on two tables.
+func TestTheApplyOrderTestKeepsSchemaObjectIdentity(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_tables.up.sql":    "create table t (c integer); create table u (c integer)",
+		"0003_default_t.up.sql": "alter table t alter column c set default 2",
+		"0004_default_u.up.sql": "alter table u alter column c set default 2",
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_default_both.up.sql": "alter table t alter column c set default 1; alter table u alter column c set default 1",
+	})
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seedStatements(), nil)
+	requireDifferenceNames(t, result, "no pair reproduced the whole orders' difference",
+		"CREATE TABLE public.t", "CREATE TABLE public.u")
 }
 
 // Where the head adds two migrations, the pair-by-pair search names the pair that diverges and
@@ -2287,25 +2379,663 @@ func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
 	}
 }
 
+// TestTheApplyOrderTestComparesGraphFactHistory checks order within and across predicates.
+func TestTheApplyOrderTestComparesGraphFactHistory(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		baseNode string
+		differs  bool
+	}{
+		{name: "independent predicates commute", baseNode: "node-b"},
+		{name: "the order of values for one predicate matters", baseNode: "node-a", differs: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			base := map[string]string{
+				"0001_graph.up.sql": `create table graph_tuples (
+					seq bigserial primary key, from_kind text not null, from_id text not null,
+					kind text not null, to_id text not null,
+					to_kind text not null default 'value', source_event bigint not null default 0
+				)`,
+				"0003_base_fact.up.sql": fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_id)
+					values ('attribute', '%s', 'version', 'base')`, test.baseNode),
+			}
+			head := craftedSet(base, map[string]string{
+				"0002_added_fact.up.sql": `insert into graph_tuples (from_kind, from_id, kind, to_id)
+					values ('attribute', 'node-a', 'version', 'added')`,
+			})
+			result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seedStatements(), nil)
+			requirePairs(t, result, [2]string{"0002_added_fact.up.sql", "0003_base_fact.up.sql"})
+			if test.differs {
+				requireDifferenceNames(t, result, "the pair 0002_added_fact.up.sql and 0003_base_fact.up.sql", "the rows of graph_tuples differ")
+			} else if result.difference != "" {
+				t.Errorf("independent facts differ across the two orders: %s", result.difference)
+			}
+		})
+	}
+}
+
+// TestTheApplyOrderTestLimitsGraphSequenceNormalization isolates each condition of the projection.
+func TestTheApplyOrderTestLimitsGraphSequenceNormalization(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		baseRows string
+		headRow  string
+		differs  bool
+	}{
+		{"two predicates of the same subject", "('attribute', 'a', 'status', 'value', 'base', 0)",
+			"('attribute', 'a', 'version', 'value', 'head', 0)", false},
+		{"supertag value histories", "('supertag', 'a', 'version', 'value', 'base', 0)",
+			"('supertag', 'b', 'version', 'value', 'head', 0)", false},
+		{"different node kinds with the same ID", "('attribute', 'a', 'version', 'value', 'base', 0)",
+			"('supertag', 'a', 'version', 'value', 'head', 0)", false},
+		{"attribute relations", "('attribute', 'a', 'attribute_of', 'supertag', 'tag', 0)",
+			"('attribute', 'b', 'attribute_of', 'supertag', 'tag', 0)", true},
+		{"event-backed schema values", "('attribute', 'a', 'version', 'value', 'base', 1)",
+			"('attribute', 'b', 'version', 'value', 'head', 2)", true},
+		{"value facts of a block", "('block', 'a', 'version', 'value', 'base', 0)",
+			"('block', 'b', 'version', 'value', 'head', 0)", true},
+		{"mixed predicate history", "('attribute', 'a', 'version', 'value', 'base', 0), ('attribute', 'a', 'version', 'supertag', 'tag', 0)",
+			"('attribute', 'b', 'version', 'value', 'head', 0)", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			const insert = "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event) values "
+			base := map[string]string{
+				"0001_graph.up.sql": `create table graph_tuples (
+					seq bigserial primary key, from_kind text not null, from_id text not null,
+					kind text not null, to_kind text not null, to_id text not null, source_event bigint not null
+				)`,
+				"0003_base_fact.up.sql": insert + test.baseRows,
+			}
+			head := craftedSet(base, map[string]string{"0002_added_fact.up.sql": insert + test.headRow})
+			seed := seedStatements(insert + "('attribute', 'a', 'other_predicate', 'supertag', 'seed-tag', 0)")
+			result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seed, nil)
+			if test.differs {
+				requireDifferenceNames(t, result, "the pair 0002_added_fact.up.sql and 0003_base_fact.up.sql",
+					"the rows of graph_tuples differ")
+			} else if result.difference != "" {
+				t.Errorf("independent facts differ across the two orders: %s", result.difference)
+			}
+		})
+	}
+}
+
+// TestTheApplyOrderTestKeepsGraphHistoryPositionsWhenCloneGroupsVary protects history rank from null masking.
+func TestTheApplyOrderTestKeepsGraphHistoryPositionsWhenCloneGroupsVary(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_graph.up.sql": `create table graph_tuples (
+			seq bigserial primary key, from_kind text not null, from_id text not null,
+			kind text not null, to_id text not null,
+			to_kind text not null default 'value', source_event bigint not null default 0
+		)`,
+		"0003_base_fact.up.sql": "insert into graph_tuples (from_kind, from_id, kind, to_id) values ('attribute', 'subject', 'version', 'base')",
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_added_fact.up.sql": "insert into graph_tuples (from_kind, from_id, kind, to_id) values ('attribute', 'subject', 'version', 'added')",
+	})
+	deployedClones := 0
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seedStatements(), func(ctx context.Context, order string, store *Store) error {
+		secondDeployed := false
+		if order == "deployed" {
+			deployedClones++
+			secondDeployed = deployedClones == 2
+		}
+		_, err := store.Pool.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_id) values
+			('attribute', 'control-a', 'first', 'control'),
+			('attribute', 'control-a', case when $1 then 'second' else 'first' end, 'control'),
+			('attribute', 'control-b', case when $1 then 'first' else 'second' end, 'control'),
+			('attribute', 'control-b', 'second', 'control')`, secondDeployed)
+		return err
+	})
+	requireDifferenceNames(t, result, "the rows of graph_tuples differ", "subject")
+	if result.varying["graph_tuples"]["seq"] {
+		t.Error("the projected graph history position is marked run-varying")
+	}
+}
+
+// TestTheApplyOrderTestKeepsFindingOrderWithinALens checks the order that lens readers expose.
+func TestTheApplyOrderTestKeepsFindingOrderWithinALens(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_graph.up.sql": `create table graph_tuples (
+			seq bigserial primary key, from_kind text not null, from_id text not null,
+			kind text not null, to_kind text not null, to_id text not null, source_event bigint not null
+		)`,
+		"0003_base_finding.up.sql": `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event)
+			values ('block', 'base-finding', 'part_of', 'lens', 'one-lens', 0)`,
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_added_finding.up.sql": `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event)
+			values ('block', 'added-finding', 'part_of', 'lens', 'one-lens', 0)`,
+	})
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seedStatements(), nil)
+	requireDifferenceNames(t, result, "the pair 0002_added_finding.up.sql and 0003_base_finding.up.sql",
+		"the rows of graph_tuples differ", "(1,block,base-finding", "(1,block,added-finding")
+}
+
+// TestTheApplyOrderTestReportsTheWholeSetDifference checks that a replay cannot replace unrelated evidence.
+// receipt copies t's n at 0006 and 0007 drops it, so the replay of 0002 and 0006 alone sees it
+// differ, 2 in the deployed order and 3 in the fresh one. That is an order difference, which the
+// replay reads by value; a clock value there it would read on whether it is null
+// (replayApplyOrderPair), and see no difference.
+func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name         string
+		doubleAgain  bool
+		wantEvidence string
+	}{
+		{
+			name:         "skip an unrelated replay and find a matching pair",
+			wantEvidence: "the pair 0002_increment.up.sql and 0005_double.up.sql",
+		},
+		{
+			name:         "retain the whole difference when no pair matches",
+			doubleAgain:  true,
+			wantEvidence: "no pair reproduced the whole orders' difference",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			base := map[string]string{
+				"0001_t.up.sql":      "create table t (n integer not null)",
+				"0005_double.up.sql": "update t set n = 2 * n",
+				"0006_receipt.up.sql": `create table receipt (n integer not null);
+					insert into receipt select n from t`,
+				"0007_drop_receipt.up.sql": "drop table receipt",
+			}
+			wantDeployed, wantFresh := 3, 4
+			if test.doubleAgain {
+				base["0008_double_again.up.sql"] = "update t set n = 2 * n"
+				wantDeployed, wantFresh = 5, 8
+			}
+			head := craftedSet(base, map[string]string{
+				"0002_increment.up.sql": "update t set n = n + 1",
+			})
+			result := compareApplyOrders(t, t.Context(), craftedSet(base), head,
+				seedStatements("insert into t (n) values (1)"), nil)
+			requireDifferenceNames(t, result, test.wantEvidence,
+				fmt.Sprintf("t: row 1 of its rows in the order of their text is (%d) in the deployed order and (%d) in the fresh order", wantDeployed, wantFresh))
+			if strings.Contains(result.difference, "the rows of receipt differ") {
+				t.Errorf("a replay-only difference replaced the whole-set evidence: %s", result.difference)
+			}
+		})
+	}
+}
+
+// A table a later migration drops has no column among the whole set's run-varying ones, so a
+// replay that still holds it reads its clock column by value unless the replay names that column
+// itself. Here the base's 0003 doubles t and records it in f, a row in the shape of
+// search_items_bm25_fill with completed_at = now() (20261213152844), and 0004 drops f
+// (20261217064910); the head adds n + 1 at 0002. The whole set differs on t alone, 3 in the
+// deployed order and 4 in the fresh one, and the replay of 0002 and 0003 reproduces it, with
+// f.completed_at, and only it, read on whether it is null. The control copies t's n into f, a real
+// order difference in another column of f: the replay reports f's row by that column, and no
+// pair reproduces the whole set's difference.
+func TestTheApplyOrderTestReplayReadsAClockColumnOfATableTheSetDrops(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, fillN, wantEvidence, wantReplay string
+	}{
+		{
+			name:         "a clock column alone",
+			fillN:        "null",
+			wantEvidence: "the pair 0002_increment.up.sql and 0003_fill.up.sql reproduces the whole-set difference",
+		},
+		{
+			name:         "control: an order difference in another column",
+			fillN:        "(select n from t)",
+			wantEvidence: "no pair reproduced the whole orders' difference",
+			wantReplay:   "f: row 1 of its rows in the order of their text is (t,2,t,f) in the deployed order and (t,4,t,f) in the fresh order",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			base := map[string]string{
+				"0001_t.up.sql": "create table t (n integer not null)",
+				"0003_fill.up.sql": `update t set n = 2 * n;
+					create table f (singleton boolean primary key default true check (singleton), n integer,
+						done boolean not null, completed_at timestamptz);
+					insert into f (n, done, completed_at) values (` + test.fillN + `, true, now())`,
+				"0004_drop_fill.up.sql": "drop table f",
+			}
+			result := compareApplyOrders(t, t.Context(), craftedSet(base),
+				craftedSet(base, map[string]string{"0002_increment.up.sql": "update t set n = n + 1"}),
+				seedStatements("insert into t (n) values (1)"), nil)
+			requirePairs(t, result, [2]string{"0002_increment.up.sql", "0004_drop_fill.up.sql"},
+				[2]string{"0002_increment.up.sql", "0003_fill.up.sql"})
+			requireDifferenceNames(t, result, test.wantEvidence,
+				"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
+
+			replay, err := result.replay(t.Context(), result.pairs[1])
+			if err != nil {
+				t.Fatalf("replay 0002 and 0003: %v", err)
+			}
+			if want := (runVaryingColumns{"f": {"completed_at": true}}); !maps.EqualFunc(replay.learned, want, maps.Equal) {
+				t.Errorf("the replay of 0002 and 0003 reads %v on whether each value is null, want %v", replay.learned, want)
+			}
+			if test.wantReplay == "" {
+				if _, differs := replay.tables["f"]; differs {
+					t.Errorf("the replay of 0002 and 0003 reports f, whose orders differ only in completed_at's clock: %s", replay.summary)
+				}
+			} else if !strings.Contains(replay.summary, test.wantReplay) {
+				t.Errorf("the replay of 0002 and 0003 reports:\n%s\nwant it to name %q", replay.summary, test.wantReplay)
+			}
+		})
+	}
+}
+
+// TestTheApplyOrderTestDoesNotAttributeAPartialReplay holds attribution to more than the first differing row.
+func TestTheApplyOrderTestDoesNotAttributeAPartialReplay(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":             "create table t (id integer primary key, n integer not null)",
+		"0003_double_first.up.sql":  "update t set n = 2 * n where id = 1",
+		"0004_double_second.up.sql": "update t set n = 2 * n where id = 2",
+	}
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), craftedSet(base, map[string]string{
+		"0002_increment.up.sql": "update t set n = n + 1",
+	}), seedStatements("insert into t values (1, 1), (2, 1)"), nil)
+	requireDifferenceNames(t, result, "no pair reproduced the whole orders' difference",
+		"t: row 1 of its rows in the order of their text is (1,3) in the deployed order and (1,4) in the fresh order")
+	if strings.Contains(result.difference, "the pair 0002_increment.up.sql and") {
+		t.Errorf("a pair reproduced only one of the two changed rows: %s", result.difference)
+	}
+}
+
+// TestTheApplyOrderTestReportsEveryDifferingTable checks the fallback after two partial replays.
+func TestTheApplyOrderTestReportsEveryDifferingTable(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_tables.up.sql":   "create table t (n integer); create table u (n integer)",
+		"0003_double_t.up.sql": "update t set n = 2 * n",
+		"0004_double_u.up.sql": "update u set n = 2 * n",
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_increment.up.sql": "update t set n = n + 1; update u set n = n + 1",
+	})
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), head,
+		seedStatements("insert into t values (1); insert into u values (1)"), nil)
+	requireDifferenceNames(t, result, "no pair reproduced the whole orders' difference",
+		"the rows of t differ", "the rows of u differ")
+}
+
+// TestTheApplyOrderTestReportsWholeDifferenceWhenPairCannotRun checks replay past a missing prerequisite.
+func TestTheApplyOrderTestReportsWholeDifferenceWhenPairCannotRun(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":      "create table t (n integer not null)",
+		"0004_double.up.sql": "update t set n = 2 * n",
+	}
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), craftedSet(base, map[string]string{
+		"0002_aux.up.sql":       "create table aux (n integer)",
+		"0003_increment.up.sql": "insert into aux values (1); update t set n = n + 1",
+	}), seedStatements("insert into t values (1)"), nil)
+	requireDifferenceNames(t, result, "the pair 0003_increment.up.sql and 0004_double.up.sql",
+		"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
+}
+
+// TestTheApplyOrderTestRetainsWholeEvidenceAfterReplayBudgetStops exercises an expired replay.
+func TestTheApplyOrderTestRetainsWholeEvidenceAfterReplayBudgetStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pairs := []applyOrderPair{{}}
+	got := divergentPair(t, ctx, pairs, applyOrderEvidence{summary: "the rows of t differ"}, func(context.Context, applyOrderPair) (applyOrderEvidence, error) {
+		t.Fatal("replay started after the budget expired")
+		return applyOrderEvidence{}, nil
+	})
+	if want := "Pair replay stopped after attempting 0 of 1 pairs (context canceled). Whole-set difference: the rows of t differ"; got != want {
+		t.Errorf("replay report = %q, want %q", got, want)
+	}
+}
+
+// TestTheApplyOrderTestAttributesThePairAfterItsReplayBudgetStops cancels after replay has evidence to return.
+func TestTheApplyOrderTestAttributesThePairAfterItsReplayBudgetStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pair := applyOrderPair{
+		added: pgmigrate.Migration{Name: "0002_added.up.sql"},
+		base:  pgmigrate.Migration{Name: "0003_merged.up.sql"},
+	}
+	whole := applyOrderEvidence{summary: "the schemas differ", schemas: [2]string{"default 1", "default 2"}}
+	got := divergentPair(t, ctx, []applyOrderPair{pair}, whole, func(replayCtx context.Context, _ applyOrderPair) (applyOrderEvidence, error) {
+		cancel()
+		if err := replayCtx.Err(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("replay context after cancellation: %v", err)
+		}
+		return whole, nil
+	})
+	if want := "the pair 0002_added.up.sql and 0003_merged.up.sql reproduces the whole-set difference: the schemas differ"; got != want {
+		t.Errorf("replay report = %q, want %q", got, want)
+	}
+}
+
+type replayRowDescription struct{}
+
+type cancelAfterReplayRowDescription struct{ cancel context.CancelFunc }
+
+func (c cancelAfterReplayRowDescription) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "select t.*::text from (") {
+		return context.WithValue(ctx, replayRowDescription{}, true)
+	}
+	return ctx
+}
+
+func (c cancelAfterReplayRowDescription) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(replayRowDescription{}) != nil && data.Err == nil {
+		c.cancel()
+	}
+}
+
+// TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation waits for PostgreSQL to finish the last row read.
+func TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH")
+	}
+	deployed := openEmptyTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fresh := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = cancelAfterReplayRowDescription{cancel: cancel}
+	})
+	for i, database := range []*Store{deployed, fresh} {
+		if _, err := database.Pool.Exec(ctx, fmt.Sprintf("create table t (n integer); insert into t values (%d)", i+1)); err != nil {
+			t.Fatalf("seed comparison database %d: %v", i, err)
+		}
+	}
+	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, nil)
+	if err != nil {
+		t.Fatalf("completed row comparison returned %v", err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("the comparison did not cancel after reading the diagnostic row")
+	}
+	if pair, ok := evidence.tables["t"]; !ok || pair[0] == pair[1] || pair[0].rows != 1 || pair[1].rows != 1 {
+		t.Fatalf("expected two different one-row digests for t, got %v", evidence.tables)
+	}
+	requireDifferenceNames(t, applyOrderResult{difference: evidence.summary},
+		"the rows of t differ", "(1) in the deployed order and (2) in the fresh order")
+}
+
+// TestTheApplyOrderTestCancelsSchemaDump checks that a replay deadline reaches pg_dump.
+func TestTheApplyOrderTestCancelsSchemaDump(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH")
+	}
+	store := openEmptyTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := applyOrderSchemaDifference(ctx, store, store); !errors.Is(err, context.Canceled) {
+		t.Errorf("schema comparison returned %v, want context cancellation", err)
+	}
+}
+
+// TestTheApplyOrderTestWaitsForCloneCreationBeforeDropping checks that cleanup cannot overtake creation.
+func TestTheApplyOrderTestWaitsForCloneCreationBeforeDropping(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	admin := adminDatabaseURL(t)
+	name, err := testdb.NewDatabaseName("dispatch_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer creator.Close(context.Background())
+	t.Cleanup(func() {
+		if err := dropApplyOrderReplayCopy(admin, name, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := creator.Exec(ctx, lockReplayCopySQL, name); err != nil {
+		t.Fatal(err)
+	}
+	dropped := make(chan error, 1)
+	go func() { dropped <- dropApplyOrderReplayCopy(admin, name, nil) }()
+	testwait.Eventually(t, "replay cleanup to wait on the creator's lock", func() bool {
+		select {
+		case err := <-dropped:
+			t.Fatalf("cleanup returned before the creator released its lock: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := creator.QueryRow(ctx, `select exists (
+			select from pg_stat_activity where wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))
+		)`, creator.PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	if _, err := creator.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := creator.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-dropped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	observer, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(context.Background())
+	var exists bool
+	if err := observer.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Error("cleanup left the replay database behind")
+	}
+}
+
 // The real path, at a head that adds no migration: the base is the set this binary embeds without
 // 20261125163551_asks_node_index (its up and down files), as a branch that added that migration
 // before every later one merged would see it, and the head is the whole set.
 // The pairs are that migration and every later one,
 // and the comparison runs over the seed of the real prefix's tables, a non-transactional index in
 // the runner, and the dumps and digests of every real table, and finds both orders equal.
+// Both sides leave out the set's baselines (pgmigrate.WithoutBaselines): its subject is one pair of
+// ordinary files, and a base that lacks a file a baseline covers is a set Load refuses, while a
+// baseline in the head alone would be one more added migration, paired with every file above it.
+// The test then replays the pair of that migration and 20261213152844_search_items_bm25_counts,
+// as a comparison that found a whole-set difference would: the file writes
+// search_items_bm25_fill.completed_at with now() where search_items is empty, as it is in each
+// replay database, and 20261217064910 drops the table, so the whole set's run-varying columns do
+// not name it. The replay names that column, and no other of the table, and finds both orders
+// equal.
 func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	t.Parallel()
 	const added, addedVersion = "20261125163551_asks_node_index.up.sql", 20261125163551
-	base := migrationSubset(t, migrationFiles, func(version int) bool { return version != addedVersion })
-	result := compareApplyOrders(t, context.Background(), base, migrationFiles, seedEveryTable(t.Logf), nil)
+	const fill = "20261213152844_search_items_bm25_counts.up.sql"
+	set := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
+	base := migrationSubset(t, set, func(version int) bool { return version != addedVersion })
+	result := compareApplyOrders(t, context.Background(), base, set, seedEveryTable(t.Logf), nil)
 	var want [][2]string
-	for _, migration := range shippedMigrations(t) {
-		if migration.Version > addedVersion {
+	for _, migration := range slices.Backward(shippedMigrations(t)) {
+		if migration.Version > addedVersion && migration.Baseline == nil {
 			want = append(want, [2]string{added, migration.Name})
 		}
 	}
 	requirePairs(t, result, want...)
 	if result.difference != "" {
 		t.Error(result.difference)
+	}
+
+	at := slices.IndexFunc(result.pairs, func(pair applyOrderPair) bool { return pair.base.Name == fill })
+	if at < 0 {
+		t.Fatalf("no pair of %s and %s", added, fill)
+	}
+	replay, err := result.replay(t.Context(), result.pairs[at])
+	if err != nil {
+		t.Fatalf("replay %s and %s: %v", added, fill, err)
+	}
+	if got, want := replay.learned["search_items_bm25_fill"], map[string]bool{"completed_at": true}; !maps.Equal(got, want) {
+		t.Errorf("the replay of %s and %s reads the columns %v of search_items_bm25_fill on whether each value is null, want %v", added, fill, got, want)
+	}
+	if replay.summary != "" {
+		t.Errorf("the replay of %s and %s differs: %s", added, fill, replay.summary)
+	}
+}
+
+// An empty prefix and a head that adds a baseline: the base holds 0002_t and 0003_u, and the head
+// adds 0001_v below them and 0004_baseline, which covers all three. The fresh order starts from the
+// baseline on a version table that records nothing, and records every row in the baseline's one
+// transaction; the deployed order applies the three files, each in a transaction of its own, and
+// records the baseline. The comparison finds the two databases equal. Its control is the same head
+// with a baseline that creates no v: the comparison finds the schemas differ, naming the table.
+func TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0002_t.up.sql": "create table t (n integer not null);\n",
+		"0003_u.up.sql": "create table u (n integer not null);\n",
+	}
+	added := map[string]string{"0001_v.up.sql": "create table v (n integer not null);\n"}
+	compare := func(t *testing.T, body string) applyOrderResult {
+		t.Helper()
+		head := craftedSet(base, added)
+		ordinary, err := pgmigrate.LoadBuilt(head, "migrations")
+		if err != nil {
+			t.Fatalf("load the files the baseline covers: %v", err)
+		}
+		covers := make([]pgmigrate.Covered, 0, len(ordinary))
+		for _, migration := range ordinary {
+			covers = append(covers, pgmigrate.CoveredRecord(migration))
+		}
+		head["migrations/0004_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, body))}
+		transactions := map[string][]int{}
+		result := compareApplyOrders(t, context.Background(), craftedSet(base), head, seedStatements(),
+			func(ctx context.Context, order string, store *Store) error {
+				var count int
+				err := store.Pool.QueryRow(ctx, "select count(distinct applied_at) from schema_migrations").Scan(&count)
+				transactions[order] = append(transactions[order], count)
+				return err
+			})
+		requirePairs(t, result, [2]string{"0001_v.up.sql", "0003_u.up.sql"}, [2]string{"0001_v.up.sql", "0002_t.up.sql"})
+		if fresh := transactions["fresh"]; !slices.Equal(fresh, []int{1}) {
+			t.Errorf("the fresh order's clone records its rows in %v transactions, want the baseline's one", fresh)
+		}
+		for _, count := range transactions["deployed"] {
+			if count < 2 {
+				t.Errorf("a clone of the deployed order records its rows in %d transaction, want one for each file it applied", count)
+			}
+		}
+		return result
+	}
+	t.Run("a baseline that builds what its files build agrees", func(t *testing.T) {
+		t.Parallel()
+		if result := compare(t, base["0002_t.up.sql"]+base["0003_u.up.sql"]+added["0001_v.up.sql"]); result.difference != "" {
+			t.Errorf("the baseline's path and the files' path differ: %s", result.difference)
+		}
+	})
+	t.Run("control: a baseline that leaves out v differs, naming it", func(t *testing.T) {
+		t.Parallel()
+		requireDifferenceNames(t, compare(t, base["0002_t.up.sql"]+base["0003_u.up.sql"]), "CREATE TABLE public.v (")
+	})
+}
+
+const applyOrderBaselineAdded = "update t set n = n + 1;\n"
+
+func applyOrderBaselineBase(t *testing.T, edit bool) (map[string]string, pgmigrate.Covered) {
+	t.Helper()
+	files := map[string]string{
+		"0002_t.up.sql": "create table t (n integer not null);\n",
+		"0003_u.up.sql": "create table u (n integer not null);\n",
+	}
+	ordinary, err := pgmigrate.LoadBuilt(craftedSet(files), "migrations")
+	if err != nil {
+		t.Fatalf("load the files the baseline covers: %v", err)
+	}
+	covers := make([]pgmigrate.Covered, 0, len(ordinary))
+	for _, migration := range ordinary {
+		covers = append(covers, pgmigrate.CoveredRecord(migration))
+	}
+	files["0004_baseline.up.sql"] = baselineText(covers, files["0002_t.up.sql"]+files["0003_u.up.sql"]+"create table "+baselineRunnerCheckpoint(4)+" ();\n")
+	u := covers[1]
+	if edit {
+		files["0003_u.up.sql"] = "-- replaces: " + u.Identity.String() + "\n" + files["0003_u.up.sql"] + "-- an edit of a comment\n"
+	}
+	files["0006_w.up.sql"] = "update t set n = n + 2;\n"
+	return files, u
+}
+
+func compareOverABaselineBase(t *testing.T, base map[string]string, hook afterApply) applyOrderResult {
+	t.Helper()
+	checkpoint := baselineRunnerCheckpoint(4)
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{"0005_x.up.sql": applyOrderBaselineAdded}),
+		seedStatements("insert into t (n) values (1)"), func(ctx context.Context, order string, store *Store) error {
+			var built bool
+			if err := store.Pool.QueryRow(ctx, "select to_regclass($1) is not null", checkpoint).Scan(&built); err != nil {
+				return err
+			}
+			if !built {
+				return fmt.Errorf("the clone holds no %s, so the seeded prefix was not built from 0004_baseline", checkpoint)
+			}
+			if hook == nil {
+				return nil
+			}
+			return hook(ctx, order, store)
+		})
+	requirePairs(t, result, [2]string{"0005_x.up.sql", "0006_w.up.sql"})
+	return result
+}
+
+// A migration added over a base whose prefix holds a baseline: the seeded database starts from the
+// baseline, both orders move it forward file by file, and the one pair commutes.
+func TestTheApplyOrderTestPassesAMigrationAddedOverABaseThatHoldsABaseline(t *testing.T) {
+	t.Parallel()
+	base, _ := applyOrderBaselineBase(t, false)
+	if result := compareOverABaselineBase(t, base, nil); result.difference != "" {
+		t.Errorf("the pair over a base that holds a baseline differs: %s", result.difference)
+	}
+}
+
+// A file a baseline covers, edited after the cut as the edit rule permits, keeps the applied text
+// the baseline pinned in a database the baseline built: the seeded database recorded the version
+// from the baseline's covers line, and the edited file accepts that text, so each clone is held to
+// it rather than to the file's own text, and the comparison passes. The control holds the same
+// clones to each version's own file, the rule before a baseline could build the prefix: it reports
+// version 3 in each clone, with the pinned text and the edited file's.
+func TestTheApplyOrderTestHoldsACoveredRowToItsPinnedText(t *testing.T) {
+	t.Parallel()
+	base, pinned := applyOrderBaselineBase(t, true)
+	ownText := map[int]appliedFile{5: {name: "0005_x.up.sql", checksum: pgmigrate.Checksum([]byte(applyOrderBaselineAdded))}}
+	for name, text := range base {
+		version, err := strconv.Atoi(name[:4])
+		if err != nil {
+			t.Fatalf("%s does not begin with a version: %v", name, err)
+		}
+		ownText[version] = appliedFile{name: name, checksum: pgmigrate.Checksum([]byte(text))}
+	}
+	ownTextMismatches := map[string][]string{}
+	result := compareOverABaselineBase(t, base, func(ctx context.Context, order string, store *Store) error {
+		ownTextMismatches[order] = append(ownTextMismatches[order], appliedChecksumMismatches(t, ctx, store, "the "+order+" order's clone", ownText)...)
+		return nil
+	})
+	if result.difference != "" {
+		t.Errorf("the comparison refuses the covered row the baseline recorded with its pinned text: %s", result.difference)
+	}
+	for order, clones := range map[string]int{"deployed": 2, "fresh": 1} {
+		line := "the " + order + " order's clone records version 3 with the applied_checksum " + pinned.Applied +
+			", and the file it applied, 0003_u.up.sql, has the checksum " + ownText[3].checksum
+		if got, want := ownTextMismatches[order], slices.Repeat([]string{line}, clones); !slices.Equal(got, want) {
+			t.Errorf("control: each version held to its own file reports, in the %s order:\n%s\nwant:\n%s", order, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
 	}
 }

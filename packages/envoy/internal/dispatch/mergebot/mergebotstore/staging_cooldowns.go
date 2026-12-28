@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// This is a deadline derived only from the database ending and a capped level.
 const stagingCooldownUntil = `(s.ended_at+case when s.cooldown_count<=1 then interval '30 minutes' when s.cooldown_count=2 then interval '1 hour' when s.cooldown_count=3 then interval '2 hours' else interval '4 hours' end)`
 const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
  and jsonb_path_query_array(s.members,'$[*].number')=to_jsonb($2::int[])

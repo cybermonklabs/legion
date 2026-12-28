@@ -6,13 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestStreamDropsASubscriberThatCannotKeepUp is the overflow contract every reader of a Stream
-// rests on: a subscriber whose channel is full is dropped and its channel closed, rather than
-// waited for. An events subscription ends with an ended frame when its channel closes, and the
-// page subscribes again from the last id it applied, which replays what it missed. Blocking
-// instead would hold the event stream relay -- one goroutine for the whole process -- behind the
-// slowest reader of any open page, and silently skipping the event would leave that page wrong
-// with no resubscribe to repair it.
 func TestStreamDropsASubscriberThatCannotKeepUp(t *testing.T) {
 	t.Parallel()
 	const buffer = 8
@@ -37,8 +30,6 @@ func TestStreamDropsASubscriberThatCannotKeepUp(t *testing.T) {
 	}
 }
 
-// TestStreamBuffersAsManyValuesAsItsSubscriberAsked: each subscriber chooses how far behind it may
-// fall, so a slow consumer with a large buffer survives a burst that drops one with a small buffer.
 func TestStreamBuffersAsManyValuesAsItsSubscriberAsked(t *testing.T) {
 	t.Parallel()
 	stream := NewStream[int]()
@@ -66,9 +57,6 @@ func TestStreamBuffersAsManyValuesAsItsSubscriberAsked(t *testing.T) {
 	}
 }
 
-// TestStreamCloseAllEndsEverySubscription: the event stream relay ends a generation's
-// subscriptions this way when the event log is reset under its cursor, so each page subscribes
-// again against the log as it now stands.
 func TestStreamCloseAllEndsEverySubscription(t *testing.T) {
 	t.Parallel()
 	stream := NewStream[model.Event]()

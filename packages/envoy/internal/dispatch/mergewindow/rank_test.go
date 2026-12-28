@@ -119,10 +119,10 @@ func TestTheFingerprintHashesTheRankButNotThePriority(t *testing.T) {
 // reads it. L (ACME-90, #1) is an unfinished start prerequisite of OTHER-10, at place 10, and the
 // unrelated K (ACME-50, #2) conflicts with it: L takes OTHER-10's place, so it holds K, and K's
 // line names whose rank L takes. Once OTHER-10 is done, its link lends nothing, and K holds L. Then
-// K's issue gets more dependents than the loader's bound: K's rank is not read, so neither gets a
-// new success, and each run names that rank and why. Negative controls: a window that reads each
-// issue's own row leaves K free and L held at the first pass; one that reads an unread rank as the
-// lowest frees L at the last.
+// K's issue and ACME-51 block each other, a cycle the loader refuses: K's rank is not read, so
+// neither gets a new success, and each run names that rank and why. Negative controls: a window
+// that reads each issue's own row leaves K free and L held at the first pass; one that reads an
+// unread rank as the lowest frees L at the last.
 func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -150,19 +150,45 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	h.Done("OTHER-10")
 	h.Pass()
 	w.require(t, "OTHER-10 done", create(l, "failure", "Held by #2"), create(k, "success", freeTitle(2)))
-	h.Dependents("ACME-50", "FAN", deliveryrank.MaxClosure+1)
+	h.Issue("ACME-51", "ACME", -1, "0051")
+	h.BlockedBy("ACME-50", "ACME-51")
+	h.BlockedBy("ACME-51", "ACME-50")
 	h.Pass()
-	unread := "Not judged: the delivery rank of the Dispatch issue of #2 (the dependency closure exceeds the delivery rank issue limit)"
-	w.require(t, "K's rank past the loader's bound", retitle(l, unread), create(k, "failure", unread))
+	unread := "Not judged: the delivery rank of the Dispatch issue of #2 (the delivery rank dependency closure contains a cycle)"
+	w.require(t, "K's rank in a cycle", retitle(l, unread), create(k, "failure", unread))
 }
 
-// The check run GitHub shows every reader of the repository names nothing of an issue of a private
-// project: neither the key nor the board rank of a pull request's own issue of a private project,
-// nor an issue of a private project whose rank it inherits, nor that issue's board rank. In each
-// row, own, the issue of #1, is an unfinished start prerequisite of waiter, one of the two is of
-// the private project PRIV, and the unrelated K (ACME-50, #2) conflicts with #1: #1 takes waiter's
-// rank, so it holds K. While PRIV is private, no title or summary holds any of forbidden, and each
-// summary holds whilePrivate; once PRIV is public, each run's summary is patched to hold oncePublic.
+func TestTheEvaluatorRanksAChildByItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Issue("ACME-10", "ACME", 2, "0010")
+	h.Issue("ACME-50", "ACME", 2, "0050")
+	h.Issue("ACME-90", "ACME", 2, "0090")
+	h.Exec(`update issues set parent_key = 'ACME-10' where key = 'ACME-90'`)
+
+	base := h.Origin.SHA("main")
+	child := h.Commit(base, "child edits s", map[string]string{"s.txt": "child\n"})
+	other := h.Commit(base, "other edits s", map[string]string{"s.txt": "other\n"})
+	h.Open(1, "ACME-90", child, "child", "main")
+	h.Open(2, "ACME-50", other, "other", "main")
+	h.Approve(1, child)
+	h.Approve(2, other)
+	h.Settle(1, child)
+	h.Settle(2, other)
+	h.Pass()
+	w := &writes{h: h}
+	w.require(t, "the child keeps its own place", create(child, "failure", "Held by #2"), create(other, "success", freeTitle(2)))
+}
+
+// On a private repository the check run GitHub shows every reader of the repository names nothing
+// of an issue of a private project: neither the key nor the board rank of a pull request's own
+// issue of a private project, nor an issue of a private project whose rank it inherits, nor that
+// issue's board rank. In each row, own, the issue of #1, is an unfinished start prerequisite of
+// waiter, one of the two is of the private project PRIV, and the unrelated K (ACME-50, #2)
+// conflicts with #1: #1 takes waiter's rank, so it holds K. While PRIV is private, no title or
+// summary holds any of forbidden, and each summary holds whilePrivate; once PRIV is public, each
+// run's summary is patched to hold oncePublic.
 func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -211,6 +237,7 @@ func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.SetPrivate(true)
 			w := &writes{h: h}
 			h.Exec(`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'PRIV', 'alice', 'private')`)
 			for _, i := range []issue{row.waiter, row.own, {"ACME-50", "ACME", "R0050"}} {

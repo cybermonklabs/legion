@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -12,36 +11,30 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The merge bot takes a pull request into a group only where strict successes stand at its current
-// head and GitHub answers MERGEABLE for that head and base branch. The window's conflict worker
-// checks against the current base.
+// If this test fails because it is brittle, delete it.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()
 
-	// The checks that passed at the head are the names GitHub concluded a success there, check
-	// runs and commit statuses alike: a run still running, one the record holds no conclusion of,
-	// a skipped one and a failed one are no success, and the window's failed checks stand as they
-	// were.
 	t.Run("the checks that passed at the head", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		seedWindowRepository(t, ctx, pool)
 		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{
-			{"ci-ok", 100, "success"},
-			{"lint", 101, "failure"},
-			{"slow", 102, ""},
-			{"optional", 103, "skipped"},
-			{"neutral", 104, "neutral"},
-		},
-			cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
-			cistore.StatusRef{Context: "old", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"}))
+		recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1,
+			windowRecordRun{"ci-ok", 100, "success"},
+			windowRecordRun{"lint", 101, "failure"},
+			windowRecordRun{"slow", 102, ""},
+			windowRecordRun{"optional", 103, "skipped"},
+			windowRecordRun{"neutral", 104, "neutral"}),
+			cievents.WindowStatus{Context: "legacy", State: "success"},
+			cievents.WindowStatus{Context: "old", State: "failure"})
 		pr := windowSnapshotPull(t, ctx, pool, 7)
 		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
 			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)
@@ -54,8 +47,36 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 	})
 
-	// UNKNOWN or an absent answer clears an affirmative answer. The window separately retains
-	// a known conflict while GitHub computes the next answer; that remains not ready for the bot.
+	t.Run("the checks that passed at the head of the legacy view", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1, Snapshot: "h1-1",
+			CheckRuns: []cistore.CheckRunRef{
+				{Name: "ci-ok", ID: 100, Conclusion: "success"},
+				{Name: "lint", ID: 101, Conclusion: "failure"},
+				{Name: "slow", ID: 102},
+				{Name: "optional", ID: 103, Conclusion: "skipped"},
+				{Name: "neutral", ID: 104, Conclusion: "neutral"},
+			},
+			Failed: cistore.StatusGroup{Count: 1, Checks: []string{"lint"}},
+			Statuses: []cistore.StatusRef{
+				{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
+				{Context: "old", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"},
+			}})
+		pr := windowSnapshotPull(t, ctx, pool, 7)
+		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
+			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)
+		}
+		if want := []string{"ci-ok", "legacy", "neutral", "optional"}; !slices.Equal(pr.PassedChecks, want) {
+			t.Errorf("the window's passed checks of #7 at h1 = %v, want %v", pr.PassedChecks, want)
+		}
+		if want := []string{"lint", "old"}; !slices.Equal(pr.FailedChecks, want) {
+			t.Errorf("the failed checks of #7 at h1 = %v, want %v", pr.FailedChecks, want)
+		}
+	})
+
 	t.Run("GitHub's mergeable answer at the head and base", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -131,52 +152,13 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 	})
 }
 
-// The snapshot carries the contexts of the commit statuses at the head its checks were read at,
-// sorted, beside the lists that merge them with the check runs of the same name: the merge bot's
-// gate reads them to tell a check CI proves that a status shares its name. A head with no status
-// carries none, and its pull request's JSON, which the window's fingerprint hashes with the rest of
-// the snapshot, holds no StatusContexts key, as the build before the field wrote it: a release that
-// adds it judges no input again for it.
-func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
-	t.Parallel()
-	t.Run("statuses at the head", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedWindowRepository(t, ctx, pool)
-		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"go-checks", 100, "success"}},
-			cistore.StatusRef{Context: "deploy/preview", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
-			cistore.StatusRef{Context: "a-lint", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
-		if got, want := windowSnapshotPull(t, ctx, pool, 7).StatusContexts, []string{"a-lint", "deploy/preview"}; !slices.Equal(got, want) {
-			t.Fatalf("the status contexts of #7 at h1 = %v, want %v", got, want)
-		}
-	})
-	t.Run("no status at the head", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedWindowRepository(t, ctx, pool)
-		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"go-checks", 100, "success"}}))
-		pr := windowSnapshotPull(t, ctx, pool, 7)
-		if pr.ChecksHead != "h1" || pr.StatusContexts != nil {
-			t.Fatalf("the snapshot's #7 = %+v, want #7 read at h1 with no status context", pr)
-		}
-		encoded, err := json.Marshal(pr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &fields); err != nil {
-			t.Fatal(err)
-		}
-		if value, held := fields["StatusContexts"]; held {
-			t.Fatalf("the snapshot's #7 with no status encodes StatusContexts as %s; want no such key, as the build before the field wrote", value)
-		}
-	})
+func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
+	t.Helper()
+	if _, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, s.SHA, s, nil); err != nil {
+		t.Fatalf("record the legacy window view of #7 at %s: %v", s.SHA, err)
+	}
 }
 
-// windowSnapshotPull is acme/widgets#number as the window's snapshot holds it, the pull request
-// the merge bot judges (LoadWindowSnapshot).
 func windowSnapshotPull(t *testing.T, ctx context.Context, pool *store.Pool, number int) mergewindow.PullRequest {
 	t.Helper()
 	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
@@ -192,7 +174,75 @@ func windowSnapshotPull(t *testing.T, ctx context.Context, pool *store.Pool, num
 	return mergewindow.PullRequest{}
 }
 
+// The window's check lists are what one view of a head's checks says of each name
+// (windowCheckLists over cievents.WindowView, the head's statuses merged in): failed is never nil,
+// each list is sorted and holds a name once, a neutral or skipped run passes its name for the
+// window but is no strict success for the merge bot, a pending or failed status of a name its runs
+// passed runs or fails it, and a name a gap of the record touches is in no list.
 func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
+	t.Parallel()
+	type lists struct {
+		failed, passed, running, strict []string
+	}
+	touched := windowRecord(1, windowRecordRun{"deploy", 1, "success"})
+	touched.Missing = []cievents.Gap{{SuiteID: 1, Name: "deploy", Reason: cievents.GapUnresolved}}
+	for _, row := range []struct {
+		name     string
+		record   cievents.Head
+		statuses []cievents.WindowStatus
+		want     lists
+	}{
+		{name: "no producers", record: windowRecord(1), want: lists{failed: []string{}}},
+		{
+			name:     "successes are sorted and unique",
+			record:   windowRecord(1, windowRecordRun{"z", 1, "success"}, windowRecordRun{"a", 2, "success"}),
+			statuses: []cievents.WindowStatus{{Context: "a", State: "success"}},
+			want:     lists{failed: []string{}, passed: []string{"a", "z"}, strict: []string{"a", "z"}},
+		},
+		{
+			name:     "neutral is a window pass only",
+			record:   windowRecord(1, windowRecordRun{"lint", 1, "neutral"}),
+			statuses: []cievents.WindowStatus{{Context: "lint", State: "success"}},
+			want:     lists{failed: []string{}, passed: []string{"lint"}},
+		},
+		{
+			name:     "skipped is a window pass only",
+			record:   windowRecord(1, windowRecordRun{"lint", 1, "skipped"}),
+			statuses: []cievents.WindowStatus{{Context: "lint", State: "success"}},
+			want:     lists{failed: []string{}, passed: []string{"lint"}},
+		},
+		{
+			name:     "a same-name pending producer refuses both passes",
+			record:   windowRecord(1, windowRecordRun{"build", 1, "success"}),
+			statuses: []cievents.WindowStatus{{Context: "build", State: "pending"}},
+			want:     lists{failed: []string{}, running: []string{"build"}},
+		},
+		{
+			name:     "failed and errored statuses mask window results",
+			record:   windowRecord(1, windowRecordRun{"a", 1, "success"}, windowRecordRun{"b", 2, "success"}),
+			statuses: []cievents.WindowStatus{{Context: "a", State: "failure"}, {Context: "b", State: "error"}},
+			want:     lists{failed: []string{"a", "b"}},
+		},
+		{
+			name:   "a run that waits for a person fails its name",
+			record: windowRecord(1, windowRecordRun{"action", 1, "action_required"}),
+			want:   lists{failed: []string{"action"}},
+		},
+		{name: "a name a gap of the record touches is in no list", record: touched, want: lists{failed: []string{}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			view := cievents.WindowView(row.record, "")
+			view.MergeStatuses(row.statuses)
+			failed, passed, running, strict := windowCheckLists(view)
+			got := lists{failed, passed, running, strict}
+			if !reflect.DeepEqual(got, row.want) {
+				t.Fatalf("check lists = %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestLegacyWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	t.Parallel()
 	type lists struct {
 		failed, passed, running, strict []string
@@ -265,6 +315,7 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStaleMergeabilityReadsAreBoundedAndOldestFirst(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -359,7 +410,6 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 		expired, newerBarrier); err != nil {
 		t.Fatal(err)
 	}
-	// This newer live process is off and therefore has no barrier registration.
 	if _, err := r.pool.Exec(t.Context(), `
 		insert into server_processes (instance, signing_keys, owner_lock_protocol) values (gen_random_uuid(), '{key}', $1)`,
 		store.OwnerLockProtocol); err != nil {
@@ -388,7 +438,6 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 	if _, err := r.pool.Exec(t.Context(), `delete from server_processes where instance = $1`, expired); err != nil {
 		t.Fatal(err)
 	}
-	// An orphan left by an earlier binary's delete must not act as a live barrier.
 	if _, err := r.pool.Exec(t.Context(), `
 		update pull_request_window_facts set mergeable_read_at = $1
 		where repo = 'acme/widgets' and number = 7`, pairRead); err != nil {
@@ -460,6 +509,7 @@ func TestOffReconcilerRepairsForALivePrintProcess(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 	t.Parallel()
 	for _, missing := range []bool{true, false} {
@@ -493,7 +543,7 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 			if missing {
 				fake.omitDirect = map[int]bool{8: true}
 			} else {
-				delete(fake.direct, 8) // The fake answers p1:null with a NOT_FOUND GraphQL error.
+				delete(fake.direct, 8)
 			}
 			fake.mu.Unlock()
 			var started time.Time

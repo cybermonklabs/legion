@@ -26,13 +26,10 @@ const AS_OF = "2026-12-04T08:00:00.000Z";
 const AS_OF_MS = Date.parse(AS_OF);
 const EMPTY: StaleAskLedger = { prompted: {} };
 
-/** An ask id as Dispatch answers one, numbered so a row can name each. */
 function askId(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 }
 
-/** An open question ask of the session, `ageHours` old at `AS_OF`, waiting on the person, with
- *  `fields` over it. */
 function ask(n: number, ageHours: number, fields: Partial<OpenAsk> = {}): OpenAsk {
   const id = askId(n);
   return {
@@ -55,7 +52,6 @@ function ask(n: number, ageHours: number, fields: Partial<OpenAsk> = {}): OpenAs
   };
 }
 
-/** An approval request that waits on the person. */
 function approval(n: number, ageHours: number, fields: Partial<OpenAsk> = {}): OpenAsk {
   return ask(n, ageHours, {
     kind: "approval",
@@ -64,7 +60,6 @@ function approval(n: number, ageHours: number, fields: Partial<OpenAsk> = {}): O
   });
 }
 
-/** An ask a person replied to, so it waits on the agent. */
 const personReplied: Partial<OpenAsk> = {
   waiting_on: "agent",
   human_replied: true,
@@ -94,17 +89,14 @@ function options(fields: Partial<StaleAskOptions> = {}): StaleAskOptions {
   };
 }
 
-/** The prompt of an evaluation that must prompt. */
 function promptOf(asks: readonly OpenAsk[], fields: Partial<StaleAskOptions> = {}): string {
   const { prompt } = evaluateStaleAsks(snapshot(asks), EMPTY, options(fields));
   if (prompt === null) throw new Error("expected a prompt, got none");
   return prompt;
 }
 
-/** The words the REPLY block alone prints. */
 const REPLY_INSTRUCTION = "Answer that reply in the same thread first";
 
-/** A surrogate with no partner beside it: what makes a string ill formed. */
 const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 describe("staleAskThresholdSeconds", () => {
@@ -163,7 +155,6 @@ describe("sanitizeAskQuestionHead", () => {
   });
 
   test("an emoji at the 80-unit cut of an owner's title leaves the prompt well formed", () => {
-    // "DSP-1: " and 71 letters put the emoji's high half at the 79th unit, the last the cut keeps.
     const title = `${"t".repeat(71)}🚀 launch`;
     const prompt = promptOf([
       ask(1, 25, { owner: { issue: { key: "DSP-1", title, assignee: null } } }),
@@ -178,6 +169,7 @@ describe("sanitizeAskQuestionHead", () => {
 });
 
 describe("which asks are due", () => {
+  // If this test fails because it is brittle, delete it.
   test("a question 25 hours old with no stamp is named with its age and id", () => {
     const old = ask(1, 25);
     const result = evaluateStaleAsks(snapshot([old]), EMPTY, options());
@@ -289,6 +281,7 @@ describe("the instructions follow each due ask's case", () => {
     });
   }
 
+  // If this test fails because it is brittle, delete it.
   test("a person's reply to a question is answered in its thread first", () => {
     const prompt = promptOf([ask(1, 25, personReplied)]);
     expect(prompt).toContain("[REPLY, QUESTION]");
@@ -311,6 +304,7 @@ describe("the instructions follow each due ask's case", () => {
     expect(prompt).not.toContain("[MOVED]");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the closing names the threshold's age and the session's own asks", () => {
     const prompt = promptOf([ask(1, 3)], { thresholdSeconds: 2 * HOUR_SECONDS });
     expect(prompt).toContain("named here again only after another 2h");
@@ -371,7 +365,6 @@ describe("the bounds", () => {
     const prompt = result.prompt ?? "";
     expect(prompt.length).toBeLessThanOrEqual(8_000);
     expect(result.displayedDue.length).toBeGreaterThan(0);
-    // Fewer than the 20-line bound: the character bound is the one these fields reach.
     expect(result.displayedDue.length).toBeLessThan(20);
     for (const id of result.displayedDue) expect(prompt).toContain(`ask ${id}`);
     expect(prompt).toContain(`${linkBase}issues/DSP-1/asks/${askId(25)}`);

@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// The set's two bounds refuse a listing before any blob read: one file more than notes.MaxFiles,
-// and listed sizes summing one byte more than notes.MaxSetSize, though each file is within
-// notes.MaxFileSize. Every blob is missing, so a read would fail with GitHub's 404. A listing at
-// each bound reads whole. Each listing is a fixture of its own, so each is a parallel subtest: the
-// two at a bound read notes.MaxFiles files and notes.MaxSetSize bytes, and no one test has to make
-// all four reads.
 func TestDirFilesEnforceTheSetBounds(t *testing.T) {
 	const dir = ".dispatch/architecture"
 	small := func(count int) map[string]string {

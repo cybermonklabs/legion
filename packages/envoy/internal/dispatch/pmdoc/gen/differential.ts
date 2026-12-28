@@ -1,30 +1,8 @@
-// differential.ts - the browser editor's reading for the pmdoc differential (differential.sh).
-//
-//   bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...
-// Use `./-name` for paths starting with `-`. Bun consumes `--` right after the script path.
-// Put `--` before the first field name that starts with `-`, after the paths.
-//
-// Each line of <in.jsonl> is a JSON object with an "id". For every named field holding a string,
-// the fork's headless engine parses that string as markdown, as the browser editor imports a
-// document, and the output line carries the field as {"pm": <ProseMirror JSON>} or {"err": ...};
-// a field that is absent or null is written null. Lines keep their input order, so the Go side
-// reads every file of one run in lockstep.
-//
-// With --read-only the read-only engine reads instead, as a body only shown to a reader is read
-// (createHeadlessProof's readOnly, packages/proof-editor/src/lib-headless.ts), and each field is
-// written under a second key, "<field>_readonly", so one file never holds two readings under one
-// name. That is what the cross-reader gate holds Go's display read against.
 import { closeSync, openSync, readSync, writeSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { parseScriptArgs } from "./args.ts";
 import { createMarkdownReader } from "./engine.ts";
 
-/**
- * Reads a file one line at a time, holding one line rather than the whole file: a census corpus
- * runs to gigabytes, past the largest string a runtime will make, so reading it whole fails
- * outright. The lines keep the file's order, which every reader of one run is held to, and a
- * final line with no newline after it is a line like any other.
- */
 function* lines(path: string): Generator<string> {
   const handle = openSync(path, "r");
   try {
@@ -81,7 +59,6 @@ for (const line of lines(input)) {
   }
   const text = `${JSON.stringify(read)}\n`;
   const length = Buffer.byteLength(text);
-  // On a full disk writeSync writes what fits and returns the short count instead of throwing.
   const written = writeSync(out, text);
   if (written !== length) {
     throw new Error(`short write to ${output}: ${written} of ${length} bytes`);

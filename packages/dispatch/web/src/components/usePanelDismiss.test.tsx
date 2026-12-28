@@ -11,10 +11,6 @@ import { AnchoredPanel } from "./AnchoredPanel";
 import { EnclosingPanel } from "./panel-nesting";
 import { usePanelDismiss } from "./usePanelDismiss";
 
-// The Escape that ends an IME composition is the composition's, marked `isComposing`, or sent
-// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004):
-// the open panel stays open, the focus stays where it is, and the key goes on to the view behind.
-// A plain Escape after the composition closes the panel and puts the focus back on its trigger.
 test("an Escape that ends an IME composition, marked or sent with keyCode 229, leaves the open panel open", () => {
   const trigger = document.createElement("button");
   const panel = document.createElement("div");
@@ -53,10 +49,6 @@ test("an Escape that ends an IME composition, marked or sent with keyCode 229, l
   }
 });
 
-// A panel opened from a control inside the popover - a Snooze's shared list among a phone reading
-// view's More controls - is portalled to the body, outside the popover's element. While the hook
-// counts it, a press in it is no press outside the popover, which stays open; once it has gone, a
-// press where it stood closes the popover as any press outside does.
 test("a press in a panel opened from inside the popover leaves it open, and once that panel has gone a press there closes it", () => {
   const trigger = document.createElement("button");
   const panel = document.createElement("div");
@@ -88,8 +80,6 @@ test("a press in a panel opened from inside the popover leaves it open, and once
   }
 });
 
-/** A dialog named `label` with an element of its own and a text box first, open while its host
- *  draws it, as the search bar and Request changes are. */
 function Dialog({ label, onClose }: { label: string; onClose: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
@@ -99,11 +89,6 @@ function Dialog({ label, onClose }: { label: string; onClose: () => void }) {
   );
 }
 
-/** A popover on the hook, as a phone reading view's More is: its element stays drawn and hides
- *  while it is closed; it holds a Snooze, whose list is a shared panel portalled to the body, and
- *  a Request changes, whose dialog is drawn inside the popover's element. The page's search bar
- *  opens on `$mod+k`, a key that fires in a text field and in a panel, as the app's does
- *  (`app.tsx`). Each open and close of the popover is noted in `changes`. */
 function MoreOnAPage({ changes }: { changes: boolean[] }) {
   const [open, setOpen] = useState(false);
   const [listing, setListing] = useState(false);
@@ -162,11 +147,6 @@ function MoreOnAPage({ changes }: { changes: boolean[] }) {
   );
 }
 
-// With More open, `$mod+k` opened the search bar under it, and the first Escape closed More, which
-// takes Escape wherever the focus is, and left the bar open. A dialog that opens from outside the
-// popover closes it first, as it closes every shared panel, with the focus that the popover, or a
-// list it holds, had handed to its trigger: Escape then closes the bar alone, and the focus goes
-// back to the trigger, not to the body.
 test("a dialog a key opens outside an open popover closes it first, a list it holds with it, and Escape then closes the dialog alone with the focus on the popover's trigger", async () => {
   const user = userEvent.setup();
   const changes: boolean[] = [];
@@ -208,11 +188,6 @@ test("a dialog a key opens outside an open popover closes it first, a list it ho
   }
 });
 
-// Request changes, among More's controls, is drawn inside the popover's element, and Escape in it
-// reached the popover first, which hid with the dialog in it and left the dialog open. A dialog
-// drawn inside the popover was opened from it and keeps it open as it opens, and while it stands
-// open Escape is the dialog's: it closes the dialog alone, and the focus goes back to the control
-// that opened it, in the popover still open.
 test("a dialog drawn inside an open popover keeps it open, and Escape in the dialog closes the dialog alone with the focus back on its control", async () => {
   const user = userEvent.setup();
   const changes: boolean[] = [];

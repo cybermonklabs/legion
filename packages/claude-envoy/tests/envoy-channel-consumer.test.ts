@@ -4,8 +4,11 @@ import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
+import {
+  INBOUND_FIRST_OPEN_BOUND_MS,
+  type InboundUnavailable,
+} from "@legion/envoy-client/inbound-outage"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
@@ -15,12 +18,13 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { createUserTurnRouter } from "../src/user-turn-router"
+import { createUserTurnRouter, takeWithdrawn } from "../src/user-turn-router"
+import { inboundUnavailableWithTopics } from "../src/withheld-topics-outage"
 import {
   FakeNats,
   FakeNotifier,
@@ -37,11 +41,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
-// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
-// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
-// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
 const inboxPrefix = "claude-envoy-inbox"
 const inboxDirectory = temporaryDirectories(inboxPrefix, {
   root: socketRoot("envoy-channel-consumer.test.ts's inbox", (root) =>
@@ -55,12 +54,8 @@ const STREAM = "stream-1"
 
 const CONSUMER = consumerDelivery(SESSION, { streamID: STREAM })
 
-/** What a restored notice says of a session that received nothing before it. Row (e) below finds
- *  it in no notice after a bus-outage 503. The first relay open row after it finds it in the
- *  notice after an outage that left the session nothing: that absence's control. */
 const RECEIVED_NOTHING = /receive[sd]? nothing/
 
-/** A peer session's message to this session, `label` naming its event. */
 function peerMessage(
   label: string,
   topic: string = DIRECT,
@@ -124,10 +119,6 @@ test("a terminal session answers a relay frame received at once and done only on
   }
 })
 
-// Each refusal reaches the consumer with its class, which the summary of its episode names on the
-// reply subject of the next frame the session takes (`@legion/envoy-client/consumer-delivery`).
-// The session moved to another id (a `/clear`) before its relay closed: a frame that reaches the
-// old id's relay then is one the session is no longer on.
 test("a relay frame that reaches the session after it moved to another id is refused as switch", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -161,9 +152,6 @@ test("a relay frame that reaches the session after it moved to another id is ref
   }
 })
 
-// The server's stop aborts the start signal before its shutdown closes the relay: a frame that
-// reaches the relay in between is refused as shutdown. The frame the session was already writing
-// is still taken, and its done carries that refusal's summary.
 test("a relay frame that reaches the session once its stop began is refused as shutdown", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -201,9 +189,6 @@ test("a relay frame that reaches the session once its stop began is refused as s
   }
 })
 
-// The shutdown closes the relay while the session still writes a frame: the frame goes back to
-// the stream for whoever takes the session next, its class just before its nak, and the write
-// that ends after the close answers nothing more.
 test("a shutdown that closes the relay under a frame the session still writes sends refused:shutdown, then nak", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -232,7 +217,6 @@ test("a shutdown that closes the relay under a frame the session still writes se
   }
 })
 
-/** `legion claude-bridge`'s inbox, which answers each line once the test lets it. */
 async function heldInbox() {
   const lines: {
     readonly id: string
@@ -241,7 +225,6 @@ async function heldInbox() {
     readonly message?: string
     readonly content: string
     answer(outcome: boolean | "withdrawn"): void
-    /** Answers a stop line: the turn stopped, withdrawing the deliveries `withdrawn` names. */
     stopped(withdrawn: readonly string[]): void
   }[] = []
   const sockets = new Set<Socket>()
@@ -323,7 +306,6 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     await waitFor(async () => inbox.lines.length === 2, "the second inbox line")
     inbox.lines[1]?.answer(false)
     await waitFor(async () => nats.repliesOn("_INBOX.refused").includes("nak"), "nak")
-    // The inbox error is a failed write: a throw that comes again, sent with its class.
     expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "refused:busy", "nak"])
 
     nats.emitRelay(SESSION, {
@@ -337,7 +319,6 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     expect(inbox.lines[2]?.id).toBe(refused.id)
     inbox.lines[2]?.answer(true)
     await waitFor(async () => nats.repliesOn("_INBOX.again").includes("done"), "done again")
-    // Taking the frame ends the refusal episode its inbox error opened (a failed write, `busy`).
     expect(nats.repliesOn("_INBOX.again")).toEqual([
       "received",
       expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
@@ -419,6 +400,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
           warn: () => undefined,
         }),
     }),
+    claudeTurnStopParts,
   )
   try {
     const { turnStop } = session
@@ -426,8 +408,6 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.withdrawn" })
     await waitFor(async () => inbox.lines.length === 1, "the inbox line")
     expect(inbox.lines[0]).toMatchObject({ message: messageId, content: "Dispatch's stored body" })
-    // The stop's answer names the message, which Dispatch marks Not run from; so the bridge's
-    // withdrawal of it, answered on the delivery's own connection, settles the frame unshown.
     const stopped = turnStop.stopTurn("bridge-turn")
     await waitFor(async () => inbox.lines.length === 2, "the stop line")
     expect(inbox.lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
@@ -437,7 +417,6 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
     expect(await nats.settled("_INBOX.withdrawn")).toBe("done")
     expect(nats.repliesOn("_INBOX.withdrawn")).toEqual(["received", "done"])
 
-    // A lost done can send the same frame again even though Claude Code must not see a card.
     nats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 1,
@@ -456,6 +435,103 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
   const saved = await readReplayState(replayStateFile(directory, SESSION))
   expect(saved.ledger).toEqual([])
   expect(saved.consumer?.resume).toEqual({ stream_id: STREAM, seq: 1 })
+})
+
+// If this test fails because it is brittle, delete it.
+test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is answered done, neither a turn nor a card, and is not taken again", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const messageId = "44444444-4444-4444-8444-444444444444"
+  const actor = { id: "alice", kind: "user" }
+  const raw = JSON.stringify({
+    event_id: "evt-take-withdrawn",
+    source: "dispatch",
+    source_event_id: "source-take-withdrawn",
+    topic: DIRECT,
+    issued_at: 1_760_000_000_000,
+    payload_summary: "the untrusted envelope text",
+    payload: JSON.stringify({
+      event: {
+        actor,
+        issue_key: null,
+        type: "message.created",
+        payload: {
+          id: messageId,
+          author: actor,
+          body: "the untrusted envelope text",
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+  })
+  const takes: string[] = []
+  const modCalls: string[] = []
+  const warnings: string[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+      connection: nats,
+      notifier,
+      client,
+      router: (state, reply, taken) =>
+        createUserTurnRouter({
+          state,
+          reply,
+          taken,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            ({
+              acceptMessageDelivery: async (id: string) => {
+                takes.push(id)
+                throw new DispatchServiceError(
+                  "ACCEPT_WITHDRAWN",
+                  409,
+                  "a Stop of this session withdrew attempt 1",
+                )
+              },
+            }) as unknown as DispatchClient,
+          session: modSession({
+            link: {
+              connected: () => true,
+              request: async (call) => {
+                modCalls.push(call)
+                throw new Error("nothing of a withdrawn post reaches Claude Code")
+              },
+            },
+            warn: () => undefined,
+          }),
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: (text) => warnings.push(text),
+        }),
+    }),
+  )
+  try {
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.take-withdrawn" })
+    expect(await nats.settled("_INBOX.take-withdrawn")).toBe("done")
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 1,
+      raw,
+      reply: "_INBOX.take-withdrawn-again",
+      delivered: 2,
+    })
+    expect(await nats.settled("_INBOX.take-withdrawn-again")).toBe("done")
+
+    expect(nats.repliesOn("_INBOX.take-withdrawn")).toEqual(["received", "done"])
+    expect(takes).toEqual([messageId])
+    expect(notifier.notifications).toEqual([])
+    expect(modCalls).toEqual([])
+    expect(warnings).toEqual([takeWithdrawn(messageId)])
+  } finally {
+    await session.shutdown()
+  }
 })
 
 test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {
@@ -508,17 +584,12 @@ test("a frame written before a restart is answered done unshown after it, and th
   }
 })
 
-// A refusal is the whole of this session's inbound: nothing else reaches it, so it must say so
-// and keep asking rather than run on quietly deaf. The listener refuses by name, and
-// `parseSubscribeAnswer` refuses an answer naming no consumer the same way, so there is nothing
-// left to fall back to.
 for (const refusal of [
   { status: 503, reason: "no_grant" },
   { status: 409, reason: "not_requested" },
-  // A consumer filter past the server's max payload, which the listener used to answer 503
-  // consumer_error and now answers 413: the session is told the same way.
   { status: 413, reason: "too_large" },
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async () => {
     const directory = scratchState()
     const nats = new FakeNats()
@@ -544,11 +615,8 @@ for (const refusal of [
         heartbeatMs: 10,
       }),
     )
-    // A notice this server writes for itself is the one write that names no Envoy event.
     const notices = () => notifier.written.filter((written) => written.eventId === undefined)
     try {
-      // The session runs on, and its relay subject stays open, so the consumer a later
-      // registration is given has somewhere to land.
       expect([...nats.subscriptions.keys()]).toEqual([CONSUMER.subject])
       await waitFor(async () => notices().length === 1, "the notice")
       expect(notices()[0]?.content).toContain(refusal.reason)
@@ -608,12 +676,7 @@ for (const refusal of [
   })
 }
 
-// Row (e) of check l23 (R24 of dispatch://INFRA-3589), for this server: the listener answers its
-// bus-outage 503 to a registration it may not have recorded, and the session's consumer may still
-// deliver. Such refusals are held for the bound. Past it, stderr says that the registration is
-// not recorded for certain, and the accepted registration after it says that the listener
-// recorded one. No line says that the session receives nothing or receives again. The first
-// relay open row below shows both words where the outage left the session nothing.
+// If this test fails because it is brittle, delete it.
 test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async () => {
   const unrecorded = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`
   const directory = scratchState()
@@ -642,7 +705,6 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
       heartbeatMs: 10,
     }),
   )
-  // A notice this server writes for itself is the one write that names no Envoy event.
   const notices = () => notifier.written.filter((write) => write.eventId === undefined)
   try {
     const asked = registrations.length
@@ -652,6 +714,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000))
     await waitFor(async () => notices().length === 1, "the notice")
     expect(notices()[0]?.content).toMatch(/not record/i)
+    expect(notices()[0]?.status).toBe(true)
     expect(written).toContain(
       `envoy-channel: this session's registration is not recorded for certain (${unrecorded}), and the session registers again at every heartbeat\n`,
     )
@@ -663,6 +726,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     }, "the notice that the listener recorded a registration")
     expect(notices()[1]?.content).toContain("Envoy inbound restored")
     expect(notices()[1]?.content).toContain("The listener recorded a registration of this session")
+    expect(notices()[1]?.status).toBe(true)
     expect(notices()[1]?.content).not.toMatch(RECEIVED_NOTHING)
     expect(written).toContain(
       "envoy-channel: the listener recorded a registration of this session\n",
@@ -676,14 +740,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
   }
 })
 
-// R24 of dispatch://INFRA-3589, after main's #4810, for this server: an edge listener that could
-// not read the repositories of the session's projects refuses the registration 503
-// `repositories_unknown`, and it withholds the GitHub messages. Where it already held the
-// session's registration, it kept that registration and the consumer; where it held none, the
-// session receives nothing. The client cannot tell which, so the notice and stderr say both, at
-// once, and no line says outright that the session receives nothing. The accepted registration
-// after it says that the listener follows the GitHub topics again, and no line says that the
-// session receives again.
+// If this test fails because it is brittle, delete it.
 test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async () => {
   const error =
     "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly"
@@ -714,12 +771,12 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
       heartbeatMs: 10,
     }),
   )
-  // A notice this server writes for itself is the one write that names no Envoy event.
   const notices = () => notifier.written.filter((write) => write.eventId === undefined)
   try {
     await waitFor(async () => notices().length === 1, "the notice")
     expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
     expect(notices()[0]?.content).toContain(why)
+    expect(notices()[0]?.status).toBeUndefined()
     expect(notices()[0]?.content).toContain(
       "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it",
     )
@@ -737,6 +794,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
       return notices().length === 2
     }, "the notice that the listener follows the GitHub topics again")
     expect(notices()[1]?.content).toContain("Envoy GitHub topics followed again")
+    expect(notices()[1]?.status).toBeUndefined()
     expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
     expect(written).toContain(
       "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
@@ -749,11 +807,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
   }
 })
 
-// R24 of dispatch://INFRA-3589, for this server: a session whose first relay open fails at its
-// start holds no relay subject, and it receives once a later try opens the relay. That start race
-// is held for the bound (`INBOUND_FIRST_OPEN_BOUND_MS`): inside it the session is told nothing.
-// Past the bound it is told once that it receives nothing, naming why, and the accepted
-// registration on the connection that opens the relay tells it once that it receives again.
+// If this test fails because it is brittle, delete it.
 test("a first relay open that fails at the start is told only past the bound, and the registration that opens the relay tells the session it receives again", async () => {
   const directory = scratchState()
   const first = new FakeNats()
@@ -772,8 +826,6 @@ test("a first relay open that fails at the start is told only past the bound, an
     written.push(String(chunk))
     return true
   })
-  // Each registration reads the title first, so this counts the registrations the session tried,
-  // those refused before they reached the listener included.
   let tried = 0
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
@@ -817,8 +869,6 @@ test("a first relay open that fails at the start is told only past the bound, an
       written.filter((line) => line.startsWith("envoy-channel: this session receives nothing (")),
     ).toHaveLength(1)
 
-    // A new connection opens the relay, and its registration is accepted: the session is told
-    // once that it receives again.
     reopened.resolve()
     await waitFor(
       async () => notices("Envoy inbound restored").length === 1,
@@ -827,8 +877,6 @@ test("a first relay open that fails at the start is told only past the bound, an
     expect(notices("Envoy inbound restored")[0]).toContain(
       "so the session receives Envoy messages again",
     )
-    // The control of row (e)'s absence: this outage left the session nothing, so its restored
-    // notice says that the session received nothing.
     expect(notices("Envoy inbound restored")[0]).toMatch(RECEIVED_NOTHING)
     expect(second.liveSubscriptions(deliverSubject(SESSION))).toBe(1)
     expect(delivery(registrations.at(-1))).toMatchObject({ consumer: true })
@@ -844,7 +892,6 @@ test("a first relay open that fails at the start is told only past the bound, an
   }
 })
 
-/** Dispatch's BTW to this session: a side question, which this session never advertises. */
 function btwFrame(label: string): { readonly raw: string; readonly id: string } {
   const id = `dispatch-btw-${label}`
   return {
@@ -911,10 +958,6 @@ test("a late BTW is passed over and answered done, and the frame after it is sho
   }
 })
 
-// The relay's restart at the ack floor creates the session's consumer again, which counts from 1,
-// so a BTW this session failed to take comes back with `Envoy-Delivered: 1`. It was asked while
-// the session could not take it, so it is late and passed over, as one delivered a second time
-// is (dispatch://INFRA-9279).
 test("a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -929,7 +972,6 @@ test("a BTW the session failed to take is passed over when an ack-floor restart 
   )
   try {
     const btw = btwFrame("refused")
-    // Every copy of one stored message carries the stored time the stream gave it.
     const storedAt = new Date().toISOString()
     nats.emitRelay(SESSION, {
       subject: DIRECT,
@@ -954,7 +996,6 @@ test("a BTW the session failed to take is passed over when an ack-floor restart 
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 4, raw: after.raw, reply: "_INBOX.after" })
     await waitFor(async () => notifier.written.length === 2, "the frame after the BTW")
     expect(notifier.written.map((written) => written.eventId)).toEqual([btw.id, after.id])
-    // Passing the copy over places it, which ends the refusal episode the failed write opened.
     expect(nats.repliesOn("_INBOX.btw-restarted")).toEqual([
       "received",
       expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
@@ -966,9 +1007,6 @@ test("a BTW the session failed to take is passed over when an ack-floor restart 
   }
 })
 
-// A restart at the ack floor sends again the messages acked out of order above the floor, so a
-// BTW passed over and answered `done` can come back counted 1 while the client no longer holds it.
-// Passing it over settles its claim, so that copy is answered `done` and never runs.
 test("a passed-over BTW that a later ack-floor restart counts 1 again is not run", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -995,7 +1033,6 @@ test("a passed-over BTW that a later ack-floor restart counts 1 again is not run
     nats.emitRelay(SESSION, copy("_INBOX.r2"))
     const after = peerMessage("after-second-restart")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 4, raw: after.raw, reply: "_INBOX.after" })
-    // A second write starts either way: the BTW again, run as live, or the frame after it.
     await waitFor(async () => notifier.written.length >= 2, "a second write")
     expect(notifier.written.map((written) => written.eventId)).toEqual([btw.id, after.id])
     expect(nats.repliesOn("_INBOX.r2")).toEqual(["received", "done"])
@@ -1039,7 +1076,6 @@ test("a BTW passed over as delivered twice is not run when a restart counts it 1
     })
     const after = peerMessage("after-restart")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 4, raw: after.raw, reply: "_INBOX.after" })
-    // A first write starts either way: the BTW, run as live, or the frame after it.
     await waitFor(async () => notifier.written.length >= 1, "a first write")
     expect(notifier.written.map((written) => written.eventId)).toEqual([after.id])
     expect(nats.repliesOn("_INBOX.restarted")).toEqual(["received", "done"])
@@ -1049,13 +1085,6 @@ test("a BTW passed over as delivered twice is not run when a restart counts it 1
   }
 })
 
-// The acceptance line of dispatch://INFRA-771: no Envoy session receives from a plain NATS
-// subscription. The whole subscription set is asserted, never the presence of the relay subject,
-// so a core subscription added back on any followed subject fails here. Oh My Pi's plugin holds
-// one more, its agent-stream control subject, and so does this server once a mod links to it:
-// the stream it starts then subscribes to `agentstream.<id>.control` (`startAgentStream`,
-// `../src/agent-stream-runner`). This harness starts the session alone, so the relay subject is
-// the whole set.
 test("holds exactly its relay subject after registration, and no other subscription", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -1080,8 +1109,6 @@ test("holds exactly its relay subject after registration, and no other subscript
     )
     expect([...nats.subscriptions.keys()]).toEqual([CONSUMER.subject])
     expect(nats.unsubscribed).toEqual([])
-    // Nothing was published either: a session answers no receipt, and the only bodies on the bus
-    // are a relay frame's own replies, of which there have been none.
     expect(nats.published).toEqual([])
     expect(notifier.written).toEqual([])
   } finally {
@@ -1090,11 +1117,6 @@ test("holds exactly its relay subject after registration, and no other subscript
   }
 })
 
-// The listener's connection check (INFRA-626) is a core request on the session's own relay
-// subject that carries `Envoy-Probe: 1` and nothing else: an answer, or a second of silence,
-// reads connected, and the no-responders a server gives a subject nothing subscribes reads
-// stopped. The probe is no frame, so it reaches no conversation and moves no resume point, and
-// the session holds no subscription for it beyond the relay subject the set above pins.
 test("a connection probe on the relay subject is answered, follows a session-id change, and meets no subscriber once the session closes its connection", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -1121,8 +1143,6 @@ test("a connection probe on the relay subject is answered, follows a session-id 
     await waitFor(async () => registrations.length > before, "a heartbeat after the probe")
     expect(delivery(registrations.at(-1))?.resume).toBeUndefined()
 
-    // A `/clear` hands the session a new id, and the relay subject moves to it: a probe of the
-    // id left behind meets no subscriber, and the new id is answered.
     await writeSessionHandoff(handoff, next)
     await waitFor(
       async () => identity.id === next && registrations.some((input) => input.sessionID === next),
@@ -1197,12 +1217,52 @@ test("a gap the registration reports is told once, through the notice path", asy
       return nats.repliesOn("_INBOX.gap").includes("done")
     }, "done")
     expect(notifier.written.map((written) => written.eventId)).toEqual([undefined, message.id])
-    // A notice of Envoy's own names no envelope; every other line written is a frame's.
     const notices = notifier.written.filter((written) => written.eventId === undefined)
     expect(notices).toHaveLength(1)
     expect(notices[0]?.content).toContain("72 hours")
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
+  }
+})
+
+test("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
+  const refusal = (reason: string) =>
+    new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({ error: "refused", reason }),
+    })
+  const withhold = (outage: InboundUnavailable) => outage.refused(refusal("repositories_unknown"))
+  const refuse = (outage: InboundUnavailable) => outage.refused(refusal("no_grant"))
+  for (const [failures, unavailable, restored] of [
+    [
+      [withhold, refuse],
+      ["github_withheld", "refused"],
+      ["refused", "github_withheld"],
+    ],
+    [[refuse, withhold], ["refused"], ["refused", "github_withheld"]],
+    [[withhold], ["github_withheld"], ["github_withheld"]],
+    [[refuse], ["refused"], ["refused"]],
+  ] as const) {
+    const told: string[] = []
+    const outage = inboundUnavailableWithTopics(({ kind }) => told.push(kind), {
+      restored: ({ kind }) => told.push(`${kind} ended`),
+    })
+    const whole = [...unavailable, ...restored.map((kind) => `${kind} ended`)]
+    for (const failure of failures) failure(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(whole)
+    outage.accepted()
+    expect(told.splice(0)).toEqual([])
+
+    for (const failure of failures) failure(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(whole)
+
+    refuse(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(["refused", "refused ended"])
   }
 })

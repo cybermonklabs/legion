@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// depcruiseCaptured reads one captured output of testdata/depcruise. Each is the standard output
-// (exit 0) of
-//
-//	bun <bin> --config .dependency-cruiser.json --output-type json packages scripts
-//
-// in a temporary directory holding the root .dependency-cruiser.json without its tsConfig option,
-// then formatted by Biome (`biome format --write`), which holds every JSON file of the tree. Each
-// test names its tree and its <bin>.
 func depcruiseCaptured(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "depcruise", name))
@@ -34,9 +26,6 @@ func depcruiseCaptured(t *testing.T, name string) []byte {
 }
 
 func TestDepcruiseRotatesAndCountsACycleOnce(t *testing.T) {
-	// cycle.json: <bin> is dependency-cruiser 18.9.0 of tools/quality/npm; packages/x/src/a.ts
-	// imports ./b, b.ts imports ./c, c.ts imports ./a, and scripts/tool.ts imports a.ts. It reports
-	// the cycle from the edge a -> b, as [b, c, a].
 	data := depcruiseCaptured(t, "cycle.json")
 	want := []diag.Finding{{
 		Tool: census.Depcruise, Rule: "no-circular", Path: "packages/x/src/a.ts", Message: "cycle",
@@ -50,7 +39,6 @@ func TestDepcruiseRotatesAndCountsACycleOnce(t *testing.T) {
 		t.Fatalf("depcruiseParse = %#v, %d inputs; want %#v, 4 inputs", got, inputs, want)
 	}
 
-	// The same cycle reported again from another of its edges, starting at c, counts once.
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
@@ -81,10 +69,6 @@ func TestDepcruiseRotatesAndCountsACycleOnce(t *testing.T) {
 }
 
 func TestDepcruiseWithNoTypeScriptModuleIsUnreadable(t *testing.T) {
-	// no-typescript.json: <bin> is dependency-cruiser 18.9.0 installed alone with no TypeScript
-	// beside it (`bun add --exact dependency-cruiser@18.9.0`, then `bun remove typescript`), over
-	// packages/z/src/a.ts, b.js and c.js and scripts/run.mjs. It cruised the three JavaScript
-	// modules and left a.ts out.
 	_, _, err := depcruiseParse(output{Stdout: depcruiseCaptured(t, "no-typescript.json")})
 	var u *run.Unreadable
 	if !errors.As(err, &u) || !strings.Contains(u.Reason, "no TypeScript module") {
@@ -108,7 +92,6 @@ func TestIntegrationDepcruise(t *testing.T) {
 	}
 	repo := prepareJSFixture(t, map[string]string{
 		".dependency-cruiser.json": string(config),
-		// The root configuration reads this program's paths and compiler options.
 		"packages/dispatch/tsconfig.json": `{
   "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
   "include": ["src"]

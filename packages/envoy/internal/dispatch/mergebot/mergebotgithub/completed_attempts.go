@@ -27,10 +27,6 @@ type completedAttempts struct {
 	pruneAt time.Time
 }
 
-// MergeGroupRuns discovers new runs and attempts from the listing, but reads a
-// completed historical attempt only once while the group remains observed.
-// Incomplete attempts are refreshed. Periodic pruning removes entries unused
-// longer than the recovery reach, so new groups do not retain old attempts forever.
 func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {

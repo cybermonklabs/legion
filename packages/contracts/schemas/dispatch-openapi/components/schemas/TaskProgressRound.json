@@ -3,7 +3,7 @@
     "cause": {
       "enum": [
         "boot",
-        "maintenance"
+        "owed"
       ],
       "type": "string"
     },

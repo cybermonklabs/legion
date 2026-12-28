@@ -12,22 +12,14 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// octokitCommit is the commit of octokit/webhooks whose payload examples the recorded payloads
-// are and whose schemas, under schemas/, the derived payloads are checked against.
 const octokitCommit = "aa80c24a3f55354465b8b1438d33dd5602956d0d"
 
-// A derivation makes the payload of a pair that has no recorded payload, or whose payload the
-// scrub cannot clean: the scrubbed recorded payload of the nearest action of its event (From),
-// its action changed, and the fields octokit's schema of the event and action requires added
-// (Add), given the value it requires (Set) or, where the schema refuses a field of the nearest
-// action's, taken out (Remove). Each value is a test value of the scrub's form.
 type derivation struct {
 	Event, Action, From string
 	Add, Set            []field
 	Remove              []string
 }
 
-// A field is a dotted path of object keys and its value as JSON text.
 type field struct {
 	Path  string
 	Value string
@@ -41,8 +33,6 @@ func fieldPaths(fields []field) []string {
 	return paths
 }
 
-// derivations cover the provisional mix's eight pairs without a usable recorded example.
-// issues status_changed has no upstream schema, so it is excluded instead of derived.
 var derivations = []derivation{
 	{Event: "workflow_run", Action: "in_progress", From: "workflow_run-requested.json"},
 	{
@@ -78,8 +68,6 @@ func findDerivationOf(event, action string) (derivation, bool) {
 	return derivation{}, false
 }
 
-// recordedName is the file of a pair's recorded GitHub payload: <event>-<action>.json, or
-// <event>.json for an event with the action none.
 func recordedName(event, action string) string {
 	if action == "none" {
 		return event + ".json"
@@ -87,7 +75,6 @@ func recordedName(event, action string) string {
 	return event + "-" + action + ".json"
 }
 
-// schemaPath is the file of a pair's schema under schemas/api.github.com, as octokit lays it out.
 func schemaPath(event, action string) string {
 	if action == "none" {
 		action = "event"
@@ -95,23 +82,16 @@ func schemaPath(event, action string) string {
 	return event + "/" + action + ".schema.json"
 }
 
-// schemaBase roots the schemas' ids. octokit writes each $id relative to api.github.com
-// (common/user.schema.json, pull_request$edited) and each $ref relative to its schema's id, so
-// every schema is added under this base with its $id made absolute; the scheme names no loader,
-// so the compiler reads nothing but these files.
 const schemaBase = "octokit:///"
 
 type schemaSet struct {
 	dir      string
 	compiler *jsonschema.Compiler
-	ids      map[string]string // schemaPath → its absolute id
+	ids      map[string]string
 }
 
-// loadSchemas adds every schema under dir/api.github.com.
 func loadSchemas(dir string) (*schemaSet, error) {
 	c := jsonschema.NewCompiler()
-	// GitHub URL templates use RFC 6570's {/var} expansion, which this module's format
-	// validator rejects. Leave only uri-template unchecked; all other schema checks stay on.
 	c.RegisterFormat(&jsonschema.Format{Name: "uri-template", Validate: func(any) error { return nil }})
 	s := &schemaSet{dir: dir, compiler: c, ids: map[string]string{}}
 	root := filepath.Join(dir, "api.github.com")
@@ -146,7 +126,6 @@ func loadSchemas(dir string) (*schemaSet, error) {
 	return s, nil
 }
 
-// validate checks body against octokit's schema of the event and action at octokitCommit.
 func (s *schemaSet) validate(event, action string, body []byte) error {
 	rel := schemaPath(event, action)
 	if !hasUpstreamSchema(event, action) {
@@ -170,8 +149,6 @@ func (s *schemaSet) validate(event, action string, body []byte) error {
 	return nil
 }
 
-// derivePayload makes d's payload from its recorded source in recordedDir, compact, and checks
-// it against its schema.
 func derivePayload(d derivation, recordedDir string, schemas *schemaSet) ([]byte, error) {
 	name := fmt.Sprintf("the derived payload %s (from %s)", recordedName(d.Event, d.Action), d.From)
 	b, err := os.ReadFile(filepath.Join(recordedDir, d.From))

@@ -12,6 +12,7 @@ go_library(
 
 go_test(
     name = "fileowner_test",
+    size = "small",  # keep
     srcs = ["fileowner_unix_test.go"],
     embed = [":fileowner"],
 )

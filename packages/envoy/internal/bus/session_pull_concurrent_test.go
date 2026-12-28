@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// detachContextEntry reports the first wait (Done) or flush (Deadline) a Detach
-// reaches. flushWithin's child context (context.WithDeadline) reads the parent's
-// Deadline before its Done, so a Detach that begins its flush reports Deadline.
 type detachContextEntry struct {
 	context.Context
 	once    sync.Once
@@ -30,14 +27,6 @@ func (c *detachContextEntry) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// A Detach waiting for another caller's Drain initiation remains cancellable,
-// and no successful caller may reuse a PONG from before that Drain queued UNSUB.
-// The per-pull wrapper holds the real Drain before it runs. The next caller's
-// context reports whether it first waits (Done) or starts flushing (Deadline).
-// If it flushes first, Drain stays held until that flush answers, so cancellation
-// cannot hide an early confirmation. A live caller then joins the same drain;
-// both live Detach calls must succeed, with every confirmation after the real
-// Drain returned. Release must still return the message to the next pull.
 func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -139,14 +128,6 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 	}
 }
 
-// A Detach that reaches the drain's end after a concurrent Detach recorded the drain's outcome
-// answers that outcome, and so does every later Detach. The pull's flush observer holds the first
-// Detach once the server has answered its flush, before that Detach records the answer. A second
-// Detach then confirms the drain with a flush of its own, waits for nats.go to end the real drain
-// and returns nil. Only then does the row close the pull's connection, the one this row's
-// SessionConsumers dialled, so the held Detach, released, finds it closed. The close came after
-// the drain ended and takes back nothing the drain handed over, so the held Detach and a later one
-// must both answer the nil recorded first.
 func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testing.T) {
 	t.Parallel()
 	_, consumers := sessionConsumersOnStream(t)
@@ -161,7 +142,6 @@ func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testin
 	resume := make(chan struct{})
 	letFirstGo := sync.OnceFunc(func() { close(resume) })
 	t.Cleanup(letFirstGo)
-	// The first flush to end takes the one hold; every later flush passes.
 	hold := make(chan struct{}, 1)
 	hold <- struct{}{}
 	pull.flushEnded = func(end SessionPullFlushEnd) {
@@ -186,8 +166,6 @@ func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testin
 		t.Fatalf("the second Detach returned %v while the first was held; want the drain it confirmed to end with nil", err)
 	}
 
-	// Without its closed handler the client starts no recovery (onClosed), which would dial a
-	// replacement, so the close is the row's only connection event.
 	conn := pull.watch.conn
 	conn.SetClosedHandler(nil)
 	conn.Close()

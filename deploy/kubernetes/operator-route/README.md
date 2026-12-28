@@ -1,7 +1,8 @@
 # The operator's model route
 
 Legion carries no provider or route knowledge. It names a model only where `legion.yaml` or an
-issue's plan names one: `models`, `roles.<name>.model` or a role block's `model`. Everything a
+issue's plan names one: `models`, a role block's `model` or the `model` of a repository's role file
+`.legion/roles/<role>.md`. Everything a
 Legion pod needs to reach a model is the operator's, delivered through `runtime.kubernetes.pod` and
 `provider_keys` (`docs/kubernetes/operator-configuration.md`, "Operator configuration"). This directory is an example of it:
 [`pod.yml`](pod.yml) is the pieces an operator supplies, in the shape the daemon loads, and
@@ -86,7 +87,7 @@ running in it on the overlays it holds, and the role stays on its old model unti
 release, when the issue's next pod mounts the file; the controller's pod alone is replaced for it,
 at the restart where the controller runs and otherwise at its next launch (`docs/kubernetes/operator-configuration.md`,
 `role_config_files` and "Rolling it out").
-A role of `roles` names its model as `docs/deployment.md` says ("Roles the deployment defines").
+A role an issue's plan defines names its model in its `plan_role` block, from the models `models` lists (`docs/deployment.md`, "Roles beyond Legion's own").
 Where the deployment's `plan_guidance` file names the models that its recent issues' reviewer and
 implementer ran on, measure them again once issues have run on a role's new model, and write that
 sentence again: Legion reads no model from that file.
@@ -94,8 +95,7 @@ sentence again: Legion reads no model from that file.
 `modelRoles.default` is the model of every role's session that names no model of its own, a resumed
 session included: such a launch names `--model @default`, Oh My Pi's own name for that role, so the
 role takes the model this file gives it now rather than the one its session saved when it started.
-A role whose `legion.yaml` settings name a model (`roles.<name>.model`), and a role an issue's plan
-defines with a `model`, start on that model instead (`--model <model>`).
+A role an issue's plan defines with a `model` starts on that model instead (`--model <model>`).
 A settings set without that key is not refused anywhere: Oh My Pi reads `@default` as its own
 built-in chat role and the session starts, silently, on a model that is no model of this
 directory's and reachable from no pod.
@@ -131,7 +131,7 @@ this one.
 The example runs the roles that write on Claude and the cross-check roles on GPT. `default`,
 `plan` and `deep` (the deep-worker agent) name `anthropic/claude-fable-5-1`; `review` and `oracle`
 name `openai/gpt-6.2-sol`. The agents that read a plan, a spec, a design or a change run on
-those two: plan-reviewer, fresh-reader, goal-red-team and the thermonuclear reviewers on `@review`,
+those two: plan-reviewer, fresh-reader, goal-red-team, goal-council and the thermonuclear reviewers on `@review`,
 and spec-reviewer and design-outsider on `@oracle`.
 So the work is read on another vendor's model than the one that wrote it.
 This is the example's default, not a rule:

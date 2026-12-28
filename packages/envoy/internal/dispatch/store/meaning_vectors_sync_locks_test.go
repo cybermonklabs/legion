@@ -9,16 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// vectorLocks is what one transaction holds when it is read: every relation lock of the
-// transaction, those on meaning_vectors' tree (the table, its partitions and their indexes), and
-// those on a partition other than LABL's or an index of one.
 type vectorLocks struct {
 	Total, Vectors, OtherPartitions int
 }
 
-// readVectorLocks reads tx's own relation locks (vectorLocks). It lists the partitions from
-// pg_inherits: pg_partition_tree takes a lock on every partition it lists, which the reading
-// would then count whenever the plan ran it before reading pg_locks.
 func readVectorLocks(t *testing.T, tx pgx.Tx) vectorLocks {
 	t.Helper()
 	var locks vectorLocks
@@ -42,14 +36,6 @@ func readVectorLocks(t *testing.T, tx pgx.Tx) vectorLocks {
 	return locks
 }
 
-// A text edit takes no lock on meaning_vectors, and a vector write, a source delete or a vector
-// clear locks only the partition of the source's own project, and also the one its project_key
-// names where that differs, with 31 named partitions and the default in the table. Each write runs
-// eight times on one connection, past the fifth run after which PostgreSQL prices a generic plan
-// for a statement. The controls show the reading sees the locks it is meant to: the trigger
-// without its WHEN clause, whose text edit locks the table again; the delete the sync ran before,
-// which reads every partition; and the sync and the statement-level triggers under the default
-// plan cache mode, whose generic plans lock every partition once.
 func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -131,7 +117,6 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	}
 	sourceDelete := func(tx pgx.Tx, _ int) {
 		txExec(tx, `delete from embeddings where kind = 'issue' and id = 'LABL-1'`)
-		// The read names the project, so it takes no lock on another partition itself.
 		var left int
 		if err := tx.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'LABL' and kind = 'issue' and id = 'LABL-1'`).Scan(&left); err != nil || left != 0 {
 			t.Fatalf("the source delete left %d copies (%v), want none", left, err)
@@ -151,10 +136,6 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 			}
 		}
 	}
-	// A source whose project_key names another project than its owner's (LOCK1, with a stale copy
-	// there): a delete or a clear also deletes from LOCK1's partition, and locks that partition
-	// and LABL's, no other. The partitions are read before the copies are, since that read locks
-	// the partitions it names.
 	exec(`alter table embeddings disable trigger meaning_vectors_relabel`)
 	exec(`update embeddings set project_key = 'LOCK1' where kind = 'issue' and id = 'LABL-1'`)
 	exec(`alter table embeddings enable trigger meaning_vectors_relabel`)
@@ -199,7 +180,6 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	exec(`update embeddings set project_key = 'LABL' where kind = 'issue' and id = 'LABL-1'`)
 	exec(`alter table embeddings enable trigger meaning_vectors_relabel`)
 
-	// Control: the delete the sync ran before reads every partition but the project's own.
 	for _, reading := range measure("control: the former cross-partition delete", func(tx pgx.Tx, _ int) {
 		txExec(tx, `delete from meaning_vectors where kind = 'issue' and id = 'LABL-1' and project_key is distinct from 'LABL'`)
 	}) {
@@ -207,7 +187,6 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 			t.Errorf("control: the former delete held %d locks on other partitions, want one at least on each of the 31 others", reading.OtherPartitions)
 		}
 	}
-	// Control: without the WHEN clause, the enqueue's project_key target fires the sync on a text edit.
 	exec(`drop trigger meaning_vectors_relabel on embeddings`)
 	exec(`create trigger meaning_vectors_relabel after update of kind, id, project_key on embeddings
 		for each row execute function meaning_vectors_embedding_update()`)
@@ -218,15 +197,12 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 			t.Errorf("control: a text edit under the trigger without WHEN held no lock on meaning_vectors")
 		}
 	}
-	// Control: under the default plan cache mode, the sync's sixth run builds a generic plan to
-	// price it, and that plan locks every partition (ALTER FUNCTION drops the cached plans).
 	exec(`alter function meaning_vectors_sync(text, text, text) reset plan_cache_mode`)
 	if !slices.ContainsFunc(measure("control: a vector write under the default plan cache mode", vectorWrite), func(reading vectorLocks) bool {
 		return reading.OtherPartitions >= 31
 	}) {
 		t.Errorf("control: no vector write under the default plan cache mode locked the other partitions")
 	}
-	// Control: the statement-level triggers' per-project deletes under the default plan cache mode.
 	exec(`alter function meaning_vectors_embedding_delete_stmt() reset plan_cache_mode`)
 	exec(`alter function meaning_vectors_embedding_clear_stmt() reset plan_cache_mode`)
 	for what, write := range map[string]func(pgx.Tx, int){"a source delete": sourceDelete, "a vector clear": vectorClear} {

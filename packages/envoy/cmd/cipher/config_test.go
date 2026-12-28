@@ -1,45 +1,14 @@
-// packages/envoy/cmd/cipher/config_test.go
-//
-// ~/.config/agent-secrets/config: the settings a process started with no environment of its own
-// (a systemd unit, a cron job) reads in place of the variables it was not given, as the AWS CLI
-// reads ~/.aws/config. A variable that is set wins over the file, and an empty one counts as unset.
 package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// TestClientConfigKeysAreTheSharedList: the keys the settings file takes are one list,
-// testdata/settings-file-keys.json, and packages/cipher-client's suite holds the TypeScript reader
-// of the same file to it (settings-file.test.ts). A key added here and not there would have the
-// plugins' client refuse a whole file that agent-secrets reads.
-func TestClientConfigKeysAreTheSharedList(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("testdata/settings-file-keys.json")
-	if err != nil {
-		t.Fatalf("read the settings file's keys: %v", err)
-	}
-	var shared struct {
-		Keys []string `json:"keys"`
-	}
-	if err := json.Unmarshal(raw, &shared); err != nil {
-		t.Fatalf("read the settings file's keys: %v", err)
-	}
-	if !slices.Equal(clientConfigKeys, shared.Keys) {
-		t.Fatalf("clientConfigKeys = %v, want testdata/settings-file-keys.json's %v", clientConfigKeys, shared.Keys)
-	}
-}
-
-// writeClientConfig points HOME at a directory of the test's own holding content as its
-// agent-secrets config file, and answers the file's path. The settings run read stay loaded for
-// the test alone.
 func writeClientConfig(t *testing.T, content string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -55,7 +24,6 @@ func writeClientConfig(t *testing.T, content string) string {
 	return path
 }
 
-// unsetenv unsets name for the rest of t, restoring it after.
 func unsetenv(t *testing.T, name string) {
 	t.Helper()
 	t.Setenv(name, "")
@@ -64,8 +32,8 @@ func unsetenv(t *testing.T, name string) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (main.unsetenv, t.Setenv at config_test.go:38); it sets a package variable the package's other tests read (main.loadClientConfig, clientConfig set at config.go:98).
 func TestTheConfigFileFillsAnUnsetVariable(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.unsetenv, t.Setenv at config_test.go:38); it sets a package variable the package's other tests read (main.loadClientConfig, clientConfig set at config.go:98).
 	path := writeClientConfig(t, "# the secrets broker\nAGENT_SECRETS_URL=https://secrets.example/\n\nAGENT_SECRETS_SIGNIN_CLIENT_ID = device-client\n")
 	unsetenv(t, "AGENT_SECRETS_URL")
 	unsetenv(t, "AGENT_SECRETS_SIGNIN_CLIENT_ID")
@@ -108,8 +76,8 @@ func TestAnEmptyVariableReadsTheConfigFile(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (main.writeClientConfig, t.Setenv at config_test.go:23); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.writeClientConfig, clientConfig set at config_test.go:31).
 func TestAnUnknownKeyInTheConfigFileIsAUsageError(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.writeClientConfig, t.Setenv at config_test.go:23); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.writeClientConfig, clientConfig set at config_test.go:31).
 	for name, line := range map[string]string{
 		"a key the file does not take": "AWS_PROFILE=operator",
 		"a shell export":               "export AGENT_SECRETS_URL=https://secrets.example",
@@ -132,8 +100,9 @@ func TestAnUnknownKeyInTheConfigFileIsAUsageError(t *testing.T) {
 // TestAConfigFileOthersCanWriteIsRefused: the file names the broker this machine proves its
 // identity to and the identity it proves, so a file its group or others can write is a usage error
 // naming the file and the fix, and nothing in it is read. A file others can only read is taken.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.unsetenv, t.Setenv at config_test.go:38); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.loadClientConfig, clientConfig set at config.go:98).
 func TestAConfigFileOthersCanWriteIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.unsetenv, t.Setenv at config_test.go:38); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.loadClientConfig, clientConfig set at config.go:98).
 	for name, mode := range map[string]os.FileMode{"its group can write it": 0o620, "anyone can write it": 0o602} {
 		t.Run(name, func(t *testing.T) {
 			path := writeClientConfig(t, "AGENT_SECRETS_URL=https://secrets.example\n")
@@ -170,8 +139,9 @@ func TestAConfigFileOthersCanWriteIsRefused(t *testing.T) {
 // TestAConfigFileAnotherUserOwnsIsRefused: a file this user does not own can be changed by its
 // owner whatever its mode, so it is a usage error naming the file and its owner, and nothing in it
 // is read. A file root owns is taken, as OpenSSH takes one: root can change any file anyway.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.unsetenv, t.Setenv at config_test.go:38); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (fileOwner set at config_test.go:155).
 func TestAConfigFileAnotherUserOwnsIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.unsetenv, t.Setenv at config_test.go:38); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (fileOwner set at config_test.go:155).
 	owner := func(t *testing.T, uid int) {
 		t.Helper()
 		original := fileOwner

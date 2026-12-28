@@ -26,17 +26,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The periodic turn re-reads from Dispatch exactly the issues something is waiting on, and
-// nothing else: the unfinished blockers of the roots on the waiting line and of the children a
-// blocker holds at phase.Admitted, each asked for once however many issues name it. A blocker the
-// mirror already shows done is asked for nothing, and neither is an issue nothing waits on.
-//
-// This fake serves none of them, so every one of those reads answers not-found — an issue
-// Dispatch no longer serves is no error, and the tick is applied all the same.
 func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -64,8 +58,6 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	}
 }
 
-// Nothing waiting is almost every turn, and it reads nothing from Dispatch at all: the mirror
-// alone answers, and the tick applied is the tick as it always was.
 func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -86,12 +78,6 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 	}
 }
 
-// The backstop the turn exists for: the event closing a blocker never arrived, so the mirror
-// still shows it open and the root it holds has stood on the waiting line. The turn re-reads that
-// blocker, and the mirror handler writes what Dispatch answered ahead of the handlers that judge in
-// the same transaction: the judgement sees the root start to wait for a slot, and the decision read
-// while it was held back still ranks it, so the turn admits the root and asks for a fresh read for
-// the slots reading.
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -103,7 +89,6 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
 	seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
-	// The open blocker is not a rank input of the root, and the root waits on it, not for a slot.
 	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-BLOCKED"}, nil)
 	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 		t.Fatalf("slots = %v before the turn, want the blocked root waiting", slotted)
@@ -127,7 +112,6 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	}
 }
 
-// tickRankUnread is why the rig's line has no current delivery rank decision, "" where it has one.
 func tickRankUnread(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	state, err := store.ReadOnly(t.Context(), pool, "read the rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
@@ -142,9 +126,6 @@ func tickRankUnread(t *testing.T, pool *store.Pool) string {
 	return state.Unread.Reason
 }
 
-// A failed read never skips the tick: the tick is also the controller's daily-report wake and the
-// only wake a tree waiting on a refused root claim gets, so the turn logs the failure and applies
-// the tick with what it has — here nothing, which leaves the blocked root exactly where it was.
 func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -165,9 +146,6 @@ func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T)
 	}
 }
 
-// The fan-out is bounded on both sides: up to blockers.ReadFanout distinct blocker keys are read
-// one at a time, and above it the project is listed once instead — one request rather than the
-// twenty-six single reads the waiting set would otherwise ask for.
 func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T) {
 	t.Parallel()
 	t.Run("at the bound, one read per key", func(t *testing.T) {
@@ -206,8 +184,6 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 	})
 }
 
-// The turn's re-read carries the claim Dispatch shows on each issue it reads, by a single read
-// and by the listing alike, and the mirror writes it.
 func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 	t.Parallel()
 	t.Run("a single read", func(t *testing.T) {
@@ -243,10 +219,6 @@ func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 	})
 }
 
-// tickDispatch is Dispatch as the periodic turn reads it: it counts and records what the turn
-// asked for, answers each key from its own table — not-found for a key it does not hold, as
-// Dispatch answers for an issue it no longer serves — and fails every read while err is set.
-// Nothing else of the client is reached by a turn.
 type tickDispatch struct {
 	noArtifacts
 	mu        sync.Mutex
@@ -255,9 +227,7 @@ type tickDispatch struct {
 	keys      []string
 	lists     int
 	err       error
-	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
-	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
-	t testing.TB
+	t         testing.TB
 }
 
 func (d *tickDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
@@ -284,9 +254,6 @@ func (d *tickDispatch) ListIssues(context.Context, string, []string) ([]dispatch
 	return d.summaries, nil
 }
 
-// ListChildren answers the children of parent among the summaries, as Dispatch's list of an
-// issue's children in every project would: the turn's list of a parent's children
-// (workflowRuntime.readObserved), counted by no listing.
 func (d *tickDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -296,8 +263,6 @@ func (d *tickDispatch) ListChildren(_ context.Context, parent string) ([]dispatc
 	return childrenIn(d.summaries, parent), nil
 }
 
-// childrenIn is the summaries whose Dispatch parent is parent, in their order: what a fake that
-// holds a listing answers for Dispatch's list of an issue's children.
 func childrenIn(summaries []dispatch.IssueSummary, parent string) []dispatch.IssueSummary {
 	var children []dispatch.IssueSummary
 	for _, summary := range summaries {
@@ -308,7 +273,6 @@ func childrenIn(summaries []dispatch.IssueSummary, parent string) []dispatch.Iss
 	return children
 }
 
-// asked is the keys the turn read one at a time, in the order it asked for them.
 func (d *tickDispatch) asked() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -321,8 +285,6 @@ func (d *tickDispatch) listings() int {
 	return d.lists
 }
 
-// serve is what Dispatch answers for an issue from now on, which is how a test moves a blocker
-// between two turns.
 func (d *tickDispatch) serve(issue dispatch.Issue) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -344,12 +306,12 @@ func (d *tickDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.A
 func (d *tickDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *tickDispatch) PostMessage(context.Context, string, string, string) error { return nil }
+func (d *tickDispatch) PostComment(context.Context, string, string, string) error { return nil }
 func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
 func (d *tickDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *tickDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *tickDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -387,37 +349,34 @@ func (d *tickDispatch) PutDesignGates(context.Context, string, []dispatch.Design
 	return nil
 }
 
-// tickRecords is the record store the boot gives the runtime (openWorkflow): this project's
-// issues alone, with no outbox wake, since no outbox runs in a tick test.
 func tickRecords() record.Store {
 	return projectRecords{Store: record.NewStore(), project: "CAPTURE"}
 }
 
-// tickRuntime is a runtime of project CAPTURE whose turn reads client, with the production
-// handler chain — the mirror first, then the two handlers that judge from its rows — and one
-// admission slot.
 func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workflowRuntime {
 	t.Helper()
 	return tickRuntimeIn(t, pool, client, "CAPTURE")
 }
 
-// tickRuntimeIn is tickRuntime for the daemon of project.
 func tickRuntimeIn(t *testing.T, pool *store.Pool, client dispatch.Client, project string) *workflowRuntime {
 	t.Helper()
+	return tickRuntimeWithStore(t, pool, client, project, record.NewStore())
+}
+
+func tickRuntimeWithStore(t *testing.T, pool *store.Pool, client dispatch.Client, project string, postgres *record.Postgres) *workflowRuntime {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	records := record.Store(projectRecords{Store: record.NewStore(), project: project})
+	records := record.Store(projectRecords{Store: postgres, project: project})
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, project, log)
 	return &workflowRuntime{
-		pool: pool, records: records, admission: admission,
+		pool: pool, records: records, recordStore: postgres, admission: admission,
 		handlers:        []intake.Handler{blockers.NewMirror(records, project), engine, admission},
 		dispatch:        client,
 		dispatchProject: project, bootID: "test-boot", log: log,
 	}
 }
 
-// seedWaitingRoot records a handed-over root of this project in todo, where it waits for a slot
-// (record.Waiting).
 func seedWaitingRoot(t *testing.T, pool *store.Pool, key, rank string) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{
@@ -427,8 +386,6 @@ func seedWaitingRoot(t *testing.T, pool *store.Pool, key, rank string) {
 	})
 }
 
-// seedHeldChild records a child of tree where a blocker holds it: admitted into its tree and
-// started by nothing until the last issue it waits on is done.
 func seedHeldChild(t *testing.T, pool *store.Pool, key, tree string) {
 	t.Helper()
 	parent := tree
@@ -439,9 +396,6 @@ func seedHeldChild(t *testing.T, pool *store.Pool, key, tree string) {
 	})
 }
 
-// seedBlockedRoots records count roots, each waiting on a distinct blocker of this daemon's own
-// project that the mirror has never seen a row for, so the waiting set holds exactly count keys,
-// all of them keys the turn's listing branch covers.
 func seedBlockedRoots(t *testing.T, pool *store.Pool, count int) {
 	t.Helper()
 	for i := 1; i <= count; i++ {
@@ -451,7 +405,6 @@ func seedBlockedRoots(t *testing.T, pool *store.Pool, count int) {
 	}
 }
 
-// seedTickIssue seeds issue standing at its phase (seedIssueAt) in a transaction of its own.
 func seedTickIssue(t *testing.T, pool *store.Pool, issue record.Issue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -472,22 +425,14 @@ func seedTickMirror(t *testing.T, pool *store.Pool, key, status string, seq int6
 	}
 }
 
-// registerProjectController registers a controller for project, the daemon's own path: `legion
-// controller start` mints the capability and its session registers with it, both under the
-// project token (api/controller.go). Without one, a tick's wake, and every wake of the daemon that
-// keeps a mark, is queued for nobody.
 func registerProjectController(t *testing.T, pool *store.Pool, project string) {
 	t.Helper()
 	registerProjectControllerAs(t, pool.Config().ConnString(), project, "ses-controller")
 }
 
-// registerProjectControllerAs is registerProjectController under session, on the database dsn
-// names: project is the Dispatch project key or its project token, which name the same row. It
-// leaves the row an earlier boot's registration leaves, so a test that boots a daemon after it
-// reads a controller registered.
 func registerProjectControllerAs(t *testing.T, dsn, project, session string) {
 	t.Helper()
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -560,8 +505,6 @@ func tickNotices(t *testing.T, pool *store.Pool) int {
 	return notices
 }
 
-// Source recovery selects the newest actual status change, not the newest author or event, and
-// recovers links through the native decoder before the observation can advance the shared fence.
 func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, by, status, changed string, fields map[string]any) json.RawMessage {
@@ -571,7 +514,6 @@ func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) 
 			t.Fatal(err)
 		}
 		payload := envelope["payload"].(map[string]any)
-		// These historical inputs name links only where a case supplies a snapshot.
 		delete(payload, "external_links")
 		for key, value := range fields {
 			payload[key] = value
@@ -647,8 +589,6 @@ func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) 
 	}
 }
 
-// This recovery is a todo-only read, not a widening of every controller observation into a
-// workflow action. The current phase, open change and DispatchStatus do not narrow eligibility.
 func TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -693,7 +633,6 @@ func TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember(t *testing.T) {
 			client.want = append(client.want, key)
 		}
 	}
-	// A repeated mention of one issue on the turn must not make a second network read.
 	observed = append(observed, observed[0])
 	w.sourceTodoReadings(context.Background(), observed, readings)
 	if !slices.Equal(client.keys, client.want) {

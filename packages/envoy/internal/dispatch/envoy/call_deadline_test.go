@@ -10,17 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A test's call deadline (WithCallDeadline) ends a held send's window at its own moment rather
-// than CallWindow after the send began: the window the send arms on the client's clock is the
-// deadline, a move past CallWindow leaves it armed and the send waiting, and the move to the
-// deadline ends the send as a receipt timeout whose error names that end. A client given
-// WithTimeout as well arms the deadline, whichever option comes last. A deadline with no end arms
-// no window at all, so only the send's own context ends it.
 func TestACallDeadlineEndsAHeldSendAtItsOwnMoment(t *testing.T) {
 	held, reached := make(chan struct{}), make(chan struct{}, 3)
 	listener := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -64,8 +58,6 @@ func TestACallDeadlineEndsAHeldSendAtItsOwnMoment(t *testing.T) {
 		}
 	})
 
-	// A send whose window is not reached ends with its own context: the window it armed is all
-	// the row reads, so each case is its options and the windows they arm on the client's clock.
 	for _, row := range []struct {
 		name    string
 		options []Option
@@ -80,8 +72,6 @@ func TestACallDeadlineEndsAHeldSendAtItsOwnMoment(t *testing.T) {
 			defer cancel()
 			answered := send(ctx, New(listener.URL, append([]Option{WithClock(fake), identity}, row.options...)...))
 			testwait.Receive(t, "the held send to reach the listener", reached)
-			// The window is armed before the request leaves (roundTrip), so a send at the listener
-			// has armed whatever window it has.
 			if armed := fake.Armed(); !slices.EqualFunc(armed, row.armed, time.Time.Equal) {
 				t.Fatalf("a send armed %v on its clock, want %v", armed, row.armed)
 			}

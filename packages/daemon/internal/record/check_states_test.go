@@ -16,10 +16,6 @@ const (
 	checkStatesH3   = "3333333333333333333333333333333333333333"
 )
 
-// Each test of this file holds the store as a Store, the interface a reader outside this package
-// reads it through, so a check-state method Store does not carry fails the build of these tests.
-
-// headStatesOf is what the store holds of issue's checks at head of checkStatesRepo.
 func headStatesOf(t *testing.T, st *store.Store, issue, head string) HeadStates {
 	t.Helper()
 	var records Store = NewStore()
@@ -32,10 +28,8 @@ func headStatesOf(t *testing.T, st *store.Store, issue, head string) HeadStates 
 	return held
 }
 
-// HeadStates reads each check of a head with its own roles and CI case: three checks of one head,
-// each with roles of its own, one with none, come back each as it was put, so no read of one row
-// carries into the state of another.
 func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
@@ -59,12 +53,43 @@ func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
 	}
 }
 
-// The store keeps, for each check at each head of an issue, the state of the newest Dispatch event:
-// a state at a lower sequence than the one it holds changes nothing, and one at a higher sequence
-// replaces it. A state of the same check at another head, or of another issue at the same head,
-// is a row of its own. A head's set of checks is kept behind the same guard, and a head with no
-// set held reads as none, apart from a set of no checks.
+func TestTheHeldCheckStatesCarryAnEventOnlyWhenNoRowWouldTakeIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	var held HeldCheckStateSeqs
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := records.PutCheckSet(ctx, tx, "ACME-1", checkStatesRepo, checkStatesH1, []string{"k1", "k2"}, 9)
+		must(t, err)
+		_, err = records.PutCheckState(ctx, tx, HeldCheckState{Issue: "ACME-1", Repo: checkStatesRepo, Head: checkStatesH1, Check: "k1", State: "yes", Seq: 7})
+		must(t, err)
+		_, err = records.PutCheckState(ctx, tx, HeldCheckState{Issue: "ACME-2", Repo: checkStatesRepo, Head: checkStatesH3, Check: "k1", State: "yes", Seq: 20})
+		must(t, err)
+		held, err = records.HeldCheckStateSeqs(ctx, tx, "ACME-1")
+		must(t, err)
+	})
+	for _, event := range []struct {
+		what, head, check string
+		seq               int64
+		carried           bool
+	}{
+		{"a state of k1 at the held state's own sequence", checkStatesH1, "k1", 7, true},
+		{"a state of k1 below the held state", checkStatesH1, "k1", 5, true},
+		{"a state of k1 above the held state and below the held set", checkStatesH1, "k1", 8, false},
+		{"a state of k2, which holds no state", checkStatesH1, "k2", 5, false},
+		{"a set alone at the held set's sequence", checkStatesH1, "", 9, true},
+		{"a set alone above the held set", checkStatesH1, "", 10, false},
+		{"a state at a head ACME-1 holds no set of, which another issue holds", checkStatesH3, "k1", 1, false},
+	} {
+		if got := held.Carries(checkStatesRepo, event.head, event.check, event.seq); got != event.carried {
+			t.Errorf("%s at %d: carried = %t, want %t", event.what, event.seq, got, event.carried)
+		}
+	}
+}
+
 func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
@@ -164,10 +189,6 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	}
 }
 
-// The cursor of the boot's catch-up of check states reads 0 for an issue whose cursor was never
-// set, and for one that holds no value, which the migration's nullable column lets a release that
-// names no cursor leave. A raise lifts it from no value, a raise to a lower sequence leaves it where
-// it stands, and a negative sequence is refused.
 func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -198,17 +219,52 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	if got := cursor(); got != 0 {
 		t.Fatalf("the cursor with no value = %d, want 0", got)
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 7)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 7, 0)) })
 	if got := cursor(); got != 7 {
 		t.Fatalf("the cursor raised from no value = %d, want 7", got)
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 3)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 3, 0)) })
 	if got := cursor(); got != 7 {
 		t.Fatalf("the cursor after a raise to 3 = %d, want 7: it is never lowered", got)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.SetCheckStatesSeq(ctx, tx, issue.Key, -1)
+		return records.SetCheckStatesSeq(ctx, tx, issue.Key, -1, 0)
 	}); err == nil {
 		t.Fatal("SetCheckStatesSeq took -1, want a negative sequence refused")
+	}
+
+	heldSerial := func() int64 {
+		t.Helper()
+		var held int64
+		if err := st.Pool().QueryRow(ctx, `select check_states_serial from issues where key = $1`, issue.Key).Scan(&held); err != nil {
+			t.Fatalf("read the issue's serial: %v", err)
+		}
+		return held
+	}
+	for _, step := range []struct {
+		what                   string
+		seq, serial            int64
+		raise                  bool
+		wantCursor, wantSerial int64
+	}{
+		{"a live state event of serial 2 at 9, with serial 1 unapplied, raises nothing", 9, 2, true, 7, 0},
+		{"a live state event of serial 1 at 8 raises both", 8, 1, true, 8, 1},
+		{"the live state event of serial 2 at 9 then raises both", 9, 2, true, 9, 2},
+		{"a live state event with no serial raises nothing", 12, 0, true, 9, 2},
+		{"a live state event of a lower serial at a lower sequence lowers nothing", 5, 1, true, 9, 2},
+		{"the catch-up's write of serial 6 at 20 raises both", 20, 6, false, 20, 6},
+		{"the catch-up's write of no serial at 15 lowers nothing", 15, 0, false, 20, 6},
+		{"a live state event of a serial already held raises nothing", 25, 1, true, 20, 6},
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			if step.raise {
+				must(t, records.RaiseCheckStatesSerial(ctx, tx, issue.Key, step.seq, step.serial))
+				return
+			}
+			must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, step.seq, step.serial))
+		})
+		if got, held := cursor(), heldSerial(); got != step.wantCursor || held != step.wantSerial {
+			t.Fatalf("%s: the cursor and serial = %d, %d; want %d, %d", step.what, got, held, step.wantCursor, step.wantSerial)
+		}
 	}
 }

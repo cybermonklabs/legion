@@ -11,8 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestACreateWaitingOnTheLockEndsWithItsDeadline(t *testing.T) {
 	t.Run("control: the lock free", func(t *testing.T) {
 		w, _ := openCreateWriter(t, memory.Options{})
@@ -40,12 +42,9 @@ func TestACreateWaitingOnTheLockEndsWithItsDeadline(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- c.Store(ctx, "expired-value") }()
-		var got error
-		select {
-		case got = <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("the create was still waiting on the lock 2s after its 30ms deadline")
-		}
+		// The lock stays held until the row lets it go below, so a create that waited on it past its
+		// deadline would not return: the wait fails naming it, however slow the machine.
+		got := testwait.Receive(t, "the create waiting on the lock to end with its 30ms deadline", done)
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
 			t.Fatal(err)
 		}

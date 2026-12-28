@@ -8,21 +8,28 @@ name: Front-door Tailscale Image
 # pin to a build of a main commit by this workflow. The Dockerfile's build runs the Serve proxy
 # regression against the tailscaled it builds, so a push is an image whose proxy passed it.
 #
-# On a pull request that changes the recipe or this file, it builds the pull request's head and
-# pushes nothing, so the regression runs before the merge. On a push to main that changes them,
-# and on a dispatch, which GitHub accepts only once this file is on the default branch, it builds
-# and, on main alone, pushes.
+# Changes to the recipe, the image naming script or this workflow build the pull request's head
+# without publishing it. A matching push to main builds and publishes; a dispatch publishes only
+# when it runs on main.
 on:
   pull_request:
     paths:
       - packages/envoy/infra/frontdoor-tailscale/**
+      - .github/scripts/repo-paths.sh
       - .github/workflows/frontdoor-tailscale-image.yaml
   push:
     branches: [main]
     paths:
       - packages/envoy/infra/frontdoor-tailscale/**
+      - .github/scripts/repo-paths.sh
       - .github/workflows/frontdoor-tailscale-image.yaml
   workflow_dispatch:
+
+# Group pull-request runs by head. A reopen or rerun cannot interrupt the active build.
+# Pushes and manual runs keep their own groups and the build job's per-commit lock.
+concurrency:
+  group: frontdoor-tailscale-image-run-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -30,12 +37,13 @@ permissions:
 jobs:
   # Says whether the run is on main, for the login, the push and attest, which cannot test that in
   # an `if:`: GitHub compares `github.ref` with a string ignoring case, so a branch named `Main`
-  # would push. .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says
-  # more. It holds no permission and checks nothing out.
+  # would push. It checks nothing out; Actions write is only for cancelling old PR runs.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      actions: write
+      pull-requests: read
     outputs:
       main: ${{ steps.ref.outputs.main }}
     steps:
@@ -43,6 +51,35 @@ jobs:
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
+      - id: cancel-older
+        name: Cancel older builds after checking the current pull request head
+        if: >-
+          github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+          github.run_attempt == '1' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        shell: bash
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          if ! candidates=$(gh api "$repo/actions/workflows/frontdoor-tailscale-image.yaml/runs" \
+            --method GET --paginate -f event=pull_request -f branch="$PR_BRANCH" -F per_page=100 |
+            jq -r --arg sha "$PR_HEAD" --argjson pr "$PR_NUMBER" --argjson run "$GITHUB_RUN_ID" '
+              .workflow_runs[] | select(.event == "pull_request" and .status != "completed" and
+                .id < $run and .head_sha != $sha and [.pull_requests[].number] == [$pr]) | .id'); then
+            echo "::warning::Could not list older front-door runs; none were cancelled."
+            exit 0
+          fi
+          while IFS= read -r id; do
+            [[ $id =~ ^[0-9]+$ ]] || continue
+            if ! head=$(gh api "$repo/pulls/$PR_NUMBER" --jq .head.sha) || [[ $head != "$PR_HEAD" ]]; then
+              break
+            fi
+            gh api -X POST "$repo/actions/runs/$id/cancel" ||
+              echo "::warning::Could not cancel front-door run $id."
+          done <<< "$candidates"
 
   build:
     needs: ref
@@ -71,8 +108,6 @@ jobs:
           persist-credentials: false
 
       - name: Derive the image repository
-        # The id is BUILD_PLUMBING_STEPS's key in .github/scripts/check-image-trigger-paths.sh,
-        # which pins this step as the image build's own plumbing.
         id: image
         run: |
           # Assigned first, never `echo "image=$(…)"`, so a refusal from the script fails the step.
@@ -82,13 +117,12 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
           cleanup: false
           # provenance-add-gha=false keeps $GITHUB_EVENT_PATH's JSON out of any provenance
-          # predicate. image= is the copy of moby/buildkit:buildx-stable-1 (.github/ci-images.yaml).
+          # predicate. Pin the upstream BuildKit image by digest.
           driver-opts: |
             provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
       # A run off main pushes nothing and pulls only public images.
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0

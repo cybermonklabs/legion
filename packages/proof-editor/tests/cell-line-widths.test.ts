@@ -8,21 +8,8 @@ import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
 
-/**
- * The editor's cell boxes (`src/cell-line-widths-plugin.ts`) after an edit, against what a full
- * rebuild draws: one box for each table cell, at the end of that cell's content, and none
- * elsewhere. The plugin maps its boxes through each transaction and draws anew only the cells the
- * transaction's steps reached, so a box such a step should have added or dropped and did not
- * would leave its column with no narrowest width, or with two, and nothing on the page would say
- * so. Each row runs one kind of edit on the whole editor stack and reads the plugin's own state
- * and the boxes drawn in each cell. The last row reads which tables a body's watch
- * (`src/cell-line-widths.ts`) keeps observed as tables leave its root.
- */
-
-/** The class of a cell's box (`src/cell-line-widths.ts`). */
 const BOX = "proof-cell-line";
 
-/** Where a full rebuild puts the boxes of `doc`: the end of each cell's content. */
 function cellEnds(doc: ProseMirrorNode): number[] {
   const ends: number[] = [];
   doc.descendants((node, position) => {
@@ -34,7 +21,6 @@ function cellEnds(doc: ProseMirrorNode): number[] {
   return ends;
 }
 
-/** The positions of the plugin's boxes, read from its state. */
 function boxes(view: EditorView): number[] {
   const drawn = cellLineWidthsPlugin.plugin().getState(view.state);
   if (!(drawn instanceof DecorationSet)) throw new Error("the cell boxes plugin holds no boxes");
@@ -44,7 +30,6 @@ function boxes(view: EditorView): number[] {
     .sort((one, other) => one - other);
 }
 
-/** One box for each cell, at its content's end, in the plugin's state and in each drawn cell. */
 function expectOneBoxPerCell(view: EditorView, edit: string): void {
   expect(boxes(view), `${edit}: the boxes, one at each cell's content end`).toEqual(
     cellEnds(view.state.doc)
@@ -121,8 +106,6 @@ test("each cell has one box after the whole document is replaced", async () => {
   });
 });
 
-/** Runs `run` with each of `values` as a global, then puts back exactly what was there: a name
- *  Bun never defined is deleted, as `withDomWindow` deletes one. */
 async function withGlobals(
   values: Readonly<Record<string, unknown>>,
   run: () => Promise<void>
@@ -141,14 +124,10 @@ async function withGlobals(
   }
 }
 
-// A table a body's watch observes for its size, taken out of the body while it has no size, as
-// in a document kept drawn while hidden, gets no notice of its size: the watch must see it go by
-// the change of the body itself, and keep a table that only moved inside the body.
 test("a body's watch lets go of a table taken out while it has no size, and keeps one moved", async () => {
   await withDomWindow(async (window) => {
     const observed = new Set<unknown>();
     const unobserved: unknown[] = [];
-    /** A size observer that never reports a size, as for a table drawn with none. */
     class SizelessObserver {
       observe(target: unknown): void {
         observed.add(target);
@@ -169,7 +148,6 @@ test("a body's watch lets go of a table taken out while it has no size, and keep
       MutationObserver: window.MutationObserver,
       ResizeObserver: SizelessObserver,
       cancelAnimationFrame: () => {},
-      // The read the watch asks a frame for is not this row's: no frame runs.
       requestAnimationFrame: () => ++frames,
     };
     await withGlobals(globals, async () => {
@@ -183,8 +161,6 @@ test("a body's watch lets go of a table taken out while it has no size, and keep
       try {
         expect(observed.has(removed), "the first table is observed").toBe(true);
         expect(observed.has(moved), "the second table is observed").toBe(true);
-        // Made after the watch's own, so it is told of a change after the watch is (DOM's
-        // "notify mutation observers" goes through them in the order they were made).
         let delivered = false;
         const delivery = new window.MutationObserver(() => {
           delivered = true;

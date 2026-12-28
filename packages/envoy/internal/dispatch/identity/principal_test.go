@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// A verified token names its account by the issuer's one canonical spelling and its subject, so
-// Google's two spellings of its issuer name one account, and so one run of its binding; a token
-// with no subject or no issuer names none.
 func TestBrowserPrincipalAVerifiedTokenNamesItsAccountUnderTheCanonicalIssuer(t *testing.T) {
 	t.Parallel()
 	for _, issuer := range []string{oidc.GoogleIssuer, "accounts.google.com"} {
@@ -33,9 +30,6 @@ func TestBrowserPrincipalAVerifiedTokenNamesItsAccountUnderTheCanonicalIssuer(t 
 	}
 }
 
-// An IAP assertion's principal is read for the person Login admits by it and for no other person,
-// and reading it records nobody: Login alone records the person, once a request, so a keyed write
-// that reads its caller's principal under its Idempotency-Key writes nothing there.
 func TestBrowserPrincipalAnIAPAssertionNamesItsPrincipalForItsOwnPersonAndRecordsNobody(t *testing.T) {
 	t.Parallel()
 	rig := newIAPRig(t)

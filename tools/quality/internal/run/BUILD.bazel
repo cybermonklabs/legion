@@ -18,12 +18,13 @@ go_library(
 
 go_test(
     name = "run_test",
+    size = "small",  # keep
     srcs = [
         "env_test.go",
         "run_test.go",
         "testmain_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":run"],
     deps = [
         "//tools/quality/internal/census",

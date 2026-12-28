@@ -44,8 +44,6 @@ import {
 } from "./conversation";
 import { isRenderableFrame } from "./renderable-frame";
 
-/** Where the view's connection to the session stands. `not-answering` is the relay saying nobody
- *  answers on the session's control subject (`responding === false`). */
 export type AgentStreamStatus =
   | "connecting"
   | "live"
@@ -67,7 +65,6 @@ export type GapControl =
   | { kind: "unavailable" | "waiting"; readonly beforeMessageId: string }
   | {
       kind: "gap";
-      /** The stream ID of the first turn on the newer side of the gap. */
       readonly beforeMessageId: string;
       disabled: boolean;
       error: boolean;
@@ -82,35 +79,20 @@ export interface AgentHistoryView {
 
 export interface AgentStreamState {
   readonly conversation: AgentConversation;
-  /** Message IDs supplied by the last replay, not incremental frames received with it, and the
-   *  turns a history page has added (`AgentConversation.historyMessages`): each is older than the
-   *  replay that started its walk, so `placeSendRows` keeps it on the replayed side of a Send. */
   readonly replayedIds: ReadonlySet<string>;
   readonly status: AgentStreamStatus;
-  /** Counts each replay that reaches the transcript, so the scroll hook can keep the reader's place. */
   readonly replays: number;
-  /** A valid replay or commands frame arrived, not just a responder signal. */
   readonly hasReplayOrCommands: boolean;
-  /** Whether the session answers the relay on its control subject; `undefined` until it says.
-   *  `false` is a session that is not answering the live view - an older plugin, one started
-   *  without its plugin, or one no longer running - and reads as `not-answering` in `status`. A
-   *  later answer of `true`, or any frame of the session's, turns it true again without this
-   *  viewer reconnecting. */
   readonly responding: boolean | undefined;
   readonly history: AgentHistoryView;
 }
 
-/** What the view has heard on its subscription to one session. */
 interface Heard {
   readonly conversation: AgentConversation;
   readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
   readonly responding: boolean | undefined;
-  /** Whether any of the session's frames has arrived since the view subscribed. */
   readonly answered: boolean;
-  /** Dispatch refused the subscription: a viewer who is not a person, a deployment with no relay,
-   *  a session id that is not a UUID, a socket at its cap. Final for this session id: the socket
-   *  never sends a refused view again. */
   readonly refused: boolean;
   readonly history: AgentHistory;
 }
@@ -125,12 +107,6 @@ const NOTHING_HEARD: Heard = {
   responding: undefined,
 };
 
-/**
- * Where the view's connection to the session stands, from the socket's state and what the view
- * has heard. A refusal outranks the socket's state; a lost socket outranks what the view last
- * heard; and the relay's word that nobody answers outranks having heard from it at all, until a
- * frame or a later answer of `true` says the session speaks again.
- */
 function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStreamStatus {
   if (heard.refused) return "unavailable";
   if (connection === "reconnecting") return "reconnecting";
@@ -170,13 +146,10 @@ function readReplayNotice(value: unknown): number | undefined {
     : undefined;
 }
 
-/** The relay and query cache keep no transcript. This mount merges replays and pages for its
- * active chain, but leaves the abandoned turns behind when the session moves to another. */
 export function useAgentStream(sessionID: string): AgentStreamState {
   const queryClient = useQueryClient();
   const live = liveSocketFor(queryClient);
   const scope = useMemo(() => ({ live, sessionID }), [live, sessionID]);
-  // The connection alone: none of the delivery pages' live state belongs to this view.
   const connection = useSyncExternalStore(live.onState, () => live.state().state);
   const [snapshot, setSnapshot] = useState<{ scope: typeof scope; heard: Heard }>();
   const heard = snapshot?.scope === scope ? snapshot.heard : NOTHING_HEARD;
@@ -188,7 +161,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     resubscribe: () => void;
     restart: () => void;
   }>(null);
-  // The press that started the top's walk keeps the reader's place for each page it reads on.
   const pressPrepend = useRef<(() => void) | undefined>(undefined);
   const update = useCallback(
     (change: (previous: Heard) => Heard) =>
@@ -202,7 +174,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
 
   useLayoutEffect(() => {
     setSnapshot((previous) => (previous?.scope === scope ? previous : undefined));
-    // One timing per view of a session: each replay keeps only the replies it still holds.
     const timing = trackLiveDisplay(scope.sessionID);
     const stopRead = () => {
       current.revision += 1;
@@ -210,13 +181,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       current.request = undefined;
     };
     let activeChain: AgentStreamConversationFrame | undefined;
-    // One subscription can hear the same notice more than once, or its covering replay first.
     let handledUnwatchedThrough = 0;
     const observeConversation = (next: AgentStreamConversationFrame): boolean => {
       const replaced =
         activeChain === undefined ? next.changed === true : next.id !== activeChain.id;
       activeChain = next;
-      // Frames queued from a replaced chain have lower sequence numbers.
       if (replaced) handledUnwatchedThrough = next.seq;
       return replaced;
     };
@@ -234,8 +203,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return { ...previous, answered: true, history, responding };
       });
     };
-    // Every end of the connection pauses as a new subscription, so no read starts on a proof of
-    // host order from before it (`pauseHistory`).
     const pauseAsNewSubscription = () => {
       stopRead();
       update((previous) => {
@@ -245,10 +212,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
     const subscribe = () =>
       scope.live.subscribeAgent(scope.sessionID, {
-        // The relay can report a responder without a replay. Keep the retained edge until a
-        // replay arrives, even as more live turns arrive.
         onResponder: ({ responding }) => pauseForReplay(responding),
-        // The relay ended this subscription, and the socket sends it again at once.
         onEnded: pauseAsNewSubscription,
         onReplay: (replay) => {
           if (
@@ -263,17 +227,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           }
           const frames: readonly unknown[] = replay.frames;
           const next = "conversation" in replay ? readConversation(replay.conversation) : undefined;
-          // The relay can forward frames queued during its replay request after the replay.
-          // An older announcement or replay must not put a discarded chain back.
           if (next !== undefined && activeChain !== undefined && next.seq < activeChain.seq) {
             return;
           }
           const observeReplay = timing?.beginReplay();
-          // The IDs this replay's own frames supply, not the frames that arrive with it.
           const replayedIds = new Set<string>();
           for (const frame of frames) {
             if (!isRenderableFrame(frame)) continue;
-            // Timing sees every valid snapshot, even when the reducer keeps a different one.
             observeReplay?.(frame);
             if (frame.kind === "message") replayedIds.add(frame.message.id);
           }
@@ -294,8 +254,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           stopRead();
           update((previous) => {
             const replays = previous.replays + 1;
-            // A retry can win the race with the notice from a newer publisher. Pause at
-            // the turns held now, not at an older subscription's already-paused edge.
             const retained = freshRecovery
               ? { ...previous, history: pauseHistory(previous, true) }
               : previous;
@@ -338,8 +296,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
                 history: { ...EMPTY_HISTORY, beforeReplay: EMPTY_CONVERSATION.messages },
                 responding: true,
               }));
-              // Replace just this subscription on the shared socket; its reply brings the
-              // new chain's cursor and the turns already in its tail.
               current.resubscribe();
               return;
             }
@@ -378,7 +334,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         unsubscribe();
         unsubscribe = subscribe();
       },
-      /** A resubscribe the view starts after a read: an end of the connection, as any other. */
       restart: () => {
         pauseAsNewSubscription();
         current.resubscribe();
@@ -396,8 +351,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         if (previous.conversation.turn === undefined) {
           return history === previous.history ? previous : { ...previous, history };
         }
-        // The next replay may report a restarted host even with a lower turn sequence.
-        // Only the turn state starts over; the transcript still keeps its retained turns.
         const { turn: _oldTurn, ...conversation } = previous.conversation;
         return { ...previous, conversation, history };
       });
@@ -427,8 +380,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return history === previous.history ? previous : { ...previous, history };
       });
     };
-    // A Dispatch that reads the probe header answers a session with no history 200 with
-    // `supported: false`; an older one answers 409 AGENT_HISTORY_NO_ANSWER. Both mean no support.
     void api
       .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
       .then(
@@ -446,7 +397,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       const request = new AbortController();
       current.request = request;
       current.revision += 1;
-      // The state the read begins on, with its run, as failure uses the state at its start.
       const begun = beginHistoryPage(history, read, press);
       update((previous) => ({
         ...previous,
@@ -473,7 +423,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           ...previous,
           ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays),
         }));
-        // A retry answered with a dead page cannot prove more; a fresh replay can.
         if (pageNeedsReplay(begun, read, earlier)) current.restart();
       } catch (error) {
         if (current.request !== request) return;
@@ -495,10 +444,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       readPage({ cursor: gap, kind: "gap" }, undefined, press),
     [readPage]
   );
-  // A press reads on past a page that gave an older cursor and no turn.
   const due = useMemo(() => (canLoad ? dueTopRead(history) : undefined), [canLoad, history]);
   const { top } = history;
-  // A press that still reads on holds every control, and the automatic read waits for it.
   const disabled =
     !canLoad ||
     top.kind === "probe" ||
@@ -515,7 +462,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     }
     const revision = current.revision;
     let cancelled = false;
-    // Publish the control first. A press and this automatic read share one request slot.
     queueMicrotask(() => {
       if (!cancelled && current.revision === revision) void loadGap(automatic);
     });
@@ -524,13 +470,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
   }, [automatic, loadGap, scope]);
 
-  // The press issues the read it still owes by itself.
   useEffect(() => {
     const current = active.current;
     if (due === undefined || current?.scope !== scope || current.request !== undefined) return;
     const revision = current.revision;
     let cancelled = false;
-    // Publish the loading top first, as the automatic gap read does: both use one request slot.
     queueMicrotask(() => {
       if (!cancelled && current.revision === revision) void readPage(due, pressPrepend.current);
     });
@@ -570,7 +514,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           },
         }
       : target;
-  // A fetched turn is older than the replay that started its walk, so it counts as replayed.
   const { historyMessages } = heard.conversation;
   const { replayedIds: lastReplay } = heard;
   const replayedIds = useMemo(

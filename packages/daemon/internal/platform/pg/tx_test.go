@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// setting is a setting of the transaction tx runs in.
 func setting(ctx context.Context, t *testing.T, tx Tx, name string) string {
 	t.Helper()
 	var value string
@@ -62,8 +61,6 @@ func TestATypedWriteJoinsTheOpenTransactionOfAnOldOpener(t *testing.T) {
 	door := &testPool{pool}
 	var hooks []string
 
-	// A typed write inside an old opener's transaction joins it: both rows commit together, and the
-	// hooks of both run once it committed.
 	err := TransactRaw(ctx, door, pgx.TxOptions{}, func(ctx context.Context, raw pgx.Tx) error {
 		if _, err := raw.Exec(ctx, "insert into statement_probe values (1)"); err != nil {
 			return err
@@ -87,8 +84,6 @@ func TestATypedWriteJoinsTheOpenTransactionOfAnOldOpener(t *testing.T) {
 		t.Fatalf("rows = %d, hooks = %v, want 2 rows and both hooks", n, hooks)
 	}
 
-	// A typed write that fails inside the open transaction rolls back to its savepoint: its row and
-	// its hook are cut, and the old opener's row commits.
 	hooks = nil
 	planted := errors.New("planted")
 	err = TransactRaw(ctx, door, pgx.TxOptions{}, func(ctx context.Context, raw pgx.Tx) error {
@@ -118,8 +113,6 @@ func TestATypedWriteJoinsTheOpenTransactionOfAnOldOpener(t *testing.T) {
 		t.Fatalf("rows = %d, rows of the failed join = %d, hooks = %v, want 3, 0 and none", n, four, hooks)
 	}
 
-	// A typed read inside an open write is refused, as a store door's read is: a join keeps the
-	// open transaction's access mode.
 	err = TransactRaw(ctx, door, pgx.TxOptions{}, func(ctx context.Context, _ pgx.Tx) error {
 		return pool.Read(ctx, ReadCommitted, func(context.Context, Tx) error { return nil })
 	})

@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// A running, queued or waiting check, and a pending status, are no failed checks, so a pull
-// request stays ready while its required checks run.
 func TestFailedChecksLeavesOutRunningAndQueuedChecks(t *testing.T) {
 	t.Parallel()
 	s := State{

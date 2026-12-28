@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// A Claude Code terminal keeps its registration while no mod is connected to it. The mod is the
-// extension that writes a received message into the conversation, so without it the terminal
-// advertises no delivery mode. Its plugin still holds the relay subject, so the connection probe
-// passes, and a plain send names no mode, so the mode check passes too. The answer must not call
-// that session live: it answers state no_receiver and names no recipient_state. The message is
-// stored all the same, for the session's own consumer.
-//
-// The control is the same session, registered again with the three modes a connected mod
-// advertises: the same route and the same probe then answer connected and live.
-//
-// The new state is a string literal, so this file compiles against a listener that predates it.
-// There the first send fails, because its answer says live.
 func TestPlainSendDistinguishesUnavailableConversationReceiver(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
@@ -60,8 +48,6 @@ func TestPlainSendDistinguishesUnavailableConversationReceiver(t *testing.T) {
 		t.Fatalf("the stream holds %d messages on %s after the plain send, want 1", held, subject)
 	}
 
-	// The control: the mod connects, and the terminal registers again with the modes it now
-	// takes. The same plain send then answers connected and live.
 	rig.register(t, terminal, map[string]any{
 		"title":          "a terminal with its mod",
 		"capabilities":   []string{"aside", "btw", "steer"},

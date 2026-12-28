@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the policy and detached route's process-wide logger.
 func TestADeferredRereadLogsPolicyStaleAsAWarning(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the policy and detached route's process-wide logger.
 	st := storetest.Open(t)
 	secrets := memory.New(policytest.Secret("KEY", "ada@example.com", policy.TierAgent, "v"))
 	current := policytest.BoundCurrent(t, secrets, st)

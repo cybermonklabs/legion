@@ -6,11 +6,6 @@ import (
 	"time"
 )
 
-// TestAThrottledBatchsBackoffAddsUpToHalfItsCeiling holds the schedule scan reads after
-// consecutive throttled batches (batchBackoff, B2), through its cap twice: with the draw at 0 the
-// nth throttle in a row waits retry.Delay's nth wait, 1 s doubling to 256 s and then 5 minutes
-// twice; with the draw at its top, half of each ceiling more, 1.5 s doubling to 384 s and then
-// 450 s twice. So a wrong base, cap or share of jitter at the caller fails it.
 func TestAThrottledBatchsBackoffAddsUpToHalfItsCeiling(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -2,14 +2,8 @@ import ts from "typescript";
 
 import { bare, isWrapper, literal, literalText } from "./typescript";
 
-/** How a style write hides what it sets: as text, under a name an expression gives, or in a
- *  value that is not an object literal. */
 export type Hidden = "text" | "name" | "object";
 
-/** Takes one style write: for a key or a name, `text` is that key or name and `sets` the CSS
- *  properties it may set, none for a key whose value is an object; else `sets` says how the
- *  write hides them. `value` is the expression a key or a name is set to, where the write gives
- *  one. */
 type StyleWrite = (
   node: ts.Node,
   text: string,
@@ -17,10 +11,6 @@ type StyleWrite = (
   value?: ts.Expression
 ) => void;
 
-/**
- * The CSS property an object or assignment key sets: camelCase dashed, a dashed key as written.
- * A leading `webkit-` (or `ms-`, which sets nothing) is then read as its prefix, as Chromium does.
- */
 function propertyOfKey(key: string): string {
   const dashed = key.includes("-")
     ? key
@@ -28,13 +18,8 @@ function propertyOfKey(key: string): string {
   return dashed.replace(/^(webkit|ms)-/, "-$1-");
 }
 
-/** A name, of a variable or a key, that ends in style, styles, css or sx in any case: `style`,
- *  `rowStyle`, `ROW_STYLE`, `BOXSX` and `lifestyle` too. */
 const STYLE_NAME = /(^|[a-z_])(style|styles|css|sx)$/i;
 
-/** Whether a value written to a `style` member can hold a declaration: a string or template part
- *  in it holds a `:` that does not start `://`. An object literal and a type are no text; the
- *  expression of an instantiation expression or a class's `extends` clause is read. */
 function declares(node: ts.Node): boolean {
   if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
     return /:(?!\/\/)/.test(node.text);
@@ -44,8 +29,6 @@ function declares(node: ts.Node): boolean {
   return ts.forEachChild(node, declares) ?? false;
 }
 
-/** A member access through its wrappers, `a.b` or `a['b']`: the object and the member's name,
- *  which is undefined when an expression gives it. */
 function member(
   node: ts.Expression | undefined
 ): { on: ts.Expression; name: string | undefined } | undefined {
@@ -59,15 +42,10 @@ function member(
   return undefined;
 }
 
-/** `el[name]` as `el.style` or `el['style']`, however it is wrapped, or text that ends in
- *  `.${name}` as written or past its wrappers, as `a || el.style` or `x as typeof el.style`;
- *  `name` is `style` or `attributeStyleMap`. */
 const isStyle = (node: ts.Expression | undefined, name: string) =>
   node !== undefined &&
   (member(node)?.name === name || [node, bare(node)].some((n) => n.getText().endsWith(`.${name}`)));
 
-/** The names a file binds to an element's style, as `const s = el.style` and
- *  `const { style } = el` do, so a write through `s` is read as one to `el.style`. */
 export function styleAliases(source: ts.SourceFile): ReadonlySet<string> {
   const names = new Set<string>();
   const visit = (node: ts.Node) => {
@@ -89,13 +67,7 @@ export function styleAliases(source: ts.SourceFile): ReadonlySet<string> {
   return names;
 }
 
-/**
- * Whether an object is a style: the `style` prop's, one whose type holds `CSSProperties` in its
- * text, one under a variable or a key named as a style, or a value of another style, as
- * `Record<string, CSSProperties>` holds.
- */
 function isStyleObject(node: ts.ObjectLiteralExpression): boolean {
-  // The node it stands in past its wrappers, and the types those and a declaration give it.
   const types: ts.TypeNode[] = [];
   let parent = node.parent;
   while (isWrapper(parent)) {
@@ -114,21 +86,16 @@ function isStyleObject(node: ts.ObjectLiteralExpression): boolean {
   );
 }
 
-/** Gives `write` each style write `node` makes, if it makes any: a style prop or object, an
- *  assignment to `el.style`, a `setProperty`, a style-map write, `setAttribute('style')` or an
- *  `Object.assign` to `el.style`. */
 export function styleWrites(
   node: ts.Node,
   write: StyleWrite,
   aliases: ReadonlySet<string> = new Set()
 ): void {
-  // An element's style, as written or through a name the file binds to one.
   const styleOf = (on: ts.Expression | undefined) =>
     isStyle(on, "style") ||
     (on !== undefined &&
       ts.isIdentifier(bare(on)) &&
       aliases.has((bare(on) as ts.Identifier).text));
-  // An object or assignment key: there `cssText` sets the whole style as text.
   const styleKey = (at: ts.Node, key: string, sets: readonly string[], value?: ts.Expression) =>
     write(at, key, key === "cssText" ? "text" : sets, value);
 
@@ -140,7 +107,6 @@ export function styleWrites(
         const key = ts.isComputedPropertyName(name)
           ? literalText(name.expression)
           : (literal(name) ?? name.getText());
-        // An object value, a style of its own, sets no property, as a record's key does not.
         const nested =
           ts.isPropertyAssignment(property) &&
           ts.isObjectLiteralExpression(bare(property.initializer));
@@ -160,7 +126,6 @@ export function styleWrites(
     const value = node.initializer;
     const expression =
       value !== undefined && ts.isJsxExpression(value) ? value.expression : undefined;
-    // A wrapped object is refused here; its keys are still read through `isStyleObject`.
     if (expression === undefined || !ts.isObjectLiteralExpression(expression)) {
       write(node, node.getText(), "object");
     }
@@ -172,8 +137,6 @@ export function styleWrites(
   ) {
     const target = member(node.left);
     const written = bare(node.left).getText();
-    // Only text with a declaration in it is an element's style; any other value, as
-    // `opts.style = 'percent'` or `font.style = s`, is not read as one.
     if (target?.name === "style" && declares(node.right)) write(node, written, "text");
     if (target !== undefined && styleOf(target.on)) {
       if (target.name === undefined) write(node, written, "name", node.right);
@@ -190,8 +153,6 @@ export function styleWrites(
       ((method === "set" || method === "append") && isStyle(on, "attributeStyleMap"));
     if (propertyWrite) {
       const name = literalText(first);
-      // A name is a CSS property's, lower-cased as CSSOM does: `cssText`, which is none, sets
-      // nothing here, and a custom property, whose case CSSOM keeps, is refused in any case.
       if (name === undefined) write(node, node.getText(), "name", rest[0]);
       else write(node, name, [name.toLowerCase()], rest[0]);
     }

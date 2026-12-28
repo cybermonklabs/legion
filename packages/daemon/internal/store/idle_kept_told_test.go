@@ -10,24 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A pod no role process runs in, kept for its disk, is told to the issue's architect once for each
-// pod (R6 of #5285; Sol's point 3 and the Legion reviewer's points 3 and 14 on it).
-// Whether the architect was told of a pod is a fact of the decline row of its own, apart from the
-// work a read found and the role the read went through, so each row below is a sequence of
-// declines of one issue's release, read by the pod's launcher (Kept) or through a role, and
-// whether each queued its message:
-//
-//   - another_pod_with_the_same_work: a new pod whose disk holds the same work (a kept volume, say)
-//     is a pod the architect was not told of;
-//   - a_failed_architect_read_then_the_launcher: a read through the architect's own shim that
-//     failed told nobody, so the launcher's decline of that pod tells the architect;
-//   - a_role_read_then_the_launcher: a role told of its work through its own read is not the
-//     architect told of the pod; once the architect is told, a later read through a role that
-//     comes back and the launcher's read after it tell the architect nothing more;
-//   - repeated_unread_retries (control): a launcher that cannot read, asked again and again, tells
-//     the architect once;
-//   - a_pod_the_runtime_could_not_name_then_its_uid: a decline whose pod the runtime could not
-//     name, then the same pod by its uid, tell once; another named pod tells again.
 func TestTheArchitectIsToldOnceForEachKeptPod(t *testing.T) {
 	t.Parallel()
 	type read struct {

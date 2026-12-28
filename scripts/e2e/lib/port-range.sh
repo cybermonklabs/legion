@@ -1,18 +1,5 @@
 # shellcheck shell=bash
-# The check of a fixed port against the machine's ephemeral port range, for a proof whose server
-# can take neither a held socket (lib/held-port.py) nor port 0 with a report (lib/report-port.sh).
-# A port inside that range can be held at any moment by a client socket of the run's own psql,
-# curl or connection pool, or by one in TIME_WAIT, and the server's bind then fails with "address
-# already in use". A gVisor pod's range is 16000-65535; Linux's default is 32768-60999. Sourced,
-# never run: it defines ports_below_ephemeral_range and given_ports_problem and needs nothing of its
-# caller's.
 
-# ports_below_ephemeral_range LABEL PORT... succeeds when no PORT lies inside the ephemeral range
-# this machine reads from E2E_EPHEMERAL_RANGE_FILE (default /proc/sys/net/ipv4/ip_local_port_range;
-# the variable is for this library's test). A PORT inside the range fails it with 1, naming LABEL,
-# the port, the range and the file it came from on stderr. A word that is no port fails it with 2.
-# A range it cannot read, or a file that holds no two numbers, is said on stderr and checks
-# nothing: the run goes on, never reading as checked.
 ports_below_ephemeral_range() {
   local _label=$1 _file=${E2E_EPHEMERAL_RANGE_FILE:-/proc/sys/net/ipv4/ip_local_port_range}
   local _low _high _port _inside=()
@@ -37,12 +24,6 @@ ports_below_ephemeral_range() {
   return 1
 }
 
-# given_ports_problem LABEL PORT... checks the ports a caller gave a run in place of the ones the
-# run holds itself, every proof's one check of them: an empty word is a port left unset and is
-# skipped; each other must be a port, answered by nothing on 127.0.0.1, below the ephemeral range
-# (ports_below_ephemeral_range, which names the range on stderr), and different from the rest. It
-# prints the first problem on stdout and fails, or prints nothing and succeeds, so a caller runs
-# `problem=$(given_ports_problem LABEL ...) || fail "$problem"` with its own way of failing.
 given_ports_problem() {
   local _label=$1 _port
   local -a _given=()

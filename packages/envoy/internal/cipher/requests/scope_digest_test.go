@@ -21,6 +21,7 @@ import (
 // fingerprint does not, and scopes_tag_of_an_unproxied_secret changes the scopes tag of
 // GOOGLE_TOKEN, a Google service account behind no kind, which reaches the digest through the
 // fingerprint the policy computes from that tag alone.
+// If this test fails because it is brittle, delete it.
 func TestTheScopeDigestCoversIdLifetimeAndEachNamesFingerprint(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"profile", "kind", "scopes_tag_of_an_unproxied_secret", "lifetime", "record_id", "served", "name_order", "unrelated_profile"} {
@@ -122,6 +123,7 @@ func googleScopesSet(t *testing.T, scopes string) *policy.Set {
 	return set
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEveryKindFieldIsInTheScopeDigest(t *testing.T) {
 	t.Parallel()
 	base := proxyrules.Kind{Name: "example", Hosts: []string{"api.example.com", "files.example.com"}, Headers: []string{"authorization"}, Variables: []string{"TOKEN"}, Ways: []string{"swap"}, Allow: []proxyrules.Allow{{Method: "GET", PathPrefix: "/v1/"}}, PlaceholderPrefix: "test_", MaxGrant: "1h"}

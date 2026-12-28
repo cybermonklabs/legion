@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// hookProbe is a handler that records each hook intake.ApplyFact gives a handler as it runs on
-// it: the read before the fact's transaction (intake.Reader), the open and the settle around it
-// (intake.Settler), and the apply.
 type hookProbe struct {
 	read, opened, applied, settled bool
 }
@@ -38,11 +35,8 @@ func (p *hookProbe) SettleFact(context.Context, pgx.Tx) error {
 	return nil
 }
 
-// A route's handler ahead of the server's handlers (the completion route's workflow core) takes no
-// hook from them: each of the server's handlers is read, opened, applied and settled as when the
-// fact applies through them alone, the workflow's read of an agent's calls and its settle among
-// them. The handler ahead gets every hook too.
 func TestAHandlerAheadLeavesTheServersHandlersEveryHook(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	every := hookProbe{read: true, opened: true, applied: true, settled: true}
 	for i, ahead := range []*hookProbe{nil, {}} {

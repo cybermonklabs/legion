@@ -1,0 +1,14 @@
+# reconcile-starting-as-missing: Reconcile reports a call missing while its record says starting
+# and its toolwrap lives, so the new driver marks it may-have-run while the executor still holds
+# its record: refutes MayHaveRunOnlyWithoutRecord.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -487,7 +487,7 @@
+     busyCall == "",
+     val d = cmd.driver
+     val mine = drvPhase.get(d) == "reconciling" and drvEpoch.get(d) == cmd.epoch
+-    val missing = cmd.calls.filter(c => records.get(c) == "none")
++    val missing = cmd.calls.filter(c => records.get(c) == "none" or records.get(c) == "starting")
+     val refused = stale(cmd)
+     all {
+       inbox' = inbox.exclude(Set(cmd)),

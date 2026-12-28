@@ -7,22 +7,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PullRequestRef identifies one pull request in a repository.
 type PullRequestRef struct {
 	Repository string `json:"repository" nullable:"false"`
 	Number     int    `json:"number" nullable:"false"`
 }
 
-// StackRef identifies the lender's GitHub stack and its trunk as the completed pass read them.
 type StackRef struct {
 	Repository string `json:"repository" nullable:"false"`
 	Number     int    `json:"number" nullable:"false"`
 	Trunk      string `json:"trunk" nullable:"false"`
 }
 
-// StackLending names the ready upper layer the caller ranks highest among the stored candidates
-// for an open lower pull request. PassAt is the repository's last completed pass's completion
-// time, not the read time. This lending changes no across-project order entry.
 type StackLending struct {
 	Issue             string         `json:"issue" nullable:"false"`
 	PullRequest       PullRequestRef `json:"pull_request" nullable:"false"`
@@ -32,10 +27,6 @@ type StackLending struct {
 	PassAt            time.Time      `json:"pass_at" nullable:"false"`
 }
 
-// readStackLending reads eligible candidates only where readable covers both issues, then
-// chooses one lender per lower pull request by the caller's effective rank in this snapshot.
-// A separate rank load preserves the requested issues' explanation graph. Any unread candidate
-// rank refuses the whole answer rather than choosing from a partial order.
 func readStackLending(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) ([]StackLending, *Unread, error) {
 	rows, err := tx.Query(ctx, `
 		with `+readableProjects+`

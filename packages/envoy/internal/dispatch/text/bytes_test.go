@@ -7,11 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// HeadBytes keeps a text at or under the limit whole and uncut, and cuts a longer one to at most
-// the limit, before the character the limit lands in: a multibyte character across the cut is
-// left out whole, whichever of its bytes the limit lands on, so the head is valid UTF-8.
-//
-// The negative control is the cut made at the limit itself, which splits the character.
 func TestHeadBytesCutsBeforeTheCharacterTheLimitLandsIn(t *testing.T) {
 	for _, value := range []string{"", "abc", "aé", "a€"} {
 		if got, cut := HeadBytes(value, 4); got != value || cut {
@@ -35,10 +30,6 @@ func TestHeadBytesCutsBeforeTheCharacterTheLimitLandsIn(t *testing.T) {
 	}
 }
 
-// HeadUnits16 keeps a text at or under the limit in UTF-16 code units whole and uncut, and cuts a
-// longer one before the character the limit lands in: a character whose UTF-16 form is a
-// surrogate pair is left out whole where it would straddle the limit and kept where it ends at
-// it, and a byte that is not valid UTF-8 counts as the one unit of U+FFFD.
 func TestHeadUnits16CutsBeforeTheCharacterTheUnitLimitLandsIn(t *testing.T) {
 	const limit = 4
 	for _, test := range []struct {

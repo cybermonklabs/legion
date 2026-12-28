@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// twoOwnersGitHub is GitHub's REST and GraphQL API for every repository, as the outbox's
-// repository-dependent rows call it: each default branch's ref, each create of a ref, and each
-// pull request read and disarm. It records each call as "<METHOD> <path or owner/name> <bearer>".
 type twoOwnersGitHub struct {
 	url   string
 	mu    sync.Mutex
@@ -70,10 +67,7 @@ func (g *twoOwnersGitHub) called() []string {
 	return slices.Clone(g.calls)
 }
 
-// Every repository-dependent action of the outbox reads the repository from the issue's record:
-// two issues on repositories of two owners, each at a default branch of its own, have their
-// branches created, their workspaces provisioned and removed and their pull requests disarmed in
-// their own repositories, each with the implement App's token minted for its own owner.
+// Workspace provisioning and removal use each issue's own repository.
 func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -107,9 +101,6 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	}
 
 	for _, issue := range []record.Issue{widgets, tools} {
-		if err := runner.createBranch(context.Background(), issue); err != nil {
-			t.Fatalf("create the branch of %s: %v", issue.Key, err)
-		}
 		if err := runner.provisionWorkspace(context.Background(), issue); err != nil {
 			t.Fatalf("provision the workspace of %s: %v", issue.Key, err)
 		}
@@ -119,14 +110,8 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 		}
 	}
 
-	want := []string{
-		"GET /repos/acme/widgets/git/ref/heads/main implement-app-token-for-acme",
-		"POST /repos/acme/widgets/git/refs implement-app-token-for-acme",
-		"GET /repos/zeta/tools/git/ref/heads/release/v7.1 implement-app-token-for-zeta",
-		"POST /repos/zeta/tools/git/refs implement-app-token-for-zeta",
-	}
-	if got := github.called(); !slices.Equal(got, want) {
-		t.Fatalf("GitHub calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if got := github.called(); len(got) != 0 {
+		t.Fatalf("workspace operations sent GitHub calls %v; want none", got)
 	}
 	if want := []string{"LEGION-208 acme/widgets@main", "LEGION-209 zeta/tools@release/v7.1"}; !slices.Equal(provisioned, want) {
 		t.Fatalf("provisioned %v, want %v", provisioned, want)
@@ -144,9 +129,8 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	}
 }
 
-// A row queued before the boot filled its issue's record with a repository acts on the filled
-// record's repository when it runs: the row names only the issue, and the outbox reads the
-// repository from the record at that moment.
+// Pull-request preparation resolves the repository from the current issue record, including
+// when the boot backfilled the repository's spelling and default branch.
 func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -155,7 +139,6 @@ func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 		values ('LEGION-7', 'LEGION-7', 'LEGION', 'queued', 'admitted', 1, 'in_progress', 'A', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	enqueueOutbox(t, pool, records.Store, mustOutboxRow(t, "LEGION-7", record.IssueBranch{Generation: 1}, time.Now()))
 
 	named := newRepositoryGitHubFor(t, "Zeta/Tools", "release/v7.1")
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}}}
@@ -169,20 +152,26 @@ func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 	github := newTwoOwnersGitHub(t)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records.Store, tokens: roleTokens{}, project: "legion",
 		githubAPI: github.url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the queued rows: %v", err)
+	issue, err := runner.issue(t.Context(), "LEGION-7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitHub, err := runner.branchClient(t.Context(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read map[string]any
+	if err := gitHub.Get(t.Context(), "/git/ref/heads/"+issue.DefaultBranch, &read); err != nil {
+		t.Fatal(err)
 	}
 	want := []string{
 		"GET /repos/Zeta/Tools/git/ref/heads/release/v7.1 implement-app-token-for-Zeta",
-		"POST /repos/Zeta/Tools/git/refs implement-app-token-for-Zeta",
 	}
 	if got := github.called(); !slices.Equal(got, want) {
 		t.Fatalf("GitHub calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-// newRepositoryGitHubFor answers GET /repos/{owner}/{repo} for any repository as fullName at
-// defaultBranch.
 func newRepositoryGitHubFor(t *testing.T, fullName, defaultBranch string) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

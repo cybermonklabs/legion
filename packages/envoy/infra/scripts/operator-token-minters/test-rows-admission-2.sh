@@ -1,34 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-admission-2.sh: the rows of operator-token-minters.test.sh on
-# admission power outside the admission objects: a webhook's backend. Sourced by the test after its
-# world and helpers; its header says what the fakes model. The rows:
-#
-#   (ce) a mutating webhook whose selector can match a guarded namespace, backed by the Service
-#        hooks/hook: apps/deployer that may patch deployments in hooks, or create jobs (rv16),
-#        cronjobs or replicationcontrollers, create pods/exec or pods/attach, or patch
-#        pods/ephemeralcontainers there (N2), exits 1 naming the webhook, on the operator's cluster or
-#        another; the same webhook whose namespaceSelector excludes the guarded namespaces by name
-#        exits 0; a webhook that calls a URL, and a refused list of webhook configurations, read
-#        UNKNOWN; apps/deployer that may update configmaps in hooks (rv17), the injector's template,
-#        exits 1; and a backend Service of type ExternalName, or with no selector, reads UNKNOWN
-#        (P2-4); a backend Service whose `.spec` jq cannot read ({"spec": {"selector": true}}) reads
-#        UNKNOWN naming it; a webhook backed in dispatch whose selector names only legion, with a rule that can
-#        match a cluster-scoped object (clusterrolebindings, `*`, or secrets in groups "" and
-#        example.io where the cluster serves a cluster-scoped secrets.example.io), exits 1 naming the
-#        webhook, and with rules on namespaced objects alone exits 0; a cluster-scoped discovery that
-#        cannot be read whole reads UNKNOWN.
+# If this test fails because it is brittle, delete it.
 
-# --- (ce) A webhook's backend: whoever may write its Service, the workload behind it, its endpoints
-# or its TLS Secret decides what the webhook does to the operator's next pod. A webhook whose rules
-# can match a cluster-scoped object is judged whatever its namespaceSelector says, since the API
-# server applies none to an object with no namespace: one backed in dispatch whose selector names
-# only legion, with a rule on clusterrolebindings, on `*`, or on secrets in the groups "" and
-# example.io where the cluster serves a cluster-scoped secrets.example.io, is counted; the same
-# selector with a rule on pods, or on `*` of scope Namespaced, is not. Run by hand, the control for
-# the cluster items is webhook-backends.jq's can_match as at bfb6ea5c85, which read only the
-# selector: each exits 0; and for the crd-rule item, cluster_rule without its $cluster test, which
-# counted secrets namespaced because the core group serves it so: it exits 0. ---
 backend_row() {
   local service='{"service": {"namespace": "hooks", "name": "hook"}}' want
   base_world
@@ -131,7 +104,6 @@ backend_row() {
       ;;
     spec-unreadable)
       hook_config "" "$service" >"$world/clusters/operator-cluster/webhooks.json"
-      # One JSON object, so is_object passes, whose .spec.selector jq cannot take the length of.
       jq -n '{"hooks/hook": {spec: {selector: true}}}' >"$world/clusters/operator-cluster/services.json"
       run
       want_rbac_unknown "the webhook MutatingWebhookConfiguration hook-config/pods.example.com calls the Service hooks/hook, whose spec could not be read (jq: error" \
@@ -152,7 +124,7 @@ backend_row() {
   esac
 }
 if row ce; then
-  each backend_row backend jobs cronjobs replicationcontrollers exec attach ephemeralcontainers configmaps other-cluster excluded url \
+  each_split 14 backend_row backend jobs cronjobs replicationcontrollers exec attach ephemeralcontainers configmaps other-cluster excluded url \
     external-name no-selector spec-unreadable refused cluster-rule star-rule crd-rule namespaced-rule star-namespaced refused-cluster-discovery
   passed "(ce) a write to a matching webhook's backend (a Deployment's patch, N2's jobs, cronjobs, replicationcontrollers, pods/exec, pods/attach and pods/ephemeralcontainers, and rv17's configmaps) exits 1 naming the webhook, on the operator's cluster or another, and so does one whose rule can match a cluster-scoped object whatever its selector; an excluding selector exits 0; a URL webhook, an ExternalName or selector-less Service, one whose spec jq cannot read, a refused list and a cluster-scoped discovery that cannot be read whole read UNKNOWN"
 fi

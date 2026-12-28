@@ -8,8 +8,7 @@ body: |-
   per-attempt objects, and definitive refusals remove objects with two purges and no delete marker.
   Slack objects without an exact-case nonempty string event_id retain an empty sender ID and use
   a distinct fixed-width raw-body token. Signed malformed or non-object Slack JSON returns 400
-  bad_request, with its body token in refusal logs. Supplied-ID receipt bytes and storage caps
-  remain unchanged.
+  bad_request, with its body token in refusal logs. Storage caps are unchanged.
   Slack decoding validates every JSON value without allocating a nested object tree.
   The configured HTTP/1 header-byte limit is 48 KiB. The receiver counts and logs Go's 431 responses
   as headers_too_large and its other HTTP/1 refusals before a handler (400, 417, 501, 505) as

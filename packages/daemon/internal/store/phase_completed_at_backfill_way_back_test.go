@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The way back of 20261221145941 (migrations.WayBack), run as an operator runs it, goes up, back and
-// up again on a seeded database of the release before, which holds a completion at the zero time
-// on each kind of row the migration sets: the implementer's at a step place, which takes its raise
-// or its issue's last move, and the implementer's at the retro, a reviewer's and a planner's of no
-// step, which take 1970-01-01T00:00:00.001Z. The schema, the versions recorded, the triggers and
-// every row stand after the way back as they stood before the migration, and after the second
-// application as after the first. The control is the same way back without its update: the rows
-// the migration set then keep their times, and the comparison reports them.
 func TestTheBackfillsWayBackRestoresTheDatabaseBeforeIt(t *testing.T) {
 	t.Parallel()
 	seeded := func(t *testing.T) *Store {

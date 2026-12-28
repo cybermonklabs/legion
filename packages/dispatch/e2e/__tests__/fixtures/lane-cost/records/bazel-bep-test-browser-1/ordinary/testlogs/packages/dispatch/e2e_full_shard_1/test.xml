@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuites>
-  <testsuite name="packages/dispatch/e2e_full_shard_1" tests="1" failures="0" errors="0">
-    <testcase name="packages/dispatch/e2e_full_shard_1" status="run" duration="22" time="22"></testcase>
-  </testsuite>
-</testsuites>

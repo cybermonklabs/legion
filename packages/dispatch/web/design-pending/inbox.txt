@@ -1,4 +1,0 @@
-packages/dispatch/web/src/features/inbox/
-packages/dispatch/web/src/features/shell/ViewportAnchor.tsx
-packages/dispatch/web/src/app.tsx
-packages/dispatch/web/src/inbox-page.tsx

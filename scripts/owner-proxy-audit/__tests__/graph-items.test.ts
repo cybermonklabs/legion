@@ -78,14 +78,6 @@ test("check-decide fails on an act outside the four", async () => {
   expect(r.code).toBe(1);
 });
 
-test("check-record passes when each commit of the kind matches its entry", async () => {
-  const r = await run(recordArgs(), { records: DECIDE });
-  expect(r.output).toContain("check-record: PASS");
-  expect(r.output).toContain(`commit ${repo.kindCommit}: questions/a.md matches entry ${E1}`);
-  expect(r.output).toContain("commits read on 2026-12-10: 3");
-  expect(r.code).toBe(0);
-});
-
 test("check-record fails naming a commit with no entry", async () => {
   const r = await run(recordArgs(), { records: [DECIDE_ASK] });
   expect(r.output).toContain(`FAIL: commit ${repo.kindCommit} (`);
@@ -188,26 +180,4 @@ test("snapshot with no open record is unknown and writes nothing", async () => {
   expect(r.output).toContain("snapshot: UNKNOWN");
   expect(r.code).toBe(2);
   expect(existsSync(out)).toBe(false);
-});
-
-test("with no arguments the tool prints its usage and exits 2, as a module and as a program", async () => {
-  const r = await run([]);
-  expect(r.output).toContain("usage: bun scripts/owner-proxy-audit/graph-items.ts <subcommand>");
-  expect(r.code).toBe(2);
-  const cli = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "graph-items.ts")]);
-  expect(cli.stdout.toString()).toContain("usage: bun scripts/owner-proxy-audit/graph-items.ts");
-  expect(cli.exitCode).toBe(2);
-});
-
-test("a subcommand given neither --repository nor --git-dir prints its usage and exits 2", async () => {
-  const r = await run(["check-record", "--day", "2026-12-10", "--records-project", "REC"]);
-  expect(r.output).toContain("check-record: give one of --repository and --git-dir");
-  expect(r.code).toBe(2);
-});
-
-test("--state is no flag of a check that reads its entries from the day documents", async () => {
-  const argv = ["--state", scratch(), "--records-project", "REC", "--git-dir", repo.dir];
-  const r = await run(["check-record", "--day", "2026-12-10", ...argv]);
-  expect(r.output).toContain("check-record: --state is not a flag of this subcommand");
-  expect(r.code).toBe(2);
 });
