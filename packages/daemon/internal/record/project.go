@@ -755,8 +755,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: at, id: id})
 			continue
 		}
-		if !owes && facts.ReadyTaskWork[issue.Key] && !root.AwaitingPerson() &&
-			(issue.Key == issue.Tree || facts.Gates[issue.Tree].Open()) {
+		if !owes && facts.ReadyTaskWork[issue.Key] && !root.AwaitingPerson() {
 			returnsBeforeFirstWork[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning, ReadyTaskWork: true}, at: issue.MovedAt})
 			continue

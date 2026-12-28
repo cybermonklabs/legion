@@ -250,25 +250,37 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	for name, comeBack := range comeBacks {
 		t.Run(name, func(t *testing.T) {
 			rig := newReadyWorkerRig(t)
+			original := rig.claim()
+			prompts := rig.conn.Prompts()
+			if original.Session == "" || original.SessionFile == "" || original.Pending == nil || original.Pending.ID == "" ||
+				len(prompts) != 1 || prompts[0].DeliveryID != original.Pending.ID {
+				t.Fatalf("the tester started in session %q from %q with task %+v and prompts %+v, want one prompt for its pending task",
+					original.Session, original.SessionFile, original.Pending, prompts)
+			}
 			rig.workTheTask()
 			if rows := outboxRows(t, rig.pool); rows != 0 {
 				t.Fatalf("the tester that worked its task was queued %d outbox rows, want none before it comes back", rows)
 			}
-			prompts := len(rig.conn.Prompts())
 
 			comeBack(rig)
 
-			if relaunched := rig.relaunched(); relaunched != 1 {
-				t.Fatalf("the come-back relaunched the session %d times, want one", relaunched)
+			resumes := resumesOf(rig.rt, rig.token)
+			if len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != original.Session || resumes[0].Spec.ResumeSessionFile != original.SessionFile {
+				t.Fatalf("the runtime resumed %+v, want one resume of session %q from %q", resumes, original.Session, original.SessionFile)
 			}
 			rig.run()
 			if held := rig.claim().Pending; held != nil {
 				t.Fatalf("after the come-back the tester holds %+v, want no repeated task", held)
 			}
-			if got := len(rig.conn.Prompts()); got != prompts {
-				t.Fatalf("the same session received %d prompts, want %d without a repeated task", got, prompts)
+			if got := rig.conn.Prompts(); len(got) != 1 || got[0].DeliveryID != original.Pending.ID {
+				t.Fatalf("the same session received %+v, want only the original prompt %q", got, original.Pending.ID)
 			}
-			rig.gaveNoTask(workflow.ReadyNoTaskCompleted)
+			returned := rig.claim()
+			if returned.Session != original.Session || returned.SessionFile != original.SessionFile ||
+				(returned.State != supervise.StateReady && returned.State != supervise.StateIdle) {
+				t.Fatalf("the returned tester is %s in session %q from %q, want the original session %q from %q ready",
+					returned.State, returned.Session, returned.SessionFile, original.Session, original.SessionFile)
+			}
 		})
 	}
 }

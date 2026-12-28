@@ -86,19 +86,33 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	return token, machine
 }
 
-func (r *todoMoveRig) moved(key, parent, status string) {
+func (r *todoMoveRig) moved(key, parent, status string, historyAfter int64) {
 	r.t.Helper()
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
-		Rank: "U", Parent: parent, HandedOver: status == "todo"}
+		StatusChanged: true, Rank: "U", Parent: parent, HandedOver: status == "todo"}
+	if status == "todo" {
+		fact.PersonActor = alice.ID
+	}
+	if historyAfter > 0 {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: historyAfter, Through: fact.Seq}
+	}
 	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission)
 }
 
-func (r *todoMoveRig) readmitRoot() {
+func (r *todoMoveRig) readmitRoot(parkHistoryAfter int64) {
 	r.t.Helper()
-	r.moved(r.root.Key, "", "backlog")
-	r.moved(r.root.Key, "", "todo")
+	r.moved(r.root.Key, "", "backlog", parkHistoryAfter)
+	parked := readIssue(r.t, r.pool, r.root.Key)
+	if parked == nil || parked.Status != "backlog" || !parked.Lingers() || parked.HandedOver || parked.LastDispatchSeq != r.seq {
+		r.t.Fatalf("the parked root = %+v, want it lingering in backlog without handover at revision %d", parked, r.seq)
+	}
+	r.moved(r.root.Key, "", "todo", 0)
 	drainFixtureRank(r.t, r.pool, r.admission, r.runner.dispatch, r.engine, r.admission)
+	if got := readIssue(r.t, r.pool, r.root.Key); got == nil || got.Generation != parked.Generation+1 ||
+		got.Status != "in_progress" || got.DispatchStatus != "todo" || got.Lingers() || got.ReadmittedSeq != r.seq {
+		r.t.Fatalf("the root after a person's todo = %+v, want generation %d admitted from move %d", got, parked.Generation+1, r.seq)
+	}
 }
 
 func (r *todoMoveRig) onTheStore() *todoMoveRig {
@@ -164,7 +178,7 @@ func (r *todoMoveRig) failed(machine *supervise.Machine) {
 	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
-func (r *todoMoveRig) shown(key, status string) {
+func (r *todoMoveRig) shown(key, status string) int64 {
 	r.t.Helper()
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
@@ -173,6 +187,7 @@ func (r *todoMoveRig) shown(key, status string) {
 		r.t.Fatalf("%s shown %s: %v", key, status, err)
 	}
 	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
+	return fact.Seq
 }
 
 func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint64) {
@@ -254,7 +269,8 @@ func TestAReadmissionsStartAttemptedThreeTimesLaunchesItsClaimOnce(t *testing.T)
 	refused := errors.New("the cluster refused the Sandbox again")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 
-	r.readmitRoot()
+	r.readmitRoot(0)
+	readmittedAt := r.seq
 	row := r.startRow(r.root.Key, claim.RoleArchitect)
 	for attempt := range 3 {
 		r.run(row, attempt, machine)
@@ -265,8 +281,12 @@ func TestAReadmissionsStartAttemptedThreeTimesLaunchesItsClaimOnce(t *testing.T)
 	}
 	wantHeld(t, machine)
 
-	r.readmitRoot()
-	r.run(r.startRow(r.root.Key, claim.RoleArchitect), 0, machine)
+	r.readmitRoot(readmittedAt)
+	later := r.startRow(r.root.Key, claim.RoleArchitect)
+	if later.ID <= row.ID {
+		t.Fatalf("the later re-admission's start is row %d, want a new row after %d", later.ID, row.ID)
+	}
+	r.run(later, 0, machine)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 5 {
 		t.Fatalf("the later re-admission's start left the architect at %d launches, want 5", got)
@@ -284,7 +304,7 @@ func TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches(t *testing.T
 	testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 	wantHeld(t, machine)
 
-	r.readmitRoot()
+	r.readmitRoot(0)
 	r.run(r.startRow(r.root.Key, claim.RoleArchitect), 0, machine)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
@@ -298,7 +318,7 @@ func TestAReadmissionResetsTheRootsFirstPhaseWorker(t *testing.T) {
 	r := newTodoMoveRig(t, heldRoot())
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 
-	r.readmitRoot()
+	r.readmitRoot(0)
 	if reopened := readIssue(t, r.pool, r.root.Key); reopened.Generation != 2 || reopened.Phase != phase.Admitted {
 		t.Fatalf("the re-admitted root stands %s at generation %d, want admitted at generation 2", reopened.Phase, reopened.Generation)
 	}
@@ -324,7 +344,7 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	_, planner := r.failedWithinTheHour(child, claim.RolePlanner)
 
 	confirmOutboxNeverMerged(t, r.pool, child)
-	r.moved(child, root.Key, "todo")
+	r.moved(child, root.Key, "todo", 0)
 	if reentered := readIssue(t, r.pool, child); reentered.Generation != 2 || reentered.Phase != phase.Admitted {
 		t.Fatalf("the child moved back to todo stands %s at generation %d, want admitted at generation 2", reentered.Phase, reentered.Generation)
 	}
@@ -351,7 +371,7 @@ func TestAStoppedRootMovedBackToTodoLaunchesItsFirstStepsWorkerEachTime(t *testi
 	refused := errors.New("the cluster refused the Sandbox again")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 
-	r.moved(r.root.Key, "", "todo")
+	r.moved(r.root.Key, "", "todo", root.LastDispatchSeq)
 	if released := readIssue(t, r.pool, r.root.Key); released.Phase != phase.Planning || released.Hold != nil || released.Generation != 1 {
 		t.Fatalf("the root after the todo stands %s (hold %+v) at generation %d, want planning released at generation 1", released.Phase, released.Hold, released.Generation)
 	}
@@ -364,11 +384,11 @@ func TestAStoppedRootMovedBackToTodoLaunchesItsFirstStepsWorkerEachTime(t *testi
 		t.Fatalf("%s is %s counting the failed launches %v, want failed with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
 	}
 
-	r.shown(r.root.Key, "in_progress")
+	shownAt := r.shown(r.root.Key, "in_progress")
 	r.failed(machine)
 	r.stopped(r.root.Key, stepplan.DefaultTask, phase.Planning)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
-	r.moved(r.root.Key, "", "todo")
+	r.moved(r.root.Key, "", "todo", shownAt)
 	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 5 {
@@ -389,7 +409,7 @@ func TestAStoppedRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheRetur
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	r.mirrored(child, r.root.Key, "backlog")
 
-	r.moved(r.root.Key, "", "todo")
+	r.moved(r.root.Key, "", "todo", root.LastDispatchSeq)
 	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
 		waiting.ChildrenWait.Start != phase.Planning || waiting.Generation != 1 {
 		t.Fatalf("the root after the todo stands %s holding %+v at generation %d, want awaiting_children holding planning at generation 1",
@@ -418,7 +438,7 @@ func TestAStoppedRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItA
 	r.stopped(r.root.Key, stepplan.DefaultTask, phase.Planning)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 
-	r.moved(r.root.Key, "", "todo")
+	r.moved(r.root.Key, "", "todo", root.LastDispatchSeq)
 	released := r.startRow(r.root.Key, claim.RolePlanner)
 	r.mirrored(child, r.root.Key, "backlog")
 	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
@@ -446,7 +466,7 @@ func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *tes
 	r.plannedAndStopped()
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RoleImplementer)
 
-	r.moved(r.root.Key, "", "todo")
+	r.moved(r.root.Key, "", "todo", root.LastDispatchSeq)
 	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.Admitted || waiting.Hold != nil || waiting.Generation != 1 {
 		t.Fatalf("the root after the todo stands %s (hold %+v) at generation %d, want admitted with no hold at generation 1",
 			waiting.Phase, waiting.Hold, waiting.Generation)
@@ -473,7 +493,7 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 	refused := errors.New("the cluster refused the Sandbox again")
 
 	confirmOutboxNeverMerged(t, r.pool, child)
-	r.moved(child, root.Key, "todo")
+	r.moved(child, root.Key, "todo", 0)
 	r.startFirstPhase(child)
 	childs := r.startRow(child, claim.RoleArchitect)
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
@@ -482,7 +502,7 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 		t.Fatalf("the child's re-admission launched its architect to %d launches in all, want 4", got)
 	}
 
-	r.readmitRoot()
+	r.readmitRoot(0)
 	roots := r.startRow(child, claim.RoleArchitect)
 	if roots.ID == childs.ID {
 		t.Fatalf("the root's re-admission queued no start of %s's architect, want the return of the tree's members to start it", child)

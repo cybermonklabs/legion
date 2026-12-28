@@ -38,8 +38,13 @@ func (r *newsPathRig) approve(version int) {
 func (r *newsPathRig) statusEvent(key, status string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
-	fact := intake.DispatchIssue{Key: key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
-		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true}
+	kind := "issue.updated"
+	if status == record.DoneStatus {
+		kind = "issue.closed"
+	}
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1, Type: kind,
+		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true, Labels: []string{"legion"},
+		PersonActor: "alice", StatusChanged: status != issue.DispatchStatus}
 	if issue.Parent != nil {
 		fact.Parent = *issue.Parent
 	}
@@ -175,10 +180,18 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 
 func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T) {
 	t.Parallel()
-	r, reviewer, _, token := generationRig(t)
+	r, reviewer, conn, token := generationRig(t)
 	r.approve(5)
+	before := len(conn.Prompts())
 	r.queueNewsTask(pathChild)
-	r.delivered(reviewer)
+	sent := r.delivered(reviewer)
+	wantNewsPrompt(t, promptsAfter(conn, before), sent, "r2")
+	item := wantHolderSpecNews(t, sent, pathChild, 4, 5).Items[0]
+	if item.Generation != 1 || item.TreeGeneration != 1 {
+		t.Fatalf("the reviewer was sent news of member generation %d and tree generation %d, want generation 1 of each",
+			item.Generation, item.TreeGeneration)
+	}
+	r.wantTold("after the old run's news was sent, before its turn", pathChild, record.AudienceHolder, 4, true)
 	r.startTurn(reviewer)
 	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
 
@@ -189,9 +202,9 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, "todo")
 	root, child := readIssue(t, r.pool, pathRoot), readIssue(t, r.pool, pathChild)
-	if root.Generation != 2 || child.Generation != 1 || child.Tree != pathRoot {
-		t.Fatalf("after the root's todo %s is on generation %d and %s on generation %d in the tree of %s, want 2 and 1 in the tree of %s: the case's own premise",
-			pathRoot, root.Generation, pathChild, child.Generation, child.Tree, pathRoot)
+	if root.Generation != 2 || root.TreeGeneration != 2 || child.Generation != 1 || child.Tree != pathRoot {
+		t.Fatalf("after the root's todo %s is on generation %d (tree generation %d) and %s on generation %d in the tree of %s, want 2 (tree 2) and 1 in the tree of %s: the case's own premise",
+			pathRoot, root.Generation, root.TreeGeneration, pathChild, child.Generation, child.Tree, pathRoot)
 	}
 	r.wantUntold("after the root's re-admission, the old run's credit standing", pathChild)
 

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -22,13 +21,19 @@ func TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry(t *
 	r := newMainPathRig(t, true)
 	r.put(r.waitingRoot())
 	r.admitPass()
+	initialStart := r.queuedArchitectStart(1, 1)
 	r.runStarts()
 	r.bringUp()
-	machine := r.machine()
-	held := machine.Claim().Pending
-	if held == nil || held.Generation != 1 || held.Entry != 1 || !held.Prompted || !held.ConfirmedAt.IsZero() {
-		t.Fatalf("the architect's first task = %#v, want entry 1 of generation 1, sent and unconfirmed", held)
+	held := r.recordedStartDelivery(initialStart)
+	if !held.ConfirmedAt.IsZero() {
+		t.Fatalf("the architect's first task = %#v, want delivery %q still unconfirmed", held, held.ID)
 	}
+	initial := r.prompts()
+	if len(initial) != 1 || initial[0].DeliveryID != held.ID || initial[0].SendID == "" {
+		t.Fatalf("before stopping the architect was prompted %+v, want one send of delivery %q from start row %d",
+			initial, held.ID, initialStart.row.ID)
+	}
+	machine := r.machine()
 	if err := machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
 		t.Fatalf("end the architect's process: %v", err)
@@ -45,17 +50,27 @@ func TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry(t *
 	if got := r.issue(); got.Phase != phase.Admitted || got.Awaiting != nil || got.Generation != 1 {
 		t.Fatalf("the answered root = %+v, want it admitted again in generation 1 on the resume's handout", got)
 	}
-	r.runStarts()
+	start := r.queuedArchitectStart(1, 2)
+	if waiting := start.request.Awaiting; waiting == nil || waiting.Ask != mainPathAsk || waiting.AnsweredBy != record.AnsweredByAsk {
+		t.Fatalf("architect resume row %d records answer %+v, want an answer to %q", start.row.ID, waiting, mainPathAsk)
+	}
 	sent := len(r.prompts())
+	r.runStarts()
+	resume := r.recordedStartDelivery(start)
 	r.bringUp()
 
-	resume := fmt.Sprintf("A person answered your ask %s on %s", mainPathAsk, r.key)
 	prompts := r.prompts()[sent:]
 	if len(prompts) == 0 {
-		t.Fatalf("the relaunched architect was sent nothing; it holds %#v", r.machine().Claim().Pending)
+		t.Fatalf("the relaunched architect was sent no prompts, want resume delivery %q from start row %d", resume.ID, start.row.ID)
 	}
-	if first := prompts[0]; !strings.Contains(first.Message, resume) || first.DeliveryID == held.ID {
-		t.Fatalf("the relaunched architect's first prompt is %s: %q, want the resume's task naming %q", first.DeliveryID, first.Message, resume)
+	first := prompts[0]
+	if first.DeliveryID == held.ID || first.DeliveryID != resume.ID {
+		t.Fatalf("the relaunched architect's first delivery was %q, want resume delivery %q from start row %d of generation %d entry %d, before any delivery of %q",
+			first.DeliveryID, resume.ID, start.row.ID, resume.Generation, resume.Entry, held.ID)
+	}
+	if firstFixtureMarker(first.Message, mainPathAsk) != mainPathAsk {
+		t.Fatalf("first delivery %q of the relaunched architect was %q, want it to name ask %q",
+			first.DeliveryID, first.Message, mainPathAsk)
 	}
 	if pending := r.machine().Claim().Pending; pending == nil || pending.Entry != 2 {
 		t.Fatalf("the architect holds %#v, want the resume's task of entry 2", pending)
