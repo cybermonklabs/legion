@@ -4,6 +4,8 @@ go_library(
     name = "eventstoretest",
     srcs = [
         "archive.go",
+        "procattr_linux.go",
+        "procattr_other.go",
         "stores.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/eventstore/eventstoretest",
@@ -18,7 +20,10 @@ go_library(
 go_test(
     name = "eventstoretest_test",
     size = "small",
-    srcs = ["claim_test.go"],
+    srcs = [
+        "archive_test.go",
+        "claim_test.go",
+    ],
     deps = [
         ":eventstoretest",
         "//packages/envoy/internal/testwait",

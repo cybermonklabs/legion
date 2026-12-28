@@ -74,7 +74,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	for id := 1; id <= eventstore.KeeperReplicas; id++ {
 		startKeeper(t, binary, filepath.Join(stores, eventstoretest.KeeperDir(id)), id)
 	}
-	source := launchServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), eventstoretest.SourceFiles(backup, backupUsers))
+	source := launchServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), eventstoretest.SourceFiles(backup, backupUsers).WithoutMerges())
 	source.ready(t)
 	source.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, source)
@@ -85,7 +85,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
 	// A replica's server exits when no Keeper answers it at start (its replicated access storage), so
 	// each replica starts after the quorum.
-	writer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(1)), eventstoretest.ReplicaFiles(1, backup, backupUsers))
+	writer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(1)), eventstoretest.ReplicaFiles(1, backup, backupUsers).WithoutMerges())
 	writer.ready(t)
 	writer.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, writer)
@@ -107,7 +107,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	// The second replica starts now and joins the destination while the backups run on the source.
 	// It keeps its name, replica-0, and takes the ports at offset 2, since the source, at offset 0,
 	// still runs (main started it at offset 0 once the source had stopped).
-	restorerFiles := eventstoretest.ReplicaFiles(0, backup, backupUsers)
+	restorerFiles := eventstoretest.ReplicaFiles(0, backup, backupUsers).WithoutMerges()
 	restorerFiles.Offset = 2
 	restorer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(0)), restorerFiles)
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
@@ -225,6 +225,7 @@ func claimKeeperHosts(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(release)
+	require.NoError(t, eventstoretest.KeeperPortsFree())
 }
 
 func afterTheSecondOf(t *testing.T, name string) {

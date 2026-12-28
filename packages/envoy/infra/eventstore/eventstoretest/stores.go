@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,17 +132,24 @@ func (f ServerFiles) URL() string {
 // NativePort is the server's native port.
 func (f ServerFiles) NativePort() int { return eventstore.NativePort + f.Offset }
 
-// noTTLMerges stops each server's TTL merges. The stores are migrated at build time, and Bazel
-// keeps the archive for as long as the build's inputs stay the same, so a test may start from rows
-// the migrations stored hours or days before. Three of the migrations' tables drop a part an hour
+// noMerges stops each server's selection of merges. The stores are migrated at build time, and
+// Bazel keeps the archive while the build's inputs stay the same, so a test may start from rows the
+// migrations stored hours or days before. Three of the migrations' tables expire a row an hour
 // after its snapshot_at (tree_fact_rows, issue_blocker_wait_rows, issue_blocked_by_edge_rows: TTL
-// 1 HOUR with ttl_only_drop_parts), and a server that starts selects such a TTL merge at once
-// (MergeTreeDataMergerMutator sets a partition's next TTL merge time only after one). Rows that
-// migrations store during the test, as at main, are never an hour old; with this, neither are the
-// built stores' rows to the servers, which then drop no part while the test counts and copies rows.
-// StorageReplicatedMergeTree's merge selection allows a TTL merge only while fewer than
-// max_number_of_merges_with_ttl_in_pool run.
-const noTTLMerges = "<merge_tree><max_number_of_merges_with_ttl_in_pool>0</max_number_of_merges_with_ttl_in_pool></merge_tree>"
+// 1 HOUR), and any merge of a part with an expired row drops that row, a TTL merge or an ordinary
+// one (ClickHouse MergeTask.cpp, need_remove_expired_values). At main the migrations ran in the
+// test, so no row was an hour old while it ran. Every table of the store is replicated, and a
+// replicated table selects no merge while its queue holds max_replicated_merges_in_queue merges
+// and mutations (StorageReplicatedMergeTree::mergeSelectingTask), so with 0 no row expires while
+// the test counts, backs up and restores rows. The test's checks read no merge: a
+// ReplacingMergeTree count it compares is read with FINAL or left out.
+const noMerges = "<merge_tree><max_replicated_merges_in_queue>0</max_replicated_merges_in_queue></merge_tree>"
+
+// WithoutMerges is f with noMerges, for a server the test starts from the built stores.
+func (f ServerFiles) WithoutMerges() ServerFiles {
+	f.Override += "\n    " + noMerges
+	return f
+}
 
 // Write writes the server's files under dir, whose data directory is dir/data. A server with no
 // backups' endpoint takes no backup file.
@@ -155,7 +163,7 @@ func (f ServerFiles) Write(dir string) error {
 		"config.d/zz-test.xml": expand(fmt.Sprintf("<clickhouse>\n    <listen_host replace=\"replace\">127.0.0.1</listen_host>\n"+
 			"    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"+
 			"    <http_port>%d</http_port>\n    <tcp_port>%d</tcp_port>\n    <interserver_http_port>%d</interserver_http_port>\n"+
-			"    <path>{data}/</path>\n    "+noTTLMerges+"\n    %s\n</clickhouse>\n",
+			"    <path>{data}/</path>\n    %s\n</clickhouse>\n",
 			eventstore.HTTPPort+f.Offset, f.NativePort(), eventstore.InterserverHTTPPort+f.Offset, f.Override)),
 		"users.d/" + eventstore.UsersFile: eventstore.UsersXML(Passwords),
 	}
@@ -168,7 +176,7 @@ func (f ServerFiles) Write(dir string) error {
 
 // Command runs the server from the files Write wrote under dir.
 func (f ServerFiles) Command(binary, dir string) *exec.Cmd {
-	cmd := exec.Command(binary, "server", "--config-file="+filepath.Join(dir, "config.xml"))
+	cmd := dieWithParent(exec.Command(binary, "server", "--config-file="+filepath.Join(dir, "config.xml")))
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), eventstore.ReplicaEnv+"="+f.Replica, eventstore.InterserverHostEnv+"=127.0.0.1")
 	return cmd
@@ -190,7 +198,7 @@ func WriteKeeper(dir string, id int) error {
 
 // KeeperCommand runs Keeper server id from the files WriteKeeper wrote under dir.
 func KeeperCommand(binary, dir string, id int) *exec.Cmd {
-	cmd := exec.Command(binary, "keeper", "--config-file="+filepath.Join(dir, eventstore.KeeperConfigFile))
+	cmd := dieWithParent(exec.Command(binary, "keeper", "--config-file="+filepath.Join(dir, eventstore.KeeperConfigFile)))
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d", eventstore.KeeperServerIDEnv, id))
 	return cmd
@@ -240,6 +248,48 @@ func ClaimKeeperHosts(ctx context.Context, dir string, owner int, waiting func(h
 	}
 	return release, nil
 }
+
+// KeeperPortsFree fails when a process listens at a Keeper port of KeeperHosts, which the claim
+// does not see: a server of a run whose process was killed outlives its claim where the kernel does
+// not kill it with its parent (dieWithParent).
+func KeeperPortsFree() error {
+	for _, host := range KeeperHosts {
+		for _, port := range []int{eventstore.KeeperPort, eventstore.KeeperRaftPort} {
+			address := net.JoinHostPort(host, strconv.Itoa(port))
+			listener, err := net.Listen("tcp", address)
+			if err != nil {
+				return fmt.Errorf("a process this run did not start listens at the Keeper address %s, which this run claimed (a server of a run that was killed?): %w", address, err)
+			}
+			_ = listener.Close()
+		}
+	}
+	return nil
+}
+
+// InQuorum reports whether a member of the ensemble at KeeperHosts answers mntr as its leader or
+// a follower, as eventstore.KeeperWaitCommand asks, without the host's shell tools.
+func InQuorum(ctx context.Context) bool {
+	for _, host := range KeeperHosts {
+		dialer := net.Dialer{Timeout: 5 * time.Second}
+		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(eventstore.KeeperPort)))
+		if err != nil {
+			continue
+		}
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		_, err = io.WriteString(conn, "mntr")
+		var answer []byte
+		if err == nil {
+			answer, err = io.ReadAll(conn)
+		}
+		_ = conn.Close()
+		if err == nil && inQuorum.Match(answer) {
+			return true
+		}
+	}
+	return false
+}
+
+var inQuorum = regexp.MustCompile(`(?m)^zk_server_state[[:space:]]+(leader|follower)$`)
 
 func holderOf(dir, host string) int {
 	text, err := os.ReadFile(filepath.Join(dir, host))
@@ -406,6 +456,9 @@ func Build(ctx context.Context, binary, root string) (Applied, error) {
 		return applied, err
 	}
 	defer release()
+	if err := KeeperPortsFree(); err != nil {
+		return applied, err
+	}
 	var started []*process
 	stopped := false
 	defer func() {
@@ -445,11 +498,8 @@ func Build(ctx context.Context, binary, root string) (Applied, error) {
 	if err != nil {
 		return applied, err
 	}
-	wait := eventstore.KeeperWaitCommand(KeeperHosts)
-	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	if out, err := exec.CommandContext(waitCtx, wait[0], wait[1:]...).CombinedOutput(); err != nil {
-		return applied, fmt.Errorf("a member of the Keeper ensemble joins its quorum: %w: %s", err, out)
+	if err := await(ctx, started[0], "a member of the Keeper ensemble to join its quorum", InQuorum); err != nil {
+		return applied, err
 	}
 	writer := ReplicaFiles(1, "", "")
 	writerProcess, err := startServer(filepath.Join(root, ReplicaDir(1)), writer)

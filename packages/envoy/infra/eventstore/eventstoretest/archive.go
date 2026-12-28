@@ -84,8 +84,13 @@ func archiveFile(archive *tar.Writer, root, name string) error {
 }
 
 // Extract writes the archive Archive wrote under root, keeping each file's mode and modification
-// time.
+// time. Every file it writes, and every symbolic link's target, stays under root.
 func Extract(r io.Reader, root string) error {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 	archive := tar.NewReader(r)
 	var dirs []*tar.Header
 	for {
@@ -100,24 +105,27 @@ func Extract(r io.Reader, root string) error {
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("the stores' archive holds %q, which is not under its root", header.Name)
 		}
-		path := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := dir.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			return err
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(path, 0o755); err != nil {
+			if err := dir.MkdirAll(name, 0o755); err != nil {
 				return err
 			}
 			dirs = append(dirs, header)
 			continue
 		case tar.TypeSymlink:
-			if err := os.Symlink(header.Linkname, path); err != nil {
+			target := filepath.FromSlash(header.Linkname)
+			if filepath.IsAbs(target) || !filepath.IsLocal(filepath.Join(filepath.Dir(name), target)) {
+				return fmt.Errorf("the stores' archive holds a link %q to %q, which is not under its root", header.Name, header.Linkname)
+			}
+			if err := dir.Symlink(header.Linkname, name); err != nil {
 				return err
 			}
 			continue
 		case tar.TypeReg:
-			file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(header.Mode).Perm())
+			file, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 			if err != nil {
 				return err
 			}
@@ -128,24 +136,27 @@ func Extract(r io.Reader, root string) error {
 			if err != nil {
 				return err
 			}
+			if err := dir.Chmod(name, fs.FileMode(header.Mode).Perm()); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("the stores' archive holds %q of type %c, which Archive writes no file of", header.Name, header.Typeflag)
 		}
-		if err := os.Chtimes(path, header.ModTime, header.ModTime); err != nil {
+		if err := dir.Chtimes(name, header.ModTime, header.ModTime); err != nil {
 			return err
 		}
 	}
 	slices.Reverse(dirs)
 	for _, header := range dirs {
-		path := filepath.Join(root, filepath.FromSlash(header.Name))
-		if err := os.Chmod(path, fs.FileMode(header.Mode).Perm()); err != nil {
+		name := filepath.FromSlash(header.Name)
+		if err := dir.Chmod(name, fs.FileMode(header.Mode).Perm()); err != nil {
 			return err
 		}
-		if err := os.Chtimes(path, header.ModTime, header.ModTime); err != nil {
+		if err := dir.Chtimes(name, header.ModTime, header.ModTime); err != nil {
 			return err
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, AppliedFile)); err != nil {
+	if _, err := dir.Stat(AppliedFile); err != nil {
 		return fmt.Errorf("the stores' archive holds no %s: %w", AppliedFile, err)
 	}
 	return nil
