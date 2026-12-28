@@ -167,14 +167,15 @@ func (t leanToken) addsParser(last leanToken) bool {
 	if t.kind != leanName {
 		return false
 	}
-	if leanParserTypes[string(leanLastPart(t.text))] {
+	name := leanPlainName(t.text)
+	if leanParserTypes[string(leanLastPart(name))] {
 		return true
 	}
-	if bytes.HasSuffix(t.text, []byte("_parser")) && (t.inAttribute || last.kind == leanListStart) && bytes.IndexByte(t.text, '.') < 0 {
+	if bytes.HasSuffix(name, []byte("_parser")) && (t.inAttribute || last.kind == leanListStart) && bytes.IndexByte(name, '.') < 0 {
 		return true
 	}
 	for _, registry := range leanParserRegistries {
-		if bytes.Contains(t.text, registry) {
+		if bytes.Contains(name, registry) {
 			return true
 		}
 	}

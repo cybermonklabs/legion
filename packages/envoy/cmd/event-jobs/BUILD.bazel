@@ -17,7 +17,15 @@ go_library(
         "leanpackages.go",
         "main.go",
     ],
-    embedsrcs = ["leanpackages.txt"],
+    embedsrcs = [
+        "leanpackages.txt",
+        "lean.go",
+        "leangrammar.go",
+        "leanlake.go",
+        "leanmodules.go",
+        "leanpackages.go",
+        "leantoolchain.txt",
+    ],
     importpath = "github.com/sjawhar/envoy/cmd/event-jobs",
     visibility = ["//visibility:private"],
     deps = [

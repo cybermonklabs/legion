@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/gitblob"
 )
 
-var leanCoreRoots = []string{"Init", "Lean", "Std", "Lake"}
+var leanToolchainRoots = []string{"Init", "Lean", "Std", "Lake"}
 
 type leanModule struct {
 	imports       []string
@@ -29,6 +29,7 @@ type leanModules struct {
 	unknown   string
 	files     map[string]string
 	libraries []lakeLibrary
+	toolchain map[string]bool
 	audited   map[string]leanScope
 	sources   map[string]*leanModule
 	read      func(names, blobs []string) ([][]byte, error)
@@ -102,12 +103,6 @@ func (m *leanModules) scope(module string) *leanScope {
 
 func (m *leanModules) find(module string) (file, unknown string) {
 	parts := leanNameParts(module)
-	if slices.Contains(leanCoreRoots, parts[0]) {
-		return "", ""
-	}
-	if _, ok := m.audited[module]; ok {
-		return "", ""
-	}
 	var dirs []string
 	for _, library := range m.libraries {
 		root := leanNameParts(library.module)
@@ -115,10 +110,21 @@ func (m *leanModules) find(module string) (file, unknown string) {
 			dirs = append(dirs, library.dir)
 		}
 	}
-	if len(dirs) != 1 {
-		return "", fmt.Sprintf("module %s belongs to %d source directories", module, len(dirs))
+	_, elsewhere := m.audited[module]
+	elsewhere = elsewhere || m.toolchain[module]
+	switch {
+	case elsewhere && len(dirs) == 0:
+		return "", ""
+	case elsewhere:
+		return "", "module " + module + " is the toolchain's or an audited package's, and a library claims it too"
+	case len(dirs) != 1:
+		return "", fmt.Sprintf("module %s is not the toolchain's, and belongs to %d source directories", module, len(dirs))
 	}
-	return path.Join(dirs[0], path.Join(parts...)+".lean"), ""
+	file = strings.Join(parts, "/") + ".lean"
+	if dirs[0] != "." {
+		file = dirs[0] + "/" + file
+	}
+	return file, ""
 }
 
 func leanNameParts(name string) []string {
@@ -224,9 +230,10 @@ func (m *leanModules) resolve(tree string, audit leanAudit) (unknown string, err
 		return unknown, err
 	}
 	toolchain := strings.TrimSpace(string(texts[0]))
-	if !slices.Contains(audit.toolchains, toolchain) {
+	if toolchain != audit.toolchain {
 		return fmt.Sprintf("the Lean toolchain %q is not audited", toolchain), nil
 	}
+	m.toolchain = audit.toolchainModules()
 	dependencies, known := lakeDependencies(texts[1])
 	if !known {
 		return "lake-manifest.json cannot be parsed", nil
@@ -282,37 +289,36 @@ func (m *leanModules) lakeFiles(names ...string) (texts [][]byte, unknown string
 }
 
 func (m *leanModules) shadows(links []string) string {
-	reserved := slices.Clone(leanCoreRoots)
+	var audited []string
 	for module := range m.audited {
-		if root := leanNameParts(module)[0]; !slices.Contains(reserved, root) {
-			reserved = append(reserved, root)
+		if m.toolchain[module] {
+			return "an audited package provides " + module + ", a module of the toolchain's"
+		}
+		if root := leanNameParts(module)[0]; !slices.Contains(audited, root) {
+			audited = append(audited, root)
 		}
 	}
 	dirs := map[string]bool{}
 	for _, library := range m.libraries {
-		if root := leanNameParts(library.module)[0]; slices.Contains(reserved, root) {
+		if root := leanNameParts(library.module)[0]; slices.Contains(audited, root) {
 			return "a library provides modules under " + root
 		}
 		dirs[library.dir] = true
 	}
-	provides := func(name string) bool {
-		for _, root := range leanCoreRoots {
-			for at := name; at != "."; at = path.Dir(at) {
-				if base := path.Base(at); (base == root || at == name && base == root+".lean") && dirs[path.Dir(at)] {
-					return true
-				}
-			}
-		}
-		return false
-	}
 	for name := range m.files {
-		if strings.HasSuffix(name, ".lean") && provides(name) {
-			return "the repository provides " + name + ", a module named as Lean's own"
+		module, isLean := strings.CutSuffix(name, ".lean")
+		for at := module; isLean && at != "."; at = path.Dir(at) {
+			dir, root := path.Dir(at), path.Base(at)
+			if slices.Contains(leanToolchainRoots, root) && dirs[dir] && m.toolchain[strings.ReplaceAll(module[len(at)-len(root):], "/", ".")] {
+				return "the repository provides " + name + ", a module of the toolchain's"
+			}
 		}
 	}
 	for _, name := range links {
-		if provides(name) {
-			return "the repository links " + name + ", named as Lean's own modules"
+		for at := name; at != "."; at = path.Dir(at) {
+			if slices.Contains(leanToolchainRoots, strings.TrimSuffix(path.Base(at), ".lean")) && dirs[path.Dir(at)] {
+				return "the repository links " + name + ", under a name of the toolchain's"
+			}
 		}
 	}
 	return ""

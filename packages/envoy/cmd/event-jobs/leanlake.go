@@ -94,7 +94,7 @@ func lakeDSL(config []byte) (srcDir string, targets []lakeTarget, known bool) {
 		default:
 			return "", nil, false
 		}
-		target := lakeTarget{name: strings.Trim(text(i+1), "«»")}
+		target := lakeTarget{name: string(leanPlainName([]byte(text(i + 1))))}
 		if i++; starts(i) || !words[i].isName() {
 			return "", nil, false
 		}
@@ -105,7 +105,7 @@ func lakeDSL(config []byte) (srcDir string, targets []lakeTarget, known bool) {
 			i++
 		}
 		for !starts(i) {
-			field := text(i)
+			field := string(leanPlainName([]byte(text(i))))
 			if starts(i+1) || !words[i].isName() || words[i+1].kind != leanDefine {
 				return "", nil, false
 			}

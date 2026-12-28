@@ -17,7 +17,9 @@
 # Each line below is a module, the words that start an interpolating form it reaches, and raw where it
 # reaches a grammar that may read raw text. Run vendor/fetch-packages.sh in a checkout, then
 #   event-jobs audit-lean-packages <checkout>
-# Do so after each change to how the job reads a grammar too: these lines are that reading.
+# and put all it prints below this header. The first line of it is a digest of the job's Lean scan
+# (lean*.go and leantoolchain.txt) and of the lines that follow. A test fails when either has changed.
+# audit 970496716c2c63f7c5fda11b5f461e22dda58bf5332c84c58753395f9cccaf9d
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw

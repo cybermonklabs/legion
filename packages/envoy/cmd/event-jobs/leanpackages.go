@@ -1,7 +1,8 @@
 package main
 
 import (
-	_ "embed"
+	"crypto/sha256"
+	"embed"
 	"errors"
 	"fmt"
 	"io"
@@ -16,15 +17,17 @@ import (
 )
 
 type leanAudit struct {
-	toolchains  []string
-	keyedBlobs  map[string]string
-	packageDirs map[string]string
-	modules     func() map[string]leanScope
+	toolchain        string
+	toolchainModules func() map[string]bool
+	keyedBlobs       map[string]string
+	packageDirs      map[string]string
+	modules          func() map[string]leanScope
 }
 
 func linuxExperimentAudit() leanAudit {
 	return leanAudit{
-		toolchains: []string{"theorem-labs/lean4:v4.36-r24-2a14131aee"},
+		toolchain:        "theorem-labs/lean4:v4.36-r24-2a14131aee",
+		toolchainModules: auditedToolchainModules,
 		keyedBlobs: map[string]string{
 			"vendor/fetch-packages.sh": "1939990c453ea224c97ee59313f972f603110d54",
 			"lake-manifest.json":       "b7a17f86f482d205bc0cfb342bdc8e00640f4182",
@@ -38,12 +41,41 @@ func linuxExperimentAudit() leanAudit {
 	}
 }
 
+//go:embed leantoolchain.txt
+var leanToolchainList string
+
+var auditedToolchainModules = sync.OnceValue(func() map[string]bool {
+	modules := map[string]bool{}
+	for line := range strings.Lines(leanToolchainList) {
+		if !strings.HasPrefix(line, "#") {
+			modules[strings.TrimSpace(line)] = true
+		}
+	}
+	return modules
+})
+
 var readByHand = map[string]bool{"Iris.Std.DelabRule": true}
 
 //go:embed leanpackages.txt
 var leanPackageAudit string
 
 const rawGrammarMark = "raw"
+
+//go:embed lean*.go leantoolchain.txt
+var leanScanSources embed.FS
+
+const leanAuditMark = "# audit "
+
+func leanAuditDigest(rows string) string {
+	hash := sha256.New()
+	files, _ := fs.Glob(leanScanSources, "*")
+	for _, file := range files {
+		text, _ := leanScanSources.ReadFile(file)
+		hash.Write(fmt.Appendf(nil, "%s %d\n%s", file, len(text), text))
+	}
+	hash.Write([]byte(rows))
+	return fmt.Sprintf("%x", hash.Sum(nil))
+}
 
 var auditedModules = sync.OnceValue(func() map[string]leanScope {
 	modules := map[string]leanScope{}
@@ -78,7 +110,8 @@ func (a leanAudit) covers(files map[string]string, name, dir string) bool {
 }
 
 func auditLeanPackages(out io.Writer, checkout string) error {
-	m := &leanModules{files: map[string]string{}, sources: map[string]*leanModule{}, scopes: map[string]*leanScope{}}
+	audit := linuxExperimentAudit()
+	m := &leanModules{files: map[string]string{}, toolchain: audit.toolchainModules(), sources: map[string]*leanModule{}, scopes: map[string]*leanScope{}}
 	m.read = func(names, _ []string) ([][]byte, error) {
 		texts := make([][]byte, len(names))
 		for i, name := range names {
@@ -89,7 +122,7 @@ func auditLeanPackages(out io.Writer, checkout string) error {
 		}
 		return texts, nil
 	}
-	for _, dir := range slices.Sorted(maps.Values(linuxExperimentAudit().packageDirs)) {
+	for _, dir := range slices.Sorted(maps.Values(audit.packageDirs)) {
 		file := path.Join(dir, "lakefile.toml")
 		config, err := m.read([]string{file}, nil)
 		if err != nil {
@@ -132,15 +165,15 @@ func auditLeanPackages(out io.Writer, checkout string) error {
 			source.raw = false
 		}
 	}
+	var rows strings.Builder
 	for _, module := range slices.Sorted(maps.Keys(modules)) {
 		scope := m.scope(module)
 		line := append([]string{module}, slices.Sorted(maps.Keys(scope.interpolators))...)
 		if scope.unknown != "" {
 			line = append(line, rawGrammarMark)
 		}
-		if _, err := fmt.Fprintln(out, strings.Join(line, " ")); err != nil {
-			return err
-		}
+		fmt.Fprintln(&rows, strings.Join(line, " "))
 	}
-	return nil
+	_, err := fmt.Fprintf(out, "%s%s\n%s", leanAuditMark, leanAuditDigest(rows.String()), rows.String())
+	return err
 }

@@ -215,7 +215,7 @@ func (l *leanLexer) header() (imports []string, plain, known bool) {
 		if width, closed := leanNameWidth([]byte(name)); documented || !closed || width == 0 || width != len(name) {
 			return imports, false, false
 		}
-		imports, plain, last = append(imports, name), plain && !modified, l.line
+		imports, plain, last = append(imports, string(leanPlainName([]byte(name)))), plain && !modified, l.line
 	}
 }
 
@@ -426,7 +426,23 @@ func leanNameWidth(text []byte) (width int, closed bool) {
 	return width, closed
 }
 
-func leanLastPart(name []byte) []byte { return name[bytes.LastIndexByte(name, '.')+1:] }
+func leanPlainName(name []byte) []byte {
+	if !bytes.Contains(name, []byte("«")) {
+		return name
+	}
+	parts := leanNameParts(string(name))
+	for i, part := range parts {
+		if width, _ := leanNamePart([]byte(part)); width == 0 || width != len(part) || strings.HasPrefix(part, "«") {
+			parts[i] = "«" + part + "»"
+		}
+	}
+	return []byte(strings.Join(parts, "."))
+}
+
+func leanLastPart(name []byte) []byte {
+	name = leanPlainName(name)
+	return name[bytes.LastIndexByte(name, '.')+1:]
+}
 
 func leanNamePart(text []byte) (width int, closed bool) {
 	if bytes.HasPrefix(text, []byte("«")) {

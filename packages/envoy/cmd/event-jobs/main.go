@@ -12,7 +12,7 @@ import (
 const usage = `usage: event-jobs code-survival|git-facts
        event-jobs audit-lean-packages <checkout>
 
-audit-lean-packages prints leanpackages.txt's lines for the Lake packages under a checkout.
+audit-lean-packages prints what leanpackages.txt holds under its header, for the Lake packages under a checkout.
 
 Each job reads its settings from the environment:
   EVENT_JOBS_CLICKHOUSE_URL       the store's HTTP or HTTPS endpoint
