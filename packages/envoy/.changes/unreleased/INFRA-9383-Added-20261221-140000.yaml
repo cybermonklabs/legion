@@ -39,7 +39,9 @@ body: |-
   6 hours. The
   runner records each marked build in a new table, `index_build_declarations`, beside
   `schema_migrations`, so an earlier build's overdue check also reports an index that only a later
-  build declared, after a roll back. The six indexes that a start with the step off built after it
+  build declared, after a roll back. After each run, also one that applies no migration, the runner
+  grants `dispatch_reader` the columns of that table that it cannot read, as it does those of
+  `schema_migrations`. The six indexes that a start with the step off built after it
   began serving, for unread threads, dismissed threads, the Legion facts tree walk, the build
   announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule,
   are now built like every other marked build, before the start serves or by the job, and `/readyz`

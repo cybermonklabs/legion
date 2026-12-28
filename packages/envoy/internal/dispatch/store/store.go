@@ -539,9 +539,6 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
 	}
-	if len(plan.Steps) == 0 {
-		return applied, nil
-	}
 	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {
 		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step)
@@ -552,7 +549,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, s.grantVersionTable(ctx, run)
+	return applied, s.grantRunnerTables(ctx, run)
 }
 
 func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
