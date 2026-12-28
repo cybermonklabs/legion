@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,20 +56,20 @@ func TestAWholeReadNamesTheHolderByTheHeadItFollowed(t *testing.T) {
 func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing.T) {
 	const ada, eve = "person:ada@example.com", "person:eve@example.com"
 	const key = "ada-key-thumbprint"
+	conn := kvchunktest.SmallPayloadNATS(t)
+	known := openKnownOn(t, conn, stillNow())
+	kv := rawKnown(t, conn)
 	for _, kept := range []struct{ name, thumbprint string }{
 		{"chunks keep the holder of the current key", key},
 		{"chunks keep the holder of an earlier key", "ada-earlier-key-thumbprint"},
 	} {
 		for _, name := range []string{"metadata rewrite to inline", "cleared damaged record", "cleared whole record", "scope rewrite", "last-seen rewrite"} {
 			t.Run(kept.name+"/"+name, func(t *testing.T) {
-				const id = "ses_holder_transition"
+				id := strings.ReplaceAll(t.Name(), "/", "_")
 				ctx := testwait.Context(t)
-				conn := kvchunktest.SmallPayloadNATS(t)
-				known := openKnownOn(t, conn, stillNow())
 				if err := register(t, known, KnownSession{SessionID: id, Topics: kvchunktest.Topics("holder", 600), Principal: eve, KeyThumbprint: key, KeyPrincipal: ada, KeyPrincipalThumbprint: kept.thumbprint}); err != nil {
 					t.Fatal(err)
 				}
-				kv := rawKnown(t, conn)
 				head, err := kv.Get(id)
 				if err != nil {
 					t.Fatal(err)

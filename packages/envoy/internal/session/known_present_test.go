@@ -16,7 +16,6 @@ import (
 
 func presentStore(t *testing.T, uri string, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	// Do not mark this connection as a fixture: the store must not create a missing bucket.
 	conn := bustest.HeldClient(t, uri).Connection()
 	return openKnownOn(t, conn, time.Now, append([]KnownSessionsOption{withKnownSessionRetry(time.Hour, time.Hour)}, extra...)...)
 }
@@ -25,7 +24,7 @@ func presentStore(t *testing.T, uri string, extra ...KnownSessionsOption) *Known
 func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	known := presentStore(t, uri)
+	known := presentStore(t, uri, WithKnownSessionTimers(clocktest.New(time.Now())))
 	if known.Opened() || !known.bucketMissing.Load() {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
