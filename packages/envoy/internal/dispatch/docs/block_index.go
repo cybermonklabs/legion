@@ -195,7 +195,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if tick.Full {
 		return blockIndexStep, tick.Cursor
 	}
-	return BlockIndexReconcileInterval, tick.Cursor
+	return time.Hour, tick.Cursor
 }
 
 type owedDocument struct {
