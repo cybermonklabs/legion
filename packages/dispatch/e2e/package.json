@@ -35,6 +35,11 @@
       "bun": "./harness-start.ts",
       "default": "./harness-start.ts"
     },
+    "./issue-page-option": {
+      "types": "./issue-page-option.ts",
+      "bun": "./issue-page-option.ts",
+      "default": "./issue-page-option.ts"
+    },
     "./pg-url": {
       "types": "./pg-url.ts",
       "bun": "./pg-url.ts",

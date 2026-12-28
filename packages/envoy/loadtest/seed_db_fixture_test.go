@@ -14,7 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -223,4 +225,93 @@ func loopSeedWritesByPath(t *testing.T, writes []seedDispatchWrite) map[string]s
 		byPath[path] = write
 	}
 	return byPath
+}
+
+func TestEventHeadStaleCursorCountsRowsAcrossAnIDJump(t *testing.T) {
+	t.Parallel()
+	pool, dsn := seedTestDB(t)
+	seedTestExec(t, pool, `create table events (id bigint primary key)`)
+	seedTestExec(t, pool, `insert into events (id) values (1), (2), (3), (1800000000001), (1800000000002)`)
+	eh := &eventHead{url: dsn}
+	defer eh.close()
+
+	head, since, err := eh.readStale(t.Context(), 3)
+	if err != nil {
+		t.Fatalf("readStale(3): %v", err)
+	}
+	if head != 1800000000002 || since != 2 {
+		t.Fatalf("readStale(3) = (head %d, since %d), want (1800000000002, 2)", head, since)
+	}
+
+	head, since, err = eh.readStale(t.Context(), 5)
+	if err != nil {
+		t.Fatalf("readStale(5): %v", err)
+	}
+	if head != 1800000000002 || since != 0 {
+		t.Fatalf("readStale(5) = (head %d, since %d), want (1800000000002, 0)", head, since)
+	}
+}
+
+func TestStaleBacklogNeedsARowToResumeFrom(t *testing.T) {
+	t.Parallel()
+	pool, dsn := seedTestDB(t)
+	seedTestExec(t, pool, `create table events (id bigint primary key);
+		insert into events select generate_series(1, 12600)`)
+	if err := checkStaleBacklog(t.Context(), dsn); err == nil {
+		t.Error("exactly 12,600 rows were accepted without a row to resume from")
+	}
+	seedTestExec(t, pool, `insert into events values (1800000000000)`)
+	if err := checkStaleBacklog(t.Context(), dsn); err != nil {
+		t.Fatalf("12,601 rows: %v", err)
+	}
+	eh := &eventHead{url: dsn}
+	defer eh.close()
+	_, since, err := eh.readStale(t.Context(), 12600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		frame []byte
+		err   error
+	}
+	received := make(chan result, 1)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			received <- result{err: err}
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, frame, err := conn.ReadMessage()
+		received <- result{frame: frame, err: err}
+	}))
+	defer server.Close()
+	address, err := liveSocketURL(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _ = readLive(conn, 0, since, time.Now, func(int64, bool) {}, func(liveFrame) {})
+	got := <-received
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	var subscription struct {
+		Resume *struct {
+			Since string `json:"since"`
+		} `json:"resume"`
+	}
+	if err := json.Unmarshal(got.frame, &subscription); err != nil {
+		t.Fatal(err)
+	}
+	if subscription.Resume == nil || subscription.Resume.Since != "1" {
+		t.Fatalf("stale subscription frame = %s, want resume.since 1", got.frame)
+	}
 }

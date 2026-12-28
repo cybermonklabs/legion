@@ -3,11 +3,17 @@
 A target with a `deadline` runs under `bazel/sh/deadline.sh`, which bounds its whole run, setup and cleanup included.
 Its bounds come in this order, so a Go test that hangs inside `m.Run` prints every goroutine's stack before anything kills it:
 
-1. A wait of `testwait` gives up before go test's alarm, naming what it waited for.
-   Envoy's `internal/testwait.Margin()` keeps the smaller of 30 s and a quarter of `-test.timeout`, and 30 s where the binary has none.
-   The daemon's `internal/testwait` keeps 30 s, and in `Receive` and `Returns` the smaller of 30 s and a quarter of `-test.timeout`.
+1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, naming what it waited for.
+   Where the binary has less than 2 minutes, a quarter of its `-test.timeout` takes the place of those 30 s, in Envoy's waits (`testwait.Margin`) and in the daemon module's `Receive` and `Returns`.
+   Envoy's `Eventually` gives up after a minute, or a second before the alarm where that comes first.
+   To run a target that ran out of time again with `go test`, give `-timeout` what its binary had, not the target's `deadline`: four times the figure in Envoy's `gave up waiting for ... before the test binary's deadline`, where that figure is under 30 s and the wait is no `Eventually`, whose figure is always that 1 s.
+   With more time the waits give up later than they did in the failed run, so the run can pass where that one failed.
 
 2. A test NATS server of Envoy's `internal/testnats` that a test's cleanup stops waits on its shutdown until 1 s before go test's alarm, the room `testwait.Eventually` keeps for its report (`testwait.BeforeDeadline`), and fails the test naming each server still running then.
+   Within that same end, a stop also waits for each save of a consumer's state that nats-server's shutdown left running, because such a save still writes in the directory that the cleanup removes.
+   nats-server 2.15.4 leaves the save of a consumer that it still had running only when it has waited 100 ms for it, so the stop looks for one only after a shutdown of 100 ms or longer; 2.10.29 can leave one at once, so there every stop looks.
+   The look finds a save by the name of nats-server's function in a goroutine's stack, and a wait for a function that a version no longer has finds nothing and returns at once, so a server's start fails the test on a version that `knownServers` (`consumer_saves.go`) lacks.
+   A lame duck and a failed start wait in the same way: a lame duck gives up with the waits of item 1, and a failed start at the end of a cleanup's stop.
    Before each member's stop, a cluster's registered cleanup reads every running member's local JetStream inventory and waits for each hosted copy of a replicated stream to report current when that stream has a leader among the members still running.
    It reads all accounts with `Jsz`'s account limit disabled, requests stream configurations to distinguish replicated streams from single-replica streams, and checks currentness through `JetStreamIsStreamCurrent`, which includes stream snapshot catch-up.
    Read errors, incomplete inventories and changed server handles remain unknown, not current.
@@ -37,7 +43,7 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
 Go's alarm runs only inside `m.Run`: it starts there and stops when `m.Run` returns.
 So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown) gets no alarm.
 For that work, the shared `testwait` package, which every TestMain links through `testwait.Run`, arms in each test binary that `deadline.sh` runs a watchdog that prints every goroutine's stack 2 s past `LEGION_DEADLINE_END`, 3 s before the TERM, after a line that starts `testwait: the test binary still runs`, and leaves the binary running on to the TERM.
-A `testwait` wait in that work (`InMain`, and the connects `storetest` bounds by `testwait.MainGiveUpAt`) gives up by the same margin before the binary's deadline, naming what it waited for.
+A `testwait` wait in that work (`InMain`, and the connects `storetest` bounds by `testwait.MainGiveUpAt`) gives up by the same margin (item 1) before the `-timeout` deadline counted from the process's start, naming what it waited for.
 
 Envoy's private bus and listener request-option helpers fail the test when its give-up has already passed, before a nonpositive wait reaches nats.go.
 Build those options on the test's own goroutine before starting background work.
