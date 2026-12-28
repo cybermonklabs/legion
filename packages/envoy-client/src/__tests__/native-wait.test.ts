@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ask, claimPause, isDue, pause, recall, type Wait } from "../native/wait";
 
 const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
 const least = () => 0;
 const most = () => 1;
 
@@ -59,8 +60,10 @@ describe("a pause that the service named", () => {
     expect(ask(3, 65 * SECOND, least, next).named).toBeUndefined();
   });
 
-  test("is a second at least", () => {
+  test("is a second at least and a day at most", () => {
+    const DAY = 24 * 60 * MINUTE;
     expect(pause(1, 0, least, ask(1, 0, least)).until).toBe(SECOND);
+    expect(pause(30 * DAY, 0, least, ask(1, 0, least)).until).toBe(DAY);
   });
 
   test("P4: is not shortened by a new connection", () => {

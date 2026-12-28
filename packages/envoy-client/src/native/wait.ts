@@ -2,6 +2,7 @@ const REPEAT_FIRST_MS = 5_000;
 const REPEAT_MAX_MS = 5 * 60_000;
 const CLAIM_MAX_MS = 60_000;
 const NAMED_MIN_MS = 1_000;
+const NAMED_MAX_MS = 24 * 60 * 60_000;
 
 export interface Wait {
   readonly call?: number;
@@ -19,7 +20,8 @@ export function ask(call: number, now: number, random: () => number, before?: Wa
 }
 
 export function pause(ms: number, now: number, random: () => number, before: Wait): Wait {
-  const until = now + longer(Math.max(ms, NAMED_MIN_MS), random);
+  const named = Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS);
+  const until = now + longer(named, random);
   return { since: before.since, tries: 0, until, named: true };
 }
 

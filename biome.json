@@ -155,7 +155,10 @@
                 "deniedGlobals": {
                   "Bun": "A role's decisions reach nothing outside.",
                   "Date": "A role's decisions get the time as an argument.",
+                  "WebSocket": "A role's decisions reach nothing outside.",
                   "crypto": "A role's decisions get their random numbers as an argument.",
+                  "fetch": "A role's decisions reach nothing outside.",
+                  "globalThis": "A role's decisions reach nothing outside.",
                   "performance": "A role's decisions get the time as an argument.",
                   "process": "A role's decisions reach nothing outside.",
                   "setInterval": "A role's decisions name the time at which the next one is due.",
