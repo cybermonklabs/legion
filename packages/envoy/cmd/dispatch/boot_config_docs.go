@@ -12,6 +12,7 @@ type docsBootConfig struct {
 	MarkWait               time.Duration
 	UnrecordedMarkTTL      time.Duration
 	RoomQueryDeadline      clock.Deadline
+	StoreDeliveryLimit     time.Duration
 	EditNoticeQuiet        time.Duration
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
@@ -40,6 +41,7 @@ func collectBootDocsSettleDurations(env settingValues, boot bootConfig, problems
 func collectBootDocsMarkDurations(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEST_MARK_WAIT", testHookDuration(env, "DISPATCH_TEST_MARK_WAIT", boot.TestHooksEnabled, &boot.MarkWait))
 	problems.invalid("DISPATCH_TEST_UNRECORDED_MARK_TTL", testHookDuration(env, "DISPATCH_TEST_UNRECORDED_MARK_TTL", boot.TestHooksEnabled, &boot.UnrecordedMarkTTL))
+	problems.invalid("DISPATCH_TEST_STORE_DELIVERY_LIMIT", testHookDuration(env, "DISPATCH_TEST_STORE_DELIVERY_LIMIT", boot.TestHooksEnabled, &boot.StoreDeliveryLimit))
 	return boot
 }
 
