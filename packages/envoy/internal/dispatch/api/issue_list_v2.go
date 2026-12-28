@@ -1201,14 +1201,6 @@ func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string
 	return candidates, rows.Err()
 }
 
-func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request, routeStatus string) (routeRoster, bool) {
-	roster, err := s.readListingRoster(r.Context(), routeStatus)
-	if !s.admitListingRoster(w, r, roster, err, routeStatus) {
-		return routeRoster{}, false
-	}
-	return roster, true
-}
-
 func (s *server) readListingRoster(ctx context.Context, routeStatus string) (routeRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
 		return s.readRouteRoster(ctx)
@@ -1237,26 +1229,22 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	return false
 }
 
-func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
+func (s *server) enrichIssueListV2(ctx context.Context, items []issueListItemV2, known *routeRoster) {
 	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
 		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
 	}) {
-		return items, true
+		return
 	}
 	var roster routeRoster
 	if known != nil {
 		roster = *known
 	} else {
-		var ok bool
-		if roster, ok = s.resolveRosterForListing(w, r, ""); !ok {
-			return nil, false
-		}
+		roster = s.routeRosterOrUnknown(ctx)
 	}
 	now := s.clock().Now()
 	for i := range items {
 		roster.judge(&items[i].IssueSummary, now)
 	}
-	return items, true
 }
 
 type v2IssueListRead struct {
@@ -1443,10 +1431,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items, read.known)
-		if !ok {
-			return
-		}
+		s.enrichIssueListV2(r.Context(), items, read.known)
 		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
 		return
 	}
@@ -1598,10 +1583,7 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 			read.listed.judge(&items[i].IssueSummary, now)
 		}
 	} else {
-		var ok bool
-		if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
-			return
-		}
+		s.enrichIssueListV2(ctx, items, nil)
 	}
 	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
 }
@@ -1694,10 +1676,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items, read.known)
-		if !ok {
-			return
-		}
+		s.enrichIssueListV2(r.Context(), items, read.known)
 		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete))
 		return
 	}

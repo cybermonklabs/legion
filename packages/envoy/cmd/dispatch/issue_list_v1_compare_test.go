@@ -1586,6 +1586,9 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `alter database `+pgx.Identifier{database.Pool.Config().ConnConfig.Database}.Sanitize()+` set enable_material = off`); err != nil {
+		t.Fatalf("let a base whose read at a cut would materialize a join end within its statement limit: %v", err)
+	}
 	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
 	var tally v1Tally
 	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)

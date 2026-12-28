@@ -1520,7 +1520,8 @@ select (select count(*) from session_titles_backfill)
 ```
 
 Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
-`GET /api/v1/issues` answers `500`, or ends its body early, at an issue that has no row in `issue_resolved`.
+`GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
+With `priority=` it leaves that issue out.
 A database this version creates has no older rows and needs no fill, whatever the query answers.
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
