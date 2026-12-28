@@ -9,23 +9,29 @@ trap 'rm -rf -- "$work"' EXIT
 
 # check <package directory>: prints each fault of its fragments, and fails if there is one.
 check() {
-  local package=$1 output status=0 kind
+  local package=$1 output status=0 kind line
   [ -d "$package/.changes/unreleased" ] || return 0
   rm -rf -- "$work/package"
   mkdir -p "$work/package/.changes"
   cp -RL "$package/.changes/unreleased" "$work/package/.changes/unreleased"
   # changie renders a fragment with no body as an empty line, so its own template reports that one.
   {
-    grep -v '^changeFormat:' "$package/.changie.yaml"
+    while IFS= read -r line || [ -n "$line" ]; do
+      [[ $line == changeFormat:* ]] || printf '%s\n' "$line"
+    done < "$package/.changie.yaml"
     printf '%s\n' "changeFormat: '{{ if not (trim .Body) }}FAULT {{ .Filename }}: it has no body{{ end }}'"
   } > "$work/package/.changie.yaml"
   (
     cd "$work/package"
     find .changes/unreleased -type f \( -path '.changes/unreleased/*/*' -o ! -name '*.yaml' \) |
-      sed 's/$/: the release takes only .yaml files directly in .changes\/unreleased/'
+      while IFS= read -r line; do
+        printf '%s: the release takes only .yaml files directly in .changes/unreleased\n' "$line"
+      done
     output=$(changie batch v1.0.0 --dry-run 2>&1) || status=$?
     if [ "$status" -eq 0 ]; then
-      sed -n 's/^FAULT //p' <<< "$output"
+      while IFS= read -r line; do
+        if [[ $line == 'FAULT '* ]]; then printf '%s\n' "${line#FAULT }"; fi
+      done <<< "$output"
     else
       sort -u <<< "${output//Error: /}"
       if [[ $output == *"kind not found"*": '"* ]]; then
@@ -39,7 +45,9 @@ check() {
       fi
     fi
   ) > "$work/faults"
-  sed "s|^|${package#"$root/"}: |" "$work/faults"
+  while IFS= read -r line; do
+    printf '%s: %s\n' "${package#"$root/"}" "$line"
+  done < "$work/faults"
   [ ! -s "$work/faults" ]
 }
 
@@ -49,16 +57,18 @@ fail() {
   failed=1
 }
 
+mkdir -p "$work/good/.changes/unreleased"
+cp "$root/packages/daemon/.changie.yaml" "$work/good/"
+printf 'kind: Added\nbody: good\n' > "$work/good/.changes/unreleased/good.yaml"
+check "$work/good" > /dev/null || fail 'a good fragment is refused'
+
 # refuses <what> <file> <expected text> <fragment>: check names the file and says the text.
 refuses() {
-  local what=$1 file=$2 want=$3 output
+  local what=$1 file=$2 want=$3 output fragment=$work/control/.changes/unreleased/$2
   rm -rf -- "$work/control"
-  mkdir -p "$work/control/.changes/unreleased"
-  cp "$root/packages/daemon/.changie.yaml" "$work/control/"
-  printf 'kind: Added\nbody: good\n' > "$work/control/.changes/unreleased/good.yaml"
-  check "$work/control" > /dev/null || fail "a good fragment beside $what is refused"
-  mkdir -p "$(dirname -- "$work/control/.changes/unreleased/$file")"
-  printf '%s\n' "$4" > "$work/control/.changes/unreleased/$file"
+  cp -R "$work/good" "$work/control"
+  [ -d "${fragment%/*}" ] || mkdir -p "${fragment%/*}"
+  printf '%s\n' "$4" > "$fragment"
   if output=$(check "$work/control"); then
     fail "$what is taken"
   elif [[ $output != *"$file"* || $output != *"$want"* || $output == *good.yaml* ]]; then
@@ -79,7 +89,11 @@ refuses 'a fragment in a directory' nested/deep.yaml 'takes only .yaml files' $'
 packages=0
 while IFS= read -r package; do
   packages=$((packages + 1))
-  check "$root/$package" >&2 || fail "$package has a changelog fragment that its release cannot render"
+  if [ ! -f "$root/$package/.changie.yaml" ]; then
+    fail "$package has no .changie.yaml here, so its fragments go unread; in Bazel, add //$package:changelog to the data"
+  elif ! check "$root/$package" >&2; then
+    fail "$package has a changelog fragment that its release cannot render"
+  fi
 done < "$root/.github/changelog-packages"
 [ "$packages" -gt 0 ] || fail '.github/changelog-packages names no package'
 
