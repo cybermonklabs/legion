@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
+# gazelle:build_tags storerelease
+
 # keep
 _BINARIES = {
     "calloutd": {"//packages/envoy/internal/testnats/cmd/calloutd": []},
@@ -36,6 +38,7 @@ go_test(
         "listener_test.go",
         "processes_test.go",
         "record_test.go",
+        "release_test.go",
     ],
     args = [
         "-test.skip",

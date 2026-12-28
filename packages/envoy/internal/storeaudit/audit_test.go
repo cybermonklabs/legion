@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -35,7 +36,7 @@ func onAHubOfItsOwn(t *testing.T, name string, runs int, body func(t testing.TB,
 	t.Run(name, func(t *testing.T) {
 		t.Parallel()
 		waits := late{t}
-		body(waits, startHub(waits, runs))
+		body(waits, startHub(waits, processhub.FindBinaries(waits, moduleRoot), runs))
 	})
 }
 

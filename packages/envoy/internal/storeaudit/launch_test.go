@@ -30,6 +30,7 @@ import (
 
 const (
 	servingWait = 90 * time.Second
+	settleWait  = 5 * time.Second
 	askAgain    = 65 * time.Second
 	sampleEvery = 2 * time.Second
 	tick        = 100 * time.Millisecond
@@ -144,9 +145,9 @@ func environ(env map[string]string) []string {
 	return vars
 }
 
-func (l *launch) sha256(t testing.TB) string {
+func sha256Of(t testing.TB, path string) string {
 	t.Helper()
-	program, err := os.ReadFile(l.binary)
+	program, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +262,7 @@ func (c *cluster) execute(t testing.TB, p process, r run) record {
 	l := c.prepare(t, p)
 	conn := c.connect(t, 0)
 	got := record{
-		Account: c.account, ProgramSHA256: l.sha256(t), Settings: p.settings,
+		Account: c.account, ServerSHA256: c.server, ProgramSHA256: sha256Of(t, l.binary), BuildTags: p.buildTags, Settings: p.settings,
 		FillWrites: c.fillWrites, Held: c.stores(t, conn),
 	}
 	rec := c.listen(t)
@@ -295,16 +296,26 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	s := l.start(t, name)
 	got := start{Began: s.began}
 	var served, active, named, sampled time.Time
-	var servedAt, settledAt, read int
+	var servedAt, cutAt, answeredAt, read int
 	var events []sent
 	var faults []string
 	asked := false
 	subscribed := map[string]bool{}
-	sample := func() {
-		sampled = time.Now()
+	sampleDurables := func() {
 		for _, durable := range c.subscribed(t, conn, held) {
 			subscribed[durable] = true
 		}
+	}
+	settled := func() bool {
+		sampleDurables()
+		output := s.Output.String()
+		_, logged := readOutput(output, len(output), len(output), len(output), p)
+		return s.exited() || !slices.ContainsFunc(p.durables, func(d durable) bool { return slices.Contains(held, d.stream) && !subscribed[d.String()] }) &&
+			(r.hub != hubFull || !slices.ContainsFunc(p.success, func(message string) bool { return logged[message] == 0 }))
+	}
+	sample := func() {
+		sampled = time.Now()
+		sampleDurables()
 		if status, answer := s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout); (status < 200 || status > 299) && !s.exited() {
 			got.Unready = append(got.Unready, fmt.Sprintf("%s after the serving point: %d %s", span(time.Since(served)), status, answer))
 		}
@@ -328,10 +339,15 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	for ; !over(); <-ticks.C {
 		if served.IsZero() && l.serves(t, s) {
 			served, servedAt = time.Now(), len(s.Output.String())
+			cutAt = servedAt
 			if i == 0 {
+				if r.hub != hubMissing {
+					testwait.Holds(settleWait, eventPoll, settled)
+				}
+				cutAt = len(s.Output.String())
 				events = c.send(t, l, s, p.events)
 			}
-			active, settledAt = time.Now(), len(s.Output.String())
+			active, answeredAt = time.Now(), len(s.Output.String())
 		}
 		if r.lacks != "" && named.IsZero() {
 			output := s.Output.String()
@@ -355,9 +371,9 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	exited, output := s.stop(t)
 	got.Exited, got.ExitCode = exited, s.Cmd.ProcessState.ExitCode()
 	if !got.Served {
-		servedAt, settledAt = len(output), len(output)
+		servedAt, cutAt, answeredAt = len(output), len(output), len(output)
 	}
-	got.Named, got.Logged = readOutput(output, servedAt, settledAt, p)
+	got.Named, got.Logged = readOutput(output, servedAt, cutAt, answeredAt, p)
 	got.Subscribed = slices.Sorted(maps.Keys(subscribed))
 	keepOutput(t, name+".log", []byte(s.Output.String()))
 	t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))

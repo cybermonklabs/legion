@@ -40,12 +40,13 @@ type user struct{ seed, public string }
 type cluster struct {
 	*processhub.Hub
 	account       string
+	server        string
 	admin, system user
 	fill          []string
 	fillWrites    []write
 }
 
-func startHub(t testing.TB, runs int) []*cluster {
+func startHub(t testing.TB, binaries processhub.Binaries, runs int) []*cluster {
 	t.Helper()
 	const everything = `permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } }`
 	keys := testnats.NewCalloutKeys(t)
@@ -62,7 +63,7 @@ func startHub(t testing.TB, runs int) []*cluster {
 		clusters[i] = c
 	}
 	hub := processhub.Start(t, processhub.Config{
-		Binaries: processhub.FindBinaries(t, moduleRoot),
+		Binaries: binaries,
 		Name:     "storeaudit",
 		Keys:     keys,
 		Authorization: fmt.Sprintf(`accounts {
@@ -90,8 +91,9 @@ authorization {
 		AdminSeed: clusters[0].admin.seed,
 		FileStore: testnats.FileStoreLimit(runs) * testnats.LargeFileStoreLimit,
 	})
+	server := sha256Of(t, binaries.Server)
 	for _, c := range clusters {
-		c.Hub = hub
+		c.Hub, c.server = hub, server
 	}
 	return clusters
 }

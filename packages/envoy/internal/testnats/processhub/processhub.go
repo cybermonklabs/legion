@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -108,29 +109,45 @@ func Start(t testing.TB, config Config) *Hub {
 	return h
 }
 
+const (
+	memoryRoot = "/dev/shm"
+	memoryRoom = 16 << 20
+)
+
 func directory(t testing.TB) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/dev/shm", "processhub-")
+	var filesystem syscall.Statfs_t
+	err := syscall.Statfs(memoryRoot, &filesystem)
+	if free := filesystem.Bavail * uint64(filesystem.Bsize); err == nil && free < memoryRoom {
+		err = fmt.Errorf("it has %d bytes free", free)
+	}
+	var dir string
+	if err == nil {
+		dir, err = os.MkdirTemp(memoryRoot, "processhub-")
+	}
 	if err != nil {
-		t.Logf("the hub's stores are on the disk: %v", err)
+		t.Logf("the hub's stores are on the disk, not in %s: %v", memoryRoot, err)
 		return t.TempDir()
 	}
 	t.Cleanup(func() {
-		size := int64(0)
-		_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
-			if err == nil && entry.Type().IsRegular() {
-				if info, err := entry.Info(); err == nil {
-					size += info.Size()
-				}
-			}
-			return nil
-		})
-		t.Logf("the hub's stores held %d bytes in %s at its stop", size, dir)
+		t.Logf("the hub's stores held %d bytes in %s at its stop", size(dir), dir)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the hub's stores: %v", err)
 		}
 	})
 	return dir
+}
+
+func size(dir string) (total int64) {
+	_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			if info, err := entry.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
 }
 
 func (h *Hub) startMembers(t testing.TB, config Config) {

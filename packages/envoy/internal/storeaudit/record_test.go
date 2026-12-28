@@ -93,7 +93,9 @@ type start struct {
 
 type record struct {
 	Account       string            `json:"account"`
+	ServerSHA256  string            `json:"nats_server_sha256"`
 	ProgramSHA256 string            `json:"program_sha256"`
+	BuildTags     string            `json:"program_build_tags"`
 	Settings      map[string]string `json:"settings"`
 	Fill          []string          `json:"fill"`
 	FillWrites    []write           `json:"fill_writes"`
@@ -199,7 +201,7 @@ func attribute(line, key string) (string, bool) {
 	return value, true
 }
 
-func readOutput(out string, served, settled int, p process) ([]naming, map[string]int) {
+func readOutput(out string, served, cut, answered int, p process) ([]naming, map[string]int) {
 	named, logged := map[string]naming{}, map[string]int{}
 	offset := 0
 	for line := range strings.Lines(out) {
@@ -211,7 +213,7 @@ func readOutput(out string, served, settled int, p process) ([]naming, map[strin
 			}
 			named[store] = n
 		}
-		if message, ok := attribute(strings.TrimSpace(line), "msg"); ok && (slices.Contains(p.success, message) || slices.Contains(p.refused, message) && (offset < served || offset >= settled)) {
+		if message, ok := attribute(strings.TrimSpace(line), "msg"); ok && (slices.Contains(p.success, message) || slices.Contains(p.refused, message) && (offset < cut || offset >= answered)) {
 			logged[message]++
 		}
 		offset += len(line)
@@ -364,6 +366,9 @@ func (o outcome) label() string {
 	if o.Unset {
 		parts = append(parts, "with the variable unset")
 	}
+	if o.BuildTags != "" {
+		parts = append(parts, "on the build with "+o.BuildTags)
+	}
 	return strings.Join(parts, " ")
 }
 
@@ -487,19 +492,22 @@ func TestAnOutputGivesEachStoreNamedAndEachWholeMessage(t *testing.T) {
 	before := named +
 		`{"time":"2026-12-25T02:31:52Z","level":"INFO","msg":"opened"}` + "\n" +
 		`time=2026-12-25T02:31:53Z level=INFO msg="swept got an answer that names no App budget"` + "\n"
-	during := named + `time=2026-12-25T02:31:54Z level=INFO msg=swept hooks=1` + "\n" + failed
+	settling := named + `time=2026-12-25T02:31:54Z level=INFO msg=swept hooks=1` + "\n"
 	p := process{success: []string{"opened", "swept"}, refused: []string{"sweep failed"}}
 	for _, row := range []struct {
-		name, output string
-		failures     int
+		name                             string
+		starting, settled, during, after string
+		failures                         int
 	}{
-		{"a failure while the rig sends its events", before + during, 0},
-		{"a failure before the events", failed + before + during, 1},
-		{"a failure after the events", before + during + failed, 1},
+		{"a failure while the rig sends its events", before, settling, failed, "", 0},
+		{"a failure before the serving point", before + failed, settling, "", "", 1},
+		{"a failure between the serving point and the events", before, settling + failed, "", "", 1},
+		{"a failure after the events", before, settling, failed, failed, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			served := strings.Index(row.output, during)
-			stores, logged := readOutput(row.output, served, served+len(during), p)
+			served := len(row.starting)
+			cut := served + len(row.settled)
+			stores, logged := readOutput(row.starting+row.settled+row.during+row.after, served, cut, cut+len(row.during), p)
 			if want := []naming{{Store: "KV_legion_agents", Lines: 2, AfterServing: 1}}; !slices.Equal(stores, want) {
 				t.Errorf("the output names %+v, want %+v", stores, want)
 			}
