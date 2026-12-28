@@ -33,7 +33,7 @@ The next pass takes the same range up again.
 The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
 Duplicate receipts do not repeat a read that may have reached GitHub.
-One case does repeat it: when the connection drops before GitHub's answer is published, the next pass reads the object again.
+A receipt whose answer could not be published because NATS was gone is read again.
 Denied, rate-limited or unusable answers leave the receipt unread.
 Only a matching answer applied by the CI intake covers it.
 

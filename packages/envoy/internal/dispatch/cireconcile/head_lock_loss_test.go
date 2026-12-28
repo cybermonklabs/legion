@@ -382,7 +382,7 @@ func TestAWholeReadThroughAForkThatMeetsItsConnectionDownKeepsItsRequestAndCount
 	}
 }
 
-func TestAVerifyAnswerWhoseWriteLostItsConnectionEndsThePassAndFreesItsLease(t *testing.T) {
+func TestAVerifyAnswerWhoseRecordWriteLostItsConnectionEndsThePassAndFreesItsLease(t *testing.T) {
 	t.Parallel()
 	pull := head(52)
 	asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "52", SHA: pull.sha}

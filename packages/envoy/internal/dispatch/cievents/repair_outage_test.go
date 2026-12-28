@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,23 +28,23 @@ import (
 )
 
 const (
-	mintToken  = "POST /app/installations/1/access_tokens"
-	readObject = "GET /repos/octo-org/octo-repo/check-runs/91"
+	mintToken   = "POST /app/installations/1/access_tokens"
+	readsObject = "/repos/octo-org/octo-repo/check-runs/"
 )
 
 type outageRig struct {
 	hold    *testnats.ReplyHold
 	client  *bus.Client
 	js      natsgo.JetStreamContext
+	github  *readerRig
 	step    *RepairStep
 	logs    *bytes.Buffer
-	reads   atomic.Int32
 	pauseAt atomic.Pointer[string]
 	paused  chan struct{}
 	resume  chan struct{}
 }
 
-func newOutageRig(t *testing.T) *outageRig {
+func newOutageRig(t *testing.T, lost ...int64) *outageRig {
 	t.Helper()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -68,12 +70,13 @@ func newOutageRig(t *testing.T) *outageRig {
 		t.Fatal(err)
 	}
 	r.client = bustest.Client(t, r.hold.URL(), bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")), bus.WithReconnectWait(10*time.Millisecond))...)
-	for range 5 {
+	for range len(lost) + 3 {
 		if _, err := js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.check_run.completed", []byte("copy")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 4}); err != nil {
+	retained := uint64(len(lost) + 2)
+	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: retained}); err != nil {
 		t.Fatal(err)
 	}
 	receipts, err := r.client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
@@ -81,16 +84,18 @@ func newOutageRig(t *testing.T) *outageRig {
 		t.Fatal(err)
 	}
 	copies, err := r.client.CIStreamInfo(ctx, cievidence.CopiesStream)
-	if err != nil || copies.FirstSeq != 4 {
-		t.Fatalf("the copy stream after its purge: %+v, %v; want first sequence 4", copies, err)
+	if err != nil || copies.FirstSeq != retained {
+		t.Fatalf("the copy stream after its purge: %+v, %v; want first sequence %d", copies, err, retained)
 	}
 	durable, err := r.client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt := splitReceipt(t, 91, "lost-copy", copies.Epoch, 3, 1, receipts.Epoch)
-	if applied := applyCommitted(t, pool, NewRegistry(), receipt)[0]; applied.Refused != "" || len(applied.Applied) != 1 {
-		t.Fatalf("commit the lost copy's receipt: %+v", applied)
+	for i, id := range lost {
+		receipt := splitReceipt(t, id, fmt.Sprintf("lost-copy-%d", id), copies.Epoch, uint64(i+2), uint64(i+1), receipts.Epoch)
+		if applied := applyCommitted(t, pool, NewRegistry(), receipt)[0]; applied.Refused != "" || len(applied.Applied) != 1 {
+			t.Fatalf("commit the receipt of lost object %d: %+v", id, applied)
+		}
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions
 		(durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)
@@ -104,30 +109,28 @@ func newOutageRig(t *testing.T) *outageRig {
 	}); err != nil {
 		t.Fatalf("record the lost copies: %v", err)
 	}
-	app := newReaderRig(t, r.answer)
-	r.step = NewRepairStep(pool, &lanerepair.Publisher{Bus: r.client, GitHub: app.client, Readers: Readers(), RawStream: cievidence.CopiesStream},
+	r.github = newReaderRig(t, r.answer)
+	r.step = NewRepairStep(pool, &lanerepair.Publisher{Bus: r.client, GitHub: r.github.client, Readers: Readers(), RawStream: cievidence.CopiesStream},
 		slog.New(slog.NewJSONHandler(r.logs, nil)))
 	return r
 }
 
 func (r *outageRig) answer(w http.ResponseWriter, request *http.Request) {
 	at := request.Method + " " + request.URL.Path
-	if at == readObject {
-		r.reads.Add(1)
-	}
 	if pause := r.pauseAt.Load(); pause != nil && *pause == at && r.pauseAt.CompareAndSwap(pause, nil) {
 		close(r.paused)
 		<-r.resume
 	}
-	switch at {
-	case "GET /repos/octo-org/octo-repo/installation":
+	id, object := strings.CutPrefix(at, "GET "+readsObject)
+	switch {
+	case at == "GET /repos/octo-org/octo-repo/installation":
 		fmt.Fprint(w, `{"id":1,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`)
-	case mintToken:
+	case at == mintToken:
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-	case readObject:
-		fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
+	case object:
+		fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, id, readerSHA)
 	default:
 		http.NotFound(w, request)
 	}
@@ -141,14 +144,29 @@ func (r *outageRig) cut(t *testing.T) {
 	})
 }
 
-func (r *outageRig) answers(t *testing.T) []contracts.CIRepair {
+func (r *outageRig) reads(t *testing.T) []int64 {
+	t.Helper()
+	var ids []int64
+	for _, request := range r.github.requests() {
+		if object, found := strings.CutPrefix(request.path, readsObject); found {
+			id, err := strconv.ParseInt(object, 10, 64)
+			if err != nil {
+				t.Fatalf("GitHub was asked for the check run %q: %v", object, err)
+			}
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (r *outageRig) published(t *testing.T) []int64 {
 	t.Helper()
 	lane, err := r.js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var answers []contracts.CIRepair
-	for seq := uint64(1); seq <= lane.State.LastSeq; seq++ {
+	var ids []int64
+	for seq := max(lane.State.FirstSeq, 1); seq <= lane.State.LastSeq; seq++ {
 		stored, err := r.js.GetMsg(bus.Stream, seq)
 		if err != nil {
 			t.Fatalf("read message %d of the CI lane: %v", seq, err)
@@ -161,24 +179,25 @@ func (r *outageRig) answers(t *testing.T) []contracts.CIRepair {
 		if err != nil {
 			t.Fatalf("decode the repair in message %d of the CI lane: %v", seq, err)
 		}
-		answers = append(answers, answer)
+		ids = append(ids, answer.ObjectID)
 	}
-	return answers
+	return ids
 }
 
 func TestALossPassWhoseConnectionIsDownEndsWithTheLossAndTheNextPassRepairsTheRange(t *testing.T) {
 	t.Parallel()
+	lost := []int64{91, 92, 93}
 	for _, row := range []struct {
 		name, pauseAt string
-		reads         int32
+		first, both   []int64
 	}{
-		{name: "down before the pass", reads: 1},
-		{name: "down before the read of the object's boundary", pauseAt: mintToken, reads: 1},
-		{name: "down before the publish of GitHub's answer", pauseAt: readObject, reads: 2},
+		{name: "down before the pass", both: lost},
+		{name: "down before the read of the first object's boundary", pauseAt: mintToken, both: lost},
+		{name: "down before the publish of the first answer", pauseAt: "GET " + readsObject + "91", first: []int64{91}, both: []int64{91, 91, 92, 93}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newOutageRig(t)
+			r := newOutageRig(t, lost...)
 			if row.pauseAt == "" {
 				r.cut(t)
 			} else {
@@ -202,8 +221,8 @@ func TestALossPassWhoseConnectionIsDownEndsWithTheLossAndTheNextPassRepairsTheRa
 			if logs := r.logs.String(); strings.Count(logs, "dispatch ci loss recovery: pass failed") != 1 || !strings.Contains(logs, bus.ErrRequestLostWithConnection.Error()) {
 				t.Fatalf("the pass whose connection was down logged:\n%s\nwant one failed pass that names %q", logs, bus.ErrRequestLostWithConnection)
 			}
-			if answers := r.answers(t); len(answers) != 0 {
-				t.Fatalf("the pass whose connection was down published %+v, want nothing", answers)
+			if reads, published := r.reads(t), r.published(t); !slices.Equal(reads, row.first) || len(published) != 0 {
+				t.Fatalf("the pass whose connection was down read %v from GitHub and published %v, want the reads %v and nothing published", reads, published, row.first)
 			}
 
 			r.hold.Restore()
@@ -211,11 +230,39 @@ func TestALossPassWhoseConnectionIsDownEndsWithTheLossAndTheNextPassRepairsTheRa
 				return r.client.Connection().Status().String(), r.client.Connection().IsConnected()
 			})
 			r.step.Run(t.Context(), time.Now().Add(time.Hour))
-			answers := r.answers(t)
-			if len(answers) != 1 || answers[0].ObjectID != 91 || r.reads.Load() != row.reads {
-				t.Fatalf("after the pass once the connection was back the CI lane holds %+v and GitHub answered %d reads of the object, want one answer for object 91 and %d reads:\n%s",
-					answers, r.reads.Load(), row.reads, r.logs)
+			if reads, published := r.reads(t), r.published(t); !slices.Equal(reads, row.both) || !slices.Equal(published, lost) {
+				t.Fatalf("over that pass and the next one, on a connection that was back, the step read %v from GitHub and published %v, want the reads %v and one answer for each of %v:\n%s",
+					reads, published, row.both, lost, r.logs)
 			}
 		})
+	}
+}
+
+func TestALossPassWhosePublishAFullStreamRefusesKeepsItsClaimAndReadsGitHubOnce(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t, 91)
+	lane, err := r.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := lane.Config
+	full.MaxMsgs, full.Discard = 1, natsgo.DiscardNew
+	if _, err := r.js.UpdateStream(&full); err != nil {
+		t.Fatalf("bound the CI lane to one message: %v", err)
+	}
+	if _, err := r.js.Publish(contracts.GithubSubject("octo-org", "octo-repo", "ci.check_run.completed"), []byte("{}")); err != nil {
+		t.Fatalf("fill the CI lane: %v", err)
+	}
+	r.step.Run(t.Context(), time.Now().Add(time.Hour))
+	if reads, logs := r.reads(t), r.logs.String(); !slices.Equal(reads, []int64{91}) || strings.Count(logs, "receipt remains unread") != 1 || strings.Contains(logs, bus.ErrRequestLostWithConnection.Error()) {
+		t.Fatalf("the pass whose publish the full stream refused read %v from GitHub and logged:\n%s\nwant one read of 91 and one receipt that remains unread, on a connection that held", reads, logs)
+	}
+
+	if err := r.js.PurgeStream(bus.Stream); err != nil {
+		t.Fatalf("empty the CI lane: %v", err)
+	}
+	r.step.Run(t.Context(), time.Now().Add(time.Hour))
+	if reads, published := r.reads(t), r.published(t); !slices.Equal(reads, []int64{91}) || len(published) != 0 {
+		t.Fatalf("after the pass once the stream had room the step had read %v from GitHub and published %v, want the claim kept: one read of 91 and no answer", reads, published)
 	}
 }
