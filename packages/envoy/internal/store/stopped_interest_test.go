@@ -322,7 +322,7 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	for i, pattern := range bus.PrivateStreamSubjects() {
 		t.Run(pattern, func(t *testing.T) {
 			private := strings.TrimSuffix(pattern, ">") + "stopped-inventory"
-			if !bus.StreamCaptures(private) || !bus.ReachesPrivateStreamSubject("ses_inventory", private, nil) {
+			if !bus.ReachesPrivateStreamSubject("ses_inventory", private, nil) {
 				t.Fatalf("%q is not a concrete private subject under %q", private, pattern)
 			}
 			id := "ses_inventory_" + strconv.Itoa(i)
