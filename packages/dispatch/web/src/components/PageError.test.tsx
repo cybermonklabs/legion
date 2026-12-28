@@ -197,6 +197,7 @@ const BEFORE_THE_ANSWER: Record<string, readonly [string, (page: AfterSave) => P
     "the body",
     ({ user }) => user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") }),
   ],
+  "goes to another page": ["the body", async () => window.history.pushState(null, "", "/another")],
   "waits longer than the save's press can last": ["the body", () => tick(ACTION_BOUND_MS, 1_000)],
 };
 
@@ -205,6 +206,7 @@ test.each(Object.entries(BEFORE_THE_ANSWER))(
   async (_how, [expected, before]) => {
     jest.useFakeTimers();
     const stopFixup = emulateChromiumFocusFixup();
+    const address = window.location.href;
     const page = await errorAfterSave();
     try {
       await before(page);
@@ -213,6 +215,7 @@ test.each(Object.entries(BEFORE_THE_ANSWER))(
       await page.end(2, (read) => read.resolve("Loaded again"));
       expect(focused()).toBe(expected);
     } finally {
+      window.history.replaceState(null, "", address);
       page.restore();
       stopFixup();
       realClock();
