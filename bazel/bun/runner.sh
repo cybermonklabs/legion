@@ -21,12 +21,20 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
       parent=${fields[1]}
       [ -z "$root" ] && [ -n "${TEST_TIMEOUT:-}" ] && [ -n "${TEST_TMPDIR:-}" ] && ((parent >= 1 && ++hops <= 64)) || break
       { read -r stat <"/proc/$parent/stat"; } 2>/dev/null || break
-      grep -qzxF -- "TEST_TIMEOUT=$TEST_TIMEOUT" "/proc/$parent/environ" 2>/dev/null || break
-      tmpdir=$(grep -zm1 '^TEST_TMPDIR=' "/proc/$parent/environ" 2>/dev/null | tr -d '\0') || tmpdir=
-      tmpdir=${tmpdir#TEST_TMPDIR=}
-      [ -n "$tmpdir" ] && [[ $TEST_TMPDIR == "$tmpdir" || $TEST_TMPDIR == */"$tmpdir" ]] || break
       comm=${stat#*(}
       comm=${comm%)*}
+      if [[ $comm == linux-sandbox* ]] && ! { : <"/proc/$parent/environ"; } 2>/dev/null; then
+        root=$parent
+        continue
+      fi
+      parent_timeout= parent_tmpdir=
+      while IFS= read -r -d '' kv; do
+        case $kv in
+          TEST_TIMEOUT=*) parent_timeout=${kv#*=} ;;
+          TEST_TMPDIR=*) parent_tmpdir=${kv#*=} ;;
+        esac
+      done < <(grep -zE '^TEST_(TIMEOUT|TMPDIR)=' "/proc/$parent/environ" 2>/dev/null)
+      [ "$parent_timeout" = "$TEST_TIMEOUT" ] && [ -n "$parent_tmpdir" ] && [[ $TEST_TMPDIR == "$parent_tmpdir" || $TEST_TMPDIR == */"$parent_tmpdir" ]] || break
       case $comm in
         linux-sandbox*) root=$parent ;;
         process-wrapper) ((parent > 1)) && root=$parent || break ;;
