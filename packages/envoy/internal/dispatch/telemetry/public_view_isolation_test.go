@@ -11,16 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// throwIfNonZero is ClickHouse's FUNCTION_THROW_IF_VALUE_IS_NON_ZERO: a reader's throwIf ran on a row
-// whose condition held.
 const throwIfNonZero = 395
 
-// hiddenValue is a value only a hidden row holds, so an error that prints it printed a hidden row.
 const hiddenValue = "HIDDEN_TITLE"
 
-// rawPublicView is a public view that keeps rows by repository, and the hidden and visible rows the test stores in
-// its table: value is the text column that holds hiddenValue in the hidden row, and key the column
-// whose value hidden, or visible, names each row.
 type rawPublicView struct {
 	view, insert, value, key, hidden, visible, rule, hiddenRule string
 }
@@ -112,7 +106,6 @@ func TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView(t *testing.T) {
 	}
 }
 
-// titledPullRequest is pullRequestOf with the pull request's title, a value only that delivery holds.
 func titledPullRequest(fullName, id, title string) contracts.Envelope {
 	owner, name, _ := strings.Cut(fullName, "/")
 	return contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: id, EventID: id, Body: map[string]any{
@@ -122,13 +115,6 @@ func titledPullRequest(fullName, id, title string) contracts.Envelope {
 	}})
 }
 
-// The seeds of the project views' test, as the capture lead's probes wrote them
-// (gs://theorem-build-io/in/infra/INFRA-979/team-view-leaks/project-key-five.md). Each is one INSERT
-// of rows of private project PRIV and public projects PUB and PUB2; oneInsertedPart makes each land
-// in one part. The Dispatch views' 1,000 rows make one Compact part, where ClickHouse estimates a
-// condition by rows; the other three's 60,000 make one Wide part, where it estimates by compressed
-// bytes. A reader's condition reaches the hidden rows in a Compact part from 5 rows up, and in the
-// other three's tables only in a Wide part.
 const oneInsertedPart = " SETTINGS max_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0"
 
 const dispatchEventsSeed = `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at) WITH if(number < 10, 'PRIV', if(number % 2 = 1, 'PUB', 'PUB2')) AS p SELECT number + 1, 'issue.status_changed', p, concat(p, '-', toString(number + 1)), '', if(p = 'PRIV', 'PRIVONLY', 'user'), concat(p, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), concat('{"project":"', p, '","secret":"', p, 'secret', toString(number), '"}'), concat('subject.', p), p, if(p = 'PRIV', 'PRIVOWNER', ''), if(p = 'PRIV', ['PRIVPARTY'], []), toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(1000)`
