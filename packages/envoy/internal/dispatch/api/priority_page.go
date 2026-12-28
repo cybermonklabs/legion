@@ -156,7 +156,7 @@ func priorityPageQuery(from priorityPageFrom, limited bool) string {
 	       listed.in_page, listed.place,
 	       ` + issueSummaryColumnsWithMoved(issueAdvancesColumns, priorityPageMovedColumns, reads.values) + `
 	from listed join issues i on i.key = listed.key
-	` + issueSummaryJoins(true, reads.values, listingProgressJoin(listingResolved, true), "") + `
+	` + issueSummaryJoins(true, reads.values, issueOpenAsksJoin, listingProgressJoin(listingResolved, true), "") + `
 `
 }
 
