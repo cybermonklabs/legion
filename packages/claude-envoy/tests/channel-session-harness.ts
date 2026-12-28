@@ -459,12 +459,11 @@ export function storeCalls() {
     areOver: () => open === 0,
     during,
     of<Records extends object>(records: Records): Records {
-      return Object.fromEntries(
-        Object.entries(records).map(([name, member]) => [
-          name,
-          typeof member === "function" ? (...args: unknown[]) => during(member(...args)) : member,
-        ]),
-      )
+      const watched = Object.entries(records).map(([name, member]) => [
+        name,
+        typeof member === "function" ? (...args: unknown[]) => during(member(...args)) : member,
+      ])
+      return { ...records, ...Object.fromEntries(watched) }
     },
   }
 }

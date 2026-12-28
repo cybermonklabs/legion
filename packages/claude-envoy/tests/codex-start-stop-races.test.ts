@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
-import { turn } from "@legion/test-fixtures/fake-clock"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import type { OpenHostRecords } from "../src/envoy-channel-server"
@@ -113,14 +113,18 @@ test("a stop of a Codex session waits for the record of a command that its route
     return { kind: "found", value: { records: { ...records, append }, view } }
   })
   const standIn = directReplyStandIn(() => "stored", "/compact")
-  const session = await start(machine, standIn)
+  const nats = new FakeNats()
+  const session = await start(machine, standIn, { nats })
   session.relay(post("/compact"))
   await passUntil("the save of the refused command", () => order.length > 0)
   expect(standIn.tries).toHaveLength(1)
 
   const stopped = session.end().then(() => order.push("stopped"))
+  await turnsUntil("the relay to close", () => nats.unsubscribed.includes(deliverSubject(SESSION)))
   for (let turns = 20; turns > 0; turns -= 1) await turn()
+  expect(order).toEqual(["the save began"])
   release.resolve()
+  await turnsUntil("the save", () => order.length > 1)
   await passThrough("the session's end", stopped)
 
   expect(order).toEqual(["the save began", "committed", "stopped"])

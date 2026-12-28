@@ -305,7 +305,8 @@ test("a store whose every save comes too late for a queue run is refused as an o
   jest.useFakeTimers()
   try {
     const saved = await hold.ask(
-      () => records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
+      () =>
+        records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
       (work) => work,
     )
     expect(saved.kind).toBe("found")
