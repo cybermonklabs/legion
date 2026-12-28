@@ -84,6 +84,7 @@ import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
   startHostAbiServer,
   HOST_ABI_POINTER_FILENAME,
+  HostAbiDeliveryError,
   type HostAbiServer,
 } from "@legion/host-abi"
 import {
@@ -2048,6 +2049,12 @@ function installRelay(
     | ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">)
     | undefined
 
+  const setLauncherDeliver = (
+    fn: ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">) | undefined,
+  ): void => {
+    launcherFirstDeliver = fn
+  }
+
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     if (!relayOpen(owner)) {
       frame.nak(closedRelayRefusal())
@@ -2488,6 +2495,7 @@ function installRelay(
     releaseAtListener,
     inboundOutage,
     registrations,
+    setLauncherDeliver,
   }
 }
 
@@ -3268,7 +3276,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     setLauncherDeliver(
       fn: ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">) | undefined,
     ): void {
-      launcherFirstDeliver = fn
+      relayPart.setLauncherDeliver(fn)
     },
   }
 }
@@ -3877,10 +3885,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
         })
       }
 
-      // Start host-abi server and write pointer file
+      // Start host-abi server and write pointer file.
+      // No socketDir — let the server create a fresh temp directory via
+      // mkdtemp() so a stale socket from a crashed previous run cannot
+      // cause EADDRINUSE. The pointer file tells clients where to find it.
       hostAbiServer = await startHostAbiServer({
         hostPid: process.ppid,
-        socketDir: stateDirectory,
         pointerFile: join(stateDirectory, HOST_ABI_POINTER_FILENAME),
       })
       hostAbiServer.register({
@@ -4000,6 +4010,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // Only message frames go to the launcher. Non-message frames (shell
         // commands, Stop, side questions, context injections) fall through
         // to the person turn routing — they are not turn requests.
+        //
+        // When a Dispatch subscriber is connected via host-abi, the event is
+        // delivered to Dispatch first. The subscriber's decision gates the
+        // single TurnDelivery executor — no independent turn request is made.
+        // When no subscriber is connected, TurnDelivery runs directly
+        // (standalone behavior).
         live.setLauncherDeliver?.(async (frame, _claim) => {
           const identityOf = deliveryIdentity(frame.data)
           if (identityOf === undefined) return "fallthrough"
@@ -4015,13 +4031,57 @@ export async function runEnvoyChannelServer(): Promise<void> {
             { type: "text" as const, text: rendered.content },
           ]
 
-          // Use TurnDelivery directly so the conversation watcher can call
-          // resume() on it when a turn ends without read proof.
+          // Dispatch gate: when a subscriber is connected, deliver the person-turn
+          // event and wait for the decision. The decision controls whether the
+          // TurnDelivery (the single executor) runs.
+          //
+          // Error categories from host-abi deliver():
+          //   NO_SUBSCRIBER  — no dispatch plugin subscribed (standalone host).
+          //                    Fall through to TurnDelivery.
+          //   subscriber disconnected — dispatch was there but dropped.
+          //                    Nak so NATS redelivers when it reconnects.
+          //   DUPLICATE_DELIVERY — event already in flight (should not happen
+          //                    with unique messageId). Nak.
+          //   other          — unexpected handler failure. Nak, do not authorize.
+          {
+            let gateResult: "accepted" | "rejected" | "standalone" | "nak" = "standalone"
+            try {
+              const decision = await hostAbiServer!.deliver(identity.id, messageId, {
+                type: "person-turn",
+                messageId,
+                identity: identityOf,
+                session: identity.id,
+                mode: rendered.delivery.mode,
+                content: rendered.content,
+                conversation: watcherConversation,
+                actor: rendered.dispatchActor,
+                issueKey: rendered.delivery.issueKey,
+              })
+              gateResult = decision.accepted ? "accepted" : "rejected"
+            } catch (err) {
+              if (err instanceof HostAbiDeliveryError && err.code === "NO_SUBSCRIBER") {
+                // No dispatch plugin subscribed — deliberately standalone.
+                gateResult = "standalone"
+              } else {
+                // SUBSCRIBER_DISCONNECTED, DUPLICATE_DELIVERY, or unexpected
+                // error. Do NOT authorize — nak so NATS redelivers.
+                gateResult = "nak"
+              }
+            }
+            if (gateResult === "rejected" || gateResult === "nak") {
+              return "nak"
+            }
+            // "accepted" or "standalone" — fall through to TurnDelivery.
+          }
+
+          // Single executor: create TurnDelivery to request the turn from the
+          // launcher. This is the ONLY turn request for this message — Dispatch's
+          // acceptance gates it, but does not create a second one.
           const { promise, resolve } = Promise.withResolvers<"done" | "nak" | "fallthrough">()
           const replyKey = frame.reply ?? messageId
           const delivery = new TurnDelivery({
             socket: launcherClient!.socket,
-            conversation: identity.id,
+            conversation: watcherConversation,
             messageId,
             blocks,
             onConfirmed: () => {
@@ -4048,10 +4108,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 return
               }
               if (code === "other-conversation") {
-                // v12: the agent has left this conversation. Do NOT fall through
-                // to standalone person turn routing. Instead, wait for the
-                // conversation watcher to report the new conversation, then
-                // create a new TurnDelivery with the updated conversation ID.
                 otherConvPending.set(replyKey, {
                   messageId,
                   blocks,
@@ -4061,8 +4117,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 return
               }
               // not-open: nak so NATS redelivers when the session opens.
-              // Do NOT fall through to person-turn routing — the launcher
-              // is wired and the message must wait for it.
               resolve("nak")
             },
             onError: (err: Error) => {
@@ -4072,7 +4126,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             },
             signal: booting.signal,
           })
-          activeTurnDeliveries.set(replyKey, { delivery, conversation: identity.id })
+          activeTurnDeliveries.set(replyKey, { delivery, conversation: watcherConversation })
           void delivery.request()
           return promise
         })

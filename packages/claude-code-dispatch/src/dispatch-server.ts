@@ -17,7 +17,8 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js"
-import { HostAbiClient, HostAbiError, discoverSocketPath } from "@legion/host-abi"
+import { HostAbiClient, HostAbiConnection, HostAbiError, discoverSocketPath } from "@legion/host-abi"
+import type { HostAbiEvent } from "@legion/host-abi"
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
@@ -97,6 +98,95 @@ export async function runDispatchServer(): Promise<void> {
     }
   }
 
+  // ---- Person-turn policy state ----
+  // Tracks accepted deliveries for live projection and duplicate detection.
+  // On reconnect the envoy plugin re-delivers pending messages; the handler
+  // must accept re-deliveries of the same messageId (idempotent) and reject
+  // duplicate deliveries of different events within the same conversation.
+  interface AcceptedTurn {
+    readonly messageId: string
+    readonly conversation: string
+    readonly identity: string
+    readonly acceptedAt: number
+  }
+  const acceptedTurns = new Map<string, AcceptedTurn>()
+  let lastRejection: { messageId: string; reason: string; at: number } | undefined
+
+  // Subscribe to person-turn events from the Envoy plugin.
+  // The connection stays open for the lifetime of the server.
+  // When the connection drops, Envoy falls back to standalone delivery.
+  let subscriberConn: HostAbiConnection | undefined
+  if (hostAbi !== undefined) {
+    try {
+      subscriberConn = await hostAbi.connect(session)
+      subscriberConn.onEvent(async (event: HostAbiEvent) => {
+        if (event.data.type !== "person-turn") {
+          return { id: event.id, accepted: false }
+        }
+        if (event.data.session !== session) {
+          lastRejection = {
+            messageId: event.data.messageId ?? event.id,
+            reason: "wrong session",
+            at: Date.now(),
+          }
+          return { id: event.id, accepted: false }
+        }
+
+        // Policy: require a message identity (dedupe key) and content.
+        const identity = event.data.identity
+        if (identity === undefined || identity === "") {
+          lastRejection = {
+            messageId: event.data.messageId ?? event.id,
+            reason: "missing identity",
+            at: Date.now(),
+          }
+          return { id: event.id, accepted: false }
+        }
+        if (event.data.content === undefined) {
+          lastRejection = {
+            messageId: event.data.messageId ?? event.id,
+            reason: "missing content",
+            at: Date.now(),
+          }
+          return { id: event.id, accepted: false }
+        }
+
+        const messageId = event.data.messageId ?? event.id
+        const conversation = event.data.conversation ?? session
+
+        // Idempotent re-acceptance: on reconnect the envoy plugin may
+        // redeliver a message the handler already accepted. Accept again
+        // without duplicating the record.
+        const existing = acceptedTurns.get(messageId)
+        if (existing !== undefined) {
+          return { id: event.id, accepted: true }
+        }
+
+        // Record the accepted delivery for live projection.
+        acceptedTurns.set(messageId, {
+          messageId,
+          conversation,
+          identity,
+          acceptedAt: Date.now(),
+        })
+
+        process.stderr.write(
+          `dispatch: accepted person-turn ${messageId} for conversation ${conversation}\n`,
+        )
+
+        return { id: event.id, accepted: true }
+      })
+      await subscriberConn.subscribe()
+    } catch (err) {
+      process.stderr.write(
+        `dispatch: could not subscribe to person-turn events: ` +
+          `${err instanceof Error ? err.message : String(err)}\n`,
+      )
+      subscriberConn?.close()
+      subscriberConn = undefined
+    }
+  }
+
   const tools = [
     {
       name: "dispatch_status",
@@ -125,9 +215,19 @@ export async function runDispatchServer(): Promise<void> {
           }
         }
         const conversation = await hostAbi.call("conversation", session)
+        const projection = {
+          session,
+          conversation,
+          subscriber: subscriberConn !== undefined ? "connected" : "disconnected",
+          acceptedTurns: acceptedTurns.size,
+          lastAccepted: acceptedTurns.size > 0
+            ? [...acceptedTurns.values()].at(-1)
+            : undefined,
+          lastRejection,
+        }
         return {
           content: [
-            { type: "text" as const, text: JSON.stringify({ session, conversation }) },
+            { type: "text" as const, text: JSON.stringify(projection) },
           ],
         }
       }
@@ -155,6 +255,7 @@ export async function runDispatchServer(): Promise<void> {
   process.on("SIGTERM", () => stopped.resolve())
   process.on("SIGINT", () => stopped.resolve())
   await stopped.promise
+  subscriberConn?.close()
 }
 
 function refuseWithoutEnvoy(): never {
