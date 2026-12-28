@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -520,7 +521,7 @@ func anchorsOf(t *testing.T, shape costShape) []map[string]any {
 	return anchors
 }
 
-func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, artifactID string, anchors []map[string]any) {
+func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, artifactID string, anchors []map[string]any, ids []string) {
 	t.Helper()
 	tab := openTab(t, server.process, artifactID, anchors[0]["quote"].(string))
 	defer tab.Close()
@@ -544,10 +545,8 @@ func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, a
 	if err := server.database.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1::uuid`, artifactID).Scan(&version); err != nil {
 		t.Fatalf("read the version of %s: %v", artifactID, err)
 	}
-	ids := make([]string, len(anchors))
 	rows := make([]string, len(anchors))
 	for index, anchor := range anchors {
-		ids[index] = uuid.NewString()
 		block := blocks[index].ID
 		if block == "" {
 			t.Fatalf("occurrence %d of %q in %s lies in no block with an id", anchor["occurrence"], anchor["quote"], artifactID)
@@ -606,6 +605,66 @@ func requireSeeded(t *testing.T, ctx context.Context, server timedServer, side i
 	}
 }
 
+func anchorRows(t *testing.T, ctx context.Context, server timedServer, artifactID string) map[string]string {
+	t.Helper()
+	rows, err := server.database.Query(ctx, `select id::text, anchor::text from comments where anchor->>'artifact_id' = $1`, artifactID)
+	if err != nil {
+		t.Fatalf("read the anchored comments of %s: %v", artifactID, err)
+	}
+	anchors, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var anchor [2]string
+		err := row.Scan(&anchor[0], &anchor[1])
+		return anchor, err
+	})
+	if err != nil {
+		t.Fatalf("read the anchored comments of %s: %v", artifactID, err)
+	}
+	byID := make(map[string]string, len(anchors))
+	for _, anchor := range anchors {
+		byID[anchor[0]] = anchor[1]
+	}
+	return byID
+}
+
+func keptAnchorRows(before, after map[string]string) map[string]bool {
+	kept := make(map[string]bool, len(before))
+	for id, anchor := range before {
+		kept[id] = after[id] == anchor
+	}
+	return kept
+}
+
+func anchorFields(t *testing.T, anchor string) map[string]any {
+	t.Helper()
+	if anchor == "" {
+		return nil
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(anchor), &fields); err != nil {
+		t.Fatalf("decode the anchor %s: %v", anchor, err)
+	}
+	return fields
+}
+
+func requireAnchorRowsKept(t *testing.T, side int, shape costShape, before, after map[string]string, keptByBase map[string]bool) {
+	t.Helper()
+	changed, example := 0, ""
+	for id, anchor := range before {
+		was, now := anchorFields(t, anchor), anchorFields(t, after[id])
+		if shape.objectParagraphs > 0 && now != nil {
+			delete(was, "block_id")
+			delete(now, "block_id")
+		}
+		if now["quote"] != was["quote"] || keptByBase[id] && !reflect.DeepEqual(was, now) {
+			changed++
+			example = fmt.Sprintf("%s from %s to %s", id, anchor, after[id])
+		}
+	}
+	if changed > 0 || len(after) != len(before) {
+		t.Errorf("%s: the upload under binary %d changed the quote of, or a row the base keeps of, %d of the %d anchored comments (%d after it), such as %s", shape.name, side, changed, len(before), len(after), example)
+	}
+}
+
 func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
 	t.Helper()
 	ctx := context.Background()
@@ -618,15 +677,20 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 	for index, shape := range shapes {
 		name := fmt.Sprintf("anchored-%d.md", index)
 		anchors := anchorsOf(t, shape)
+		ids := make([]string, len(anchors))
+		for at := range ids {
+			ids[at] = uuid.NewString()
+		}
 		issues, artifacts := make([]string, len(servers)), make([]string, len(servers))
 		for side, server := range servers {
 			issues[side], _ = createCensusIssue(t, server.process, "COST", "An anchored upload timed: "+shape.name, "The issue of a timed document.\n")
 			artifacts[side], _ = uploadCostText(t, server.process, issues[side], name, shape.name, shape.live)
 			settledAndIndexed(t, ctx, server, artifacts[side])
 			seeding := time.Now()
-			seedAnchors(t, ctx, server, issues[side], artifacts[side], anchors)
+			seedAnchors(t, ctx, server, issues[side], artifacts[side], anchors, ids)
 			t.Logf("%s: seeding its %d anchored comments under binary %d took %s", shape.name, len(anchors), side, time.Since(seeding))
 		}
+		var keptByBase map[string]bool
 		for side, server := range servers {
 			if shape.objectParagraphs > 0 {
 				seedCostObjects(t, server, artifacts[side], shape.objectParagraphs)
@@ -642,12 +706,18 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 			if shape.objectParagraphs > 0 {
 				requireCostObjects(t, server, side, artifacts[side], shape.objectParagraphs)
 			}
+			anchored := anchorRows(t, ctx, server, artifacts[side])
 			_, times[side][index] = uploadCostText(t, server.process, issues[side], name, shape.name, shape.upload)
+			for other, quiet := range servers {
+				settledAndIndexed(t, ctx, quiet, artifacts[other])
+			}
 			if shape.objectParagraphs > 0 || shape.keepParagraphIDs {
-				for other, quiet := range servers {
-					settledAndIndexed(t, ctx, quiet, artifacts[other])
-				}
 				requireCostUpload(t, server, artifacts[side], shape, before)
+			}
+			if after := anchorRows(t, ctx, server, artifacts[side]); side == 0 {
+				keptByBase = keptAnchorRows(anchored, after)
+			} else {
+				requireAnchorRowsKept(t, side, shape, anchored, after, keptByBase)
 			}
 		}
 		t.Logf("%s, %d anchored comments: the upload took %v, one time per binary in the order given", shape.name, anchoredComments, timesOf(times, index))
