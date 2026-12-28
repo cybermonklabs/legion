@@ -16,15 +16,13 @@ type AbsentField struct {
 }
 
 const (
-	reasonLiveness           = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
-	reasonGraph              = "This field comes from the reference graph now. The graph keeps no history."
-	reasonComponents         = "This field comes from the present component model. The model keeps no history."
-	reasonNoEvent            = "No event records this field."
-	reasonPullRequest        = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
-	reasonDeliveryState      = "No receipt event or reply event gives the time of the state of this delivery attempt."
-	reasonSessionPublication = "An event in the window names the session's topic, but the outbox did not settle it by the cut. " +
-		"No event records when the outbox reached that topic."
-	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
+	reasonLiveness      = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
+	reasonGraph         = "This field comes from the reference graph now. The graph keeps no history."
+	reasonComponents    = "This field comes from the present component model. The model keeps no history."
+	reasonNoEvent       = "No event records this field."
+	reasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
+	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
+	reasonReplyBlock    = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		reasonParts
 	reasonAnchorBlock = "A stored document version records the id of a typed block only. " +
 		"No record gives the place of this block in the document at the cut."
@@ -53,10 +51,11 @@ const (
 	reasonBody = "The records at the cut do not give the body. " +
 		"Its event cut the body at 32,000 UTF-16 units and an edit after the cut replaced it before post_body_history began, " +
 		"or the author deleted the post after the cut."
-	reasonGitHub        = "This field is a GitHub read now. A past-time answer makes no GitHub read."
-	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
-	reasonThreadMarks   = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
-	reasonPriorityRank  = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	reasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
+	reasonResultQualification = "This field depends on the program's current deploy or the issue's current workflow steps, plan and role holders. " +
+		"A past-time answer reads none of that current state."
+	reasonThreadMarks  = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	reasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -73,9 +72,9 @@ const (
 // (askFields), the content hash of a document's latest review and its source where the fill at
 // boot pinned the review with no event (documentFields), the place of an anchored block, and of
 // the blocks that the text route gives, the anchored counts and the ids of a table's rows and
-// cells, which the block routes leave out too (blockFields), whether a result of a check that
-// reads the program's current deploy counts (not_counted, reasonCurrentDeploy), the repository
-// that a check's issue resolves to (repo, reasonCheckRepository), and the rewrite of each ask
+// cells, which the block routes leave out too (blockFields), whether a result counts where that
+// depends on the current deploy or workflow (not_counted, reasonResultQualification), the
+// repository that a check's issue resolves to (repo, reasonCheckRepository), and the rewrite of each ask
 // (askFields, reasonRewrite). The list's snippet tree of a search result is here for an ask hit
 // alone, whose wording at the cut no record may give (searchFields): a past-time search draws
 // every other snippet tree from the headline of the text at the cut. A route that the plan lists
@@ -151,10 +150,8 @@ var AbsentFields = map[string][]AbsentField{
 	}, askFields("/items/*/ask"), routeReachFields("/items/*/ask/thread"), commentFields("/items/*/ask/thread/replies/*"),
 		documentFields("/items/*/ask/approval_gate/*")),
 	"GET /api/v1/agents/{session_id}/answers": {
-		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},
 		{"/items/*/ask/question_tree", reasonAskWording},
-		{"/total", reasonSessionPublication},
 	},
 
 	"GET /api/v1/issues/{key}/artifacts":               documentFields("/*"),
@@ -177,7 +174,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/checks/*/ci", reasonGitHub},
 		{"/checks/*/results/*/commit_stands", reasonGitHub},
 		{"/checks/*/results/*/currency", reasonGitHub},
-		{"/checks/*/results/*/not_counted", reasonCurrentDeploy},
+		{"/checks/*/results/*/not_counted", reasonResultQualification},
 		{"/checks/*/version", reasonUndatedBlockIndex},
 		{"/checks/*/sha256", reasonUndatedBlockIndex},
 		{"/checks/*/results/*/check_words_moved", reasonUndatedBlockIndex},

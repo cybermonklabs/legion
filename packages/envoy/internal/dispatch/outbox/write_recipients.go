@@ -19,7 +19,8 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, '')
+		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       `+eventRecipientsSQL+`
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -32,16 +33,24 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*batchEvent, error) {
 		item := &batchEvent{}
-		var actor, payload []byte
+		var actor, payload, recorded []byte
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant); err != nil {
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant,
+			&item.marked, &recorded); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			return nil, err
 		}
-		return item, json.Unmarshal(payload, &item.event.Payload)
+		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
+			return nil, err
+		}
+		if err := decodeRecipients(recorded, &item.recipients); err != nil {
+			return nil, err
+		}
+		item.event, item.asksUnfollow = asPublished(item.event)
+		return item, nil
 	})
 }
 
@@ -96,7 +105,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				resolved[dest.role] = resolution
 			}
 			forward := eventRoleForward(item.event.Type, dest.role, item.item, resolution)
-			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
+			recipient := model.WriteRecipient{Kind: model.RecipientKindRole, ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)
 			}
@@ -125,6 +134,6 @@ func routedTo(answer *model.WriteEventDestinations, subject string) {
 	}
 	id, ok := sessionOfSubject(subject)
 	if ok {
-		answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+		answer.Items = append(answer.Items, model.WriteRecipient{Kind: model.RecipientKindSession, ID: id, State: "routed"})
 	}
 }

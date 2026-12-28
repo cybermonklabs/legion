@@ -274,11 +274,11 @@
 // time (asof), which bounds its page by H and by the newest event at its cut. So each statement
 // here names the log with its schema, public.events, as each deliberate read of the present log
 // at a cut does (asof.AsksWordingUnknownStatement, store.TextVersionsAt): the name shows that the
-// read is of the present. A shadow is a WITH member of the same name that the store puts in
-// front of a statement under a cut (asof.Bind), which a schema-qualified name does not read. The
-// caller of a read at a cut waits for H under no cut (asof.WithoutCut): where H observes through
-// the shared request pool, that pool refuses under a cut the connection an observation or a mark
-// waits for (store.Pool.Acquire).
+// read is of the present. A shadow is a WITH member of the same name that the cut decorator puts
+// in front of a statement under a cut (asof.Bind), which a schema-qualified name does not read. The
+// caller of a read at a cut waits for H under no cut (asof.WithoutCut): the horizon's own pool, and
+// the shared request pool where H observes through that, give no connection under a cut
+// (store.Pool.Horizon, store.Pool.Acquire).
 package events
 
 import (
@@ -705,21 +705,25 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 
 // AwaitWithin is Await that waits for H only until wait, a context of ctx that ends sooner, ends:
 // where wait ends first with ctx live, it answers H as Safe does, from an observation that starts
-// after that. Whichever observation it answers from, it returns only once the persist write of
-// each observation it started has ended, including one started before wait ended: that write is
-// the call's own, as Safe's and Await's are (observe), and it waits for it on ctx. Once ctx ends,
-// it answers ctx's error at once, whatever either wait found, so a caller that left reads its own
-// cancellation.
-func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, error) {
+// after that. proven says which: true where H is Await's, from an observation that started after
+// the call and was proven, so H is at or above every id committed before the call; false where H
+// is Safe's, which can stand below an id committed before the call while an older event writer
+// stays open, and is 0 on a process that has proven no observation yet. Whichever observation it
+// answers from, it returns only once the persist write of each observation it started has ended,
+// including one started before wait ended: that write is the call's own, as Safe's and Await's are
+// (observe), and it waits for it on ctx. Once ctx ends, it answers ctx's error at once, whatever
+// either wait found, so a caller that left reads its own cancellation.
+func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, bool, error) {
 	own := &ownRuns{}
 	safe, err := h.awaitOf(wait, own)
+	proven := err == nil
 	if err != nil && ctx.Err() == nil {
 		safe, err = h.safeOf(ctx, own)
 	}
 	if ctx.Err() != nil {
-		return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
+		return 0, false, fmt.Errorf("await event horizon: %w", ctx.Err())
 	}
-	return safe, err
+	return safe, proven, err
 }
 
 // awaitOf is Await, with own holding the observations it starts.
