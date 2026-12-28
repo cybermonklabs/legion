@@ -15,6 +15,7 @@ CI runs the package under `-race` as one binary in 45 shards in the `test-arm64`
 Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
 its source-guard tests, and the two tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), run by name as targets of their own in the same legs.
 So do the round-trip corpus tests, in `api_round_trips_test` (at the present) and `api_round_trips_at_a_cut_test` (at a cut), so that each of the two builds the 1,000-item corpus once and its other tests clone it.
+The one at a cut has the most reads of 1,000 items, so it runs without `-race`; the same reads at the present run with it.
 `docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:

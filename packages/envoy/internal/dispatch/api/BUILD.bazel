@@ -588,7 +588,7 @@ go_test_part(
     name = "api_round_trips_at_a_cut_test",
     size = "medium",
     timeout = "moderate",
-    of = "api_test",
+    of = "api_issue_list_filters_test",
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["round_trips_at_a_cut"]),
