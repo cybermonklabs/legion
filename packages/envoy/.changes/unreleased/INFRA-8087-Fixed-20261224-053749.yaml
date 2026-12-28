@@ -7,7 +7,7 @@ body: |-
   `statement_timeout`: its batch writes, its event counters, its drain of the search items queue,
   its HNSW index build, the server code it hands its pool to and every reading of its report. The
   drain runs the server's batch in the seed's transaction through `store.DrainSearchItemsQueueIn`;
-  the server's worker still drains with `store.DrainSearchItemsQueue`, in a transaction of its own
+  the server's worker drains with `store.TryDrainSearchItemsQueue`, in a transaction of its own
   under the role's default. Before, at `--scale 1` the event counters' updates over about 1.25
   million events, then the drain's writes of search items, then the report's count of graph edges
   by kind, and then its count of the candidate words failed with `canceling statement due to
