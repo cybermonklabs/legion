@@ -13,4 +13,6 @@ type serverRouteState struct {
 	goingV2         GoingCatalogue
 	referenceReads  *http.ServeMux
 	routeRegistries routeRegistries
+	// operations are the composed operations of modules, by method and pattern.
+	operations map[string]apiRoute
 }

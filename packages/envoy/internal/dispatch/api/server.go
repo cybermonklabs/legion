@@ -1177,6 +1177,7 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		Chain:                     s.operationChain,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -1245,6 +1246,10 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// Chain is the layers of a composed operation, as each row of the table has them, around the
+	// handler that Huma's policy layer gives (routing.Layer.Chain). facts is the operation at the
+	// version served, and the composition the server registered with holds it.
+	Chain func(facts routing.OperationFacts, hooks routing.Hooks) func(http.Handler) http.Handler
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
@@ -1538,6 +1543,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
 	routes := s.routes()
+	s.operations = operationsByName(composedOperations(deps.Routes))
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.deploysRefusal = deploysOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
@@ -1621,6 +1627,8 @@ func (s *server) mountDocumentSocket(mux RouteMux) {
 //
 //   - A module default that sets what only a route's own declaration states would admit callers
 //     to routes no declaration decided for (defaultRefusals).
+//   - A module's operation that states the approve policy or a delegation grant for itself would
+//     state what nothing reads (statedPolicyFaults).
 //   - A mutating row the project check cannot decide would serve a project-scoped caller a write
 //     nothing judged (project_scope.go).
 //   - A GET route with no class is one nobody has read for what it writes, a GET route stating no
@@ -1647,6 +1655,7 @@ func (s *server) startRefusals(routes []apiRoute) []string {
 	refuse("api.Register: a module's default policy sets what only a route's own declaration states: ",
 		slices.Concat(defaultRefusals(registries.api.module, registries.api.defaults),
 			defaultRefusals(registries.v1Legacy.module, registries.v1Legacy.defaults)))
+	refuse("api.Register: the composition holds an operation whose policy states what only a /api/v1 declaration states: ", statedPolicyFaults(s.deps.Routes))
 	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", s.undecidableWrites(routes))
 	refuse("api.Register: the route table names the controller rule where it may not stand: ", controllerRuleFaults(routes))
 	refuse("api.Register: the route table has invalid read classes or caller-introspection marks: ", readClassRefusals(routes))
