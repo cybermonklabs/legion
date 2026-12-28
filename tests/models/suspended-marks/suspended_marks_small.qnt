@@ -1,9 +1,8 @@
 // -*- mode: Bluespec; -*-
 /// The instance that is searched whole: session a, any number of suspends, both processes of its owner, one
 /// message and one loss, which is that of the store of marks or, without a word, that of its last mark. The
-/// owner's processes can pause before each of their writes. Q takes over from P within any act of P, and from
-/// then on P only goes on with that act. Fan-out, the role service and a sign-in act in one step each. So does a
-/// soft claim, which finds the agent silent at every state.
+/// owner's processes work side by side, and each can pause before each of its writes. Fan-out, the role service
+/// and a sign-in act in one step each. So does a soft claim, which finds the agent silent at every state.
 module suspended_marks_small {
   import suspended_marks as S from "./suspended_marks"
 
@@ -78,10 +77,11 @@ module suspended_marks_small {
   }
   action becomes(x: S::World): bool = all { x != S::w, S::w' = plain(x) }
 
-  action init = S::w' = plain({ ...S::ready, scope: Set("a"), scene: "P" })
-  // The scene is the owner's process that begins new acts.
-  // From an idle P there is no takeover: Q could do nothing that P cannot.
-  action takesOver = all { S::w.scene == "P", S::w.ops.get("P").kind != "idle", becomes({ ...S::w, scene: "Q" }) }
+  action init = S::w' = plain({ ...S::ready, scope: Set("a"), scene: "small" })
+  // The owner's processes are alike, so the one that begins an act is always called P. While P is within an act,
+  // the other one can take its name, and with it its turn to begin.
+  action changesTurn = all { S::w.ops.get("P").kind != "idle",
+    becomes({ ...S::w, ops: S::w.ops.set("P", S::w.ops.get("Q")).set("Q", S::w.ops.get("P")) }) }
   // A look and the owner's judgement of it are one step: what the key held before is among the older values. An
   // older mark adds nothing: its number is refused, as is that of a look that brings nothing while a mark is there.
   action ownerDoes(p: str): bool = any {
@@ -109,8 +109,8 @@ module suspended_marks_small {
   action step = any {
     { nondet t = Set("P", "Q").oneOf()
       becomes(S::advance(S::w, t)) },
-    ownerDoes(S::w.scene),
-    takesOver,
+    ownerDoes("P"),
+    changesTurn,
     becomes(S::through(S::look(S::lookAt(S::w, "F", Set("a")), "F", "a"), "F")),
     becomes(S::through(S::judge(S::lookAt(S::w, "R", Set("a")), "a"), "judge")),
     becomes(S::copy(S::through(S::signIn(S::w, "a"), "sign"), "F")),
@@ -123,6 +123,8 @@ module suspended_marks_small {
   }
 
   val holdsAtEachStep = S::w.broken == Set()
-  observation frozenBesideAnOldEnd = S::w.ops.get("P").verdict == "end" and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
+  observation bothMarkOneSuspend = S::w.records.get("a").st == "suspending" and
+    Set("P", "Q").forall(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "first")
+  observation frozenBesideAnOldEnd = Set("P", "Q").exists(p => S::w.ops.get(p).verdict == "end") and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
   observation frozenAfterTheLoss = S::w.losses > 0 and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
 }

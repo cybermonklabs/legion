@@ -2228,7 +2228,7 @@
     {
       "id": "suspended-marks-small",
       "kind": "quint",
-      "protocol": "This instance of the suspended-marks model is searched whole: one session, any number of suspends, an owner's process and its successor, one message, and one loss of the store of marks or of the last mark in it.",
+      "protocol": "This instance of the suspended-marks model is searched whole: one session, any number of suspends, two processes of its owner side by side, one message, and one loss of the store of marks or of the last mark in it.",
       "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
       "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
@@ -2241,6 +2241,10 @@
         {
           "name": "holdsAtEachStep",
           "kind": "hold"
+        },
+        {
+          "name": "bothMarkOneSuspend",
+          "kind": "witness"
         },
         {
           "name": "frozenBesideAnOldEnd",
@@ -2351,7 +2355,7 @@
             {
               "name": "checks",
               "part": "witness",
-              "members": ["frozenAfterTheLoss"]
+              "members": ["bothMarkOneSuspend", "frozenAfterTheLoss"]
             },
             {
               "name": "mark-faults",

@@ -35,7 +35,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   It has session `a`, any number of suspends, both processes of its owner, one message and one loss: of the store of marks, or, without a word, of the last mark in it.
   The owner's processes can pause before each of their writes, and the services act in one step each.
   A soft claim is asked for in every state, and each of its reads sees that state.
-  The second process takes over within any act of the first, and from then on the first only goes on with that act.
+  Both processes begin acts, in any order, and either can begin one while the other pauses within its own.
   TLC visits every state that these steps reach, and takes states as one that differ only in what no later step reads.
   That merging takes one thing for granted: ids and revisions are compared only for being the same, never as higher or lower.
 
