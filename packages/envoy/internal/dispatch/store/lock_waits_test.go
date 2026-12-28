@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -547,6 +548,70 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, lockWaitRoleDefault)
 		}
 	})
+}
+
+// A GitHub GraphQL request waits for its installation's slot past the role's default
+// statement_timeout (Pool.TakeGraphQLSlot): a request of another process keeps the slot until it
+// has processed GitHub's response. Each side takes the slot through a pool of its own, as two
+// processes do, since a second request of one pool waits at a local gate and sends no statement.
+// The holder lets go lockWaitPastTheDefault after the other side's session queued behind it, and
+// that side then holds the slot.
+//
+//nolint:paralleltest // each statement of both sides runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
+func TestAGraphQLSlotWaitsPastTheRolesDefault(t *testing.T) {
+	ctx := context.Background()
+	const installation = int64(7287)
+	s := openEmptyTestStore(t)
+	var name string
+	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
+		t.Fatalf("read the test's database: %v", err)
+	}
+	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, lockWaitRoleDefault)); err != nil {
+		t.Fatalf("give the role a default statement_timeout of %s: %v", lockWaitRoleDefault, err)
+	}
+	holding, waiting := legacyBindingPool(t, s, false), legacyBindingPool(t, s, false)
+	lane, err := waiting.githubGraphQLPool(false)
+	if err != nil {
+		t.Fatalf("open the waiter's lane: %v", err)
+	}
+	var milliseconds int64
+	if err := lane.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
+		t.Fatalf("read the lane's statement_timeout: %v", err)
+	}
+	if before := time.Duration(milliseconds) * time.Millisecond; before != lockWaitRoleDefault {
+		t.Fatalf("a session of the lane starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
+	}
+
+	release, err := holding.TakeGraphQLSlot(ctx, installation, false)
+	if err != nil {
+		t.Fatalf("hold the slot: %v", err)
+	}
+	letGo := sync.OnceFunc(release)
+	t.Cleanup(letGo)
+	waited := make(chan error, 1)
+	go func() {
+		taken, err := waiting.TakeGraphQLSlot(ctx, installation, false)
+		if err == nil {
+			taken()
+		}
+		waited <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the other side to queue behind the held slot", "TakeGraphQLSlot", waited, func() (bool, bool) {
+		var queued bool
+		if err := s.Pool.QueryRow(ctx, `
+			select exists (select from pg_locks where locktype = 'advisory' and not granted
+				and database = (select oid from pg_database where datname = current_database()))
+		`).Scan(&queued); err != nil {
+			t.Fatalf("read whether the other side queued behind the held slot: %v", err)
+		}
+		return queued, queued
+	})
+	testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
+	letGo()
+	if err := testwait.Receive(t, "the other side to take the slot once it was let go", waited); err != nil {
+		t.Fatalf("TakeGraphQLSlot answered %v after waiting %s past the role's default of %s, want nil: the wait lifts the session's default statement_timeout",
+			err, lockWaitPastTheDefault, lockWaitRoleDefault)
+	}
 }
 
 func beginLockWaitSide(t *testing.T, connection *pgxpool.Conn, side string) pgx.Tx {

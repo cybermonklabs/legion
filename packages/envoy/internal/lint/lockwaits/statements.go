@@ -64,7 +64,7 @@ type file struct {
 	locals     map[ast.Node]foldedLocals
 }
 
-var helperNames = []string{"ExecLockWait", "ExecLockWaitTag", "ExecSessionLockWait", "QueueLockWait"}
+var helperNames = []string{"ExecLockWait", "ExecLockWaitTag", "QueueLockWait"}
 
 func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel string) *file {
 	f := &file{syntax: syntax, rel: rel, statements: map[string][]string{}, locals: map[ast.Node]foldedLocals{}}
@@ -196,6 +196,13 @@ func (r *reader) builderFields(file *ast.File) map[string]map[string]string {
 
 func (r *reader) readCalls(f *file, declared ast.Decl) {
 	locals := f.locals[declared]
+	var lifts []token.Pos
+	ast.Inspect(declared, func(node ast.Node) bool {
+		if called, ok := node.(*ast.CallExpr); ok && liftsTheDefault(called) {
+			lifts = append(lifts, called.Pos())
+		}
+		return true
+	})
 	sprintfs := map[*ast.CallExpr]bool{}
 	ast.Inspect(declared, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -207,7 +214,9 @@ func (r *reader) readCalls(f *file, declared ast.Decl) {
 			if sprintfs[node] {
 				return true
 			}
-			c := call{call: node, helper: slices.Contains(helperNames, astread.CalledName(node.Fun))}
+			name := astread.CalledName(node.Fun)
+			c := call{call: node, helper: slices.Contains(helperNames, name) ||
+				name == "Queue" && slices.ContainsFunc(lifts, func(lift token.Pos) bool { return lift < node.Pos() })}
 			for _, arg := range node.Args {
 				for _, text := range r.argumentTexts(arg, locals) {
 					c.texts = append(c.texts, normalSQL(text))
@@ -218,6 +227,18 @@ func (r *reader) readCalls(f *file, declared ast.Decl) {
 		}
 		return true
 	})
+}
+
+func liftsTheDefault(called *ast.CallExpr) bool {
+	switch astread.CalledName(called.Fun) {
+	case "QueueLiftDefaultStatementTimeout":
+		return true
+	case "Queue":
+		return slices.ContainsFunc(called.Args, func(arg ast.Expr) bool {
+			return astread.CalledName(ast.Unparen(arg)) == "LiftDefaultStatementTimeout"
+		})
+	}
+	return false
 }
 
 func (r *reader) rangeOverACall(loop *ast.RangeStmt) (rangeLoop, bool) {

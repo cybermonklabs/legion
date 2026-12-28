@@ -78,7 +78,7 @@ The three share one module, which pins their dependency versions, and one image;
   Versioned or fingerprint-driven fills that can become owed again keep their runtime code.
 
 - A lock-only wait through the store's lock-wait helpers lifts the session's default statement timeout and keeps any other bound its transaction set; a bound equal to the session's default reads as none and is lifted.
-  The statements the lock-wait analyzer exempts (`lockwaits.Exemptions`) keep the bound they wait under, the session's default or one of their own, each for its stated reason.
+  The kinds of lock statement that keep the bound they wait under, the session's default or one of their own, stand with their reasons in `cmd/dispatch/doc.go`, "Lock waits".
   A batch prepares under that lift unless a closed scalar expression or a complete reviewed query template proves preparation relation-free; spelling a schema alone does not prove which overload PostgreSQL selects.
   A session-lock wait parses its reviewed lock statement only after executing the lift, in one unprepared extended-protocol batch whose implicit transaction restores the bound when it ends.
   The store's README defines both the preparation proof boundary and the session helper's reviewed-input boundary.
