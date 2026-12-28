@@ -2,10 +2,12 @@ package bus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -461,5 +463,55 @@ func TestADamagedNewestMessageHidesNoneBeforeIt(t *testing.T) {
 	stored, _, err = client.NextKeptMessage(ctx, notices, older, searched)
 	if err != nil || stored.Sequence != newer {
 		t.Fatalf("with the damaged notice whole again the next one is at %d (%v), want it, at %d: the search that passed it could not read it", stored.Sequence, err, newer)
+	}
+}
+
+func TestOneStaleNewestMessageEndsNoSearch(t *testing.T) {
+	t.Parallel()
+	const pastEverySequence = uint64(1) << 62
+	for _, row := range []struct {
+		name  string
+		stale func(ended uint64) uint64
+	}{
+		{name: "it names the ended message", stale: func(ended uint64) uint64 { return ended }},
+		{name: "it names none", stale: func(uint64) uint64 { return pastEverySequence }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lane := bus.KeptRoleSubject(nextKeptRole)
+			var stale atomic.Uint64
+			relay := testnats.StartPublishRewriteRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream, func(data []byte) ([]byte, error) {
+				var request struct {
+					LastFor string `json:"last_by_subj"`
+				}
+				if err := json.Unmarshal(data, &request); err != nil {
+					return nil, err
+				}
+				if request.LastFor == lane {
+					if seq := stale.Swap(0); seq != 0 {
+						return json.Marshal(map[string]uint64{"seq": seq})
+					}
+				}
+				return data, nil
+			})
+			client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour))
+			if err != nil {
+				t.Fatalf("connect through the relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			ended := keepBody(t, client, lane, `{"copy":"ended"}`)
+			keepBody(t, client, bus.KeptRoleSubject("another"), `{"copy":"another role's"}`)
+			waiting := keepBody(t, client, lane, `{"copy":"waiting"}`)
+			stale.Store(row.stale(ended))
+
+			stored, _, err := client.NextKeptMessage(testwait.Context(t), lane, ended, bus.KeptSearch{})
+
+			if err != nil || stored.Sequence != waiting {
+				t.Errorf("after one stale answer for the lane's newest message the search found the message at %d (%v), want %d", stored.Sequence, err, waiting)
+			}
+			if stale.Load() != 0 {
+				t.Error("the search never asked for the lane's newest message, so it met no stale answer")
+			}
+		})
 	}
 }

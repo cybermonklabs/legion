@@ -1064,33 +1064,47 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if deps.KeptLanes == nil {
 		return nil
 	}
-	reads, cancel := context.WithTimeout(ctx, keptHandoverBound)
+	left, searched := handed.left(role)
+	if left <= 0 {
+		return nil
+	}
+	reads, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
-	var searched bus.KeptSearch
+	began := time.Now()
+	handover, seq, searched, err := leadingKeptCopy(reads, deps, role, item, handed, searched)
+	handed.read(role, time.Since(began), searched)
+	if err != nil || handover == nil {
+		return err
+	}
+	stamped := keptAt.UnixMilli()
+	item.KeptAt = &stamped
+	if err := <-handover.forward(deps, sender, item); err != nil {
+		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
+	}
+	handed.handed(role, handover.holder, seq)
+	return nil
+}
+
+func leadingKeptCopy(ctx context.Context, deps Deps, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {
 	for {
-		resolution, err := resolveRole(reads, deps, role)
+		resolution, err := resolveRole(ctx, deps, role)
 		if err != nil {
-			return fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
+			return nil, 0, searched, fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
 		}
 		handover := forwardOf(role, item, resolution, nil, time.Now())
 		if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
-			return nil
+			return nil, 0, searched, nil
 		}
-		leads, seq, crossed, err := keptCopyLeadsTheLane(reads, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder), searched)
-		if err != nil && crossed.Through != searched.Through && reads.Err() == nil {
-			searched = crossed
+		leads, seq, crossed, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder), searched)
+		further := crossed.Through != searched.Through
+		searched = crossed
+		switch {
+		case err != nil && further && ctx.Err() == nil:
 			continue
+		case err != nil || !leads:
+			return nil, 0, searched, err
 		}
-		if err != nil || !leads {
-			return err
-		}
-		stamped := keptAt.UnixMilli()
-		item.KeptAt = &stamped
-		if err := <-handover.forward(deps, sender, item); err != nil {
-			return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
-		}
-		handed.handed(role, handover.holder, seq)
-		return nil
+		return handover, seq, searched, nil
 	}
 }
 
@@ -1116,6 +1130,11 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 // holder live and forwards to its agent subject with no keep at all, and a drain's cursor is the
 // authority again for whatever is left on the lane.
 //
+// It also holds how long this batch's reads of a role's lane took and how far they got: all of a
+// role's handovers in one batch share keptHandoverBound, and each goes on where the one before
+// stopped. A keep past that bound is left to the listener in silence, since the keep that used the
+// time up has already warned.
+//
 // Keeps of one role sit on one chain and are sent in turn, but the handover behind each keep runs
 // on a goroutine of its own (roleForward.keep) and the handovers of different roles run side by
 // side, so every read and write of the map takes the mutex.
@@ -1127,10 +1146,28 @@ type keptHandovers struct {
 type keptHandover struct {
 	holder   string
 	sequence uint64
+	reading  time.Duration
+	searched bus.KeptSearch
 }
 
 func newKeptHandovers() *keptHandovers {
 	return &keptHandovers{after: map[string]keptHandover{}}
+}
+
+func (h *keptHandovers) left(role string) (time.Duration, bus.KeptSearch) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	record := h.after[role]
+	return keptHandoverBound - record.reading, record.searched
+}
+
+func (h *keptHandovers) read(role string, took time.Duration, searched bus.KeptSearch) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	record := h.after[role]
+	record.reading += took
+	record.searched = searched
+	h.after[role] = record
 }
 
 // handedTo is the lane sequence of the last copy of role this batch handed to holder itself, 0
@@ -1158,10 +1195,12 @@ func (h *keptHandovers) handedTo(role, holder string) uint64 {
 func (h *keptHandovers) handed(role, holder string, seq uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if record := h.after[role]; record.holder == holder && record.sequence >= seq {
+	record := h.after[role]
+	if record.holder == holder && record.sequence >= seq {
 		return
 	}
-	h.after[role] = keptHandover{holder: holder, sequence: seq}
+	record.holder, record.sequence = holder, seq
+	h.after[role] = record
 }
 
 // KeptLaneReader reads a role's kept lane and its drain cursor, and the stream's identity: the one
@@ -1171,10 +1210,12 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // pass over a lane makes as well (cmd/listener/role_keep.go, readKeptLaneHead), so the two writers
 // of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
 // and this the first past the cursor. bus.Client answers the lane and cursor reads over the
-// stored-message API, and the lane's message count and the identity with a stream info, both of
-// which the outbox's own grant covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
+// stored-message API and the identity with a stream info, both of which the outbox's own grant
+// covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+	// NextKeptMessage is bus.Client.NextKeptMessage, which also reads the lane's message count with a
+	// stream info.
 	NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).

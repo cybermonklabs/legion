@@ -403,12 +403,15 @@ type laneCopy struct {
 }
 
 func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want bus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
-	stored, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
-	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Sequence != seq {
+	stored, err := reader.NextStoredMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), bus.KeptTopicPrefix+">", seq)
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return laneCopy{state: laneCopyNone}, nil
 	}
 	if err != nil {
 		return laneCopy{}, fmt.Errorf("read role %s's kept lane at %d: %w", role, seq, err)
+	}
+	if owner, _, kept := bus.ParseKeptRoleSubject(stored.Subject); stored.Sequence != seq || !kept || owner != role {
+		return laneCopy{state: laneCopyNone}, nil
 	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil {

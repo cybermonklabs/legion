@@ -69,7 +69,8 @@ func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id strin
 // seq, reads once more, answering ErrUnreadableSubject where that read finds none either and the
 // end, read again, still lists one. An end it cannot read answers that error. Each request the
 // read sends is asked again while ctx lasts, and the first answer to any of them taken, so a server
-// that has lost its leader holds the read for one try and not for ctx's whole deadline.
+// that has lost its leader holds the read for one try. The search's own try is five seconds long, so
+// a ctx that ends sooner gets no second one.
 //
 // The server holds the stream's publishes back while it searches, the longer the further the
 // message lies from seq. A read of the kept lanes whose message can lie far goes through

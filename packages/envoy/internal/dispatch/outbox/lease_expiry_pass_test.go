@@ -178,7 +178,7 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of an expired copy",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptRoleSubject(expiryPassRole), gate: gate}
+			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptTopicPrefix + ">", gate: gate}
 		},
 		skip:     1,
 		recorded: true,
