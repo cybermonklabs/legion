@@ -44,6 +44,8 @@ const ROWS: readonly (readonly [
   ["https://dispatch.invalid/", { no_proxy: "''", NO_PROXY: "*" }, "NO_PROXY *"],
   ["https://dispatch.invalid/", { no_proxy: "''" }, undefined],
   ["https://[::1]:1/", { no_proxy: "::1%lo" }, undefined],
+  ["https://127.0.0.1:1/", { no_proxy: "[127.0.0.0]/8" }, undefined],
+  ["https://127.0.0.1:1/", { no_proxy: "[127.0.0.1]/32" }, undefined],
 ];
 
 test.each(ROWS)(

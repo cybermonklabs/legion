@@ -62,7 +62,8 @@ function splitPort(written: string): [string, string | undefined] {
 
 function inBlock(written: string, prefix: string, address: readonly number[]): boolean {
   if (!/^\d+$/.test(prefix) || Number(prefix) > 255) return false;
-  const bare = withoutBrackets(written);
+  const inner = withoutBrackets(written);
+  const bare = isIP(inner) === 6 ? inner : written;
   const network = canonicalAddress(bare);
   if (network === undefined) return false;
   const bits = isIP(bare) === 6 && network.length === 4 ? Number(prefix) - 96 : Number(prefix);
