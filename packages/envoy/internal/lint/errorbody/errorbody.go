@@ -14,7 +14,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
-	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError, testHookFailure in either package and the empty routeAnswer.Body schema marker of an api declareRow, and an api writeVersionedError that holds another number of errorBody literals than one",
+	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's versionedProblem, testHookFailure in either package and the empty routeAnswer.Body schema marker of an api declareRow, and an api versionedProblem that holds another number of errorBody literals than one",
 	Run:  run,
 }
 
@@ -23,7 +23,7 @@ const (
 	routesPackage = "github.com/sjawhar/envoy/internal/dispatch/routes"
 	// routingPackage declares StatusBody, which api names through its alias routeAnswer.
 	routingPackage = "github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	writer         = "writeVersionedError"
+	writer         = "versionedProblem"
 	hookWriter     = "testHookFailure"
 )
 
@@ -81,7 +81,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if writerDeclaration != nil {
 		at = writerDeclaration.Name.Pos()
 	}
-	report.Absence(pass, at, "%s holds %d errorBody literals, want the one it writes: every refusal's body is written there, by the version its route was mounted at", writer, written)
+	report.Absence(pass, at, "%s holds %d errorBody literals, want the one it builds: every refusal's body is built there, by the version its route was mounted at", writer, written)
 	return nil, nil
 }
 

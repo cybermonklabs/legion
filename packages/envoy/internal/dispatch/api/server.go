@@ -3530,8 +3530,8 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 // no request, and the mount builds it with the route's version (drainingWriter.begin). status is
 // the call's status for a code that takes one, and 0 for every other.
 func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode.Code, status int, message string) {
-	name, answered := renderCode(version, code, status)
-	WriteJSON(w, answered, errorBody{Code: name, Error: message})
+	problem := versionedProblem(version, code, status, message, nil)
+	WriteJSON(w, problem.GetStatus(), problem.Body())
 }
 
 // refusalPair is the name and status the request's version answers code with, for a refusal
@@ -3578,7 +3578,7 @@ func refusalSite() string {
 		frame, more := frames.Next()
 		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
 		case "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError",
-			"codeProblem", "contextRefusalPair", "handlerProblem", "authenticationProblem", "envoyProblem",
+			"codeProblem", "versionedProblem", "contextRefusalPair", "handlerProblem", "authenticationProblem", "envoyProblem",
 			"brokerLookupProblem", "brokerRefusalProblem", "brokerUnansweredProblem", "ambiguousTargetProblem":
 		default:
 			return frame.File + ":" + strconv.Itoa(frame.Line)
