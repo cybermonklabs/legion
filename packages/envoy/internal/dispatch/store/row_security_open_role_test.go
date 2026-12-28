@@ -20,13 +20,12 @@ import (
 var closedByAnotherIssue = map[string][]string{
 	"INFRA-10022": {
 		"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered", "delivery_owed_envelopes",
-		"issue_resolved_fill", "merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_group_cancel_calls",
+		"merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_group_cancel_calls",
 		"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed", "merge_window_decision_inputs",
 		"merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions", "merge_window_file_failures",
 		"merge_window_mergeable_attempts", "merge_window_post_attempts", "merge_window_readiness_check_runs",
 		"merge_window_readiness_policy_fences", "merge_window_reconcile_attempts", "merge_window_repairs",
-		"merge_window_verdicts", "priority_members_fields_fill", "priority_members_fill", "priority_members_order_fill",
-		"pull_request_closes", "refs_one_source_seed_cursor",
+		"merge_window_verdicts", "pull_request_closes", "refs_one_source_seed_cursor",
 	},
 }
 

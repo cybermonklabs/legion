@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -18,12 +19,12 @@ const keyFillRetry = 5 * time.Minute
 var DefaultKeyFillPacing = FillPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
 
 // RunKeyFill runs store.FillKeysInBackground at pacing under one lease, and tries again until every table is
-// filled and the fill is not paused.
-func RunKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing) {
-	runKeyFillOn(ctx, clock.Real(), database, leases, pacing)
+// filled and the fill is not paused, after retry each time or, where that is zero, five minutes.
+func RunKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
+	runKeyFillOn(ctx, clock.Real(), database, leases, pacing, retry)
 }
 
-func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing) {
+func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
 	saidPaused := false
 	wait := func(elapsed time.Duration, walBytes int64) time.Duration {
 		saidPaused = false
@@ -39,7 +40,7 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 			return 0, err
 		},
 		done:           database.KeyFillsDone,
-		retry:          keyFillRetry,
+		retry:          cmp.Or(retry, keyFillRetry),
 		gone:           store.ErrKeyFillsGone,
 		table:          "key_fills",
 		expectedRetry:  store.ErrKeyFillPaused,

@@ -54,7 +54,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, full), ...EVENT_FRESH });
-  const { items, loaded } = useWaitingItems(issueKey, full);
+  const { items, loaded } = useWaitingItems(issueKey, { fullIssue: full, trees: full });
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
     active: page === "new",

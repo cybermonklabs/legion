@@ -241,18 +241,22 @@ var touchedQuery = `
 	select 'comment', c.id::text from comments c
 	where c.ask_id = any(array(select ` + store.CanonicalUUID("id") + ` from named where kind = 'thread' and id is not null))`
 
+var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask'
+		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", ` and f.id is not null and f.event <= $3`)
+
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
 // $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind by the event ids
 // that the function of its events' payload ids finds, by the types of that function's index:
 // events_ask_payload_id (migration 0030), events_comment_created_id, events_message_state. reached
 // says whether the event is one of query's S1 for the session (destinationTest, with the window's
-// start $2 and the session's topic $3). The test sits in the select list, and touchedSources
-// materializes these rows before it reads it, so none of it reaches the scan, whose where clause
-// then implies the predicate of no partial index of events that it could AND in and read whole: a
-// where clause that held the person's actor implies those of events_person_words_destinations and
-// events_person_words_with_declines, which hold the session's whole window, and one that held the
-// asks' types to ask.answered and ask.resolved implies that of events_issue_ask_turns, which
-// holds every ask turn of every issue.
+// start $2 and the session's topic $3), or one of the same events whose published_destinations hold
+// one of Dispatch's forms of its copy $10 (dispatchForms). The test sits in the select list, and
+// touchedSources materializes these rows before it reads it, so none of it reaches the scan,
+// whose where clause then implies the predicate of no partial index of events that it could
+// AND in and read whole: a where clause that held the person's actor implies those of
+// events_person_words_destinations and events_person_words_with_declines, which hold the
+// session's whole window, and one that held the asks' types to ask.answered and ask.resolved
+// implies that of events_issue_ask_turns, which holds every ask turn of every issue.
 var touchedEvents = touchedEventsOf("dispatch_ask_event_keys", "$4") + `
 		union all` + touchedEventsOf("dispatch_comment_created_event_keys", "$5") + `
 		union all` + touchedEventsOf("dispatch_message_state_event_keys", "$6")
@@ -261,7 +265,8 @@ var touchedEvents = touchedEventsOf("dispatch_ask_event_keys", "$4") + `
 func touchedEventsOf(keys, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
-		       (` + destinationTest("$2", "$3") + `) as reached
+		       ((` + destinationTest("$2", "$3") + `)
+		        or (` + onForms("$10") + ` and e.created_at >= $2)) as reached
 		from events e
 		where e.id = any(array(select found.id from public.` + keys + `(` + ids + `::text[]) found))`
 }
@@ -278,8 +283,9 @@ var touchedFilter = sourceFilter{
 }
 
 // touchedSources is the sources of query held to the touched items: $1 the session, $2 the
-// window's start, $3 the session's topic, and $4 to $8 the touched items (touchedEvents,
-// touchedFilter). Its destination arm is the touched events that reached the session.
+// window's start, $3 the session's topic, $4 to $8 the touched items (touchedEvents,
+// touchedFilter) and $10 Dispatch's forms of its copy. Its destination arm is the touched events
+// that reached the session.
 func touchedSources(commandOutcomes bool) string {
 	return `
 	with touched_events as materialized (
@@ -365,14 +371,18 @@ func Changes(ctx context.Context, pool *store.Pool, reader Reader, session strin
 		if err != nil {
 			return err
 		}
-		touched, err := readTouched(ctx, tx, read, after, upTo, since)
+		forms, err := readDispatchForms(ctx, tx, read)
+		if err != nil {
+			return err
+		}
+		touched, err := readTouched(ctx, tx, read, forms, after, upTo, since)
 		if err != nil {
 			return err
 		}
 		if touched.empty() {
 			return nil
 		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, read, since, touched, commandOutcomes)
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, read, forms, since, touched, commandOutcomes)
 		return err
 	})
 	if err != nil {
@@ -437,10 +447,11 @@ func (t touchedItems) empty() bool {
 	return len(t.asks) == 0 && len(t.comments) == 0 && len(t.messages) == 0
 }
 
-// readTouched lists the items touchedQuery names after after, up to upTo. It re-reads late
-// publications from after's Unsettled, but from no earlier than since or than Window before
-// after's event.
-func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
+// readTouched lists the items touchedQuery names after after, up to upTo, and the late
+// publications on Dispatch's forms of the session's copy, forms, that formsTouchedQuery names. It
+// re-reads late publications from after's Unsettled, but from no earlier than since or than
+// Window before after's event.
+func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string, after Position, upTo int64, since time.Time) (touchedItems, error) {
 	var unsettled *time.Time
 	if !after.Unsettled.IsZero() {
 		from := after.Unsettled
@@ -456,8 +467,13 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}
 	var touched touchedItems
+	seen := map[itemKey]bool{}
 	var kind, id string
-	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+	add := func() error {
+		if seen[itemKey{kind, id}] {
+			return nil
+		}
+		seen[itemKey{kind, id}] = true
 		switch kind {
 		case "ask":
 			touched.asks = append(touched.asks, id)
@@ -467,8 +483,19 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 			touched.messages = append(touched.messages, id)
 		}
 		return nil
-	}); err != nil {
+	}
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, add); err != nil {
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
+	}
+	if unsettled == nil {
+		return touched, nil
+	}
+	rows, err = tx.Query(ctx, formsTouchedQuery, forms, *unsettled, after.ID)
+	if err != nil {
+		return touchedItems{}, fmt.Errorf("read the touched items on Dispatch's forms: %w", err)
+	}
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, add); err != nil {
+		return touchedItems{}, fmt.Errorf("read the touched items on Dispatch's forms: %w", err)
 	}
 	return touched, nil
 }
@@ -482,7 +509,7 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 // runs, and for every run after them where it prices the generic plan dearer than the plans made
 // for the values. With the generic plan a connection plans each statement once. That plan reads
 // the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
-func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
+func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, forms []string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
 	render, reach := renderQuery, reachQuery
 	if commandOutcomes {
 		render, reach = commandRenderQuery, commandReachQuery
@@ -490,7 +517,7 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 	arguments := []any{
 		session, since, contracts.LegacyAgentSubject(session),
 		touched.asks, touched.comments, touched.messages, uuids(touched.comments), uuids(touched.messages),
-		access.VisibilityArgument(viewer),
+		access.VisibilityArgument(viewer), forms,
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(`select set_config('plan_cache_mode', 'force_generic_plan', true)`)

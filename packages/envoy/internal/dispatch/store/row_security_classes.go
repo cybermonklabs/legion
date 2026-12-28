@@ -104,10 +104,10 @@ type RowSecurityTable struct {
 	// there stays, so a writer can add one that no other row gives.
 	EachTarget bool
 	// EveryProjectWhen is an optional SQL Boolean expression over row t that adds EveryProjectTarget when true. It is for a
-	// link whose source is not found, which holds nobody's words. A marker does not replace known project targets.
+	// row whose source is not found and that is only a link. A marker does not replace known project targets.
 	EveryProjectWhen string
-	// NobodyWhen adds NobodyTarget in the same way. It is for a copy of words whose item is not found: they can be from a
-	// message between other people. Once the item is there, the copy takes the item's keys.
+	// NobodyWhen adds NobodyTarget in the same way. It is for a row that holds words of an item that is not found: they can
+	// be from a message between other people. Once the item is there, the marker is a wrong key.
 	NobodyWhen string
 	// EveryProjectStops says why a table that takes targets from this one need not hold a '*' of it above a source that is
 	// not filled. Such a table then keeps the stamp that it has without the marker.
@@ -362,6 +362,13 @@ func askOf(column string) RowSecurityParent {
 	return requiredRowOf("asks", "p.id = t."+column, "t."+column+" is not null")
 }
 
+const askedForRewrite = `t.author ->> 'kind' = 'system' and t.author ->> 'id' = 'dispatch-reviewer'`
+
+// rewrittenAsk is the ask whose words Dispatch's question to its writer repeats. The message names it in its text alone, so
+// new words in reviewer/prompts/rewrite-question.md that this does not read are refused at the insert.
+var rewrittenAsk = requiredRowOf("asks", askedForRewrite+
+	` and p.id = substring(t.body from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) again, so that')::uuid`, askedForRewrite)
+
 func commentOf(column string) RowSecurityParent {
 	return requiredRowOf("comments", "p.id = t."+column, "t."+column+" is not null")
 }
@@ -501,13 +508,33 @@ func noneOf(edges from) string {
 	return "not (" + strings.Join(found, " or ") + ")"
 }
 
+// These conditions name the rows of three tables that are only links. Each other row can hold words of the item that it
+// starts at: a value is a text of it, and a reference from a document has an excerpt. So a kind that is not named here
+// closes the row to everybody once its item is not found. The kind of a reference's source stands for its excerpt, because
+// a condition on the excerpt would stamp the reference at each new one.
+const (
+	tupleIsLink = `t.to_kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'component', 'constraint', 'interaction', 'issue', 'lens',
+		'lens_block', 'lens_kind', 'message', 'message_block', 'page', 'person', 'result', 'risk', 'role', 'session')`
+	priorityTupleIsLink = `t.to_kind in ('issue', 'priority')`
+	referenceIsLink     = `t.from_kind in ('ask', 'comment', 'message')`
+)
+
+var (
+	tupleLostSource = "t.from_kind not in ('attribute', 'lens_kind', 'page', 'person', 'role', 'session', 'supertag') and " +
+		noneOf(from{rowOf("graph_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
+	priorityTupleLostSource = noneOf(from{rowOf("issues", "t.from_kind = 'issue' and p.key = t.from_id"), rowOf("priority_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
+	referenceLostSource     = noneOf(itemNamed("from_kind", "from_id"))
+)
+
 // projectsOwn is what places a row that is about its project itself and copies no item.
 const projectsOwn = "its writer: the row is the project's own and copies no item"
 
 const issuesProject = "its writer: the project of the issue, which no change moves"
 
+// actorOwner is who holds a row without a project. A person's own token writes as a session that has no id and names the
+// person as its owner, spelled as the id of a user is, so its row is that person's.
 func actorOwner(column string) string {
-	return fmt.Sprintf(`case t.%[1]s ->> 'kind' when 'session' then 'session:' || (t.%[1]s ->> 'id') when 'user' then 'person:' || (t.%[1]s ->> 'id') else 'deployment' end`, column)
+	return fmt.Sprintf(`case t.%[1]s ->> 'kind' when 'session' then coalesce('session:' || nullif(t.%[1]s ->> 'id', ''), 'person:' || nullif(t.%[1]s ->> 'owner', ''), 'session:' || (t.%[1]s ->> 'id')) when 'user' then 'person:' || (t.%[1]s ->> 'id') else 'deployment' end`, column)
 }
 
 var nodeOwner = `case when t.kind = 'session' then 'session:' || t.id when t.kind = 'person' then 'person:' || t.id when t.kind in ('attribute', 'supertag', 'lens_kind', 'role', 'page') then 'deployment' else ` + actorOwner("made_by") + ` end`
@@ -718,7 +745,11 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_run_warnings":            {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"delivery_runs":                    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pr_number")}, EachTarget: true, Unkeyed: true, TargetOnly: true, KeyOrder: []string{"repo", "run_id"}, LockOrder: 2500},
 	"events":                           {Class: RowSecurityLink, Unfound: "foreign keys hold its issue and its document, and no code removes a comment, a question, a message or an event", Key: "subject_project", Parents: copiedRowsOf(from{rowOf("issues", `t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key'`), rowOf("issues", `t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue'`), rowOf("projects", `p.key = t.project_key`), issueOf("issue_key"), projectDocumentOf("artifact_id"), rowOf("artifact_versions", `t.type = 'references.published' and `+uuidNamed("artifact_id", "t.payload ->> 'artifact_id'")+` and `+numberNamed("number", "t.payload ->> 'version'")), rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`)}), Owner: actorOwner("actor"), Writer: true, Targets: copiedRowsOf(from{secondProjectOf(rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`))}), Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 1100, GenericPlanStamp: true},
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	"graph_tuples":                     {Class: RowSecurityLink, EveryProjectWhen: unknownSource + noneOf(from{rowOf("graph_nodes", "p.kind = t.from_kind and p.id = t.from_id")}), Parents: from{rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`), rowOf("agent_sessions", `t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)`), copiedRowOf(rowOf("graph_nodes", `t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id`))}, Owner: actorOwner("who"), Targets: append(itemLinked("to_kind", "to_id"), secondProjectOf(rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`)), copiedRowOf(secondProjectOf(rowOf("graph_nodes", `p.kind = t.from_kind and p.id = t.from_id`)))), EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 12000, GenericPlanStamp: true},
+=======
+	"graph_tuples":                     {Class: RowSecurityLink, EveryProjectWhen: tupleIsLink + " and " + tupleLostSource, NobodyWhen: "not (" + tupleIsLink + ") and " + tupleLostSource, Parents: from{rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`), rowOf("agent_sessions", `t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)`), copiedRowOf(rowOf("graph_nodes", `t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id`))}, Owner: actorOwner("who"), Targets: append(itemLinked("to_kind", "to_id"), secondProjectOf(rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`)), copiedRowOf(secondProjectOf(rowOf("graph_nodes", `p.kind = t.from_kind and p.id = t.from_id`)))), EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 12000, GenericPlanStamp: true},
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	"issue_links":                      {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{issueOf("target_key")}, Unkeyed: true, Surface: "content"},
 	"merge_bot_outcomes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number"), lateRowOf("issues", `p.key = t.body_issue_key`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
@@ -730,6 +761,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_stack_lending":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"message_block_refs":               {Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: append(itemLinked("to_kind", "to_id"), secondProjectOf(messageOf("message_id"))), EachTarget: true, Unkeyed: true, LockOrder: 9500, GenericPlanStamp: true},
 	"message_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(messageOf("message_id"))}, Targets: from{copiedRowOf(secondProjectOf(messageOf("message_id")))}, EachTarget: true, KeyOrder: []string{"message_id", "attempt"}, LockOrder: 2000},
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	"messages":                         {Class: RowSecurityLink, Unfound: heldByForeignKey, Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`))}), EachTarget: true, Changes: from{rowOf("broadcasts", `p.id = t.broadcast_id`)}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
 	"priority_tuples":                  {Class: RowSecurityLink, EveryProjectWhen: noneOf(from{rowOf("issues", "t.from_kind = 'issue' and p.key = t.from_id"), rowOf("priority_nodes", "p.kind = t.from_kind and p.id = t.from_id")}), Parents: from{rowOf("issues", `t.from_kind = 'issue' and p.key = t.from_id`), rowOf("priority_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: deploymentOwned, Targets: from{rowOf("issues", `t.to_kind = 'issue' and p.key = t.to_id`), rowOf("priority_nodes", `p.kind = t.to_kind and p.id = t.to_id`)}, EachTarget: true, Unkeyed: true, GenericPlanStamp: true},
 	"pull_request_attribution_moves":   {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.from_key, t.to_key)`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
@@ -743,6 +775,21 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"pull_request_window_files":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"refs":                             {Class: RowSecurityLink, EveryProjectWhen: noneOf(itemNamed("from_kind", "from_id")), Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: append(itemLinked("to_kind", "to_id"), secondProjectsOf(itemNamed("from_kind", "from_id"))...), EachTarget: true, Unkeyed: true, LockOrder: 9100, GenericPlanStamp: true},
+=======
+	"messages":                         {Class: RowSecurityLink, Unfound: heldByForeignKey + ", and the insert of a question for a rewrite needs its ask", Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`)), rewrittenAsk}), EachTarget: true, Changes: from{rowOf("broadcasts", `p.id = t.broadcast_id`)}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
+	"priority_tuples":                  {Class: RowSecurityLink, EveryProjectWhen: priorityTupleIsLink + " and " + priorityTupleLostSource, NobodyWhen: "not (" + priorityTupleIsLink + ") and " + priorityTupleLostSource, Parents: from{rowOf("issues", `t.from_kind = 'issue' and p.key = t.from_id`), rowOf("priority_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: deploymentOwned, Targets: from{rowOf("issues", `t.to_kind = 'issue' and p.key = t.to_id`), rowOf("priority_nodes", `p.kind = t.to_kind and p.id = t.to_id`)}, EachTarget: true, Unkeyed: true, GenericPlanStamp: true},
+	"pull_request_attribution_moves":   {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.from_key, t.to_key)`)}, EachTarget: true, Unkeyed: true},
+	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"pull_request_former_heads":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"pull_request_heads":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"repo", "number"}, LockOrder: 2300},
+	"pull_request_link_reads":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"pull_request_reads_owed":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"pull_request_reviews":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"pull_request_window_checks":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"pull_request_window_files":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"refs":                             {Class: RowSecurityLink, EveryProjectWhen: referenceIsLink + " and " + referenceLostSource, NobodyWhen: "not (" + referenceIsLink + ") and " + referenceLostSource, Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: append(itemLinked("to_kind", "to_id"), secondProjectsOf(itemNamed("from_kind", "from_id"))...), EachTarget: true, Unkeyed: true, LockOrder: 9100, GenericPlanStamp: true},
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_text_versions":             {Class: RowSecurityLink, NobodyWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), lateRowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), lateRowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{lateRowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
@@ -774,9 +821,7 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_settings":                    {Class: RowSecurityServer, Holds: "the repositories that deliveries leave out", Requests: true},
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
-	"document_search_backfill":             {Class: RowSecurityServer, Holds: "the document that a fill reached"},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
-	"embeddings_project_key_backfill":      {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the error that quotes it", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},
@@ -788,8 +833,6 @@ var RowSecurityClasses = RowSecurityList{
 	"github_snippet_refs":                  {Class: RowSecurityServer, Holds: "a repository and a path", Requests: true},
 	"going_run_grants":                     {Class: RowSecurityServer, Holds: "a run, and the person and the token it acts for", Requests: true},
 	"issue_facts_computed":                 {Class: RowSecurityServer, Holds: "a project", Requests: true},
-	"issue_resolved_fill":                  {Class: RowSecurityServer, Holds: "the issue that a fill reached"},
-	"issue_sessions_fill":                  {Class: RowSecurityServer, Holds: "the issue that a fill reached"},
 	"key_fill_control":                     {Class: RowSecurityServer, Holds: "whether the background key fill is paused", Requests: true, Surface: "content", Activated: true},
 	"key_fills":                            {Class: RowSecurityServer, Holds: "the row that a key fill reached", Requests: true},
 	"live_undelivered_marks_owed":          {Class: RowSecurityServer, Holds: "a late-marked undelivered summary whose copied protection is owed a repair", Owes: true},
@@ -828,9 +871,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_verdicts":                {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"new_issue_settings":                   {Class: RowSecurityServer, Holds: "a session", Requests: true},
 	"podview_metric_cache":                 {Class: RowSecurityServer, Holds: "session metric snapshots and the sessions whose metrics readers requested", Requests: true},
-	"priority_members_fields_fill":         {Class: RowSecurityServer, Holds: "the issue that a fill reached"},
-	"priority_members_fill":                {Class: RowSecurityServer, Holds: "the issue that a fill reached"},
-	"priority_members_order_fill":          {Class: RowSecurityServer, Holds: "the issue that a fill reached"},
 	"pull_request_closes":                  {Class: RowSecurityServer, Holds: "a repository, a pull request and its issue"},
 	"pull_request_deploys":                 {Class: RowSecurityServer, Holds: "a repository and a pull request, until the table is dropped", Requests: true},
 	"pull_request_item_claim_marks":        {Class: RowSecurityServer, Holds: "a pull request whose item claims need settlement and retained head provenance", Requests: false, Owes: true},
@@ -857,11 +897,9 @@ var RowSecurityClasses = RowSecurityList{
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},
-	"search_coverage_filled":               {Class: RowSecurityServer, Holds: "whether the totals over every project are complete"},
 	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
-	"search_items_fill":                    {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
 	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true},
 	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items", Requests: true},
@@ -872,7 +910,6 @@ var RowSecurityClasses = RowSecurityList{
 	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox", Requests: true},
 	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
 	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},
-	"session_titles_backfill":              {Class: RowSecurityServer, Holds: "the session that a fill reached"},
 	"session_tuple_marks":                  {Class: RowSecurityServer, Holds: "the session whose tuple keys need a walk, and the committed index cursor", Requests: false, Owes: true, KeyOrder: []string{"session_id"}, LockOrder: 150},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},
 	"text_tree_rebuild":                    {Class: RowSecurityServer, Holds: "the text that a rebuild reached", Requests: true},
@@ -900,6 +937,7 @@ var RowSecurityClasses = RowSecurityList{
 	"dashboard_build_assets":                   {Class: RowSecurityNone},
 	"dashboard_builds":                         {Class: RowSecurityNone},
 	"duty_holds":                               {Class: RowSecurityNone},
+	"duty_lease_generations":                   {Class: RowSecurityNone},
 	"duty_passes":                              {Class: RowSecurityNone},
 	"embedder_active":                          {Class: RowSecurityNone, Surface: "content"},
 	"embeddings_rate_limit":                    {Class: RowSecurityNone, Surface: "content"},
@@ -934,6 +972,19 @@ var RowSecurityClasses = RowSecurityList{
 	"suggestion_outcome_cursor":                {Class: RowSecurityNone, Surface: "content"},
 	"text_tree_builds":                         {Class: RowSecurityNone, Surface: "content"},
 	"user_sessions":                            {Class: RowSecurityNone},
+
+	// The marks of fills that have ended. No code reads them, and a migration can drop them before any file of the row
+	// security runs, so no file may name them.
+	"document_search_backfill":        {Class: RowSecurityNone},
+	"embeddings_project_key_backfill": {Class: RowSecurityNone},
+	"issue_resolved_fill":             {Class: RowSecurityNone},
+	"issue_sessions_fill":             {Class: RowSecurityNone},
+	"priority_members_fields_fill":    {Class: RowSecurityNone},
+	"priority_members_fill":           {Class: RowSecurityNone},
+	"priority_members_order_fill":     {Class: RowSecurityNone},
+	"search_coverage_filled":          {Class: RowSecurityNone},
+	"search_items_fill":               {Class: RowSecurityNone},
+	"session_titles_backfill":         {Class: RowSecurityNone},
 
 	"ci_lane_serving":                    {Class: RowSecurityNone, View: true},
 	"ci_receipt_uncovered":               {Class: RowSecurityServer, View: true},

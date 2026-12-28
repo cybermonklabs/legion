@@ -116,6 +116,18 @@ func editIndexedDocument(t *testing.T, service *Service, artifactID string, ops 
 
 func requireLinksTo(t *testing.T, database *store.Store, stage, nodeID string, want ...string) {
 	t.Helper()
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
+=======
+	edges, err := refs.Edges(context.Background(), database.Pool, model.ServerReader, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
+	if err != nil {
+		t.Fatalf("%s: read the links to %s: %v", stage, nodeID, err)
+	}
+	got := make([]string, len(edges))
+	for index, edge := range edges {
+		got[index] = edge.Kind + " " + edge.Node.ID
+	}
+	sort.Strings(got)
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	sort.Strings(want)
 	for _, reader := range []struct {
 		name    string

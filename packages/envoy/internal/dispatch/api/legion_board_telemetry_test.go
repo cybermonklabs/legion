@@ -197,11 +197,19 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 // live view of VAULT's board recomputes after a record of VAULT's daemon; the recompute is held at
 // its begin, after it took the subs whose callers' projects it reads. Bob subscribes to the same view
 // while it is held, since they share one while every project is public, and VAULT then becomes private
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 // to alice. Released, the recompute answers alice its delta and Bob nothing, since it read nothing of
 // his projects, and marks the view again; the next recompute reads them and refuses him
 // PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board. Control: answer every sub of the view
 // from the recompute (sendLocked in place of sendCheckedLocked) and Bob is sent the board's snapshot
 // before his refusal.
+=======
+// to alice. Released, the recompute moves alice to a view of her own, whose snapshot answers her, and
+// tells Bob nothing, since it read nothing of his projects. It marks the view again; the next recompute
+// reads them and refuses him PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board. Control: answer
+// every sub of the view from the recompute (sendLocked in place of sendCheckedLocked) and Bob is sent
+// the board's snapshot before his refusal.
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead(t *testing.T) {
 	t.Parallel()
 	spec, refusal := parseDeliveryLiveView(legionView("VAULT"))
@@ -263,7 +271,7 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	makeProjectPrivateTo(t, rig.database, rig.deps.Events, "VAULT", "alice")
 	close(release)
 
-	held.delta(t, "a")
+	held.snapshot(t, "a")
 	joined.refusal(t, "b", "PROJECT_NOT_FOUND")
 	joined.empty(t, "the refusal of a subscriber who lost VAULT while the board recomputed")
 }

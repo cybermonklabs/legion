@@ -23,6 +23,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -236,6 +237,14 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
 	encoded, _ := json.Marshal(argument)
 	return encoded
+}
+
+// SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
+// file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
+// is private, which reads every row as every caller did before projects could be private, whatever
+// its Sees lists.
+func SeesEveryRow(viewer model.Viewer) bool {
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
 // ListsClause passes a row of the project projectExpr names when the credential of the viewer
@@ -521,6 +530,16 @@ func ResolvesAlike(a, b model.Actor) bool {
 	}
 	return a.Credential == nil ||
 		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
+}
+
+// CallerKey is a text that two callers share only where Resolve reads them as one caller (ResolvesAlike).
+func CallerKey(caller model.Actor) string {
+	credential := cmp.Or(caller.Credential, &model.Credential{})
+	key, _ := json.Marshal([]any{
+		caller.Kind, caller.ID, caller.Owner, caller.Service, caller.Act != nil,
+		caller.Credential != nil, credential.Projects, credential.Session != "",
+	})
+	return string(key)
 }
 
 // RecordedViewer answers what the person a stored row records as its author may see now, in one

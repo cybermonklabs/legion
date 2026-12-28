@@ -85,7 +85,7 @@ func TestGoingReplayDirectAndGraphSelectFramesInTheirEvidenceSnapshot(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := served.recordGoingSources(store.WithSystemWork(t.Context()), question.ID, []going.Hit{{Kind: "issue", ID: issue.Key}}, nil); err != nil {
+			if err := served.recordGoingSources(store.WithSystemWork(t.Context()), question.ID, []going.Hit{{Kind: "issue", ID: issue.Key}}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := appendGoingEvent(t.Context(), database.Pool, question.ID, going.Text(old)); err != nil {
@@ -160,7 +160,7 @@ func TestGoingReplayKeepsProjectlessPersonPartiesAndItemRestrictions(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := served.recordGoingSources(store.WithSystemWork(t.Context()), question.ID, []going.Hit{{Kind: "message", ID: source}}, nil); err != nil {
+		if err := served.recordGoingSources(store.WithSystemWork(t.Context()), question.ID, []going.Hit{{Kind: "message", ID: source}}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, event := range []going.Event{going.Text("person-party answer"), going.End(1, 0)} {

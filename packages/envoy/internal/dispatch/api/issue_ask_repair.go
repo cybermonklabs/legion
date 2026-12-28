@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,7 +58,8 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 }
 
 // RunIssueAskRepair repairs issue asks as the server's own work until ctx ends.
-func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry time.Duration) {
+func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry, interval time.Duration) {
+	interval = cmp.Or(interval, IssueAskRepairInterval)
 	s := &server{deps: deps.systemWork()}
 	var markedSince *time.Time
 	var unrepaired []string
@@ -66,7 +68,7 @@ func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry
 	}
 	for ctx.Err() == nil {
 		if duty.Exclusive(ctx, nil, leases, IssueAskRepairLease, time.Time{}, 0, pass) {
-			duty.RunLeased(ctx, leases, IssueAskRepairLease, IssueAskRepairInterval, duty.TickAfterInterval, pass)
+			duty.RunLeased(ctx, leases, IssueAskRepairLease, interval, duty.TickAfterInterval, pass)
 			return
 		}
 		if clock.Real().Sleep(ctx, duty.Jittered(retry)) != nil {
@@ -139,7 +141,11 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return total, began, nil, errors.New("repair issue asks: database unavailable")
 	}
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	ctx = withHeldViewer(poolguard.WithTransactionTracking(ctx), *model.ServerViewer)
+=======
+	ctx = asServer(poolguard.WithTransactionTracking(ctx))
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	var issues []string
 	if err := s.deps.Store.Pool.QueryRow(ctx, issueAskRepairCandidates, markedSince, retry).Scan(&began, &issues); err != nil {
 		return total, time.Time{}, nil, fmt.Errorf("list the issues whose asks need repair: %w", err)

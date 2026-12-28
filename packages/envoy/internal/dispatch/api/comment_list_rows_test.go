@@ -49,7 +49,7 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 
 func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner, filter string, trees bool) []byte {
 	t.Helper()
-	ctx := store.WithSystemWork(context.Background())
+	ctx := asServer(store.WithSystemWork(context.Background()))
 	comments, err := served.loadOwnerComments(ctx, served.deps.System.Pool, everyReader, who, owner, filter)
 	if err != nil {
 		t.Fatalf("read the list whole: %v", err)

@@ -30,14 +30,22 @@ func deferredCarryViewer(ctx context.Context, tx pgx.Tx, document model.AskAppro
 		}
 	}
 	if len(logins) == 0 {
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		return withHeldViewer(ctx, *model.ServerViewer), nil
+=======
+		return asServer(ctx), nil
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	}
 	var limited, sees []string
 	if err := tx.QueryRow(ctx, carryContributorsSQL, logins).Scan(&limited, &sees); err != nil {
 		return ctx, fmt.Errorf("read the carried version's limited authors and their projects: %w", err)
 	}
 	if len(limited) == 0 {
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		return withHeldViewer(ctx, *model.ServerViewer), nil
+=======
+		return asServer(ctx), nil
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	}
 	viewer := model.Viewer{Restricted: true, Sees: sees}
 	if len(limited) == 1 {

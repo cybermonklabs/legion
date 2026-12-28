@@ -194,7 +194,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		var caller model.Actor
 		var readerEpoch <-chan struct{}
 		var err error
-		if kind == legionBoardView {
+		if deliveryLiveKinds[kind].reads == viewReadsLegion {
 			readerEpoch = s.socketAccess.Epoch()
 			caller = socket.caller
 			var viewer model.Viewer

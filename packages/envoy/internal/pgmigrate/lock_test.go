@@ -3172,3 +3172,78 @@ func stringConstants(node *pg_query.Node, found *[]string) {
 	}
 	visit(node.ProtoReflect())
 }
+
+func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	const statementTimeoutSetting = "select current_setting('statement_timeout')"
+	for _, row := range []struct {
+		timeout time.Duration
+		want    string
+		refused bool
+	}{
+		{timeout: 0, want: "5min"},
+		{timeout: time.Millisecond, want: "1ms"},
+		{timeout: 1500 * time.Millisecond, want: "1500ms"},
+		{timeout: 2147483647 * time.Millisecond, want: "2147483647ms"},
+		{timeout: 500 * time.Microsecond, want: "7s", refused: true},
+		{timeout: 10 * time.Nanosecond, want: "7s", refused: true},
+		{timeout: -time.Nanosecond, want: "7s", refused: true},
+		{timeout: 1500 * time.Microsecond, want: "7s", refused: true},
+		{timeout: 2147483648 * time.Millisecond, want: "7s", refused: true},
+	} {
+		t.Run("StatementTimeout "+row.timeout.String(), func(t *testing.T) {
+			conn := connect(t, ctx, url)
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if _, err := tx.Exec(ctx, "set local statement_timeout = '7s'"); err != nil {
+				t.Fatal(err)
+			}
+			readback := &statementPinReadback{Tx: tx}
+			pinErr := Locking{StatementTimeout: row.timeout}.Pin(ctx, readback)
+			if pinErr != nil {
+				if err := tx.QueryRow(ctx, statementTimeoutSetting).Scan(&readback.statementTimeout); err != nil {
+					t.Fatalf("read the statement_timeout after Pin returned %v: %v", pinErr, err)
+				}
+			}
+			refusal := "its StatementTimeout is " + row.timeout.String() + ": Postgres takes statement_timeout"
+			if row.refused != (pinErr != nil) || (pinErr != nil && (!errors.Is(pinErr, errUnpinnableTimeout) || !strings.Contains(pinErr.Error(), refusal))) {
+				t.Errorf("Pin under a StatementTimeout of %v returned %v, want refused %v, by the refusal %q", row.timeout, pinErr, row.refused, refusal)
+			}
+			if readback.statementTimeout != row.want {
+				t.Errorf("after Pin under a StatementTimeout of %v, statement_timeout is %q, want %q", row.timeout, readback.statementTimeout, row.want)
+			}
+		})
+	}
+}
+
+type statementPinReadback struct {
+	pgx.Tx
+	statementTimeout string
+}
+
+func (r *statementPinReadback) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	for i := 0; i < len(args); i += 2 {
+		if args[i] != "statement_timeout" {
+			continue
+		}
+		rows, err := r.Tx.Query(ctx, sql, args...)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		values := make([]string, len(args)/2)
+		dest := make([]any, len(values))
+		for j := range values {
+			dest[j] = &values[j]
+		}
+		return pgx.ForEachRow(rows, dest, func() error {
+			r.statementTimeout = values[i/2]
+			return nil
+		})
+	}
+	return r.Tx.Exec(ctx, sql, args...)
+}

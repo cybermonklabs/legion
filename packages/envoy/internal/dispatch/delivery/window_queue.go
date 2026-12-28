@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,19 +44,15 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		cause := fmt.Sprintf("the read of the merge queue failed: %v", err)
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		rows, writeErr := r.pool.Query(writeCtx, `
+		marked, writeErr := duty.CollectFenced(writeCtx, r.pool, pgx.RowTo[int], `
 			update pull_request_window_facts
 			set `+unreadSet("$2", "$3", "$5")+`,
 				queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
 			where repo = $1 and (queued or queue_request is not null)
 			returning number`,
 			repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue))
-		if writeErr == nil {
-			var marked []int
-			marked, writeErr = pgx.CollectRows(rows, pgx.RowTo[int])
-			for _, number := range marked {
-				cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
-			}
+		for _, number := range marked {
+			cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
 		}
 		err = errors.Join(err, writeErr)
 	}()
@@ -156,7 +153,7 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		}
 		return read, nil
 	}
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return read, err
 	}

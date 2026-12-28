@@ -15,7 +15,7 @@ func TestReferencesChangedKindsAreNotAuthorOnly(t *testing.T) {
 	}
 	for _, kind := range countedKinds {
 		if slices.Contains(admitted, kind) {
-			t.Errorf("references_changed kind %q is in graphstore.AuthorOnlyKinds() (%v): event projection must look up references_changed even when every project is public instead of skipping under viewerSeesEveryRow", kind, admitted)
+			t.Errorf("references_changed kind %q is in graphstore.AuthorOnlyKinds() (%v): event projection must look up references_changed even when every project is public instead of skipping under access.SeesEveryRow", kind, admitted)
 		}
 	}
 }

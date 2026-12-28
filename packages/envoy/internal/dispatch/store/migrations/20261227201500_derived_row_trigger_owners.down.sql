@@ -1,3 +1,5 @@
+alter function public.comment_list_mark_scope(uuid[]) security invoker;
+alter function public.comment_list_mark_scope(uuid[]) reset search_path;
 alter function public.artifact_deletions_question_revisions() security invoker;
 alter function public.artifact_deletions_question_revisions() reset search_path;
 grant execute on function public.artifact_deletions_question_revisions() to public;

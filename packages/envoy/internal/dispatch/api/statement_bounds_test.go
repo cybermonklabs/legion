@@ -56,14 +56,14 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 
 // An issue's read at a cut runs its first batch, whose statements read the history the shadows put
 // in front of the tables they name, under issueReadAtCutStatementTimeout, not the role's default.
-// At a cut the store runs the batch in a read-only transaction of its own, and the bound is read
+// At a cut the decorator runs the batch in a read-only transaction of its own, and the bound is read
 // there, by a statement queued after it (boundIssueReadAtCut). The read itself sends the bound
-// first: the statements of its read at a cut, traced, open with it once the store has begun the
-// batch's transaction, and the read of the present sends none. The pool's own is the role's
+// first: the statements of its read at a cut, traced, open with it once the decorator has begun
+// the batch's transaction, and the read of the present sends none. The pool's own is the role's
 // default after.
 func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := asServer(context.Background())
 	database := storetest.Open(t)
 	atCut := asof.WithCut(ctx, databaseCut(t, database))
 	bound := store.StatementTimeoutSetting(issueReadAtCutStatementTimeout)
@@ -124,7 +124,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 // role's default and read-write after.
 func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := asServer(context.Background())
 	database := storetest.Open(t)
 
 	var answer priorityReadAnswer

@@ -353,6 +353,8 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	}
 	const readStarted = "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n"
 	changed := changedColumns(passed)
+	// The rows below a parent whose keys never change need them at its insert alone.
+	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }
 	var inserted, updated strings.Builder
 	if parent == "artifact_versions" {
 		inserted.WriteString(conversationFileLockSQL())
@@ -367,6 +369,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 				return "", err
 			}
 			inserted.WriteString(taken)
+		}
+		if !passesUpdates(upper.step) {
+			continue
 		}
 		for _, row := range []string{"new", "old"} {
 			taken, err := l.lockUpper(changed, upper.step.table, row, upper.step.on, upper.table, upper.on)
@@ -392,6 +397,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			}
 			inserted.WriteString(insertGuard(step.inserted, write))
 		}
+		if !passesUpdates(step) {
+			continue
+		}
 		if step.table == parent {
 			step.on = l.withoutUnfilled(step, step.on)
 		}
@@ -407,8 +415,13 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		}
 	}
 	marks := ""
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
 		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
+=======
+	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above && passesUpdates(step) }) {
+		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	}
 	declarations := ""
 	if sessionTuples {
@@ -428,7 +441,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	if l[parent].GenericPlanPropagation {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
-	if l[parent].FixedKeys != "" && !slices.ContainsFunc(steps, func(step propagationStep) bool { return step.above }) {
+	if !slices.ContainsFunc(steps, passesUpdates) {
 		return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
 begin

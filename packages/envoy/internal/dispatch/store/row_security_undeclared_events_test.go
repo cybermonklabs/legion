@@ -196,12 +196,12 @@ func TestANoticeIsReadWithTheEventThatItNames(t *testing.T) {
 	seedOwnerlessEventItems(t, database)
 	named := func(first int) string {
 		return fmt.Sprintf(`insert into events (id, type, issue_key, actor, payload, notify, seq) overriding system value values
-			(%[1]d, 'issue.updated', 'KEYCASE-1', '%[3]s', '{"side": 1}', false, 0), (%[2]d, 'issue.updated', 'KEYCASE-2', '%[3]s', '{"side": 2}', false, 0)`, first+1, first+2, dispatchActor)
+			(%[1]d, 'issue.updated', 'KEYCASE-1', '%[3]s', '{"side": 1}', false, %[1]d), (%[2]d, 'issue.updated', 'KEYCASE-2', '%[3]s', '{"side": 2}', false, %[2]d)`, first+1, first+2, dispatchActor)
 	}
 	notices := func(first int) string {
 		return fmt.Sprintf(`insert into events (id, type, issue_key, actor, payload, notify, seq) overriding system value values
-			(%[1]d, 'role.undelivered', 'KEYCASE-1', '%[3]s', '{"side": 1, "event_id": %[4]d}', false, 0),
-			(%[2]d, 'role.undelivered', 'KEYCASE-1', '%[3]s', '{"side": 2, "event_id": %[5]d}', false, 0)`, first+3, first+4, dispatchActor, first+1, first+2)
+			(%[1]d, 'role.undelivered', 'KEYCASE-1', '%[3]s', '{"side": 1, "event_id": %[4]d}', false, %[1]d),
+			(%[2]d, 'role.undelivered', 'KEYCASE-1', '%[3]s', '{"side": 2, "event_id": %[5]d}', false, %[2]d)`, first+3, first+4, dispatchActor, first+1, first+2)
 	}
 	require := func(when string) {
 		t.Helper()

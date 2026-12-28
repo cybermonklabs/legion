@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -82,7 +83,7 @@ func (e *goingUnfilledSources) Error() string {
 }
 
 func (s *server) fillGoingSources(ctx context.Context, protection *goingCopyProtection) error {
-	filled, err := s.deps.Store.FillSources(ctx, protection.unfilled)
+	filled, err := s.deps.Store.FillSources(asof.WithoutCut(ctx), protection.unfilled)
 	if err != nil {
 		return err
 	}
@@ -99,7 +100,7 @@ func (s *server) withGoingSources(ctx context.Context, keep func() error) error 
 	if !errors.As(err, &refused) {
 		return err
 	}
-	if _, err := s.deps.Store.FillSources(ctx, refused.sources); err != nil {
+	if _, err := s.deps.Store.FillSources(asof.WithoutCut(ctx), refused.sources); err != nil {
 		return err
 	}
 	return keep()

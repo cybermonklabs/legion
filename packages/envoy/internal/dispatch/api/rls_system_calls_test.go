@@ -40,7 +40,7 @@ var systemUses = map[string]systemUse{
 	"systemLogRead":                       {1, "reads the whole log's identity, positions and replay bounds; emitted scoped rows are read again under the receiving request viewer"},
 	"server.viewerOf":                     {1, "resolves the caller's viewer, under which its statements then run"},
 	"server.requestViewerOf":              {2, "whether there is a database to resolve the caller's viewer on"},
-	"actorAnswer.finish":                  {1, "whether there is a database to resolve the caller's viewer on"},
+	"actorAnswer.decide":                  {1, "whether there is a database to resolve the caller's viewer on"},
 	"server.documentSocketViewer":         {1, "whether there is a database to resolve the caller's viewer on"},
 	"server.brokerTokenActor":             {2, "reads a person pod's Sandbox assignment during broker authentication, before any viewer exists"},
 	"server.recordSessionToken":           {2, "records the session-person tie proved by a broker token during authentication, before any viewer exists"},

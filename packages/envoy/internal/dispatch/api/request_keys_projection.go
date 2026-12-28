@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,7 +23,7 @@ func (s *server) projectKeyedAnswer(ctx context.Context, body []byte) ([]byte, b
 	if len(body) == 0 {
 		return body, false, nil
 	}
-	if viewer, held := viewerFrom(ctx); held && viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewerFrom(ctx)) {
 		return body, false, nil
 	}
 	if trimmed := bytes.TrimSpace(body); !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
@@ -56,7 +57,7 @@ func (s *server) projectKeyedSessions(ctx context.Context, body []byte) ([]byte,
 		return body, false, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return body, false, err
 	}
 	var answer map[string]json.RawMessage

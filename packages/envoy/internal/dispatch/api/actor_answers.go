@@ -23,7 +23,7 @@ func (s *server) redactHiddenActors(ctx context.Context, encoded []byte, kept ..
 	if err != nil {
 		return nil, false, err
 	}
-	viewer, _ := viewerFrom(ctx)
+	viewer := viewerFrom(ctx)
 	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents.Named())
 	if err != nil {
 		return nil, false, err
@@ -64,7 +64,7 @@ func (w *actorAnswer) decide(status int) {
 		return
 	}
 	lazy, carried := w.request.Context().Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || lazy.hidesNothing() {
+	if !carried || lazy.hidesNothing() || !lazy.read.Load() && w.server.deps.System == nil {
 		return
 	}
 	w.status = status
@@ -135,6 +135,7 @@ func (w *actorAnswer) finish() {
 	if w.held == nil {
 		return
 	}
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	ctx := withAnswerViewer(w.request.Context())
 	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && !lazy.read.Load() &&
 		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || len(namedPosts(w.held.Bytes())) > 0 || namesPlacedAgents(ctx, w.status)) {
@@ -157,6 +158,9 @@ func (w *actorAnswer) finish() {
 		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)
 		changed = changed || blanked
 	}
+=======
+	redacted, changed, err := w.server.hideNamed(withAnswerViewer(w.request.Context()), w.status, w.held.Bytes())
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	header := w.Header()
 	switch {
 	case err != nil:
@@ -180,6 +184,24 @@ func (w *actorAnswer) finish() {
 		heldAnswers.Put(w.held)
 	}
 	w.held = nil
+}
+
+func (s *server) hideNamed(ctx context.Context, status int, encoded []byte) ([]byte, bool, error) {
+	if !contracts.MayNameDispatchSession(encoded) && len(namedPosts(encoded)) == 0 {
+		return encoded, false, nil
+	}
+	redacted, changed, err := s.redactHiddenActors(ctx, encoded)
+	if err != nil && status >= http.StatusBadRequest {
+		var agents contracts.DispatchAgents
+		if agents, err = contracts.FindDispatchAgents(encoded); err == nil {
+			redacted, changed = agents.Hide(namesAgent)
+		}
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	redacted, blanked, err := s.hideNamedPosts(ctx, redacted)
+	return redacted, changed || blanked, err
 }
 
 func (w *actorAnswer) retagged(redacted []byte) bool {

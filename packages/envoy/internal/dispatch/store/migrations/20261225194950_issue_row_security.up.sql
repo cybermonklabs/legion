@@ -1,4 +1,8 @@
--- Enabling row security takes the busy issues table's exclusive lock independently of role setup.
+-- Enabling row security takes the busy issues table's exclusive lock independently of role setup. It waits for each
+-- open read and write of the table, and later ones wait behind it, so a try gives up after three seconds and the
+-- runner tries again.
+set local lock_timeout = '3s';
+
 alter table public.issues enable row level security;
 
 -- The first condition is the one under which dispatch_viewer_projects() lists every project, and each issue has

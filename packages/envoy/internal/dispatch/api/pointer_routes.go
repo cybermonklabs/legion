@@ -51,18 +51,15 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	decoded, id, ok := decodeNodeAddress(address)
 	constraint := kind == graphstore.TupleConstrainedBy && decoded == graphstore.KindConstraint
 	if ok && (kind == graphstore.TuplePreventedBy || constraint) {
-		unseen, err := farEndUnseen(ctx, q, decoded, id)
-		if err != nil {
-			return model.GraphNode{}, storedEnd{}, err
-		}
-		if unseen {
-			return model.GraphNode{}, storedEnd{}, nodeNotFound(key, address)
-		}
 		node, found, err := nodeOf(ctx, q, who, "", decoded, id)
 		if err != nil {
 			return model.GraphNode{}, storedEnd{}, err
 		}
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		if !found || !nodeSeenBy(ctx, node) {
+=======
+		if !found || (constraint && node.IssueKey != nil && *node.IssueKey != key) {
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 			return model.GraphNode{}, storedEnd{}, nodeNotFound(key, address)
 		}
 		if constraint {
@@ -113,7 +110,7 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.PointerInput, "from goes with a retarget alone: an "+input.Action+" names its far end in to")
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

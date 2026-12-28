@@ -542,7 +542,11 @@ func (l RowSecurityList) targetRowsFrom(name string, copied bool, read *stampSou
 	}
 	if !copied {
 		for _, marker := range table.ownMarkers() {
-			targets = append(targets, "select '"+marker+"'::text as project where ("+table.markerWhen(marker)+")")
+			when := table.markerWhen(marker)
+			if read != nil {
+				when = markerVariables[marker]
+			}
+			targets = append(targets, "select '"+marker+"'::text as project where ("+when+")")
 		}
 	}
 	if len(targets) == 0 {

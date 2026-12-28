@@ -196,7 +196,7 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	changeRow(t, database, unpauseKeyFill)
 	fillRowSecurityKeys(t, database)
 	requireRowSecurityExpectedKeys(t, database, tables)
-	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB SEEDB")
+	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *,SEEDB")
 	contentWant(t, database, `select concat_ws(' ', c.project_key, x.project_key, w.project) from events e join project_access_changes c on c.event_id = e.id
 		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")
 }

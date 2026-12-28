@@ -551,8 +551,13 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
 		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
+=======
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	})
 
 	changeRow(t, database, `update refs set to_id = $1 where from_kind = 'message'`, other)
@@ -562,7 +567,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	}
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
 	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
@@ -572,8 +577,13 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
 		"refs where from_kind = 'message'":      "GAMMA - - {GAMMA} false {}",
+=======
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
+>>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	})
 }
 

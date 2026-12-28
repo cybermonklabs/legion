@@ -128,13 +128,13 @@ func TestOnlyARequestAndTheOwnerRunTheStatusCommentFunction(t *testing.T) {
 		coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
 		has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 		pg_get_function_result(p.oid),
-		array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+		array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 		from pg_catalog.pg_proc p where p.oid = $1::text::regprocedure`, statusCommentRows, LimitedReaderRole).
 		Scan(&definer, &stable, &parallel, &pinned, &public, &limited, &result, &grantees); err != nil {
 		t.Fatal(err)
 	}
-	if !definer || !stable || !parallel || !pinned || public || limited || !slices.Equal(grantees, []string{RequestRole}) {
-		t.Errorf("owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, granted to %v; want true, true, true, true, false, false and the request role alone",
+	if !definer || !stable || !parallel || !pinned || public || limited || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+		t.Errorf("owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, granted to %v; want true, true, true, true, false, false and the two request roles alone",
 			definer, stable, parallel, pinned, public, limited, grantees)
 	}
 	if want := "TABLE(id uuid, body text)"; result != want {

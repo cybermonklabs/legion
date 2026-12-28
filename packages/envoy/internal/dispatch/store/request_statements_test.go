@@ -5,16 +5,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T) {
 	t.Parallel()
 	_, request := openRequestProbe(t)
+	request.under([]Decorator{pastDecorator})
 	var seen []string
 	given := map[string][]any{}
 	request.request.observe = func(_ context.Context, sql string, args []any) {
@@ -48,7 +46,7 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 
 	read(ctx, request, "a statement on the pool")
 	read(ctx, request, "a statement on the pool in a mode of its own", pgx.QueryExecModeDescribeExec)
-	read(asof.WithCut(ctx, asof.CutAt(time.Now())), request, "a statement on the pool at a cut")
+	read(inThePast(ctx), request, "a statement of the past on the pool")
 	read(WithSystemWork(ctx), request, "the server's own work")
 	readAsOwnerIn(request, "an owner read on the pool")
 	pooled := &pgx.Batch{}
@@ -59,15 +57,15 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 		t.Fatalf("send a batch on the pool: %v", err)
 	}
 
-	atCut := asof.WithCut(ctx, asof.CutAt(time.Now()))
-	past, err := request.Begin(atCut)
+	past := inThePast(ctx)
+	then, err := request.Begin(past)
 	if err != nil {
 		t.Fatal(err)
 	}
-	read(atCut, past, "a statement of a transaction at a cut")
-	readAsOwnerIn(past, "an owner read of a transaction at a cut")
-	read(atCut, past, "a statement after an owner read at a cut")
-	failing, err := past.Begin(atCut)
+	read(past, then, "a statement of a transaction of the past")
+	readAsOwnerIn(then, "an owner read of a transaction of the past")
+	read(past, then, "a statement after an owner read of the past")
+	failing, err := then.Begin(past)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,13 +75,13 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 	}); err == nil {
 		t.Fatal("Postgres divided by zero, so no owner read failed in the savepoint")
 	}
-	read(atCut, past, "a statement after an owner read that failed in a savepoint at a cut")
+	read(past, then, "a statement after an owner read that failed in a savepoint of the past")
 	members := &pgx.Batch{}
-	members.Queue(ask("a member of a batch at a cut")).QueryRow(keep(ask("a member of a batch at a cut")))
-	if err := past.SendBatch(atCut, members).Close(); err != nil {
-		t.Fatalf("send a batch at a cut: %v", err)
+	members.Queue(ask("a member of a batch of the past")).QueryRow(keep(ask("a member of a batch of the past")))
+	if err := then.SendBatch(past, members).Close(); err != nil {
+		t.Fatalf("send a batch of the past: %v", err)
 	}
-	if err := past.Rollback(ctx); err != nil {
+	if err := then.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 

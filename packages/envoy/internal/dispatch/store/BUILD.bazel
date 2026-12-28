@@ -13,6 +13,8 @@ ISSUE_POLICY = [
     "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
     "TestAStatementUnderAViewerCostsOneRoundTrip",
     "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
+    "TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes",
+    "TestAWorkersRequestPoolHoldsRowSecurity",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
     "TestEveryViewReadsAsItsCaller",
     "TestIndependentTransactionViewersAndImportedSnapshots",
@@ -77,6 +79,9 @@ RANKERS = {
     ),
 }
 
+# keep
+_READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -90,7 +95,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
@@ -99,6 +103,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -124,7 +129,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS + [
+        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS + _READS_REST_ON + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -165,7 +170,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
@@ -194,6 +198,7 @@ go_test(
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
@@ -284,6 +289,22 @@ go_test_part(
     shared = True,
     tags = ["cpu:3"],
     tools = ["postgresql"],
+)
+
+# keep
+go_test_part(
+    name = "store_reads_rest_on_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_READS_REST_ON),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
 )
 
 # keep

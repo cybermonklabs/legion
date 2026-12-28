@@ -1644,7 +1644,7 @@ func TestFollowerEventsProjectRecordedAttributionWithoutAskLookup(t *testing.T) 
 								if authorized {
 									viewer.Sees = append(viewer.Sees, "PRIV")
 								}
-								reader := eventReader{everyRow: viewerSeesEveryRow(viewer), viewer: viewer, sessions: map[string]bool{
+								reader := eventReader{everyRow: access.SeesEveryRow(viewer), viewer: viewer, sessions: map[string]bool{
 									private.ID: true, unplaced.ID: true, "other-follower": true, daemon.ID: true,
 									"unclassified-recipient": true, "session-of-the-hidden-project": authorized,
 								}, hides: func(agent contracts.DispatchWorkflowActor) bool {

@@ -133,6 +133,75 @@ func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *tes
 	}
 }
 
+// TestARowOfAPersonsOwnTokenIsThatPersons: such a token writes as a session that has no id and names the person as its
+// owner. A row without a project is then the person's, by the rule of a table and by the keys of a writer alike, and a
+// restricted member reads their own. The control gives the row to the session without an id, and its writer reads nothing.
+func TestARowOfAPersonsOwnTokenIsThatPersons(t *testing.T) {
+	t.Parallel()
+	const token = `{"kind":"session","id":"","owner":"carol"}`
+	database, classes := openLateLinkStore(t)
+	predicate, err := RowSecurityPredicate(classes, "graph_nodes", "t", RowSecurityViewer{Projects: "'{}'::text[]", Open: "false", Parties: "'{person:carol}'::text[]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := 0
+	nodeOf := func(actor string) (owner string, carolReads bool) {
+		t.Helper()
+		nodes++
+		id := fmt.Sprintf("6e000000-0000-4000-8000-0000000003%02d", nodes)
+		changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('comment', $1, 'comment', 'project', 'live', now(), $2, 0)`, id, actor)
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(owner, ''), coalesce((`+predicate+`), false) from graph_nodes t where kind = 'comment' and id = $1`, id).
+			Scan(&owner, &carolReads); err != nil {
+			t.Fatalf("read the node of %s: %v", actor, err)
+		}
+		return owner, carolReads
+	}
+	for _, row := range []struct {
+		actor, owner, writer string
+		person, carolReads   bool
+	}{
+		{actor: `{"kind":"user","id":"carol"}`, owner: "person:carol", writer: "person:carol", person: true, carolReads: true},
+		{actor: token, owner: "person:carol", writer: "person:carol", person: true, carolReads: true},
+		{actor: `{"kind":"session","owner":"carol"}`, owner: "person:carol", writer: "person:carol", person: true, carolReads: true},
+		{actor: `{"kind":"user","id":"Carol"}`, owner: "person:Carol", writer: "person:Carol", person: true},
+		{actor: `{"kind":"session","id":"","owner":"Carol"}`, owner: "person:Carol", writer: "person:Carol", person: true},
+		{actor: `{"kind":"session","id":"a-session","owner":"carol"}`, owner: "session:a-session", writer: "session:a-session"},
+		{actor: `{"kind":"session","id":"","owner":""}`, owner: "session:", writer: "session:talk"},
+		{actor: `{"kind":"session","id":""}`, owner: "session:", writer: "session:talk"},
+		{actor: `{"kind":"session"}`, owner: "", writer: "session:talk"},
+	} {
+		if owner, reads := nodeOf(row.actor); owner != row.owner || reads != row.carolReads {
+			t.Errorf("the node of %s is held by %q and read by carol: %t, want %q and %t", row.actor, owner, reads, row.owner, row.carolReads)
+		}
+		parties := []string{}
+		if row.person {
+			parties = []string{row.writer}
+		}
+		var writer string
+		var held []string
+		if err := database.Pool.QueryRow(t.Context(), `select owner, parties from public.dispatch_writer_keys($1::jsonb, null, null, false, 'session:talk', null)`, row.actor).
+			Scan(&writer, &held); err != nil {
+			t.Fatalf("the keys of the writer %s: %v", row.actor, err)
+		}
+		if writer != row.writer || !slices.Equal(held, parties) {
+			t.Errorf("a file that %s writes in a conversation is held by %q with the parties %q, want %q and %q", row.actor, writer, held, row.writer, parties)
+		}
+	}
+
+	entry := classes["graph_nodes"]
+	entry.Owner = `'session:' || (t.made_by ->> 'id')`
+	classes["graph_nodes"] = entry
+	stamp, err := classes.stampSQL("graph_nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, stamp)
+	if owner, reads := nodeOf(token); owner != "session:" || reads {
+		t.Errorf("control: the node of a token is held by %q and read by carol: %t, want the session without an id and false", owner, reads)
+	}
+}
+
 func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

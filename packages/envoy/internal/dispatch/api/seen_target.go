@@ -33,7 +33,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			s.writeAuthenticationError(w, r, viewerReadRefusal(err))
 			return
 		}
-		if viewerSeesEveryRow(viewer) {
+		if access.SeesEveryRow(viewer) {
 			handler(w, r)
 			return
 		}
@@ -53,10 +53,6 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 		}
 	}
-}
-
-func viewerSeesEveryRow(viewer model.Viewer) bool {
-	return viewer.SeesEveryRow()
 }
 
 var (
@@ -271,7 +267,7 @@ func (s *server) unseenThreads(ctx context.Context, threads []string) ([]string,
 		return nil, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return nil, err
 	}
 	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenThreadsStatement, threads, access.VisibilityArgument(viewer))

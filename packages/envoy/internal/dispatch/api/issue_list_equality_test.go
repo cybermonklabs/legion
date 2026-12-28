@@ -367,7 +367,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	ctx := context.Background()
+	ctx := asServer(context.Background())
 	pool := fixture.database.Pool
 
 	for _, key := range fixture.keys {
