@@ -277,10 +277,10 @@ func holdIssueStands(ctx context.Context, tx pgx.Tx, hold ClaimHold, outOfWorkfl
 
 func holdIdentityStands(ctx context.Context, tx pgx.Tx, hold ClaimHold) error {
 	var tree, incarnation, delivery string
-	var treeEpoch, generation int64
-	err := tx.QueryRow(ctx, `select c.tree, c.tree_epoch, c.generation, coalesce(c.locator->>'incarnation', ''),
+	var treeEpoch, generation, servedEntry int64
+	err := tx.QueryRow(ctx, `select c.tree, c.tree_epoch, c.generation, c.served_entry, coalesce(c.locator->>'incarnation', ''),
 		coalesce(d.delivery_id, '') from claims c left join pending_task_deliveries d on d.claim_token = c.token
-		where c.token = $1`, string(hold.Token)).Scan(&tree, &treeEpoch, &generation, &incarnation, &delivery)
+		where c.token = $1`, string(hold.Token)).Scan(&tree, &treeEpoch, &generation, &servedEntry, &incarnation, &delivery)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &HoldStaleError{Hold: hold, Of: "the claim", Held: string(hold.Token), Now: "no claim of that token"}
 	}
@@ -300,6 +300,10 @@ func holdIdentityStands(ctx context.Context, tx pgx.Tx, hold ClaimHold) error {
 	if hold.ClaimGeneration != generation {
 		return &HoldStaleError{Hold: hold, Of: "the claim generation",
 			Held: strconv.FormatInt(hold.ClaimGeneration, 10), Now: strconv.FormatInt(generation, 10)}
+	}
+	if hold.Entry != nil && *hold.Entry != servedEntry {
+		return &HoldStaleError{Hold: hold, Of: "the entry",
+			Held: strconv.FormatInt(*hold.Entry, 10), Now: strconv.FormatInt(servedEntry, 10)}
 	}
 	if hold.DeliveryID != "" && hold.DeliveryID != delivery {
 		return &HoldStaleError{Hold: hold, Of: "the delivery", Held: hold.DeliveryID, Now: orNoneHeld(delivery)}
