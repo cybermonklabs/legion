@@ -347,8 +347,8 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 			rows, err := records.DueRows(ctx, tx, project, "", nil, at)
 			must(t, err)
 			for _, row := range rows {
-				switch LaneOf(row.Kind) {
-				case LaneState:
+				switch row.Kind {
+				case "state_change", "state_admission", "state_boot":
 					state = append(state, row)
 				default:
 					other = append(other, row.Kind)
