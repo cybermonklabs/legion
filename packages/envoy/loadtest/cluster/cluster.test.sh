@@ -3323,6 +3323,9 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     '            - shared_preload_libraries=pg_stat_statements,pg_textsearch'; do
     grep -qxF -- "$want" <<<"$pg" || fail "postgres.yaml does not carry '$want': the server runs PG_IMAGE and loads the extensions PG_EXTENSIONS_IMAGE copies"
   done
+  for want in '            - pg_stat_statements.track_utility=off' '            - track_functions=pl'; do
+    grep -qxF -- "$want" <<<"$pg" || fail "postgres.yaml does not carry '$want': the run's statements are read under production's track_utility off, and its trigger functions' calls and time need track_functions pl"
+  done
   [ "$(grep -cxF '              mountPath: /ext' <<<"$pg")" = 2 ] || fail "postgres.yaml does not mount the extensions volume in the init container and the server"
   evictable=$(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | grep -v ' "false"$' || true)
   [ "$(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | wc -l)" -ge 12 ] ||

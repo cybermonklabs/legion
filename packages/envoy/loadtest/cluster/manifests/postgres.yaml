@@ -105,12 +105,15 @@ spec:
             - -c
             - track_io_timing=on
             - -c
+            - pg_stat_statements.track_utility=off
+            - -c
             - log_temp_files=8
             - -c
             - log_connections=on
-            # Production sets none of the next four. The statement log of 1 s or more counts the
+            # Production sets none of the next five. The statement log of 1 s or more counts the
             # commits a disk stall holds, with parameters cut at 1kB so that writing the log does
-            # not stall the statements; WAL I/O timing gives pg_stat_io its WAL write and fsync times.
+            # not stall the statements; WAL I/O timing gives pg_stat_io its WAL write and fsync times;
+            # track_functions gives pg_stat_user_functions each trigger function's calls and time.
             - -c
             - log_min_duration_statement=1s
             - -c
@@ -119,6 +122,8 @@ spec:
             - log_parameter_max_length_on_error=1kB
             - -c
             - track_wal_io_timing=on
+            - -c
+            - track_functions=pl
             - -c
             - jit=off
             - -c
