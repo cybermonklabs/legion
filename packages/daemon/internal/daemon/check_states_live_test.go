@@ -223,11 +223,15 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 }
 
 func (r *statesProof) backfill(assertion string) string {
+	return r.dispatchCommand(assertion, "ci-backfill", "--steady-hour", statesBackfillReading)
+}
+
+func (r *statesProof) dispatchCommand(assertion string, args ...string) string {
 	r.t.Helper()
 	d := r.dispatch.scratchDispatch
 	ctx, cancel := context.WithTimeout(r.t.Context(), 2*statesWait)
 	defer cancel()
-	command := exec.CommandContext(ctx, d.binary, "ci-backfill", "--steady-hour", statesBackfillReading)
+	command := exec.CommandContext(ctx, d.binary, args...)
 	command.Dir = d.dir
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
@@ -238,7 +242,7 @@ func (r *statesProof) backfill(assertion string) string {
 	command.Env = append(command.Env, d.env...)
 	output, err := command.CombinedOutput()
 	if err != nil {
-		r.fail(assertion, "envoy-dispatch ci-backfill --steady-hour %s ended %v:\n%s", statesBackfillReading, err, output)
+		r.fail(assertion, "envoy-dispatch %s ended %v:\n%s", strings.Join(args, " "), err, output)
 	}
 	return string(output)
 }
