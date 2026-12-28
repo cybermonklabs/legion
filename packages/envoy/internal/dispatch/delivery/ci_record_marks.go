@@ -29,11 +29,10 @@ const ciRecordWatchHoldName = "dispatch-ci-record-watch"
 
 const recordWatchKeys = "*.*.*.*"
 
-const recordWatchFirstRetry = time.Second
-
-// RecordWatchLastRetry is the longest the CI record watch waits before it tries again to attach,
-// unless WithRecordWatchLastRetry sets another wait.
-const RecordWatchLastRetry = 30 * time.Second
+const (
+	recordWatchFirstRetry = time.Second
+	recordWatchLastRetry  = 30 * time.Second
+)
 
 const recordWatchForgetEvery = time.Hour
 
@@ -44,12 +43,8 @@ type recordWatch struct {
 	tuning  *intakeTuning
 }
 
-func (t *intakeTuning) recordWatchBackoff() duty.Backoff {
-	return duty.Backoff{First: recordWatchFirstRetry, Max: t.recordWatchLastRetry}
-}
-
 func (w *recordWatch) run(ctx context.Context) {
-	backoff := w.tuning.recordWatchBackoff()
+	backoff := duty.Backoff{First: recordWatchFirstRetry, Max: recordWatchLastRetry}
 	wait := backoff.Next()
 	failing := ""
 	for {

@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pace",
-    srcs = [
-        "capped.go",
-        "repeat.go",
-    ],
+    srcs = ["repeat.go"],
     importpath = "github.com/sjawhar/envoy/pace",
     visibility = ["//visibility:public"],
 )
@@ -13,9 +10,6 @@ go_library(
 go_test(
     name = "pace_test",
     size = "small",  # keep
-    srcs = [
-        "capped_test.go",
-        "repeat_test.go",
-    ],
+    srcs = ["repeat_test.go"],
     deps = [":pace"],
 )

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -3266,48 +3265,20 @@ func TestTheNakDelayClimbsWithTheMessagesDeliveryCount(t *testing.T) {
 			1600 * ms, 3200 * ms, 6400 * ms, 12800 * ms, 25600 * ms, 30 * time.Second, 30 * time.Second}
 		for i, want := range short {
 			delivered := uint64(i + 1)
-			if got := relayNakDelayFor(50*ms, relayNakDelayMax, delivered); got != want {
+			if got := relayNakDelayFor(50*ms, delivered); got != want {
 				t.Errorf("with a 50 ms first rung, the nak of delivery %d asked for %s, want %s", delivered, got, want)
 			}
 		}
 		for _, delivered := range []uint64{0, 1<<63 - 1, 1 << 63, 1<<63 + 1, math.MaxUint64} {
-			if got := relayNakDelayFor(50*ms, relayNakDelayMax, delivered); got != relayNakDelayMax {
+			if got := relayNakDelayFor(50*ms, delivered); got != relayNakDelayMax {
 				t.Errorf("with a 50 ms first rung, the nak of delivery %d asked for %s, want the ceiling %s", delivered, got, relayNakDelayMax)
 			}
 		}
-		if got := relayNakDelayFor(time.Duration(math.MaxInt64), relayNakDelayMax, math.MaxUint64); got != relayNakDelayMax {
+		if got := relayNakDelayFor(time.Duration(math.MaxInt64), math.MaxUint64); got != relayNakDelayMax {
 			t.Errorf("with the largest first rung and delivery count, the nak asked for %s, want the ceiling %s", got, relayNakDelayMax)
 		}
 	})
 
-	t.Run("a cap shortens the give-back of an unresolved CI copy reference alone", func(t *testing.T) {
-		relays.copyNakDelayMax = 5 * time.Second
-		t.Cleanup(func() { relays.copyNakDelayMax = 0 })
-		for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second} {
-			delivered := uint64(i + 1)
-			if got := relays.copyNakDelayFor(delivered); got != want {
-				t.Errorf("under a 5s cap a reference delivered %d times is given back for %s, want %s", delivered, got, want)
-			}
-		}
-		for _, delivered := range []uint64{0, 1000, math.MaxUint64} {
-			if got := relays.copyNakDelayFor(delivered); got != 5*time.Second {
-				t.Errorf("under a 5s cap a reference delivered %d times is given back for %s, want the cap", delivered, got)
-			}
-		}
-		const delivered = 10
-		if got := nakAt(delivered); got != relayNakDelayMax {
-			t.Errorf("under a 5s cap the nak of delivery %d asked the server for %s, want production's %s", delivered, got, relayNakDelayMax)
-		}
-		relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
-			return errors.New("the server stored no receipt")
-		}
-		item, _, id := owedFrame("tester", receiptDaemon, run.sessionID, "legion-outbox:9", true)
-		relays.settleOwedReceipt(t.Context(), &relayFrame{run: run, acker: acker, delivered: delivered, item: item, storedAt: time.Now(),
-			receipt: bus.KeptReceipt{ID: id, Key: "legion-outbox:9", Role: "tester"}})
-		if got := acker.last(); got != relayNakDelayMax {
-			t.Errorf("under a 5s cap a receipt not stored at delivery %d is tried again after %s, want production's %s: the relay gives the receipt up at delivery %d", delivered, got, relayNakDelayMax, relayReceiptDeliveries)
-		}
-	})
 }
 
 func TestARefusedFrameIsRelayedAtMost8644TimesOverTheStreamsRetention(t *testing.T) {
@@ -3328,9 +3299,7 @@ func TestARefusedFrameIsRelayedAtMost8644TimesOverTheStreamsRetention(t *testing
 	if flat := relays(func(uint64) time.Duration { return relayNakDelay }); flat != 259_201 {
 		t.Fatalf("a flat %s delay counts %d deliveries over %s, want 259,201", relayNakDelay, flat, retention)
 	}
-	if got := relays(func(delivered uint64) time.Duration {
-		return relayNakDelayFor(relayNakDelay, relayNakDelayMax, delivered)
-	}); got != 8_644 {
+	if got := relays(func(delivered uint64) time.Duration { return relayNakDelayFor(relayNakDelay, delivered) }); got != 8_644 {
 		t.Errorf("the nak ladder relays a refused frame %d times over the stream's %s retention, want 8,644: 6 deliveries in the first 31 s, then one every %s", got, retention, relayNakDelayMax)
 	}
 }
@@ -3359,154 +3328,77 @@ func TestEachRelayRunNamesItsFirstUnresolvedCICopyReference(t *testing.T) {
 
 func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T) {
 	t.Parallel()
-	const capped, delivered = 3 * time.Second, 10
+	const delivered = 10
 	missing := func(operatorMade bool) error {
 		return bus.MissingStore(cievidence.CopiesStream, operatorMade, false, natsgo.ErrStreamNotFound)
 	}
-	try := func(relays *sessionRelays, run *relayRun, cause error) (named bool, comesBack time.Duration) {
+	newRelays := func() (*sessionRelays, *clocktest.Fake) {
+		fake := clocktest.New(time.Now())
+		return &sessionRelays{nakDelay: relayNakDelay, clock: fake}, fake
+	}
+	try := func(t *testing.T, relays *sessionRelays, run *relayRun, cause error) (named bool) {
+		t.Helper()
 		acker := &nakLadderAcker{}
 		named, nakErr := relays.giveBackUnresolvedCopy(run, bus.SessionMessage{SessionAcker: acker, Delivered: delivered}, cause)
 		if nakErr != nil {
 			t.Errorf("give the reference back: %v", nakErr)
 		}
-		return named, acker.last()
+		if got := acker.last(); got != relayNakDelayMax {
+			t.Errorf("the reference comes back after %s, want %s", got, relayNakDelayMax)
+		}
+		return named
 	}
 	for _, row := range []struct {
-		name    string
-		cause   error
-		every   time.Duration
-		tries   time.Duration
-		repeats bool
+		name  string
+		cause error
+		want  []time.Duration
 	}{
-		{"the stream is missing and an operator step makes it", missing(true), missingStoreLogEvery, relayNakDelayMax, true},
-		{"the stream is missing with the variable unset", missing(false), missingStoreLogEvery, relayNakDelayMax, true},
-		{"the stream is missing under a period cap", missing(true), capped, capped, true},
-		{"the read timed out", context.DeadlineExceeded, missingStoreLogEvery, relayNakDelayMax, false},
+		{"the stream is missing and an operator step makes it", missing(true), []time.Duration{0, time.Second, 31 * time.Second, 90 * time.Second, 121 * time.Second}},
+		{"the stream is missing with the variable unset", missing(false), []time.Duration{0, time.Second, 31 * time.Second, 90 * time.Second, 121 * time.Second}},
+		{"the read timed out", context.DeadlineExceeded, []time.Duration{0, time.Second}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			start := time.Now()
-			fake := clocktest.New(start)
-			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: row.tries, clock: fake, missingCopies: pace.Repeat{Every: row.every}}
-			waiting := []*relayRun{{sessionID: "ses_waits_first"}, {sessionID: "ses_waits_second"}}
-			const apart, rounds = 100 * time.Millisecond, 7
-			delay := relays.copyNakDelayFor(delivered)
-			var last time.Duration
-			for round := range rounds {
-				lines := 0
-				for _, run := range waiting {
-					at := fake.Now().Sub(start)
-					named, comesBack := try(relays, run, row.cause)
-					if !row.repeats && comesBack != delay {
-						t.Errorf("a reference whose read timed out at %s comes back after %s, want %s", at, comesBack, delay)
+			relays, fake := newRelays()
+			start := fake.Now()
+			first, second := &relayRun{sessionID: "ses_waits_first"}, &relayRun{sessionID: "ses_waits_second"}
+			var named []time.Duration
+			for round := time.Duration(0); round <= 4*relayNakDelayMax; round += relayNakDelayMax {
+				for i, run := range []*relayRun{first, second} {
+					at := round + time.Duration(i)*time.Second
+					fake.Set(start.Add(at))
+					if try(t, relays, run, row.cause) {
+						named = append(named, at)
 					}
-					if named {
-						if round > 0 && at-last > row.every {
-							t.Errorf("the lines at %s and %s are further apart than %s", last, at, row.every)
-						}
-						lines, last = lines+1, at
-					}
-					fake.Advance(apart)
 				}
-				switch {
-				case round == 0 && lines != len(waiting):
-					t.Errorf("%d of the two sessions named their first unresolved reference", lines)
-				case round > 0 && lines > 1:
-					t.Errorf("two sessions' redeliveries at %s named the reference in %d lines, want one for the process", last, lines)
-				}
-				fake.Advance(delay - time.Duration(len(waiting))*apart)
 			}
-			if repeated := last > apart; repeated != row.repeats {
-				t.Errorf("the last line came at %s, repeated = %t, want %t", last, repeated, row.repeats)
-			}
-			if left := fake.Now().Sub(start) - last; row.repeats && left > row.every {
-				t.Errorf("no line came in the last %s, longer than %s", left, row.every)
+			if !slices.Equal(named, row.want) {
+				t.Errorf("two sessions that try each %s, a second apart, named the reference at %v, want %v: each run's first, then a line for the process where the run's next try would leave a minute without one", relayNakDelayMax, named, row.want)
 			}
 		})
 	}
-	for _, row := range []struct {
-		name         string
-		every, tries time.Duration
-		joins        time.Duration
-		leaves       bool
-		keepsTries   bool
-	}{
-		{name: "a session names the missing stream and leaves", every: missingStoreLogEvery, tries: relayNakDelayMax, joins: 31 * time.Second, leaves: true, keepsTries: true},
-		{name: "a session names the missing stream and leaves under a period cap", every: capped, tries: capped, joins: 1600 * time.Millisecond, leaves: true},
-		{name: "two sessions come back when the relay asks under a period cap", every: capped, tries: capped, joins: 100 * time.Millisecond},
-		{name: "a session names the missing stream and leaves under a cap longer than the retry", every: 45 * time.Second, tries: relayNakDelayMax, joins: 20 * time.Second, leaves: true, keepsTries: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			start := time.Now()
-			fake := clocktest.New(start)
-			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: row.tries, clock: fake, missingCopies: pace.Repeat{Every: row.every}}
-			type waiter struct {
-				run   *relayRun
-				next  time.Duration
-				tried bool
+	t.Run("a session names the missing stream and leaves", func(t *testing.T) {
+		t.Parallel()
+		relays, fake := newRelays()
+		start := fake.Now()
+		stays, leaves := &relayRun{sessionID: "ses_stays"}, &relayRun{sessionID: "ses_leaves"}
+		var named []time.Duration
+		at := func(after time.Duration, run *relayRun) {
+			fake.Set(start.Add(after))
+			if try(t, relays, run, missing(true)) {
+				named = append(named, after)
 			}
-			stays := &waiter{run: &relayRun{sessionID: "ses_stays"}}
-			joins := &waiter{run: &relayRun{sessionID: "ses_joins"}, next: row.joins}
-			waiting := []*waiter{stays, joins}
-			const periods = 7
-			end := periods * row.every
-			var last time.Duration
-			for {
-				w := slices.MinFunc(waiting, func(a, b *waiter) int { return cmp.Compare(a.next, b.next) })
-				at := w.next
-				if at > end {
-					break
-				}
-				fake.Set(start.Add(at))
-				named, comesBack := try(relays, w.run, missing(true))
-				if named {
-					if w.tried && at-last <= 100*time.Millisecond {
-						t.Errorf("two sessions' nearby tries at %s and %s named the reference, want one line for the process", last, at)
-					}
-					if at-last > row.every {
-						t.Errorf("the lines at %s and %s are further apart than %s", last, at, row.every)
-					}
-					last = at
-				}
-				if comesBack <= 0 || comesBack > row.tries || row.keepsTries && comesBack != row.tries {
-					t.Fatalf("the reference tried at %s comes back after %s, want %s, or no longer than it where the cap shortens it", at, comesBack, row.tries)
-				}
-				w.tried = true
-				w.next = at + comesBack
-				if row.leaves && w == joins {
-					waiting = []*waiter{stays}
-				}
-			}
-			if end-last > row.every {
-				t.Errorf("no line came in the last %s, longer than %s", end-last, row.every)
-			}
-		})
-	}
-	for _, after := range []time.Duration{time.Second, 1200 * time.Millisecond} {
-		t.Run(fmt.Sprintf("a 2s step tried %s after the line keeps its delay under a period cap", after), func(t *testing.T) {
-			t.Parallel()
-			fake := clocktest.New(time.Now())
-			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: capped, clock: fake, missingCopies: pace.Repeat{Every: capped}}
-			if named, _ := try(relays, &relayRun{sessionID: "ses_names"}, missing(true)); !named {
-				t.Fatal("the first unresolved reference went unnamed")
-			}
-			fake.Advance(after)
-			const step = 2 * time.Second
-			acker := &nakLadderAcker{}
-			run := &relayRun{sessionID: "ses_climbs", unresolvedNamed: true}
-			named, err := relays.giveBackUnresolvedCopy(run, bus.SessionMessage{SessionAcker: acker, Delivered: 2}, missing(true))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := acker.last(); got != step {
-				t.Errorf("the reference comes back after %s, want its own %s", got, step)
-			}
-			if late := after+step > capped; named != late {
-				t.Errorf("named = %t, want %t: the next try comes %s after the last line, against a period of %s", named, late, after+step, capped)
-			}
-		})
-	}
+		}
+		at(0, stays)
+		at(30*time.Second, stays)
+		at(31*time.Second, leaves)
+		at(60*time.Second, stays)
+		at(90*time.Second, stays)
+		at(120*time.Second, stays)
+		if want := []time.Duration{0, 31 * time.Second, 90 * time.Second}; !slices.Equal(named, want) {
+			t.Errorf("the missing stream was named at %v, want %v: no two lines further apart than %s once the session that wrote one left", named, want, pace.MissingStoreLine)
+		}
+	})
 }
 
 func withHeldRelayFrame(t *testing.T, rig *relayRig, frame relayedFrame, use func(*relayFrame)) {

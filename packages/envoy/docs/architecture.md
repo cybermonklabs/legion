@@ -158,7 +158,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
   A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
   Three consecutive unrepaired terminal faults still terminate it for restart.
-  At each `DefaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
+  At each `defaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
   Edge listeners and Dispatch do not create or reconcile the notification stream.
@@ -1187,7 +1187,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `repositories_unknown` (`edgeTopicHold.answerRepositoryOutage`): an edge listener's read of the projects' repositories gave no whole answer, answered 503.
 
-- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a listener that is not an edge holds no list of private projects it may act on, and a broker token's registration needs that list for a topic of a project the token does not name, answered 503 with `Retry-After: 1`; the listener holds no list only while no read of `envoy_private_projects` has answered since its start or for longer than 30 s, while its NATS grant refuses those reads (a grant from an auth service older than `natsgrant.PrivateProjectsRead`), once the bucket or its completion marker went missing after a synced listing, or once a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps (`privateProjects.failed`); fault-only
+- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a listener that is not an edge holds no list of private projects it may act on, and a broker token's registration needs that list for a topic of a project the token does not name, answered 503 with `Retry-After: 1`; the listener holds no list only while no read of `envoy_private_projects` has answered since its start or for longer than 30 s, while its NATS grant refuses those reads (a grant from an auth service older than `natsgrant.PrivateProjectsRead`), once the bucket or its completion marker went missing after a synced listing (with `ENVOY_STREAMS_OPERATOR_MADE=1`, while either is missing at any read), or once a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps (`privateProjects.failed`); fault-only
 
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), answered 503.
 

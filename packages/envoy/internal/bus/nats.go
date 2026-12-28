@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -135,7 +134,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: DefaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: StreamSubjectsRefresh, startClock: clock.Real()}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -764,9 +763,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 	return nil
 }
 
-// StreamSubjectsRefresh is how often a client reads the stream's deployed subjects again, unless
-// WithStreamSubjectsRefresh sets another period.
-const StreamSubjectsRefresh = 60 * time.Second
+const streamSubjectsRefresh = 60 * time.Second
 
 const firstStreamSubjectsRead = 2 * time.Second
 
@@ -1637,7 +1634,6 @@ func (c *Client) Close() {
 	}
 	c.subscriptionsMu.Unlock()
 	c.stop()
-	recorderClosing(c)
 	c.mu.Lock()
 	if c.Conn != nil {
 		c.noteConnection(c.Conn, false)
@@ -1646,18 +1642,6 @@ func (c *Client) Close() {
 	}
 	c.mu.Unlock()
 	c.awaitKeeper()
-}
-
-// CloseConnection closes c's NATS connection alone, with none of Close's stops, as a start that
-// exits after a failure does. The store audit's recorder first fences the requests still waiting
-// on it (siterecord.Closing).
-func (c *Client) CloseConnection() {
-	current := c.severable.Load()
-	if current == nil {
-		return
-	}
-	siterecord.Closing(current.conn)
-	current.conn.Close()
 }
 
 func (c *Client) Drain(timeout time.Duration) error {
@@ -1679,17 +1663,15 @@ func (c *Client) Drain(timeout time.Duration) error {
 	c.mu.Unlock()
 	defer c.awaitKeeper()
 	defer conn.Close()
-	var undelivered error
 	if conn.IsReconnecting() {
-		undelivered = fmt.Errorf("drain NATS: %w", nats.ErrConnectionReconnecting)
-	} else {
-		undelivered = c.drainDeliveries(deliveriesDeadline)
+		c.runDrainHooks(conn, deadline)
+		return fmt.Errorf("drain NATS: %w", nats.ErrConnectionReconnecting)
+	}
+	if err := c.drainDeliveries(deliveriesDeadline); err != nil {
+		c.runDrainHooks(conn, deadline)
+		return err
 	}
 	c.runDrainHooks(conn, deadline)
-	siterecord.Closing(conn)
-	if undelivered != nil {
-		return undelivered
-	}
 	closed := conn.StatusChanged(nats.CLOSED)
 	defer conn.RemoveStatusListener(closed)
 	if err := conn.Drain(); err != nil {

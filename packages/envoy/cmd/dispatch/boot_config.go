@@ -75,7 +75,6 @@ type bootConfig struct {
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
-	PeriodCap                     time.Duration
 	MarkWait                      time.Duration
 	UnrecordedMarkTTL             time.Duration
 	RoomQueryDeadline             clock.Deadline

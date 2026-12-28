@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
@@ -588,7 +587,7 @@ func watchUnowned(conn *nats.Conn) connWatch {
 	return watch
 }
 
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (answer *nats.Msg, resultErr error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
@@ -607,13 +606,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	recorded := siterecord.Raw(requestCtx, conn, msg.Subject)
-	defer func() {
-		if answer != nil {
-			recorded.Answered()
-		}
-		recorderReturned(recorded, resultErr)
-	}()
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
@@ -623,7 +615,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		return nil, err
 	}
-	recorded.Published()
 	if c != nil {
 		if begins := c.replyWaitBegins.Load(); begins != nil {
 			(*begins)()

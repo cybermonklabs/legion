@@ -1,7 +1,6 @@
 package mergestate
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -40,12 +39,8 @@ type Listener struct {
 	Publisher   Publisher
 	Log         *slog.Logger
 	Now         func() time.Time
-	// PublishEvery and ScanEvery are how often Run publishes the owed reads and scans the
-	// subscriptions, PublishInterval and ScanInterval where zero. The interest a scan writes still
-	// lasts 3 * ScanInterval.
-	PublishEvery, ScanEvery time.Duration
-	scanned                 map[PullRequest]bool
-	retired                 map[PullRequest]bool
+	scanned     map[PullRequest]bool
+	retired     map[PullRequest]bool
 }
 
 const (
@@ -418,7 +413,7 @@ func (l *Listener) publishQueued(r Record) error {
 }
 
 func (l *Listener) Run(ctx context.Context) {
-	publish, scan := time.NewTicker(cmp.Or(l.PublishEvery, PublishInterval)), time.NewTicker(cmp.Or(l.ScanEvery, ScanInterval))
+	publish, scan := time.NewTicker(PublishInterval), time.NewTicker(ScanInterval)
 	defer publish.Stop()
 	defer scan.Stop()
 	for {

@@ -1,7 +1,6 @@
 package mergestate
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,8 +9,6 @@ import (
 	"time"
 )
 
-// PassInterval is how long after each pass the reader's next pass starts, unless Reader.PassEvery
-// sets another period.
 const PassInterval = 5 * time.Second
 
 type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error)
@@ -22,12 +19,11 @@ type Reader struct {
 	Now         func() time.Time
 	Log         *slog.Logger
 	NewResolver func() RepositoryResolver
-	PassEvery   time.Duration
 }
 
 func (r *Reader) Pass(ctx context.Context) time.Time {
 	now := r.now()
-	next := now.Add(r.passPeriod())
+	next := now.Add(PassInterval)
 	b, err := r.Bucket()
 	if err != nil {
 		r.log().Info("merge state pass skipped: the bucket is not bound", slog.String("error", err.Error()))
@@ -102,10 +98,6 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		}
 	}
 	return next
-}
-
-func (r *Reader) passPeriod() time.Duration {
-	return cmp.Or(r.PassEvery, PassInterval)
 }
 
 func dueChunks(recs []Record, now time.Time) [][]PullRequest {

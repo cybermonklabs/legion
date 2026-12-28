@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -23,6 +24,10 @@ func (startup *startupState) buildAppContext() bool {
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
+	}
+	ciReconcileInterval := cireconcile.Interval
+	if boot.CIReconcileInterval > 0 {
+		ciReconcileInterval = boot.CIReconcileInterval
 	}
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
@@ -44,7 +49,6 @@ func (startup *startupState) buildAppContext() bool {
 		},
 	}
 	built.Notices = listenerHub
-	built.IntentRetryMax = startup.periods.retryMax
 	startup.listenerHub = listenerHub
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
@@ -71,6 +75,7 @@ func (startup *startupState) buildAppContext() bool {
 		}
 	}
 	startup.appCtx = appCtx
+	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = &registeredInstance{}
 	startup.ciPollingAvailable = ciPollingAvailable
 	startup.windowRecords = windowRecords

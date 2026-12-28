@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/pace"
 )
 
 type legionListener struct {
@@ -596,7 +598,7 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 				return nil, errors.New("nats: timeout")
 			}
 			return store, nil
-		}, 10*time.Millisecond, 40*time.Millisecond, missingStoreLogEvery)
+		}, 10*time.Millisecond, 40*time.Millisecond)
 		defer registry.close(context.Background())
 		l.deps.legionAgents = registry
 
@@ -674,7 +676,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 			default:
 				return nil, natsgo.ErrConnectionClosed
 			}
-		}, 10*time.Millisecond, 40*time.Millisecond, missingStoreLogEvery)
+		}, 10*time.Millisecond, 40*time.Millisecond)
 		close(started)
 		defer registry.close(context.Background())
 		l.deps.legionAgents = registry
@@ -700,6 +702,55 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 }
 
+func TestTheAgentRegistryNamesAMissingBucketAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	const watched = 5 * time.Minute
+	for _, row := range []struct {
+		name    string
+		cause   error
+		repeats bool
+	}{
+		{"a missing bucket", natsgo.ErrBucketNotFound, true},
+		{"a refused open, which is no missing bucket", natsgo.ErrPermissionViolation, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				logs := &lockedBuffer{}
+				start := time.Now()
+				var named []time.Duration
+				lines := func() int { return strings.Count(logs.String(), "legion agent registry unavailable") }
+				registry := startLegionAgentRegistry(nil, logging.NewWithWriter("test", logs), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
+					return nil, row.cause
+				}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
+				defer registry.stop()
+				for written := 0; time.Since(start) <= watched; synctest.Sleep(time.Second) {
+					if got := lines(); got > written {
+						written = got
+						named = append(named, time.Since(start))
+					}
+				}
+				if !row.repeats {
+					if !slices.Equal(named, []time.Duration{0}) {
+						t.Fatalf("the registry named the refusal at %v, want once, at its first open", named)
+					}
+					return
+				}
+				last := time.Duration(0)
+				for _, at := range append(named, watched) {
+					if at-last > pace.MissingStoreLine {
+						t.Fatalf("the registry named the missing bucket at %v over %s, want no two lines further apart than %s", named, watched, pace.MissingStoreLine)
+					}
+					last = at
+				}
+				if most := int(2*watched/pace.MissingStoreLine) + 1; len(named) == 0 || named[0] != 0 || len(named) > most {
+					t.Fatalf("the registry named the missing bucket at %v, want its first line at its first open and at most %d lines", named, most)
+				}
+			})
+		})
+	}
+}
+
 func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -713,7 +764,7 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 				<-release
 			}
 			return nil, errors.New("nats: timeout")
-		}, 10*time.Millisecond, 40*time.Millisecond, missingStoreLogEvery)
+		}, 10*time.Millisecond, 40*time.Millisecond)
 		defer registry.stop()
 		defer unblock()
 		testwait.Receive(t, "the retry to start its second open", inOpen)

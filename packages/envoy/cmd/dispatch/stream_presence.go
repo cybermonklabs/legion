@@ -79,8 +79,7 @@ func (p *streamPresence) state() streamState {
 	return streamState(p.current.Load())
 }
 
-func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, every, logEvery time.Duration, log *slog.Logger) {
-	p.line.Every = logEvery
+func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, log *slog.Logger) {
 	var timer clock.Timer
 	for ctx.Err() == nil {
 		changed := publisher.ConnectionChanged()
@@ -92,11 +91,11 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 			continue
 		}
 		if timer == nil {
-			timer = clk.NewTimer(every)
+			timer = clk.NewTimer(streamFollowEvery)
 		} else {
-			timer.Reset(every)
+			timer.Reset(streamFollowEvery)
 		}
-		p.followRead(ctx, changed, publisher, clk, every, log)
+		p.followRead(ctx, changed, publisher, clk, log)
 		select {
 		case <-ctx.Done():
 		case <-changed:
@@ -106,7 +105,7 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 	}
 }
 
-func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Clock, every time.Duration, log *slog.Logger) {
+func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Clock, log *slog.Logger) {
 	select {
 	case <-ctx.Done():
 		return
@@ -138,7 +137,7 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 	p.current.Store(uint32(next))
 	repeat := false
 	if next == streamMissing {
-		repeat = p.line.Due(clk.Now(), every)
+		repeat = p.line.Due(clk.Now(), streamFollowEvery)
 	} else {
 		p.line.End()
 	}

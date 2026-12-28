@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 var ErrSubjectExists = errors.New("the subject holds a value")
@@ -60,11 +59,6 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 		prefix = "$JS.API"
 	}
 	return prefix + "." + kind + "." + stream
-}
-
-func requestConn(requests any) *nats.Conn {
-	conn, _ := requests.(*nats.Conn)
-	return conn
 }
 
 func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
@@ -152,13 +146,7 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 	if err != nil {
 		return false, err
 	}
-	info := api.subject("STREAM.INFO", stream)
-	recorded := siterecord.Raw(ctx, requestConn(api.Requests), info)
-	answer, err := api.Requests.RequestWithContext(ctx, info, request)
-	if err == nil {
-		recorded.Answered()
-	}
-	recorderReturned(recorded, err)
+	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), request)
 	if err != nil {
 		return false, err
 	}
@@ -180,13 +168,7 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 	if err != nil {
 		return SubjectRead{}, err
 	}
-	get := api.subject("STREAM.MSG.GET", stream)
-	recorded := siterecord.Raw(ctx, requestConn(api.Requests), get)
-	answer, err := api.Requests.RequestWithContext(ctx, get, request)
-	if err == nil {
-		recorded.Answered()
-	}
-	recorderReturned(recorded, err)
+	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
 	if err != nil {
 		return SubjectRead{}, err
 	}

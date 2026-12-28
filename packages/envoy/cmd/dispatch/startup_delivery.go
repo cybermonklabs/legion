@@ -23,7 +23,7 @@ import (
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
-	broker, attributor, boot, periods := state.broker, state.attributor, state.boot, state.periods
+	broker, attributor, boot := state.broker, state.attributor, state.boot
 	envoyConfig, env := state.envoyConfig, state.env
 	recordGitHubRead := state.recordGitHubRead
 	leases, wakes, runner := state.leases, state.wakes, &state.runner
@@ -48,7 +48,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if boot.ReconcileAtStart {
 			reconcile.FirstPassAtStart()
 		}
-		periods.timeDeliveryReconcile(reconcile)
+		if boot.DeliveryReconcileInterval > 0 {
+			reconcile.TickEvery(boot.DeliveryReconcileInterval)
+		}
 		if boot.ParentPullRequestReadEvery > 0 {
 			reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 		}
@@ -68,7 +70,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if hasIntakes {
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline), bus.WithStreamSubjectsRefresh(periods.streamSubjects))...)
+				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
 		stopIntakes := func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
@@ -76,8 +78,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
 				takeDeadline,
 				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-				delivery.WithRecordWatchLastRetry(periods.recordWatchLastRetry))
+				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				cancel()
@@ -106,7 +107,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopCIIntake := func() {}
 		if runner.allows(jobCIIntake) {
 			connectCIIntake := func(name string) (*bus.Client, error) {
-				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name), bus.WithStreamSubjectsRefresh(periods.streamSubjects))...)
+				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
 			}
 			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met, window)

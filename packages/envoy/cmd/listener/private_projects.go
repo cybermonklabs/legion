@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/pace"
 )
 
 // dropRefusedStored holds sessionID's stored interests and role claims to hold's private rule for
@@ -193,12 +192,13 @@ type privateProjectsView struct {
 }
 
 type privateProjects struct {
-	conn   func() *nats.Conn
-	logger *logging.Logger
-	now    func() time.Time
-	stale  time.Duration
-	static bool
-	view   atomic.Pointer[privateProjectsView]
+	conn         func() *nats.Conn
+	logger       *logging.Logger
+	now          func() time.Time
+	stale        time.Duration
+	static       bool
+	operatorMade bool
+	view         atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -213,14 +213,10 @@ type privateProjects struct {
 	none          string
 	lastErr       error
 	unknownLogged time.Time
-	unknownEvery  time.Duration
-	every         time.Duration
-	missing       pace.Repeat
 }
 
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
-	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale, every: privateProjectsRefresh,
-		unknownEvery: privateProjectsUnknownLogEvery, missing: pace.Repeat{Every: missingStoreLogEvery}}
+	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
 func (p *privateProjects) fresh() *privateProjectsView {
@@ -283,7 +279,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case err == nil:
 		p.seenSynced = true
 		p.recordRead(projects, "")
-	case !p.seenSynced && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		}
@@ -291,7 +287,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		p.view.Store(nil)
-		p.failed(fmt.Errorf("the bucket is missing after a synced listing: %w", err))
+		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced):
 		p.view.Store(nil)
 		p.failed(err)
@@ -310,7 +306,6 @@ func (p *privateProjects) refresh(ctx context.Context) {
 
 func (p *privateProjects) failed(err error) {
 	p.lastErr = err
-	p.missing.End()
 	if view := p.view.Load(); view != nil && view.absent {
 		p.view.Store(nil)
 		p.leftAbsent = true
@@ -326,13 +321,7 @@ func (p *privateProjects) recordAbsent(err error) {
 	last := p.view.Load()
 	p.view.Store(&privateProjectsView{readAt: p.now(), known: true, absent: true})
 	p.lastErr, p.failing = err, false
-	repeat := false
-	if bus.BucketMissing(err) {
-		repeat = p.missing.Due(p.now(), p.every)
-	} else {
-		p.missing.End()
-	}
-	if last == nil || !last.absent || repeat {
+	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
 			slog.String("bucket", bus.PrivateProjectsBucket),
 			slog.String("effect", "no project is private on this listener until Dispatch writes a synced list; envoy_private_projects_absent reads 1"),
@@ -346,7 +335,7 @@ func (p *privateProjects) reportUnknown() {
 		p.unknownLogged = time.Time{}
 		return
 	}
-	if !p.unknownLogged.IsZero() && p.now().Sub(p.unknownLogged) < p.unknownEvery {
+	if !p.unknownLogged.IsZero() && p.now().Sub(p.unknownLogged) < privateProjectsUnknownLogEvery {
 		return
 	}
 	p.unknownLogged = p.now()
@@ -361,7 +350,6 @@ func (p *privateProjects) reportUnknown() {
 }
 
 func (p *privateProjects) recordRead(projects []string, none string) {
-	p.missing.End()
 	last := p.view.Load()
 	p.view.Store(&privateProjectsView{projects: projects, readAt: p.now(), known: true})
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {

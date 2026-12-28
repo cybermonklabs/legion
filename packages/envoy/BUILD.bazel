@@ -287,16 +287,12 @@ go_vet(
     variants = {"host": ["cipher_no_github"]},
 )
 
-_VET_TAG_SETS_WITH_STOREAUDIT = [
-    ",".join(sorted(_VET_TAG_SETS[0].split(",") + ["storeaudit"])),
-] + _VET_TAG_SETS[1:]
-
 # keep
 go_vet(
     name = "go_vet_darwin",
     tag_sources = _VET_TAG_SOURCES,
     tags = ["x86_64"],
-    variants = {"darwin_arm64": _VET_TAG_SETS_WITH_STOREAUDIT},
+    variants = {"darwin_arm64": _VET_TAG_SETS},
 )
 
 # keep
@@ -310,7 +306,7 @@ go_vet(
     name = "code_rules_vet",
     derived_host = True,
     tag_sources = _VET_TAG_SOURCES,
-    variants = {"host": _VET_TAG_SETS_WITH_STOREAUDIT},
+    variants = {"host": _VET_TAG_SETS},
 )
 
 # keep

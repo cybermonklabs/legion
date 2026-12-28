@@ -176,11 +176,10 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 			clk := clocktest.New(time.Now())
 			presence := newStreamPresence(tc.initial, bus.MissingStore(bus.Stream, tc.operatorMade, false, natsgo.ErrStreamNotFound))
 			if tc.initial == streamMissing {
-				presence.line.Every = missingStoreLogEvery
 				presence.line.Due(clk.Now(), streamFollowEvery)
 			}
 			log := &logtest.Recorder{}
-			presence.followRead(t.Context(), publisher.ConnectionChanged(), publisher, clk, streamFollowEvery, slog.New(log))
+			presence.followRead(t.Context(), publisher.ConnectionChanged(), publisher, clk, slog.New(log))
 			if got := presence.state(); got != tc.want {
 				t.Fatalf("followed stream state = %v, want %v", got, tc.want)
 			}
@@ -205,7 +204,7 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			newStreamPresence(streamUnknown, nil).follow(ctx, publisher, clk, streamFollowEvery, missingStoreLogEvery, slog.New(&logtest.Recorder{}))
+			newStreamPresence(streamUnknown, nil).follow(ctx, publisher, clk, slog.New(&logtest.Recorder{}))
 		}()
 		wantReadAt := func(at time.Time) {
 			t.Helper()
@@ -243,7 +242,7 @@ func TestDispatchNamesAMissingStreamAgainEachMinute(t *testing.T) {
 		start := time.Now()
 		ctx, stop := context.WithTimeout(t.Context(), 2*time.Minute+time.Second)
 		defer stop()
-		presence.follow(ctx, publisher, clock.Real(), streamFollowEvery, missingStoreLogEvery, slog.New(log))
+		presence.follow(ctx, publisher, clock.Real(), slog.New(log))
 		var named []time.Duration
 		for _, record := range log.Records() {
 			if strings.Contains(record.Message, "the NATS stream is missing") {

@@ -133,7 +133,6 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 			},
 			func() { monitor.terminated.Store(true) },
 			unboundMonitorInterval,
-			unboundMonitorInterval,
 			3,
 		)
 	}()

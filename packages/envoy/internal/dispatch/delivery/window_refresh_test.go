@@ -364,11 +364,6 @@ type windowRunLoop struct {
 
 func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *windowRunLoop {
 	t.Helper()
-	return startWindowRunEvery(t, r, wake, 0)
-}
-
-func startWindowRunEvery(t *testing.T, r *WindowReconcile, wake <-chan struct{}, interval time.Duration) *windowRunLoop {
-	t.Helper()
 	leases := windowReconcileLeaseOf(t, r)
 	var readinessLeases, sweepLeases duty.Leases
 	if len(r.readiness) != 0 {
@@ -392,7 +387,7 @@ func startWindowRunEvery(t *testing.T, r *WindowReconcile, wake <-chan struct{},
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.Run(ctx, leases, readinessLeases, sweepLeases, wake, interval)
+		r.Run(ctx, leases, readinessLeases, sweepLeases, wake, 0)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -439,43 +434,6 @@ func (run *windowRunLoop) next(t *testing.T, what string) time.Time {
 func (run *windowRunLoop) nextGap(t *testing.T, what string) time.Time {
 	t.Helper()
 	return testwait.Next(t, what, &run.waits, func(at time.Time) bool { return at.After(run.clock.Now()) && at.Before(windowTestSecondDue) })
-}
-
-// TestAShorterIntervalMovesTheWindowsRepairPassesAlone: with ten seconds between repair passes,
-// a wake is still served windowWakeGap after the last attempt, and the slow reconcile keeps its
-// hour, where twelve such passes would bring it after two minutes.
-func TestAShorterIntervalMovesTheWindowsRepairPassesAlone(t *testing.T) {
-	t.Parallel()
-	const interval = 10 * time.Second
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	r.WithEventFeed(caughtUpFeed())
-	fake.mu.Lock()
-	fake.pulls = []map[string]any{windowTestPull(7, "main")}
-	fake.direct[7] = windowTestPull(7, "main")
-	fake.mu.Unlock()
-	wake := make(chan struct{}, 1)
-	run := startWindowRunEvery(t, r, wake, interval)
-	due := windowTestStart.Add(interval)
-	if at := run.next(t, "the loop's wait after its boot pass"); !at.Equal(due) {
-		t.Fatalf("after its boot pass the loop waits until %s, want the next pass's due %s", at, due)
-	}
-	wake <- struct{}{}
-	gap := windowTestStart.Add(windowWakeGap)
-	if at := run.next(t, "the loop's wait before the refresh that the wake asks for"); !at.Equal(gap) {
-		t.Fatalf("the refresh that a wake asks for comes at %s, want %s, windowWakeGap after the boot pass", at, gap)
-	}
-	run.clock.Set(gap)
-	for pass := range windowColdReadPeriods + 1 {
-		if at := run.next(t, "the loop's wait for its next repair pass"); !at.Equal(due) {
-			t.Fatalf("after %d repair passes the loop waits until %s, want the next one's due %s", pass, at, due)
-		}
-		run.clock.Set(due)
-		due = due.Add(interval)
-	}
-	run.next(t, "the loop's wait after its last repair pass")
-	if got := windowGitHubReadsOf(fake).lists; got != 1 {
-		t.Errorf("the boot pass and %d repair passes %s apart read the whole list %d times, want the boot pass's once", windowColdReadPeriods+1, interval, got)
-	}
 }
 
 func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {

@@ -14,9 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// DefaultKeepInterval is how often a client that owns the stream runs its keeper's pass, unless
-// WithKeepInterval sets another period.
-const DefaultKeepInterval = 30 * time.Second
+const defaultKeepInterval = 30 * time.Second
 
 func WithKeepInterval(interval time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepInterval = interval })

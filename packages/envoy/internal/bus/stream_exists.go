@@ -7,8 +7,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 func (c *Client) StreamExists(ctx context.Context) (bool, error) {
@@ -16,9 +14,7 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	answer := make(chan error, 1)
-	caller := siterecord.Spawn()
 	go func() {
-		defer caller.Adopt()()
 		if hook := streamReadStepHook.Load(); hook != nil {
 			(*hook)(c, beforeStreamJS)
 		}
@@ -64,9 +60,7 @@ func (c *Client) streamReadWatch(ctx context.Context, conn *nats.Conn, js nats.J
 		return err
 	}
 	answered := make(chan error, 1)
-	caller := siterecord.Spawn()
 	go func() {
-		defer caller.Adopt()()
 		err := read(context.WithValue(ctx, watchedRequestKey{}, true))
 		c.streamReadStepForTest(beforeStreamAnswerSent)
 		answered <- err

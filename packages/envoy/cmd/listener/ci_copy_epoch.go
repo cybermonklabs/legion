@@ -36,7 +36,7 @@ func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conn != conn {
-		js, err := bus.RecordedJetStream(conn)
+		js, err := conn.JetStream()
 		if err != nil {
 			return err
 		}

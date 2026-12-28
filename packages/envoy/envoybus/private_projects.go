@@ -2,7 +2,6 @@ package envoybus
 
 import (
 	"context"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -19,14 +18,9 @@ type PrivateProjectsSync struct {
 	Put, Deleted []string
 }
 
-// ConnectPrivateProjects connects the private projects' writer. subjectsReread is how often its
-// client reads the stream's deployed subjects again; zero keeps the bus's default.
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), subjectsReread time.Duration) (*PrivateProjects, error) {
-	options := []bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(environment), bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
-	if subjectsReread > 0 {
-		options = append(options, bus.WithStreamSubjectsRefresh(subjectsReread))
-	}
-	writer, err := bus.ConnectPrivateProjects(urls, options...)
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
+	writer, err := bus.ConnectPrivateProjects(urls, bus.WithName(name), bus.WithEnvironment(environment),
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return nil, err
 	}

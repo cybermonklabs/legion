@@ -4,22 +4,17 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -46,20 +41,18 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			GitHubAPIBase:           github.URL,
 			VerdictAppID:            ciReconcileVerdictApp,
 		}
-		periods := boot.loopPeriods()
-		periods.ciReconcile = 3 * time.Second
 		var leases bootLeases
 		leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
 		s := &startupState{
-			database:      database,
-			natsClient:    client,
-			appCfg:        &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
-			ciRecordClock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
-			ciInstance:    &registeredInstance{},
-			runner:        jobRunner{roles: roles.All},
-			leases:        leases,
-			boot:          boot,
-			periods:       periods,
+			database:            database,
+			natsClient:          client,
+			appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
+			ciReconcileInterval: 3 * time.Second,
+			ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+			ciInstance:          &registeredInstance{},
+			runner:              jobRunner{roles: roles.All},
+			leases:              leases,
+			boot:                boot,
 		}
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
@@ -104,109 +97,6 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		default:
 		}
 	})
-}
-
-// TestACapLeavesTheCIReconcilePassItsProductionBound: under DISPATCH_PERIOD_CAP the legacy CI
-// reconcile runs at the cap, but a pass keeps production's bound: the deadline its first queries
-// carry is nearer to that bound than to the cap. It fails where the cap also bounds the pass. A
-// pass's rollback of a head's lock takes 2 s of its own, whatever bounds the pass, so a comparison
-// with the cap would not show that.
-func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
-	t.Parallel()
-	const periodCap = time.Second
-	natsURL, _, reads := startCappedCIPolling(t, periodCap)
-	awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
-	if left := reads.longest(); left < cireconcile.Interval/2 {
-		t.Fatalf("under a %s cap the CI reconcile pass's queries had %s left at most, want near production's bound of %s: the cap moves no deadline", periodCap, left, cireconcile.Interval)
-	}
-}
-
-// TestACapShortensTheCIVerifyLoop: under DISPATCH_PERIOD_CAP the verify loop lists the read requests
-// again within the cap. It fails where the cap reaches the loop's least gap alone, since the listing
-// then waits its production minute, and where it reaches the Reconciler alone, since two passes then
-// start VerifyInterval apart.
-func TestACapShortensTheCIVerifyLoop(t *testing.T) {
-	t.Parallel()
-	const periodCap = time.Second
-	_, listings, _ := startCappedCIPolling(t, periodCap)
-	last := testwait.Receive(t, "the verify loop's first listing of the read requests", listings)
-	for range 5 {
-		next := testwait.Receive(t, "the verify loop's next listing of the read requests", listings)
-		if next.Sub(last) < cireconcile.VerifyInterval/2 {
-			return
-		}
-		last = next
-	}
-	t.Fatalf("under a %s cap no two listings of the read requests in six came within %s of each other", periodCap, cireconcile.VerifyInterval/2)
-}
-
-func startCappedCIPolling(t *testing.T, periodCap time.Duration) (natsURL string, listings <-chan time.Time, reads *ciReconcileReads) {
-	t.Helper()
-	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
-	_, natsURL = testnats.Start(t)
-	ci := makeCIStateBucket(t, natsURL)
-	t.Cleanup(ci.StopWatch)
-	client := connectDispatchPublisher(t, natsURL, natsURL)
-	listed := make(chan time.Time, 64)
-	observer := testnats.Connect(t, natsURL)
-	if _, err := observer.Subscribe("$JS.API.CONSUMER.CREATE.KV_"+bus.CIStateBucket+".>", func(msg *natsgo.Msg) {
-		if strings.Contains(string(msg.Data), bus.CIStateBucket+".read.") {
-			select {
-			case listed <- time.Now():
-			default:
-			}
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := observer.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	github := startCIReconcileGitHub(t)
-	_, pem := githubtest.Key(t)
-	boot := bootConfig{
-		CIReconcileAtStart: true,
-		GitHubAPIBase:      github.URL,
-		VerdictAppID:       ciReconcileVerdictApp,
-		PeriodCap:          periodCap,
-	}
-	reads = &ciReconcileReads{}
-	var leases bootLeases
-	leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
-	startLegacyPollingForTest(t, &startupState{
-		database:   storetest.TracedStore(t, database, reads),
-		natsClient: client,
-		appCfg:     &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
-		ciInstance: &registeredInstance{},
-		runner:     jobRunner{roles: roles.All},
-		leases:     leases,
-		boot:       boot,
-		periods:    boot.loopPeriods(),
-	})
-	return natsURL, listed, reads
-}
-
-type ciReconcileReads struct {
-	mu   sync.Mutex
-	left time.Duration
-}
-
-func (r *ciReconcileReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	if deadline, bounded := ctx.Deadline(); bounded && githubrate.CallerOf(ctx) == string(githubreads.CIReconcile) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.left = max(r.left, time.Until(deadline))
-	}
-	return ctx
-}
-
-func (r *ciReconcileReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *ciReconcileReads) longest() time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.left
 }
 
 func startLegacyPollingForTest(t *testing.T, s *startupState) func() {

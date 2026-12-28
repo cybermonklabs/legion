@@ -403,7 +403,7 @@ func (s *server) intentShouldRetry(
 	if outcome.roleNotKept {
 		return now.Sub(attemptCreatedAt) < roleHolderWait
 	}
-	nextDelay := s.intentRetryDelay(intent.AttemptCount + 1)
+	nextDelay := retry.Delay(intent.AttemptCount + 1)
 	if strings.HasPrefix(outcome.failure, contracts.NoLiveSession) {
 		window := cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow)
 		firstTried := now
@@ -413,10 +413,6 @@ func (s *server) intentShouldRetry(
 		return now.Sub(firstTried)+nextDelay <= window
 	}
 	return now.Sub(intent.CreatedAt)+nextDelay <= model.IntentMaxRetryAge
-}
-
-func (s *server) intentRetryDelay(attempts int) time.Duration {
-	return min(retry.Delay(attempts), cmp.Or(s.deps.IntentRetryMax, retry.MaxDelay))
 }
 
 func intentMayRetry(outcome sendOutcome) bool {
@@ -485,7 +481,7 @@ func (s *server) settlePastBoundIntent(
 func (s *server) recordIntentRetry(
 	ctx context.Context, intent model.DeliveryIntent, failure string, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	delay := s.intentRetryDelay(intent.AttemptCount + 1)
+	delay := retry.Delay(intent.AttemptCount + 1)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err

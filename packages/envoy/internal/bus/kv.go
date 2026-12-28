@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 type KeyValue struct {
@@ -92,12 +91,10 @@ const (
 func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, mode bucketOpen, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
-	opts = append(owner.jetStreamOptions(), opts...)
-	js, err := jetstream.New(conn, append(opts, recorderTypedOptions(conn, opts)...)...)
+	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
 	if err != nil {
 		return KeyValue{}, err
 	}
-	js = siterecord.JetStreamNew(js)
 	request := "KV_" + kv.Bucket() + " handle open"
 	if owner != nil && owner.streamMessageReads {
 		kv, err = newStreamMessageReads(owner, conn, kv)
@@ -955,7 +952,7 @@ func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uin
 }
 
 func (kv KeyValue) readsFromLeader() bool {
-	stated, ok := unwrapped(kv.legacy).(statedReads)
+	stated, ok := kv.legacy.(statedReads)
 	return ok && !stated.readsDirectly()
 }
 
@@ -1222,9 +1219,7 @@ type boundedAnswer[T any] struct {
 
 func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 	run := &boundedRun[T]{answers: make(chan boundedAnswer[T], 1)}
-	caller := siterecord.Spawn()
 	go func() {
-		defer caller.Adopt()()
 		defer func() {
 			panicked := recover()
 			if panicked == nil {

@@ -93,7 +93,6 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 			nil,
 			func() { rig.terminated.Store(true) },
 			roleLaneProbePeriod,
-			roleLaneProbePeriod,
 			3,
 		)
 	}()

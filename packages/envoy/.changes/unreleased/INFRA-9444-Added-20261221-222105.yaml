@@ -10,73 +10,17 @@ body: |-
   any other value refuses the start; `envoy-infra buckets create` reads it as unset.
   A process that serves while it waits for a store other than a copied bucket logs the line that
   names the store again at least every minute, with the variable set or not: Dispatch's
-  private-projects writer and notification stream check, and the listeners' private-projects
-  refresh, Legion agent registry and, once for the process, session relays that wait for
-  `ENVOY_CI_COPIES`.
+  private-projects writer and notification stream check, and the listeners' Legion agent registry
+  and, once for the process, session relays that wait for `ENVOY_CI_COPIES`.
+  With the variable set, a listener that finds `envoy_private_projects` missing or not finished by
+  Dispatch reads no list of private projects from its first read: it answers a broker token's act
+  for a project the token does not name `503 private_projects_unknown`, and names the bucket every
+  30 seconds. With it unset such a listener reads no project as private, as before.
   The topology table declares three more stores: `envoy_merge_state` and
   `envoy_webhook_redelivery`, with the settings their owning code gives them, and
   `envoy_presence`, a stream-form row whose bucket refuses rollup headers.
-  `internal/storesites/sites.json` lists each stream request of these processes, the stores each
-  one needs and the maker of each store; the `storesites` code rule, which
-  `//packages/envoy/internal/storeaudit:storeaudit_test` runs, holds it to the code and rejects
-  stream requests whose verbs it cannot classify.
-  Dispatch's CI-record revision watcher is included in that register, and its retry wait obeys
-  `DISPATCH_PERIOD_CAP` without changing its production backoff, record probe or cache windows.
-  The rule covers legacy and modern object-store methods that can send stream requests, including
-  calls through helpers; it requires the store a server-named link opens to be listed apart from
-  the receiver's, also where neither name is known.
-  It records the webhook listener's startup replica raises, named CI publication diagnostics
-  and Dispatch's private-projects publication fallback; CI-copy webhook deliveries run only
-  in the audit's already-selected copies-enabled configurations, with signed requests.
-  It also detects store helpers hidden behind interfaces wired by another package, including
-  unexported consumer interfaces, a listed interface passed on as another interface, instantiated
-  generic implementations and values bound through a type constraint. Interfaces declared in a
-  function or written in place count too, and so does a helper that writes the stream-API prefix
-  and takes the rest of its subject from its parameters, behind an interface or taken as a value.
-  The store audit matches each observed request to one server-confirmed record on its source
-  connection, rejects surplus confirmations and physically inconsistent attribution, rejects
-  serving processes that exit early, and observes retried missing-store opens. It fails a run that
-  sends a request from a site whose entry does not list the run's process under its settings.
-  Its derived source index uses the analyzer's typed call allocation and register matching.
-  A declared tagged-source transform delegates callable transport and control flow to Go, preserving
-  saved copies, captured receivers, returned and deferred callables, generic calls and child ancestry.
-  Connected generated applications distinguish same-line sibling requests without changing public
-  keys; unused or replaced callbacks and missing or mismatched evidence give no credit.
-  Successful legacy object-read fixtures await matching asynchronous consumer-delete requests and
-  replies before comparing effects, enforcing one-to-one identities, multiplicities and causality
-  without depending on callback interleaving.
-  Raw observations require a separate actual-native publication with the same connection and subject,
-  bound to the innermost live attempt without borrowing a sibling or outer attempt.
-  Repeated object reads retain independent receiver and linked-target keys through helpers,
-  including same-bucket links, their observed verbs and native operations.
-  Pinned native call-site edges reject an incomplete recursive object path instead of changing
-  its receiver/link role. A launch's captured origin and adoption must identify the same expression.
-  Requests sent by a caller's trace observer retain their nested ancestry but prove only their own
-  native invocation, not the outer request.
-  Completed nested trace calls restore their enclosing pending request without borrowing inner
-  receipts. Each traced send replaces its exact-path response owner before caller-observer reentry;
-  a nested or newer response cannot settle an outer or older candidate.
-  Application context methods run outside recorder and gate locks; return errors do not
-  decide enqueue identity or invoke application error methods.
-  Finite recursive creation and adoption ancestry remains complete beyond 128 activations.
-  Declared Bazel actions generate tagged module sources and one observation variant of the pinned
-  NATS root package with the selected SDK and offline module proxy. Each candidate receives a native
-  enqueue receipt on its own dialed socket. Replies and socket fences require that receipt, so a
-  canceled unsent request cannot borrow another same-subject send, while cancellation after a send
-  retains its confirmation. The tagged recorder and bus tests select the same observed native
-  dependency throughout their closures. External importers keep original sources. Untagged binaries,
-  tests and images keep original dependencies.
-  A final manifest binds original source inventories, dependency/workspace selection, SDK, generator,
-  native and module maps, expected native-importer populations, per-build compile/dependency
-  selections, final archives, link options and both finished binaries.
-  Only tagged builds embed its pre-link input identity.
-  Missing, stale, cross-root or mismatched artifacts fail without a direct-Go or static fallback.
-  Recovery relays preserve non-nil panics; after a legacy nil panic occurs, a relay that recovers nil
-  records `legacy_nil_panic` and exits nonzero, invalidating that run rather than inventing evidence.
-  Stored reports and justified skips verify their declared root artifacts before using manifest,
-  root, pre-link and binary identities. A process-free comparator checks complete paired runs,
-  required serving and event phases, post-event observation windows, missing-store retry kinds
-  and holds, registered readiness floors and operation sets.
+  Dispatch names a missing `envoy_ci_state` bucket and its maker, at most once a minute, also where
+  it reads a head's CI record only for a request.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

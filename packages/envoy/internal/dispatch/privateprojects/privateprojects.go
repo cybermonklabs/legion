@@ -48,9 +48,6 @@ type Writer struct {
 	// Interval is Interval, or a shorter wait a test sets: no test could otherwise tell a timed
 	// pass from a pass a wake started without waiting Interval for each.
 	Interval time.Duration
-	// LogEvery is the longest wait between two lines that say the bucket is missing, while it is; a
-	// pass whose next one comes later than that writes one. Zero writes one at each pass.
-	LogEvery time.Duration
 
 	missingLine pace.Repeat
 	// state is the last pass's outcome, whose changes the Writer logs.
@@ -84,8 +81,7 @@ func (w *Writer) Run(ctx context.Context) {
 }
 
 // pass makes one Sync of the bucket, under passTimeout, and logs what changed: each key it put or
-// deleted, and its outcome where that differs from the last pass's or, of a missing bucket, where
-// LogEvery asks for the line again.
+// deleted, and its outcome (report).
 func (w *Writer) pass(ctx context.Context) {
 	passCtx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
@@ -100,10 +96,15 @@ func (w *Writer) pass(ctx context.Context) {
 	for _, key := range result.Deleted {
 		logger.Info("dispatch: removed a project that is not private from the private-projects bucket", "project", key)
 	}
+	w.report(logger, err)
+}
+
+// report logs a pass's outcome where it differs from the last pass's, and that the bucket is missing
+// again at least each pace.MissingStoreLine while it is.
+func (w *Writer) report(logger *slog.Logger, err error) {
 	state := outcomeOf(err)
 	repeat := false
 	if state == missing {
-		w.missingLine.Every = w.LogEvery
 		repeat = w.missingLine.Due(time.Now(), cmp.Or(w.Interval, Interval))
 	} else {
 		w.missingLine.End()

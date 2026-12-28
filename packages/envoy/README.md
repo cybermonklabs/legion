@@ -87,23 +87,13 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
+go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
 go run ./cmd/dispatch-modules lint
 bash scripts/code-rules-vet.sh
 ```
-
-Run the module's tests through Bazel from the repository root.
-The store-audit tests require its declared original/generated binaries, manifests and source maps; a module-wide `go test ./...` does not supply those runfiles.
-The tagged recorder and bus tests also require Bazel: their dependency closures select the declared NATS observation archive, while untagged tests keep original NATS.
-
-```bash
-bazel test --config=ci //packages/envoy/internal/storeaudit:storeaudit_test
-bazel test --config=ci //packages/envoy/internal/lint/storesites:storesites_storeaudit_test
-```
-
-The audit's process runs also have public named parts and shards in `internal/storeaudit/BUILD.bazel`; run each required label, including the manual tagged runs.
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
@@ -122,7 +112,6 @@ Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` w
 Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
 `//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
-Neither runs the rule `internal/lint/storesites`: `bazel test //packages/envoy/internal/storeaudit:storeaudit_test` does.
 
 The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
 A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
@@ -569,8 +558,9 @@ The shared bearer, an identity token and open loopback present no broker token, 
 
 The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key per private project in it beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
-Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN on each change into that state, and again at least every minute while the bucket is missing.
+Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
 Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.
+With `ENVOY_STREAMS_OPERATOR_MADE=1` a listener has no absent state: the hub's operator makes the bucket, so a missing or unsynced one leaves no list the listener may act on from its first read.
 After the first synced listing, a missing, unsynced or refused bucket leaves no list the listener may act on until another synced listing.
 A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.

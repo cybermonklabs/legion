@@ -49,7 +49,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
-	deps.RetryMax, deps.KeptExpiryEvery = startup.periods.retryMax, startup.periods.keptExpiry
 	if natsClient != nil {
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient

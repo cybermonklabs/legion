@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -268,7 +267,7 @@ func (o *Outbox) Publishing() bool {
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
-// a period. Two other reads run on one: the expiry notices' (Deps.KeptExpiryEvery,
+// a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
 // passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
 // of the attempts an older build left (adoptEvery).
 //
@@ -606,7 +605,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // After the fallback pass comes the expiry pass (passKeptExpiries), under the same hold and fenced
 // the same way: it reads the listeners' notices of the copies the outbox kept for roles whose hour
 // ended, and keeps each such event again or records it undelivered. Those notices arrive over NATS
-// and wake nothing, so the expiry pass also runs by itself every Deps.KeptExpiryEvery while nothing
+// and wake nothing, so the expiry pass also runs by itself every keptExpiryReadEvery while nothing
 // else wakes the holder, with no scan of events before it; a row its pass backed off is taken by
 // the first pass after its wait. A full read or a full claim leaves the holder due again. Both
 // runs of the pass are bound to the NATS connection: none starts while the client reads
@@ -632,7 +631,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 		}
 	}()
 	var disconnectedFor, retryDue <-chan time.Time
-	expiries := time.NewTicker(cmp.Or(o.deps.KeptExpiryEvery, KeptExpiryReadEvery))
+	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
 	due, expiriesDue := true, false
 	for {

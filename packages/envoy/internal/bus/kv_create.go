@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
@@ -103,13 +101,7 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}
-	subject := jsAPI("STREAM.CREATE", cfg.Name)
-	recorded := siterecord.Raw(ctx, conn, subject)
-	msg, err := conn.RequestWithContext(ctx, subject, payload)
-	if err == nil {
-		recorded.Answered()
-	}
-	recorderReturned(recorded, err)
+	msg, err := conn.RequestWithContext(ctx, jsAPI("STREAM.CREATE", cfg.Name), payload)
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}

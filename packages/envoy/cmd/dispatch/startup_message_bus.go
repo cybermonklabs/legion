@@ -34,9 +34,10 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
 		var err error
-		periods := state.periods
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"),
-			bus.WithKeepInterval(periods.keep), bus.WithStreamSubjectsRefresh(periods.streamSubjects))
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		if boot.StreamKeepPeriod > 0 {
+			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
+		}
 		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
@@ -51,9 +52,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
-		runner.startJob(jobNATSStreamPresence, func() {
-			presence.follow(state.ctx, natsClient, clk, periods.streamPresence, periods.missingStoreLog, logger)
-		})
+		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
 	}
 
 	if runner.allows(jobPprof) && boot.PprofAddr != "" {

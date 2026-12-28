@@ -44,13 +44,13 @@ const (
 	legionAgentRetryMaxWait   = time.Minute
 )
 
-func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, maxWait, logEvery time.Duration, opts ...legionagents.Option) *legionAgentRegistry {
+func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, opts ...legionagents.Option) *legionAgentRegistry {
 	return startLegionAgentRegistry(conn, logger, func(ctx context.Context, conn *nats.Conn) (*legionagents.Store, error) {
 		return legionagents.Open(ctx, conn, opts...)
-	}, legionAgentRetryFirstWait, maxWait, logEvery)
+	}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
 }
 
-func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait, logEvery time.Duration) *legionAgentRegistry {
+func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait time.Duration) *legionAgentRegistry {
 	ctx, stop := context.WithCancel(context.Background())
 	r := &legionAgentRegistry{
 		logger:      logger,
@@ -58,7 +58,6 @@ func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucke
 		reconnected: make(chan struct{}, 1),
 		firstWait:   firstWait,
 		maxWait:     maxWait,
-		missing:     pace.Repeat{Every: logEvery},
 		stop:        stop,
 		retried:     make(chan struct{}),
 	}

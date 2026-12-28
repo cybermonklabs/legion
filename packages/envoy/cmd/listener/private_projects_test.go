@@ -48,11 +48,12 @@ type privateRig struct {
 }
 
 type privateRigOptions struct {
-	now      func() time.Time
-	unread   bool
-	noBucket bool
-	nakDelay time.Duration
-	url      string
+	now          func() time.Time
+	unread       bool
+	noBucket     bool
+	nakDelay     time.Duration
+	url          string
+	operatorMade bool
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -84,6 +85,19 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
+	if options.operatorMade {
+		client, err := bus.Connect([]string{rig.url}, bus.WithEnvironment(func(key string) (string, bool) {
+			if key == bus.StreamsOperatorMadeEnvVar {
+				return "1", true
+			}
+			return "", false
+		}))
+		if err != nil {
+			t.Fatalf("connect with %s=1: %v", bus.StreamsOperatorMadeEnvVar, err)
+		}
+		t.Cleanup(client.Close)
+		conn, private.operatorMade = client.Connection, client.StreamsOperatorMade()
+	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
@@ -106,12 +120,18 @@ func (p *privateRig) createBucket(t *testing.T) {
 	p.bucket = createSyncedBucket(t, p.harness.client.JS())
 }
 
-func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
+func createUnsyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
 	t.Helper()
 	bucket, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 	}
+	return bucket
+}
+
+func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
+	t.Helper()
+	bucket := createUnsyncedBucket(t, js)
 	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatalf("put %s's completion marker: %v", bus.PrivateProjectsBucket, err)
 	}
@@ -203,6 +223,14 @@ func (p *privateRig) callShared(t *testing.T, method, path, body string) *httpte
 func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptest.ResponseRecorder {
 	t.Helper()
 	return p.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
+}
+
+func requirePrivateProjectsUnknown(t *testing.T, answer *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	requireStatus(t, answer, http.StatusServiceUnavailable, what)
+	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) || answer.Header().Get("Retry-After") != "1" {
+		t.Errorf("%s answered %s (Retry-After %q), want private_projects_unknown, Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
+	}
 }
 
 func (p *privateRig) sendTo(t *testing.T, token, target string) *httptest.ResponseRecorder {
@@ -699,18 +727,16 @@ func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T
 	for _, row := range []struct {
 		name     string
 		unsynced bool
-		want     []time.Duration
+		cause    string
 	}{
-		{"a missing bucket", false, []time.Duration{0, time.Minute, 2 * time.Minute}},
-		{"a bucket with no completion marker, which is not missing", true, []time.Duration{0}},
+		{"a missing bucket", false, bus.MissingStore("KV_"+bus.PrivateProjectsBucket, true, false, nil).Error()},
+		{"a bucket with no completion marker", true, "completion marker"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
+			rig := newPrivateRigWith(t, privateRigOptions{noBucket: true, operatorMade: true})
 			if row.unsynced {
-				if _, err := rig.harness.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
-					t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
-				}
+				createUnsyncedBucket(t, rig.harness.client.JS())
 			}
 			logs := &logtest.Buffer{}
 			rig.private.logger = logging.NewWithWriter("test", logs)
@@ -720,16 +746,48 @@ func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T
 			var named []time.Duration
 			for lines := 0; now.Sub(start) <= 2*time.Minute; now = now.Add(privateProjectsRefresh) {
 				rig.private.refresh(t.Context())
-				if got := strings.Count(logs.String(), privateProjectsAbsentLine); got > lines {
+				got := 0
+				for line := range strings.Lines(logs.String()) {
+					if strings.Contains(line, privateProjectsUnknownLine) && strings.Contains(line, row.cause) {
+						got++
+					}
+				}
+				if got > lines {
 					lines = got
 					named = append(named, now.Sub(start))
 				}
 			}
-			if !slices.Equal(named, row.want) {
-				t.Fatalf("over two minutes the listener named %s at %v, want %v:\n%s", row.name, named, row.want, logs.String())
+			if want := []time.Duration{0, 30 * time.Second, time.Minute, 90 * time.Second, 2 * time.Minute}; !slices.Equal(named, want) {
+				t.Fatalf("over two minutes the listener named %s at %v, want %v:\n%s", row.name, named, want, logs.String())
 			}
 		})
 	}
+}
+
+func TestAColdListenerOnAnOperatorMadeHubKnowsNoListBeforeTheFirstSyncedListing(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true, operatorMade: true})
+	const claimant = "ses_operator_made_claimant"
+	token := rig.namedToken(claimant, "INFRA")
+	requireUnknown := func(role, over string) {
+		t.Helper()
+		rig.private.refresh(t.Context())
+		if absent, unknown := rig.private.absent(), rig.private.unknown(); absent != 0 || unknown != 1 {
+			t.Errorf("%s: envoy_private_projects_absent reads %d and envoy_private_projects_unknown %d, want 0 and 1", over, absent, unknown)
+		}
+		requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, role), "the INFRA token's claim of a PUB role over "+over)
+	}
+	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
+	requireUnknown("legion-pub-pub-1-architect", "a missing bucket")
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of INFRA's role")
+	requireStatus(t, rig.callShared(t, http.MethodGet, "/v1/sessions", ""), http.StatusOK, "control: the shared bearer's list of sessions")
+	bucket := createUnsyncedBucket(t, rig.harness.client.JS())
+	requireUnknown("legion-pub-pub-2-architect", "a bucket with no completion marker")
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+		t.Fatal(err)
+	}
+	rig.read(t)
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-3-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the bucket is finished")
 }
 
 func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
@@ -744,13 +802,6 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 		}
 		if got := rig.private.unknown(); got != unknown {
 			t.Errorf("%s: envoy_private_projects_unknown reads %d, want %d", what, got, unknown)
-		}
-	}
-	requireUnknown := func(answer *httptest.ResponseRecorder, what string) {
-		t.Helper()
-		requireStatus(t, answer, http.StatusServiceUnavailable, what)
-		if !strings.Contains(answer.Body.String(), privateProjectsUnknown) || answer.Header().Get("Retry-After") != "1" {
-			t.Errorf("%s answered %s (Retry-After %q), want private_projects_unknown, Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
 		}
 	}
 	rig.private.refresh(t.Context())
@@ -800,7 +851,7 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	}
 	rig.private.refresh(t.Context())
 	requireGauges("an unsynced bucket after a synced listing", 0, 1)
-	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
+	requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
 	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
 		t.Fatal(err)
 	}
@@ -810,7 +861,7 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	}
 	rig.private.refresh(t.Context())
 	requireGauges("a missing bucket after a synced listing", 0, 1)
-	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
+	requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
 }
 
 func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {

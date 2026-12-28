@@ -75,7 +75,6 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
 		fallbackRetry:           from.fallbackRetry,
-		recordWatchLastRetry:    from.recordWatchLastRetry,
 		log:                     from.log,
 	}
 	to.callWait.Store(from.callWait.Load())

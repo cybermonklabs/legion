@@ -425,9 +425,3 @@ func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.
 	}
 	return pacing
 }
-
-func periodCap(env settingValues, target *time.Duration) error {
-	limit, err := envconf.PeriodCap(env.lookup, periodCapSetting)
-	*target = limit
-	return err
-}

@@ -163,7 +163,7 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 	missing := &missingBuckets{}
 	done := make(chan error, 1)
 	go func() {
-		done <- awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, listenerCopiedBuckets(false), missing, missingBucketLogInterval)
+		done <- awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, listenerCopiedBuckets(false), missing)
 	}()
 	within := 3*slowRead + 2*bucketWaitInterval
 	select {
@@ -427,7 +427,7 @@ func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- awaitCopiedBucketsOn(ctx, logger, client.JS(), []string{bucket}, &missingBuckets{}, missingBucketLogInterval, fake)
+		done <- awaitCopiedBucketsOn(ctx, logger, client.JS(), []string{bucket}, &missingBuckets{}, fake)
 	}()
 	const backoff = bus.CopiedBucketNoGrantBackoff
 	fake.AwaitArmedAt(t, "start's first wait", start.Add(bucketWaitInterval))

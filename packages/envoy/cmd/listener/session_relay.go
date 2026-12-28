@@ -226,7 +226,6 @@ type sessionRelays struct {
 	floorReadInterval time.Duration
 	clock             clock.Clock
 	nakDelay          time.Duration
-	copyNakDelayMax   time.Duration
 	missingCopiesMu   sync.Mutex
 	missingCopies     pace.Repeat
 	handOverWait      time.Duration
@@ -842,8 +841,6 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		replyPrefix:       inbox + ".",
 		pauseFirst:        listenerRelayPauseFirst,
 		nakDelay:          relayNakDelay,
-		copyNakDelayMax:   cfg.relayCopyNakDelayMax,
-		missingCopies:     pace.Repeat{Every: cmp.Or(cfg.missingStoreLog, missingStoreLogEvery)},
 		pauseMax:          relayPauseMax,
 		receiptWait:       listenerRelayReceiptWait,
 		doneRangesBound:   relayDoneRangesBound,
@@ -2286,7 +2283,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameHold:
 			continue
 		case frameGiveBack:
-			if err := msg.NakWithDelay(m.nakDelayFor(msg.Delivered)); err != nil {
+			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
 				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 			}
@@ -2486,7 +2483,7 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 }
 
 func (m *sessionRelays) giveBackWithheld(sessionID string, msg bus.SessionMessage, err error) {
-	nakErr := msg.NakWithDelay(m.nakDelayFor(msg.Delivered))
+	nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
 	m.repositoryGapsMu.Lock()
 	if m.givenBack == nil {
 		m.givenBack = map[string]int{}
@@ -2704,23 +2701,15 @@ func (m *sessionRelays) release(run *relayRun) (int, error) {
 	return bus.ReturnMessages("the relay of session "+run.sessionID, held)
 }
 
-func relayNakDelayFor(first, ceiling time.Duration, delivered uint64) time.Duration {
+func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 	if delivered == 0 || first <= 0 {
-		return ceiling
+		return relayNakDelayMax
 	}
 	shift := delivered - 1
-	if first > ceiling>>shift {
-		return ceiling
+	if first > relayNakDelayMax>>shift {
+		return relayNakDelayMax
 	}
 	return first << shift
-}
-
-func (m *sessionRelays) nakDelayFor(delivered uint64) time.Duration {
-	return relayNakDelayFor(m.nakDelay, relayNakDelayMax, delivered)
-}
-
-func (m *sessionRelays) copyNakDelayFor(delivered uint64) time.Duration {
-	return relayNakDelayFor(m.nakDelay, cmp.Or(m.copyNakDelayMax, relayNakDelayMax), delivered)
 }
 
 func (r *relayRun) relock(at time.Time) {
@@ -2734,12 +2723,9 @@ func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bo
 }
 
 func (m *sessionRelays) giveBackUnresolvedCopy(run *relayRun, msg bus.SessionMessage, err error) (named bool, nakErr error) {
-	delay, repeat := m.copyNakDelayFor(msg.Delivered), false
+	delay, repeat := relayNakDelayFor(m.nakDelay, msg.Delivered), false
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		m.missingCopiesMu.Lock()
-		if delay < m.nakDelayFor(msg.Delivered) {
-			delay = min(delay, m.missingCopies.Every/2)
-		}
 		repeat = m.missingCopies.Due(m.clk().Now(), delay)
 		m.missingCopiesMu.Unlock()
 	}
@@ -2898,7 +2884,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		frame.probeReply = reply
 		frame.probeReceipt = owesReceipt
 		if reply == bus.RelayReplyNak {
-			frame.nakUntil = m.clk().Now().Add(m.nakDelayFor(frame.delivered))
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
 		}
 		select {
 		case frame.run.replied <- struct{}{}:
@@ -2925,7 +2911,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			err = frame.acker.Ack()
 		}
 	case reply == bus.RelayReplyNak:
-		err = frame.acker.NakWithDelay(m.nakDelayFor(frame.delivered))
+		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
 		if frame.gapMark != "" {
 			m.scheduleReMark(frame.run.sessionID)
 		}

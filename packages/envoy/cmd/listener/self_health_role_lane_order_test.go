@@ -92,7 +92,6 @@ func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testi
 					},
 					func() { stopped.Store(true) },
 					roleLaneProbePeriod,
-					roleLaneProbePeriod,
 					3,
 				)
 			}()

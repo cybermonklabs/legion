@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -70,7 +71,7 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 			return seed, true
 		}
 		return "", false
-	}, 0)
+	})
 	require.NoError(t, err)
 	t.Cleanup(bucket.Close)
 	testwait.Eventually(t, "the writer's connection to come up", bucket.Connected)
@@ -234,8 +235,7 @@ func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 // Missing provisioning is logged once per state change, and a later provision lets the writer run.
 func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
-	writer := r.writer(time.Hour, nil)
-	writer.LogEvery = 2 * time.Hour
+	writer := r.writer(Interval, nil)
 	for range 3 {
 		writer.pass(t.Context())
 	}
@@ -261,4 +261,36 @@ func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
 	writer.pass(t.Context())
 	require.Equal(t, 2, strings.Count(r.logs.String(), missing))
+}
+
+func TestTheWriterNamesAMissingBucketAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		cause error
+		line  string
+		want  []time.Duration
+	}{
+		{"a missing bucket", nats.ErrBucketNotFound, "waits for topology provisioning", []time.Duration{0, time.Minute, 2 * time.Minute}},
+		{"a refused bucket, which is not missing", envoybus.ErrRefused, "refuses Dispatch the private-projects bucket", []time.Duration{0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				logs := &logtest.Buffer{}
+				logger := slog.New(slog.NewTextHandler(logs, nil))
+				writer := &Writer{}
+				start := time.Now()
+				var named []time.Duration
+				for written := 0; time.Since(start) <= 2*time.Minute; synctest.Sleep(Interval) {
+					writer.report(logger, row.cause)
+					if got := strings.Count(logs.String(), row.line); got > written {
+						written = got
+						named = append(named, time.Since(start))
+					}
+				}
+				require.Equal(t, row.want, named, logs.String())
+			})
+		})
+	}
 }

@@ -28,7 +28,6 @@ type intakeTuning struct {
 	headWriteRedeliverAfter time.Duration
 	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
 	fallbackRetry           time.Duration
-	recordWatchLastRetry    time.Duration
 	callWait                atomic.Int64
 	drainWait               atomic.Int64
 	stopArmed               atomic.Pointer[func()]
@@ -55,7 +54,6 @@ func newIntakeTuning() *intakeTuning {
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,
 		fallbackRetry:           intakeFallbackRetry,
-		recordWatchLastRetry:    RecordWatchLastRetry,
 		log:                     slog.Default(),
 	}
 	tuning.callWait.Store(int64(bus.ConnLockWait))
@@ -103,12 +101,6 @@ func WithShortTestHolds(enabled bool) IntakeOption {
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
 func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
-}
-
-// WithRecordWatchLastRetry sets the longest the CI record watch waits before it tries again to
-// attach, a positive wait (RecordWatchLastRetry by default).
-func WithRecordWatchLastRetry(wait time.Duration) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.recordWatchLastRetry = wait }
 }
 
 // WithFencedHold fences the handling of what the durable delivers by its hold's generation: each

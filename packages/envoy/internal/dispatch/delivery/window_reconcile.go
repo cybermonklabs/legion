@@ -67,7 +67,6 @@ type WindowReconcile struct {
 	mergeableMore       bool
 	events              WindowEventFeed
 	verdictAppID        string
-	period              time.Duration
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -77,7 +76,7 @@ type WindowReconcile struct {
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci cievents.Reader, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real(),
-		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow, period: WindowReconcileInterval}
+		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -216,14 +215,13 @@ const (
 )
 
 // Run runs the reconcile until ctx ends. The ordinary repair passes and refreshes share one
-// woken loop (duty.RunWoken) and one lease. The repair passes run every interval,
-// WindowReconcileInterval where it is zero. A shorter one, which only a test sets (the server's
-// DISPATCH_PERIOD_CAP and DISPATCH_TEST_LEASE_INTERVAL), moves no bound of a pass, and a limit
-// counted in passes keeps its time (passesOver). Attempts on that loop start at least a gap apart:
-// windowWakeGap, or the interval where that is shorter. The schedule and retries use the
-// reconcile's clock. The lease is duty.ExclusiveFenced's, and each write of a pass or a refresh is
-// fenced by its generation (duty.BeginFenced), so a holder that lost the lease writes nothing once
-// a later holder has taken it.
+// woken loop (duty.RunWoken) and one lease. A nonzero interval, which only a test sets (the
+// server's DISPATCH_TEST_LEASE_INTERVAL), sets both the repair-pass period and the minimum attempt
+// gap on that loop, but no bound of a pass. Zero uses WindowReconcileInterval for the period and
+// windowWakeGap for the gap: attempts on that loop start at least the gap apart. The schedule and
+// retries use the reconcile's clock. The lease is duty.ExclusiveFenced's, and each write of a pass
+// or a refresh is fenced by its generation (duty.BeginFenced), so a holder that lost the lease
+// writes nothing once a later holder has taken it.
 //
 //   - A Repair at start and every interval after, under duty.ExclusiveFenced with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
@@ -259,9 +257,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	if r == nil || len(r.repos) == 0 {
 		return
 	}
-	interval = cmp.Or(interval, WindowReconcileInterval)
-	gap := min(interval, windowWakeGap)
-	r.period = interval
+	gap := interval
+	if interval == 0 {
+		interval, gap = WindowReconcileInterval, windowWakeGap
+	}
 	if len(r.readiness) != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)

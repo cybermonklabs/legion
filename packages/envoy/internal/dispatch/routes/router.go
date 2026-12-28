@@ -169,7 +169,6 @@ type AppContextOptions struct {
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
 	ListenerTakeoverWindow       time.Duration
-	IntentRetryMax               time.Duration
 	DefineBound                  time.Duration
 	GoingFrozenSearch            *api.GoingFrozenSearch
 	GoingRunEvents               *api.GoingRunEventSignal
@@ -307,7 +306,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		RouteRosterTTL:               opts.RouteRosterTTL,
 		CredentialCheck:              opts.CredentialCheck,
 		ListenerTakeoverWindow:       opts.ListenerTakeoverWindow,
-		IntentRetryMax:               opts.IntentRetryMax,
 		DefineBound:                  opts.DefineBound,
 		GoingFrozenSearch:            opts.GoingFrozenSearch,
 		GoingRunEvents:               opts.GoingRunEvents,

@@ -43,7 +43,6 @@ import (
 type startupState struct {
 	env         settingValues
 	boot        bootConfig
-	periods     dispatchPeriods
 	envoyConfig *config.EnvoyConfig
 	serverURL   string
 	dataDir     string
@@ -117,6 +116,7 @@ type startupState struct {
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
+	ciReconcileInterval    time.Duration
 	ciRecordClock          clock.Clock
 	ciInstance             *registeredInstance
 	ciPollingAvailable     bool
