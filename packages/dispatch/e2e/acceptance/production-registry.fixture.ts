@@ -1,20 +1,22 @@
 import { digest, namesFor, type Receipt } from "./production-read-receipt";
 import {
+  type RegistryBeforePhase,
   type RegistryEvidence,
   type RegistryPhase,
   type RegistryRead,
+  type RegistrySample,
+  registryAfterPhase,
   registryRead,
   registryRequest,
 } from "./production-registry-evidence";
 
-export function fixtureRegistryEvidence(
+export function fixtureRegistrySample(
   runId: string,
   origin: string,
   issue: string | null,
   phase: RegistryPhase,
-  served: RegistryRead["served"] = { version: 23, creatable: 18 },
-  artifactId?: string
-): RegistryEvidence {
+  served: RegistryRead["served"] = { version: 23, creatable: 18 }
+): RegistrySample {
   const request = registryRequest(runId, origin, issue, phase);
   const { requestRef, outputRef } = namesFor(request, 1);
   const capturedAt = Date.now();
@@ -45,16 +47,31 @@ export function fixtureRegistryEvidence(
     stdoutBase64,
     requestedAt: capturedAt,
     capturedAt,
-    ...(artifactId === undefined
-      ? {}
-      : {
-          socket: {
-            artifactId,
-            ...served,
-            documentSince: 1,
-            scope: "read-write",
-            observedAt: capturedAt,
-          },
-        }),
+  };
+}
+
+export function fixtureRegistryEvidence(
+  runId: string,
+  origin: string,
+  issue: string | null,
+  phase: RegistryBeforePhase,
+  served: RegistryRead["served"] = { version: 23, creatable: 18 },
+  artifactId: string
+): RegistryEvidence {
+  const sample = fixtureRegistrySample(runId, origin, issue, phase, served);
+  const after =
+    issue === null
+      ? undefined
+      : fixtureRegistrySample(runId, origin, issue, registryAfterPhase(phase), served);
+  return {
+    ...sample,
+    socket: {
+      artifactId,
+      ...served,
+      documentSince: 1,
+      scope: "read-write",
+      observedAt: sample.capturedAt,
+    },
+    ...(after === undefined ? {} : { after }),
   };
 }
