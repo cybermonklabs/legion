@@ -16,7 +16,7 @@ const (
 	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
 	readerTaskRunStartsGrantVersion      = 20261226015608
 	readerRunReportsGrantVersion         = 20261227104800
-	readerNewestOnMainAtTheCutoversMerge = 20261226082000
+	readerNewestOnMainAtTheCutoversMerge = 20261227194016
 )
 
 var dispatchReaderNeverRead = []string{
