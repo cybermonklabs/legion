@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's request chain no longer chooses by a route's name. The hidden-target layer holds a
+  comment create to the issue it states (`SeenTarget`), and every other route to what its path or
+  IDs name: a thread's read mark, an ask by its id or a mark. The server refuses at start a route
+  that states a target it derives. The service-token admission reads the service-account setting
+  from the route's caller kind in place of four lists of route names, and the privacy stores'
+  reach is held to the privacy-state routes whose caller kind is the privacy store's. The four
+  `/agents/{session_id}/artifacts` routes state the session whose project their write belongs to
+  (`ProjectOf`), and a refused past-time answer takes its error's version from its route rather
+  than from its name. No answer, OpenAPI document or route index changes.
+time: 2026-12-28T07:00:00Z
+custom:
+    Issue: INFRA-7486

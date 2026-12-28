@@ -242,6 +242,7 @@ type routeRow struct {
 	Judge               *JudgeAdmission
 	PublisherReads      bool
 	DeploysScope        bool
+	SeenTarget          SeenTarget
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -337,6 +338,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
+		SeenTarget: declaration.SeenTarget, ProjectOf: declaration.ProjectOf,
 	}
 	switch {
 	case declaration.HandlerKey != "":
@@ -344,7 +346,9 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	case declaration.Handler != nil:
 		row.Handler = s.bound(declaration.Handler)
 	}
-	row.ProjectOf = projectPathOf(row.Pattern)
+	if row.ProjectOf == projectPathNone {
+		row.ProjectOf = projectPathOf(row.Pattern)
+	}
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
