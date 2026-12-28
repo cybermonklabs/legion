@@ -18,8 +18,8 @@ workspace_sources(
 )
 
 workspace_sources(
-    name = "go_validations",
-    kind = "go_validation",
+    name = "go_files_tree",
+    kind = "go_files",
 )
 
 workspace_sources(
