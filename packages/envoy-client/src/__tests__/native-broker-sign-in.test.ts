@@ -10,6 +10,8 @@ import {
 import type { TokenAnswer } from "@legion/contracts/envoy-native";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { until } from "@legion/test-fixtures/wait";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { StandInBroker } from "../../test/native/stand-in-broker";
 import {
   NATS_START_HOOK_MS,
@@ -108,5 +110,41 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a sign-in at the broker", () =>
     await until("the word", () => seen.length > 0);
     await signed.connection.flush();
     expect([seen, signed.connection.stats().inMsgs]).toEqual([["changed"], 0]);
+  });
+
+  test("closes a connection whose rights change after it presents its token, and opens another", async () => {
+    const broker = new StandInBroker(rightsTo("ACME"));
+    const credential = broker.credential();
+    const presented: unknown[] = [];
+    const changeRights = () => {
+      broker.token = 2;
+      broker.authority = rightsTo("ACME", "OPS");
+      void credential.renew();
+    };
+    const dialled: NatsConnection[] = [];
+    const signed = await brokerSignIn({
+      credential: () => ({
+        ...credential,
+        authenticator: () => {
+          const auth = credential.authenticator();
+          presented.push(auth);
+          if (presented.length === 1) queueMicrotask(changeRights);
+          return auth;
+        },
+      }),
+      servers: [server.url],
+      connectionName: "a host",
+      warn: () => {},
+      dial: async (options) => {
+        const connection = await connect(options);
+        dialled.push(connection);
+        return connection;
+      },
+    })();
+    signedIn.push(signed);
+    expect(presented).toEqual([{ auth_token: "token-1" }, { auth_token: "token-2" }]);
+    expect(signed.rights?.projects).toEqual(["ACME", "OPS"]);
+    expect(dialled.map((each) => each.isClosed())).toEqual([true, false]);
+    expect(signed.connection === dialled[1]).toBe(true);
   });
 });

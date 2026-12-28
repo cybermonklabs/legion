@@ -90,6 +90,7 @@ _LONG = [
 _NATIVE_ROLES_HUB = ["src/__tests__/native-roles-hub.test.ts"]
 
 _NATS_LIVE = [
+    "src/__tests__/native-broker-sign-in.test.ts",
     "src/__tests__/native-role-links.test.ts",
     "src/__tests__/nats-auth.test.ts",
     "src/__tests__/session-reply-grant.test.ts",

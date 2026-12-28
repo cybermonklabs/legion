@@ -244,6 +244,8 @@ export function readAnswered(
   if (holder?.session !== lease.me.session || holder.client_instance_id !== lease.me.process) {
     if (lease.epoch === undefined && lease.denied) return change({ ...lease, leaving: undefined });
     if (lease.asked === "due") return change(unheld(lease), undefined, lost(lease));
+    const isFree = holder === null && lease.epoch === undefined && !isAfterLoss;
+    if (isFree && lease.wanted) return change(claimSoon(lease, now, random));
     return heldByOther(lease, holder ?? undefined, now, random);
   }
   if (holder.handed_back)

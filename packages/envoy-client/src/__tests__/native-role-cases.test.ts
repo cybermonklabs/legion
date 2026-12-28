@@ -695,6 +695,20 @@ describe("claims", () => {
     }
   });
 
+  test("K4: a claim by force that names no epoch gets no answer, and nobody holds the role", async () => {
+    for (const fault of [{ request: "lost" }, { answer: { raw: UNAVAILABLE } }] as const) {
+      const bench = await held();
+      void bench.program.mail.release(REVIEWER, "release");
+      await bench.run(1);
+      bench.service.plan("claim", fault);
+      bench.hears();
+      bench.program.mail.take(REVIEWER);
+      await bench.run(5 * MINUTE);
+      expect(bench.hears()).toEqual(["reviewer held"]);
+      expect(bench.service.role("reviewer").holder?.session).toBe(SESSION);
+    }
+  });
+
   test("K5", async () => {
     const bench = await held();
     bench.service.plan("release", { answer: { lateBy: 2_000 } });
