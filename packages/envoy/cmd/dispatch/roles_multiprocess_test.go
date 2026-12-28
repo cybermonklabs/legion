@@ -4651,6 +4651,24 @@ func awaitBM25BatchBehind(t *testing.T, database *store.Store, blocker int32, ta
 	})
 }
 
+// awaitNewLines returns a wait until p logs each line once more than it had at this call: a boot's own
+// connections can pause and continue a fill before the test loads the database.
+func awaitNewLines(p *dispatchProcess, lines ...string) func(*testing.T) {
+	had := make([]int, len(lines))
+	for i, line := range lines {
+		had[i] = len(p.logLines(line))
+	}
+	return func(t *testing.T) {
+		t.Helper()
+		for i, line := range lines {
+			testwait.Until(t, fmt.Sprintf("a new line %q", line), func() (int, bool) {
+				count := len(p.logLines(line))
+				return count, count > had[i]
+			})
+		}
+	}
+}
+
 //nolint:paralleltest // the paused phase observes a child process across the one-second pause sampler.
 func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	dispatchSlots.reserve(t, 1)
@@ -4668,13 +4686,16 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	p.waitHealthy(t)
 	step.through(t, ids[0])
 	awaitBM25BatchBehind(t, database, blocker, tag, "bm25-load-01")
+	paused := awaitNewLines(p, keywordPauseLines.Paused, bm25CountsPauseLines.Paused)
+	continued := awaitNewLines(p, keywordPauseLines.Continues, bm25CountsPauseLines.Continues)
 	release := startFillDatabaseLoad(t, database)
 	requireFillSignal(t, database, true)
+	testwait.Span(t, 1100*time.Millisecond, "Each fill waits in a batch and acts on its last load read for one second. Past that second its next batch reads the load above.")
 	step.release(t)
 	if err := gate.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	p.WaitForOutput(t, keywordPauseLines.Paused, bm25CountsPauseLines.Paused)
+	paused(t)
 	before := readWorkerFillProgress(t, database)
 	if before.keyword < ids[0] || before.keyword >= ids[len(ids)-1] || before.id == "" || before.done || before.counted {
 		t.Fatalf("the fills paused at %+v; want each with a committed batch and work still owed", before)
@@ -4686,7 +4707,7 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	}
 	release()
 	requireFillSignal(t, database, false)
-	p.WaitForOutput(t, keywordPauseLines.Continues, bm25CountsPauseLines.Continues)
+	continued(t)
 	requireWorkerFillsDone(t, database, ids[len(ids)-1])
 	textversionstest.AwaitRowsUntil(t, database, ids, nil)
 }
