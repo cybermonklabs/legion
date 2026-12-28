@@ -1,4 +1,11 @@
-import { type ReactNode, useMemo } from "react";
+import {
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
@@ -35,6 +42,7 @@ interface ThreadListProps {
   onToggleResolved(): void;
   pendingActionIds: ReadonlySet<string>;
   resolvedThreads: Thread[];
+  reviewRegion?: RefObject<HTMLElement | null>;
   foldedAskCount: number;
   selectedItemId?: string;
   showResolved: boolean;
@@ -102,6 +110,7 @@ export function ThreadList({
   owner,
   pendingActionIds,
   resolvedThreads,
+  reviewRegion,
   foldedAskCount,
   selectedItemId,
   showResolved,
@@ -116,12 +125,60 @@ export function ThreadList({
     [threads]
   );
   const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
-  const { cardRef, height, region, topOf } = useCardStack(
+  const { cardRef, drawnCards: drawnAnchored, height, holdLayout, region, topOf } = useCardStack(
     anchored,
     threadKey,
     placementOf,
-    anchorElementFor
+    anchorElementFor,
+    reviewRegion
   );
+  const stopPress = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => stopPress.current?.(), []);
+
+  const holdPlacement = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (
+      event.button !== 0 ||
+      !event.isPrimary ||
+      !(event.target instanceof Node) ||
+      !event.currentTarget.contains(event.target)
+    ) {
+      return;
+    }
+    const thawLayout = holdLayout();
+    if (thawLayout === undefined) return;
+    const { pointerId } = event;
+    stopPress.current?.();
+    const pressEnd = new AbortController();
+    let afterRelease: number | undefined;
+    const stop = () => {
+      window.clearTimeout(afterRelease);
+      pressEnd.abort();
+      stopPress.current = undefined;
+    };
+    const finish = () => {
+      stop();
+      thawLayout();
+    };
+    const release = () => {
+      afterRelease ??= window.setTimeout(finish, 0);
+    };
+    const releasePointer = (up: PointerEvent) => {
+      if (up.pointerId === pointerId) release();
+    };
+    const recoverMissedRelease = (move: PointerEvent) => {
+      if (move.pointerId === pointerId && (move.buttons & 1) === 0 && afterRelease === undefined) {
+        finish();
+      }
+    };
+    const capture = { capture: true, signal: pressEnd.signal };
+    window.addEventListener("pointerup", releasePointer, capture);
+    window.addEventListener("pointercancel", releasePointer, capture);
+    window.addEventListener("pointermove", recoverMissedRelease, capture);
+    window.addEventListener("contextmenu", release, capture);
+    window.addEventListener("dragend", release, capture);
+    window.addEventListener("blur", release, { signal: pressEnd.signal });
+    stopPress.current = stop;
+  };
 
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard
@@ -151,7 +208,7 @@ export function ThreadList({
 
   return (
     <div className="space-y-3">
-      {anchored.length === 0 ? null : (
+      {drawnAnchored.length === 0 ? null : (
         <section
           aria-label="Anchored comments"
           className="relative"
@@ -160,9 +217,10 @@ export function ThreadList({
             minHeight: height,
           }}
         >
-          {anchored.map((thread) => (
+          {drawnAnchored.map((thread) => (
             <div
               key={thread.key}
+              onPointerDownCapture={holdPlacement}
               ref={cardRef(thread.key)}
               style={{
                 left: 0,

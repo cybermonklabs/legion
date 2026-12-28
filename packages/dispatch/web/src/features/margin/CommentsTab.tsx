@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useCallback, useMemo } from "react";
+import { memo, type ReactNode, useCallback, useMemo, useRef } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -243,6 +243,7 @@ export function CommentsTab({
   threads,
   viewerLogin,
 }: CommentsTabProps): ReactNode {
+  const reviewRegion = useRef<HTMLElement>(null);
   const decided = commentsError
     ? []
     : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
@@ -280,6 +281,7 @@ export function CommentsTab({
         aria-busy={arriving || undefined}
         aria-label="Margin review items"
         className="space-y-3"
+        ref={reviewRegion}
       >
         {askRows}
         {onRetryAnsweredAsk === undefined ? null : (
@@ -317,6 +319,7 @@ export function CommentsTab({
               onToggleResolved={onToggleResolved}
               pendingActionIds={pendingActionIds}
               resolvedThreads={resolvedThreads}
+              reviewRegion={reviewRegion}
               selectedItemId={selectedItemId}
               foldedAskCount={foldedAskCount}
               showResolved={showResolved}

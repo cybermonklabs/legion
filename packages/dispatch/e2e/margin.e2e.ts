@@ -27,10 +27,13 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
+import { nextFrames } from "./frames";
 import { commentWithBody } from "./margin-helpers";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, test } from "./test";
+import { holdReads, readAnswered } from "./single-reads";
+import { type Browser, expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { pressFinger } from "./touch";
 import { asUser } from "./users";
 
 const session = {
@@ -96,6 +99,538 @@ test("the Spec margin reads its thread and replies without downloading unanchore
     await context.close();
   }
 });
+
+async function pressThroughMarkArrival(
+  browser: Browser,
+  testInfo: TestInfo,
+  pointerType: "mouse" | "touch"
+): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const quote = "The pressed comment belongs here.";
+  const otherQuote = "The other comment belongs here.";
+  const contextParagraphs = Array.from({ length: 8 }, (_, i) => `Context paragraph ${i + 1}.`);
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [...contextParagraphs, quote, otherQuote].join("\n\n"),
+    title: "Late margin marks",
+  });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote },
+    body: "Pressed margin comment",
+  });
+  const other = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: otherQuote },
+    body: "Other margin comment",
+  });
+  const markId = root.anchor?.mark_id ?? "";
+  expect(markId).not.toBe("");
+  const context = await asUser(browser, "alice", { hasTouch: pointerType === "touch" });
+  try {
+    const page = await context.newPage();
+    const transport = await documentTransport(page, { holding: true });
+    await page.addInitScript((id) => {
+      window.__dispatchPlacementReport = (report) => {
+        if (report.marks.has(id)) document.documentElement.dataset.testReportedMark = id;
+      };
+    }, markId);
+    const mark = markSpan(page, markId);
+    const card = marginCard(page, root.id);
+    const otherCard = marginCard(page, other.id);
+    const toggle = card.getByRole("button", { expanded: false });
+    const pageRoot = page.locator("html");
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect.poll(() => transport.clientFrames().length).toBeGreaterThan(0);
+    await expect(otherCard).toHaveAttribute("aria-expanded", "false");
+    await expect(mark).toHaveCount(0);
+    await expect(pageRoot).not.toHaveAttribute("data-test-reported-mark", markId);
+    const point = await marginPressPoint(toggle);
+    let releasePress: () => Promise<void>;
+    if (pointerType === "touch") {
+      await toggle.evaluate((button) => {
+        button.addEventListener(
+          "pointerup",
+          (event) => {
+            if (
+              event instanceof PointerEvent &&
+              event.isTrusted &&
+              event.isPrimary &&
+              event.pointerType === "touch"
+            ) {
+              document.documentElement.dataset.testTouchReleased = "true";
+            }
+          },
+          { once: true }
+        );
+      });
+      const finger = await pressFinger(page, point);
+      releasePress = () => finger.lift();
+    } else {
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      releasePress = () => page.mouse.up();
+    }
+    await expect(toggle).toHaveAttribute("data-test-press-type", pointerType);
+    await expect(card).toHaveAttribute("aria-expanded", "false");
+    expect(await transport.release()).toBeGreaterThan(0);
+    await expect(pageRoot).toHaveAttribute("data-test-reported-mark", markId);
+    await expect(mark).toBeVisible();
+    await nextFrames(page);
+    const markY = await mark.evaluate((element) => element.getBoundingClientRect().top);
+    expect(markY - point.y).toBeGreaterThan(80);
+    const atRelease = await card.evaluate(
+      (element, { x, y }) => ({
+        expanded: element.getAttribute("aria-expanded"),
+        cardY: element.getBoundingClientRect().top,
+        threadAtPointer:
+          document
+            .elementFromPoint(x, y)
+            ?.closest("[data-margin-item]")
+            ?.getAttribute("data-margin-item") ?? null,
+      }),
+      point
+    );
+    expect(atRelease.expanded).toBe("false");
+    await releasePress();
+    await testInfo.attach("margin pointer sequence", {
+      body: JSON.stringify({ pressed: root.id, other: other.id, point, markY, atRelease }),
+      contentType: "application/json",
+    });
+    if (pointerType === "touch") {
+      expect(
+        atRelease.threadAtPointer,
+        "the pressed comment remains under the touch as its mark arrives"
+      ).toBe(root.id);
+      await expect(pageRoot).toHaveAttribute("data-test-touch-released", "true");
+    }
+    await expect(card, "the first release opens the pressed comment").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    await expect(otherCard).toHaveAttribute("aria-expanded", "false");
+    await expect
+      .poll(async () => {
+        const cardY = await card.evaluate((element) => element.getBoundingClientRect().top);
+        const currentMarkY = await mark.evaluate((element) => element.getBoundingClientRect().top);
+        return Math.abs(cardY - currentMarkY);
+      })
+      .toBeLessThan(8);
+  } finally {
+    await context.close();
+  }
+}
+
+// SLOW(>=2s): signed-in page startup and a live document sync between pointer down and up.
+test("a margin press opens its comment when marks arrive before release @webkit @firefox", async ({
+  browser,
+}, testInfo) => {
+  await pressThroughMarkArrival(browser, testInfo, "mouse");
+});
+
+// SLOW(>=2s): signed-in page startup and a live document sync during a native touch.
+test("a margin touch opens its comment when marks arrive before release", async ({
+  browser,
+}, testInfo) => {
+  await pressThroughMarkArrival(browser, testInfo, "touch");
+});
+
+test("the keyboard opens an anchored margin comment while its mark is unavailable", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "Missing mark",
+  });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Available before the document",
+  });
+  const markId = root.anchor?.mark_id ?? "";
+  expect(markId).not.toBe("");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const transport = await documentTransport(page, { holding: true });
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect.poll(() => transport.clientFrames().length).toBeGreaterThan(0);
+    const card = marginCard(page, root.id);
+    const mark = markSpan(page, markId);
+    const toggle = card.getByRole("button", { expanded: false });
+    await expect(toggle).toBeInViewport();
+    await expect(mark).toHaveCount(0);
+    await toggle.focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(toggle).not.toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(card).toHaveAttribute("aria-expanded", "true");
+    await expect(mark).toHaveCount(0);
+    expect(transport.serverFrames()).toHaveLength(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a signed-in page loads the document and positions the collapsed card.
+test("an anchored margin comment aligns to its mark without a press", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const quote = "A comment goes beside this sentence.";
+  const paragraphs = Array.from({ length: 8 }, (_, i) => `Reading paragraph ${i + 1}.`);
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [...paragraphs, quote].join("\n\n"),
+    title: "Ordinary margin placement",
+  });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote },
+    body: "A collapsed comment beside its mark",
+  });
+  const markId = root.anchor?.mark_id ?? "";
+  expect(markId).not.toBe("");
+  await page.goto(`/issues/${issue.key}/spec`);
+  const card = marginCard(page, root.id);
+  const mark = markSpan(page, markId);
+  const stack = page.getByRole("region", { name: "Anchored comments" });
+  await expect(card).toBeVisible();
+  await expect(mark).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [stackY, cardY, markY] = await Promise.all([
+        stack.evaluate((element) => element.getBoundingClientRect().top),
+        card.evaluate((element) => element.getBoundingClientRect().top),
+        mark.evaluate((element) => element.getBoundingClientRect().top),
+      ]);
+      return markY - stackY > 80 && Math.abs(cardY - markY) < 8;
+    })
+    .toBe(true);
+  await expect(card).toHaveAttribute("aria-expanded", "false");
+});
+
+async function marginPressPoint(toggle: Locator): Promise<{ x: number; y: number }> {
+  await expect(toggle).toBeInViewport();
+  return toggle.evaluate((button) => {
+    button.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (
+          event instanceof PointerEvent &&
+          event.isTrusted &&
+          event.isPrimary &&
+          event.button === 0
+        ) {
+          button.setAttribute("data-test-press-type", event.pointerType);
+        }
+      },
+      { once: true }
+    );
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  });
+}
+
+// SLOW(>=2s): the issue loads first, then three real ask rows arrive between down and up.
+test("a margin press opens its comment when asks arrive before release @webkit @firefox", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: initialMarkdown, title: "Late asks" });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Comment below incoming asks",
+  });
+  for (const index of [1, 2, 3]) {
+    await createAsk(issue.key, {
+      options: [{ label: "Yes" }, { label: "No" }],
+      question: `Decision ${index}: should this document be approved?`,
+    });
+  }
+  const context = await asUser(browser, "alice");
+  const asksHeld = Promise.withResolvers<void>();
+  try {
+    const page = await context.newPage();
+    await documentTransport(page, { holding: true });
+    await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {
+      await asksHeld.promise;
+      await route.continue();
+    });
+    await page.goto(`/issues/${issue.key}/spec`);
+    const card = marginCard(page, root.id);
+    const toggle = card.getByRole("button", { expanded: false });
+    const stack = page.getByRole("region", { name: "Anchored comments" });
+    const heading = page.getByRole("heading", { name: "Needs you" });
+    await expect(heading).toHaveCount(0);
+    const point = await marginPressPoint(toggle);
+    const stackBefore = await stack.evaluate((element) => element.getBoundingClientRect().top);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect(toggle).toHaveAttribute("data-test-press-type", "mouse");
+    asksHeld.resolve();
+    await expect(heading).toBeVisible();
+    await nextFrames(page);
+    const stackAfter = await stack.evaluate((element) => element.getBoundingClientRect().top);
+    expect(stackAfter - stackBefore).toBeGreaterThan(80);
+    const atRelease = await card.evaluate(
+      (element, { x, y }) => ({
+        cardY: element.getBoundingClientRect().top,
+        expanded: element.getAttribute("aria-expanded"),
+        underPointer: element.contains(document.elementFromPoint(x, y)),
+      }),
+      point
+    );
+    expect(atRelease.expanded).toBe("false");
+    await page.mouse.up();
+    await testInfo.attach("margin ask sequence", {
+      body: JSON.stringify({ point, stackBefore, stackAfter, atRelease }),
+      contentType: "application/json",
+    });
+    await expect(card, "the first release opens the comment beneath arriving asks").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+  } finally {
+    asksHeld.resolve();
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the signed-in page settles, then an ask and its real replies arrive separately.
+test("a margin press opens its comment when ask replies arrive after the ask", async ({
+  page,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: initialMarkdown, title: "Late replies" });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Comment below incoming replies",
+  });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Yes" }, { label: "No" }], question: "Should we approve the document?" },
+    session
+  );
+  const replyStarts = [
+    "The first reply lists what is ready.",
+    "The second reply records the review.",
+  ];
+  for (const start of replyStarts) {
+    await createComment(
+      issue.key,
+      {
+        ask_id: ask.id,
+        body: [
+          start,
+          "The document describes the choice.",
+          "The examples cover the ordinary case.",
+          "The open question still needs an answer.",
+        ].join("\n\n"),
+      },
+      session
+    );
+  }
+  const markId = root.anchor?.mark_id ?? "";
+  expect(markId).not.toBe("");
+  const asksHeld = Promise.withResolvers<void>();
+  const askRead = (url: URL) => url.pathname === `/api/v1/asks/${ask.id}`;
+  const repliesHeld = await holdReads(page, askRead);
+  try {
+    await page.route(
+      (url) =>
+        url.pathname === "/api/v1/inbox" || url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      async (route) => {
+        await asksHeld.promise;
+        await route.continue();
+      }
+    );
+    await page.goto(`/issues/${issue.key}/spec`);
+    const card = marginCard(page, root.id);
+    const toggle = card.getByRole("button", { expanded: false });
+    const askCard = marginCard(page, ask.id);
+    const replies = askCard.getByTestId(`thread-${ask.id}`).locator("[data-reply]");
+    await expect(markSpan(page, markId)).toBeVisible();
+    await expect(askCard).toHaveCount(0);
+    const point = await marginPressPoint(toggle);
+    const measure = () =>
+      card.evaluate(
+        (element, { askId, point: { x, y } }) => {
+          const stack = element.closest('section[aria-label="Anchored comments"]');
+          const sheet = element.closest("[data-margin-sheet]");
+          if (stack === null || sheet === null) throw new Error("the comment is outside its margin");
+          const toggle = element.querySelector('button[aria-expanded="false"]');
+          const ask = sheet.querySelector(`[data-margin-item="${askId}"]`);
+          return {
+            askHeight: ask?.getBoundingClientRect().height ?? 0,
+            cardY: element.getBoundingClientRect().top,
+            expanded: element.getAttribute("aria-expanded"),
+            hitToggle: toggle?.contains(document.elementFromPoint(x, y)) ?? false,
+            focused: toggle === document.activeElement,
+            scroll: { margin: sheet.scrollTop, window: window.scrollY },
+            stackY: stack.getBoundingClientRect().top,
+          };
+        },
+        { askId: ask.id, point }
+      );
+
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect(toggle).toHaveAttribute("data-test-press-type", "mouse");
+    const before = await measure();
+    expect(before).toMatchObject({ expanded: "false", hitToggle: true });
+
+    asksHeld.resolve();
+    await expect(askCard).toBeVisible();
+    await repliesHeld.requested;
+    await expect(replies).toHaveCount(0);
+    await expect.poll(async () => (await measure()).stackY - before.stackY).toBeGreaterThan(80);
+    await nextFrames(page);
+    const afterAsk = await measure();
+    expect(afterAsk).toMatchObject({ expanded: "false", hitToggle: true, scroll: before.scroll });
+
+    const answered = readAnswered(page, askRead, 200);
+    repliesHeld.release();
+    const response = await answered;
+    expect(response.request().method()).toBe("GET");
+    await expect(replies).toHaveCount(2);
+    for (const start of replyStarts) {
+      await expect(askCard.getByText(start, { exact: true })).toBeVisible();
+    }
+    await expect.poll(async () => (await measure()).stackY - afterAsk.stackY).toBeGreaterThan(80);
+    await nextFrames(page);
+    const afterReplies = await measure();
+    await page.mouse.up();
+    await testInfo.attach("margin ask reply sequence", {
+      body: JSON.stringify({ point, before, afterAsk, afterReplies, read: response.url() }),
+      contentType: "application/json",
+    });
+    expect(afterReplies.expanded).toBe("false");
+    expect(afterReplies.scroll).toEqual(afterAsk.scroll);
+    expect(afterReplies.askHeight - afterAsk.askHeight).toBeGreaterThan(80);
+    expect(
+      afterReplies.hitToggle,
+      "the pressed toggle stays under the pointer after ask replies arrive"
+    ).toBe(true);
+    if (before.focused) {
+      expect(afterAsk.focused).toBe(true);
+      expect(afterReplies.focused).toBe(true);
+    }
+    await expect(
+      card,
+      "the first release opens the comment after ask replies arrive"
+    ).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    asksHeld.resolve();
+    repliesHeld.release();
+  }
+});
+
+for (const ending of ["touch cancellation", "a mouse release over another frame"] as const) {
+  // SLOW(>=2s): the page holds live document sync until the first press ends.
+  test(`margin placement resumes after ${ending}`, async ({ browser }, testInfo) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const quote = "The comment after the interrupted press.";
+    const paragraphs = Array.from({ length: 8 }, (_, i) => `Reading paragraph ${i + 1}.`);
+    const issue = await createIssue({
+      project: "CORE",
+      spec: [...paragraphs, quote].join("\n\n"),
+      title: "Interrupted margin press",
+    });
+    const root = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: "Comment after a press ends",
+    });
+    const markId = root.anchor?.mark_id ?? "";
+    expect(markId).not.toBe("");
+    const context = await asUser(browser, "alice", { hasTouch: ending === "touch cancellation" });
+    try {
+      const page = await context.newPage();
+      const transport = await documentTransport(page, { holding: true });
+      await page.goto(`/issues/${issue.key}/spec`);
+      const card = marginCard(page, root.id);
+      const toggle = card.getByRole("button", { expanded: false });
+      const mark = markSpan(page, markId);
+      await expect.poll(() => transport.clientFrames().length).toBeGreaterThan(0);
+      await expect(mark).toHaveCount(0);
+      const point = await marginPressPoint(toggle);
+      const witnessed = await page.evaluateHandle(() => {
+        const events: string[] = [];
+        for (const type of ["pointerup", "pointercancel", "blur"]) {
+          window.addEventListener(
+            type,
+            (event) => {
+              if (event.isTrusted) events.push(event.type);
+            },
+            true
+          );
+        }
+        return events;
+      });
+      if (ending === "touch cancellation") {
+        const cdp = await context.newCDPSession(page);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+        await expect(toggle).toHaveAttribute("data-test-press-type", "touch");
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+        expect(await witnessed.jsonValue()).toContain("pointercancel");
+      } else {
+        await page.evaluate(() => {
+          const frame = document.createElement("iframe");
+          frame.title = "Separate input frame";
+          frame.srcdoc = "<p>Outside the comment margin</p>";
+          frame.style.cssText =
+            "position:fixed;left:20px;top:100px;width:240px;height:160px;z-index:1000";
+          document.body.append(frame);
+        });
+        const frameBody = page.frameLocator('iframe[title="Separate input frame"]').locator("body");
+        await expect(frameBody.getByText("Outside the comment margin")).toBeVisible();
+        await frameBody.evaluate((body) => {
+          body.ownerDocument.addEventListener("pointerup", (event) => {
+            if (event.isTrusted) body.dataset.released = "true";
+          });
+        });
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+        await expect(toggle).toHaveAttribute("data-test-press-type", "mouse");
+        await page.mouse.move(70, 135);
+        await page.mouse.up();
+        await expect(frameBody).toHaveAttribute("data-released", "true");
+        expect(await witnessed.jsonValue()).toEqual([]);
+        await page.evaluate(() => {
+          window.addEventListener(
+            "pointermove",
+            (event) => {
+              if (event.isTrusted && event.buttons === 0) {
+                document.documentElement.dataset.testPointerReturned = "true";
+              }
+            },
+            { once: true }
+          );
+        });
+        await page.mouse.move(400, 240);
+        await expect(page.locator("html")).toHaveAttribute("data-test-pointer-returned", "true");
+      }
+      const events = await witnessed.jsonValue();
+      await testInfo.attach("margin press ending", {
+        body: JSON.stringify({ ending, point, events }),
+        contentType: "application/json",
+      });
+      expect(await transport.release()).toBeGreaterThan(0);
+      await expect(mark).toBeVisible();
+      await expect
+        .poll(
+          async () => {
+            const cardY = await card.evaluate((element) => element.getBoundingClientRect().top);
+            const markY = await mark.evaluate((element) => element.getBoundingClientRect().top);
+            return Math.abs(cardY - markY);
+          },
+          { message: "placement catches up after the press ends" }
+        )
+        .toBeLessThan(8);
+      await expect(card).toHaveAttribute("aria-expanded", "false");
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 // SLOW(>=2s): two browser contexts, three document loads and three composer round trips.
 test("the selection bar comments, suggests, and asks on marks that both users see", async ({

@@ -1,5 +1,5 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { EDITOR_SELECTOR } from "../doc/editor-attributes";
@@ -17,9 +17,11 @@ function regionOrigin(region: HTMLElement): number {
   return region.getBoundingClientRect().top + scrolled;
 }
 
-export interface CardStack {
+export interface CardStack<Card> {
   readonly cardRef: (key: string) => (element: HTMLDivElement | null) => void;
+  readonly drawnCards: readonly Card[];
   readonly height: number;
+  readonly holdLayout: () => (() => void) | undefined;
   readonly region: RefObject<HTMLElement | null>;
   readonly topOf: (key: string) => number;
 }
@@ -36,8 +38,9 @@ export function useCardStack<Card>(
   cards: readonly Card[],
   keyOf: (card: Card) => string,
   placementOf: (card: Card) => MarkPlacement | undefined,
-  elementOf: (card: Card) => HTMLElement | null
-): CardStack {
+  elementOf: (card: Card) => HTMLElement | null,
+  layoutBoundary?: RefObject<HTMLElement | null>
+): CardStack<Card> {
   const region = useRef<HTMLElement | null>(null);
   const listenToReports = usePlacementReports();
   const boxes = useRef(new Map<string, HTMLDivElement>());
@@ -48,6 +51,33 @@ export function useCardStack<Card>(
   const refs = useRef(new Map<string, (element: HTMLDivElement | null) => void>());
   const [tops, setTops] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [height, setHeight] = useState(0);
+  const [heldLayout, setHeldLayout] = useState<{
+    readonly keys: readonly string[];
+    readonly height: number;
+    readonly origin: number;
+    readonly tops: ReadonlyMap<string, number>;
+  }>();
+  const [heldOffset, setHeldOffset] = useState(0);
+  const lastHeldOffset = useRef(0);
+  const updateHeldOffset = useCallback((origin: number, beforePaint: boolean) => {
+    const element = region.current;
+    if (element === null) return;
+    const offset = origin - regionOrigin(element);
+    if (lastHeldOffset.current === offset) return;
+    lastHeldOffset.current = offset;
+    if (beforePaint) {
+      flushSync(() => setHeldOffset(offset));
+    } else {
+      setHeldOffset(offset);
+    }
+  }, []);
+  const holdLayout = () => {
+    const element = region.current;
+    if (element === null) return undefined;
+    const origin = regionOrigin(element);
+    setHeldLayout((held) => held ?? { keys: cards.map(keyOf), height, origin, tops });
+    return () => setHeldLayout(undefined);
+  };
   const stack = useCallback(() => {
     const next = new Map<string, number>();
     let bottom = 0;
@@ -134,7 +164,17 @@ export function useCardStack<Card>(
   useLayoutEffect(() => {
     place.current = placeCards;
     place.current();
+    if (heldLayout !== undefined) updateHeldOffset(heldLayout.origin, false);
   });
+  useLayoutEffect(() => {
+    const boundary = layoutBoundary?.current;
+    if (heldLayout === undefined || boundary == null) return;
+    const sizes = new ResizeObserver(() => {
+      updateHeldOffset(heldLayout.origin, true);
+    });
+    sizes.observe(boundary);
+    return () => sizes.disconnect();
+  }, [heldLayout, layoutBoundary, updateHeldOffset]);
   useLayoutEffect(() => listenToReports(() => place.current()), [listenToReports]);
   useLayoutEffect(() => {
     const sizes = new ResizeObserver(() => {
@@ -176,6 +216,13 @@ export function useCardStack<Card>(
     }
     return ref;
   }, []);
-  const topOf = useCallback((key: string) => tops.get(key) ?? 0, [tops]);
-  return { cardRef, height, region, topOf };
+  const drawnCards = useMemo(() => {
+    if (heldLayout === undefined) return cards;
+    const current = new Map(cards.map((card) => [keyOf(card), card]));
+    return heldLayout.keys.map((key) => current.get(key)).filter((card) => card !== undefined);
+  }, [cards, heldLayout, keyOf]);
+  const drawnTops = heldLayout?.tops ?? tops;
+  const offset = heldLayout === undefined ? 0 : heldOffset;
+  const topOf = useCallback((key: string) => (drawnTops.get(key) ?? 0) + offset, [drawnTops, offset]);
+  return { cardRef, drawnCards, height: heldLayout?.height ?? height, holdLayout, region, topOf };
 }
