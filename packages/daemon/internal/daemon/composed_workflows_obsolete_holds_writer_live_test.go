@@ -372,7 +372,6 @@ func captureObsoleteHoldsTextless(t *testing.T, form string, p liveProof, board 
 	w.limits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
 	c.State, c.Failure, c.FailureCause = supervise.StateFailed, "the launch budget ran out", supervise.CauseLaunchRefused
 	c.FailedAt, c.Budgets.LaunchFailures = now, 3
-	// The pinned writer and rollback predecessor return only an error.
 	switch putClaim := any(p.st.PutClaim).(type) {
 	case func(context.Context, supervise.Claim) error:
 		err = putClaim(ctx, c)

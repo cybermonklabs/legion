@@ -404,7 +404,7 @@ if [[ -n "$holds_case" ]]; then
   elif [[ -n "$control_patch" ]]; then
     cp "$control_patch" "$evidence/v87-source-control.patch"
     git -C "$candidate" apply --numstat "$evidence/v87-source-control.patch" |
-      awk -F '\t' '$3 !~ /^packages\/daemon\/internal\/(workflow|corerun\/workflowcore|daemon|prompts)\// ||
+      awk -F '\t' '$3 !~ /^packages\/daemon\/internal\/(workflow|corerun\/workflowcore|daemon)\// ||
         $3 ~ /_test[.]go$/ { bad=1 } END { exit (NR != 1 || bad) }' ||
       refuse_input 'a v87 source control must change exactly one production file, not a proof'
     git -C "$candidate" apply "$evidence/v87-source-control.patch"
