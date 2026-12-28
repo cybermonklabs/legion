@@ -1,6 +1,8 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 # keep
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
@@ -55,6 +57,7 @@ go_library(
         "resolver.go",
         "result_nodes.go",
         "retired_document.go",
+        "role_document.go",
         "scope.go",
         "scope_column.go",
         "scope_evidence.go",

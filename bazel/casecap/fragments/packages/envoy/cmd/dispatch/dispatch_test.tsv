@@ -237,7 +237,7 @@
 ["TestMergeGroupCancelOffWithoutThePrimaryAppKey"]	120
 ["TestMergeGroupCancelsSetting"]	120
 ["TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache"]	120
-["TestMergeStateQueryReadsValidatedNumbersOfOneRepository"]	120
+["TestMergeStateQueryReadsEveryRepositoryOfTheBatch"]	120
 ["TestMergeWindowApprovalCheckSetting"]	120
 ["TestMergeWindowQueueCapsSetting"]	120
 ["TestMergeWindowRepositoriesSetting"]	120
