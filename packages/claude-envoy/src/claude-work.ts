@@ -3,6 +3,7 @@ import {
   type Fields,
   fields,
   planFinished,
+  type SubagentStart,
   Subagents,
   text,
   timeOf,
@@ -105,6 +106,7 @@ export class ClaudeWork {
   readonly #calls = new Map<string, Call>()
   readonly #agents = new Map<string, string>()
   readonly #resumes = new Map<string, string>()
+  readonly #launches = new Map<string, Omit<SubagentStart, "at">>()
   #tasks = new Map<string, Task>()
   #todos: readonly AgentStreamPlanEntry[] = []
   #family: "tasks" | "todos" = "tasks"
@@ -147,6 +149,7 @@ export class ClaudeWork {
     this.#calls.clear()
     this.#agents.clear()
     this.#resumes.clear()
+    this.#launches.clear()
     this.#tasks = new Map()
     this.#todos = []
     this.#family = "tasks"
@@ -185,6 +188,7 @@ export class ClaudeWork {
       if (name !== "Agent" && (name !== "Task" || typeof input?.["prompt"] !== "string")) continue
       const agent = text(input?.["subagent_type"])
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
+      rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { agent, at, title }))
     }
   }
@@ -315,9 +319,10 @@ export class ClaudeWork {
     if (outcome?.["success"] !== true) return
     const agentId = text(outcome["resumedAgentId"])
     const id = agentId === undefined ? undefined : this.#agents.get(agentId)
-    if (id === undefined || !this.#subagents.has(id)) return
+    const launch = id === undefined ? undefined : this.#launches.get(id)
+    if (id === undefined || launch === undefined) return
     rememberBoundedEntry(this.#resumes, useId, id, WORK_ROWS_MAX)
-    this.#mark(this.#subagents.run(id, at))
+    this.#mark(this.#subagents.start(id, { ...launch, at }) || this.#subagents.run(id, at))
   }
 
   #created(outcome: Fields | undefined): void {
