@@ -5,6 +5,7 @@
 `Rig` supplies isolated service URLs, executable/plugin paths, private DSN files and optional broker and NATS monitor URLs.
 
 Local starts use a private root and run-marked agent process.
+`removeRoot` deletes that root, which holds the launcher's token; `Scenarios.close` calls it once every host on the root has stopped, after `kill` has copied the host's logs to the evidence directory.
 `startup/keeper-message`, `receipt-time/database-save` and the local `receipt-time/periodic-save-control` set `localKeeper` before `start`.
 It starts the production launcher on loopback with a private token and directory.
 Local and pod launcher starts share the real hello acknowledgement and `Rpc` protocol.
@@ -17,6 +18,8 @@ The launcher handshake must name the run token and a pod UID present in the isol
 Resume obtains saved transcript or journal state from SQL rather than retaining the previous pod's disk.
 `sessionDatabase` sends one pod's launcher to the session database by another address, such as a [database route](host-records-database-gate.md).
 `pluginData` names the plugin's data directory below Claude Code's configuration directory.
+`files` holds files that each start writes below the host's root, and `environment` what a start adds to the host's own environment.
+`reachDispatchBy` gives the host a [route of its own](host-records-dispatch-gate.md) to Dispatch from its next start on.
 
 A start waits until the listener lists another plugin process for the session than before it (`registeredProcess`, `newRegistration`), by the registration's `client_instance_id`.
 The listener goes on listing a killed process, so its answer alone does not say that the new one runs.

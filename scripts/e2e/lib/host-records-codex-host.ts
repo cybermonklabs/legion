@@ -30,6 +30,7 @@ import {
   shownRows,
   turnEnded,
 } from "./host-records-codex-rollout";
+import type { DispatchGate } from "./host-records-dispatch-gate";
 import { newRegistration, type Rig, registeredProcess } from "./host-records-host";
 import type { Relay } from "./host-records-relay-wire";
 import {
@@ -231,15 +232,22 @@ export class CodexHost {
       ].join("\n"),
       { mode: 0o600 }
     );
+    this.writeEnvoyConfig(this.rig.dispatch);
+    writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
+  }
+  private writeEnvoyConfig(dispatch: string): void {
     writeFileSync(
       join(this.home, ".config", "legion", "envoy.json"),
       JSON.stringify({
         envoy: { enabled: true, url: this.rig.listener, natsUrls: [this.natsUrl] },
-        dispatch: { enabled: true, serverUrl: this.rig.dispatch },
+        dispatch: { enabled: true, serverUrl: dispatch },
       }),
       { mode: 0o600 }
     );
-    writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
+  }
+  /** Sends the host's calls of Dispatch by `gate` from its next start on. */
+  reachDispatchBy(gate: DispatchGate): void {
+    this.writeEnvoyConfig(gate.url);
   }
   private get machineTokenFile(): string {
     return join(this.home, "machine-token");
@@ -813,11 +821,16 @@ export class CodexHost {
       ({ argv }) => argv[1]?.endsWith("envoy-channel.js") && argv.includes("--host")
     );
   }
-  async freezeEngine(): Promise<number> {
+  /** The Codex process that the plugin belongs to. */
+  engine(): number {
     const plugin = this.pluginProcesses()[0];
     assert(plugin, "No plugin process names its Codex process");
-    await freeze(plugin.parent);
     return plugin.parent;
+  }
+  async freezeEngine(): Promise<number> {
+    const engine = this.engine();
+    await freeze(engine);
+    return engine;
   }
   async capture(label: string): Promise<void> {
     const target = join(this.dir, label);

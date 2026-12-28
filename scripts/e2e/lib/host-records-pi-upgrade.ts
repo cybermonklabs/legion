@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { cutCommand } from "./host-records-cut-command";
 import type { PiHost } from "./host-records-pi-host";
 import { piEntries, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
@@ -53,6 +54,27 @@ export async function legacyTakeover(scenarios: PiScenarios, dir: string): Promi
   await queuedBefore(scenarios, join(dir, "queued-command"));
   await cardAlone(scenarios, join(dir, "card-alone"));
   await forgedBefore(scenarios, join(dir, "forged-before"));
+}
+
+export async function commandCut(scenarios: PiScenarios, dir: string): Promise<void> {
+  if (!scenarios.rig.basePlugin)
+    throw new Refusal(
+      "upgrade/cut-command needs --base <40-hex commit>, whose pi-envoy host-records-pi-install.sh packs"
+    );
+  const host = scenarios.pi(dir);
+  await host.start(false, scenarios.rig.basePlugin);
+  await cutCommand({
+    relay: scenarios.relay,
+    model: scenarios.model,
+    session: host.id,
+    dir: host.dir,
+    command: (mark) => scenarios.door.command(mark),
+    handle: (label) => scenarios.take(host, piTag(label)),
+    changeBuild: (build, between) => scenarios.changeBuild(host, build, between),
+    rows: async (words) => (await scenarios.rows(host, words)).length,
+    baseTells: true,
+    mayShow: false,
+  });
 }
 
 async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void> {
