@@ -75,6 +75,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
+		and (t.issue_key is null or i.project_key is not null)
 		and `+seen+readable, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
@@ -145,6 +146,7 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
+		and i.project_key is not null
 		and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load message block nodes: %w", err)

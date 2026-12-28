@@ -80,7 +80,7 @@ func recordGateDaemonRun(t *testing.T, r gateRig, number, place int, role, resul
 		step.EndCommit = new(head)
 	}
 	ctx := t.Context()
-	if err := pgx.BeginFunc(ctx, r.served.deps.Store.Pool, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, r.served.deps.System.Pool, func(tx pgx.Tx) error {
 		_, _, err := workflowstore.PutStep(ctx, tx, step, model.Actor{
 			Kind: "session", ID: "legion-daemon:GATE", Proven: true,
 		}, now)
@@ -140,7 +140,7 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 			if row.legion {
 				recordGateDaemonRun(t, r, 70, 1, "implementer", "", "", h.Clock.Now())
 			}
-			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+			if _, err := r.served.deps.System.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 				t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
 			}
 			id := workflowstore.AcceptanceStepID(r.issue, r.repo, row.number, accepted)
@@ -164,7 +164,7 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 		r, h := newAcceptanceGateRig(t, true)
 		head := h.Origin.SHA("p11")
 		recordGateDaemonRun(t, r, 70, 3, workflowstore.RoleAcceptance, workflowstore.ResultPassed, head, h.Clock.Now())
-		run, found, err := workflowstore.AcceptanceForPR(t.Context(), r.served.deps.Store.Pool, r.issue, r.repo, 70, "b70")
+		run, found, err := workflowstore.AcceptanceForPR(t.Context(), r.served.deps.System.Pool, r.issue, r.repo, 70, "b70")
 		if commit, accepted := workflowstore.AcceptedCommit(run); err != nil || !found || !accepted || commit != head {
 			t.Fatalf("per-PR acceptance = %+v, found=%v, err=%v; want a pass at %s before testing the missing plan step", run, found, err, head)
 		}
@@ -232,7 +232,7 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 			pr := gatePullRequest(r.issue, head, 70)
 			pr.HeadRef = branch
 			snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base, PullRequests: []mergewindow.PullRequest{pr}}
-			pool := r.served.deps.Store.Pool
+			pool := r.served.deps.System.Pool
 			view := mergebot.View{Bot: &mergebot.Bot{
 				Modes: mergebot.Modes{r.repo: mergebot.ModeStage}, Stagings: mergebotstore.New(pool), Results: r.gate.ResultsAt,
 			}}
@@ -277,7 +277,7 @@ func TestTheMergeBotRequiresPullRequestAcceptanceWithoutAPlannedStep(t *testing.
 			if row.legion {
 				r.head(t, 70, "legion/"+r.issue, head, nil)
 			}
-			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+			if _, err := r.served.deps.System.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 				t.Fatal(err)
 			}
 			writePerson := func(name string) int {
@@ -328,7 +328,7 @@ func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	r, h := newAcceptanceGateRig(t, true)
 	head := h.Origin.SHA("p11")
 	r.head(t, 70, "legion/"+r.issue, head, nil)
-	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+	if _, err := r.served.deps.System.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 		t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
 	}
 	hers := func(started time.Time, result string) {
@@ -362,7 +362,7 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit(t *testing.T) {
 	passOwnerAcceptance(t, r, accepted)
 	requireAcceptanceReadiness(t, r, accepted, true)
 	own := h.Origin.Commit(t, h.Origin.Clone(t), accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
-	writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, own, "open", r.issue)
+	writeHead(t, r.served.deps.System, mergewindowtest.Repo, 70, own, "open", r.issue)
 	requireAcceptanceReadiness(t, r, own, false)
 }
 
@@ -377,7 +377,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
 	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
 	h.Origin.Push(t, work, head)
-	writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+	writeHead(t, r.served.deps.System, mergewindowtest.Repo, 70, head, "open", r.issue)
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 	r.base = base
 	requireAcceptanceReadiness(t, r, head, true)
@@ -428,7 +428,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *t
 			if err != nil || len(proof.Answers) != 1 || proof.Answers[0].ForwardMergeOnly || !slices.Equal(proof.Answers[0].ConflictMerges, []string{head}) {
 				t.Fatalf("the worker's answer for %s..%s: %+v, error %v; want %s listed as a conflict merge, not forward-merge-only", accepted, head, proof, err, head)
 			}
-			writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+			writeHead(t, r.served.deps.System, mergewindowtest.Repo, 70, head, "open", r.issue)
 			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 			r.base = base
 			requireAcceptanceReadiness(t, r, head, true)
@@ -447,7 +447,7 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfAnotherTask(t *testing.T
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
 	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
 	h.Origin.Push(t, work, head)
-	writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+	writeHead(t, r.served.deps.System, mergewindowtest.Repo, 70, head, "open", r.issue)
 	requireAcceptanceReadiness(t, r, head, false)
 }
 
@@ -482,7 +482,7 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds(t *t
 			}
 			head := h.Origin.Git(t, work, "commit-tree", "-m", "merge main's old head, with an edit", "-p", first, "-p", second, h.Origin.Git(t, work, "write-tree"))
 			h.Origin.Push(t, work, head)
-			writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+			writeHead(t, r.served.deps.System, mergewindowtest.Repo, 70, head, "open", r.issue)
 			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 			r.base = base
 			requireAcceptanceReadiness(t, r, head, false)
@@ -538,7 +538,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker(t *testi
 	}))
 	testcleanup.Add(t, worker.Close)
 	r.gate.worker = conflicts.NewClient(worker.URL, worker.Client())
-	writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+	writeHead(t, r.served.deps.System, mergewindowtest.Repo, 70, head, "open", r.issue)
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 	r.base = base
 	requireAcceptanceReadiness(t, r, head, true)
@@ -551,7 +551,7 @@ func TestTheMergeBotRequiresAnAcceptanceWithoutAPlanAndAfterAPlanChanges(t *test
 	t.Parallel()
 	t.Run("no plan", func(t *testing.T) {
 		r := newGateRig(t, "# Verification\n")
-		plan, err := workflowstore.NewestPlan(t.Context(), r.served.deps.Store.Pool, r.issue)
+		plan, err := workflowstore.NewestPlan(t.Context(), r.served.deps.System.Pool, r.issue)
 		if err != nil || plan != nil {
 			t.Fatalf("no-plan fixture has plan=%+v, error=%v; want no plan", plan, err)
 		}
@@ -575,7 +575,7 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	id := passOwnerAcceptance(t, r, head)
 	requireAcceptanceReadiness(t, r, head, true)
 
-	pool := r.served.deps.Store.Pool
+	pool := r.served.deps.System.Pool
 	tag, err := pool.Exec(t.Context(), `
 		update workflow_nodes set attributes = jsonb_set(attributes, '{role}', '17'::jsonb)
 		where kind = 'step' and id = $1`, id)
@@ -677,7 +677,7 @@ func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 	head := h.Origin.SHA("m_apart")
 	accepted := h.Origin.Git(t, h.Origin.Clone(t), "rev-parse", head+"^2")
 	passOwnerAcceptance(t, r, accepted)
-	writeHead(t, r.served.deps.Store, r.repo, 70, head, "open", r.issue)
+	writeHead(t, r.served.deps.System, r.repo, 70, head, "open", r.issue)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	testcleanup.Add(t, transport.CloseIdleConnections)
 	mints := &acceptanceMintTransport{base: transport}

@@ -583,7 +583,7 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	defer snapshot.Rollback(ctx)
-	ctx, viewer, err := snapshotViewerOf(ctx, snapshot)
+	ctx, viewer, err := snapshotViewerOf(ctx, snapshot.Tx())
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}

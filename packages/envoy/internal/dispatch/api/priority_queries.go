@@ -58,7 +58,11 @@ var priorityStoredOriginTerms = `backlog_origins as (
 			and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
 	)`
 
-var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityNewestEventTerm + ` as materialized (
+var priorityReadQuery, priorityReadReaderQuery = priorityReadQueryOf(issueAdvancesTerms),
+	priorityReadQueryOf(issueInheritedValuesTerm("backlog_values", `select key from subjects`) + `, ` + issueAdvancesValuesTerm("backlog_values", false))
+
+func priorityReadQueryOf(advances string) string {
+	return `with recursive ` + priorityStoredFieldTerms + `, ` + priorityNewestEventTerm + ` as materialized (
 		select probed.key, probed.last_seq,
 		       (select last_seq_event.created_at
 		        from events last_seq_event
@@ -100,22 +104,23 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 		limit ` + strconv.Itoa(priorityFaultRows) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + issueAdvancesTerms + priorityReadSelect(
-	`member_counts counted`,
-	`
+	), ` + advances + priorityReadSelect(
+		`member_counts counted`,
+		`
 			select counted.priority, max(counted.newest_at) as newest_at
 			from member_counts counted
 			where counted.evented
 			group by counted.priority`,
-	`(
+		`(
 			           select listed.key from unplaced listed
 			           order by listed.updated_at desc, listed.key collate "C" asc
 			           limit `+strconv.Itoa(priorityFaultRows)+`
 			         ) listed
 			         join issues i on i.key = listed.key`,
-	`listed`,
-	`backlog_listed listed
+		`listed`,
+		`backlog_listed listed
 			         join issues i on i.key = listed.key`)
+}
 
 var priorityUnplacedFrom = `
 		from issues i
@@ -183,6 +188,10 @@ func backlogMoveLateral(issue, gate string) string {
 }
 
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
+	read := priorityReadQuery
+	if viewerHidesRows(ctx) {
+		read = priorityReadReaderQuery
+	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return displaymodel.Priorities{}, 0, err
@@ -208,7 +217,7 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
-	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(priorityReadQuery, ids, projects, &answer)).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(read, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	at := make(map[string]int, len(nodes))

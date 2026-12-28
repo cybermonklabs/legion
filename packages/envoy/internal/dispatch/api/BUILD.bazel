@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
 
 workspace_sources(name = "tree")
 
@@ -257,6 +258,7 @@ go_test(
         anchored(
             NO_DATABASE +
             _TEST_MEMBERSHIP["dispatch_cli"] +
+            REQUEST_ROLE_TESTS +
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
@@ -411,6 +413,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",
@@ -623,6 +626,9 @@ go_test_part(
     shared = True,
     tags = _API_PART_TAGS,
 )
+
+# keep
+request_role_tests(tags = _API_PART_TAGS)
 
 # keep
 [

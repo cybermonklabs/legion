@@ -57,7 +57,7 @@ const prioritiesReadWarmReads = 10
 type prioritiesReadServer struct {
 	plan    prioritiesReadPlan
 	handler http.Handler
-	store   *store.Store
+	server  *server
 	trace   *speedTrace
 }
 
@@ -70,16 +70,17 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
-	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
+	handler, _, _, server := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	ctx, requests := asRequest(server), server.deps.Store.Pool
+	requireReadCorpusJITOff(t, ctx, requests, "the one connection the reads under "+plan.called+" run on")
 	var mode string
-	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
+	if err := requests.QueryRow(ctx, "show plan_cache_mode").Scan(&mode); err != nil {
 		t.Fatalf("show plan_cache_mode on the connection of %s: %v", plan.called, err)
 	}
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
-	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
+	return prioritiesReadServer{plan: plan, handler: handler, server: server, trace: trace}
 }
 
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
@@ -172,11 +173,11 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := asRequest(s.server)
 	for _, statement := range statements {
 		var generic, custom int64
 		var parameters int
-		if err := s.store.Pool.QueryRow(ctx,
+		if err := s.server.deps.Store.Pool.QueryRow(ctx,
 			`select generic_plans, custom_plans, cardinality(parameter_types) from pg_prepared_statements where statement = $1`,
 			statement.sql).Scan(&generic, &custom, &parameters); err != nil {
 			t.Fatalf("read how the connection of %s planned %s: %v", s.plan.called, statement.name, err)
@@ -242,21 +243,21 @@ func percentOf(part, whole float64) float64 {
 func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStatement) prioritiesStatementPlan {
 	t.Helper()
 	ctx := context.Background()
-	connection, err := s.store.Pool.Acquire(ctx)
+	tx, err := beginAsRequest(s.server)
 	if err != nil {
-		t.Fatalf("take the connection of %s: %v", s.plan.called, err)
+		t.Fatalf("begin on the connection of %s: %v", s.plan.called, err)
 	}
-	defer connection.Release()
-	if _, err := connection.Exec(ctx, "prepare priorities_read_statement as "+statement.sql); err != nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "prepare priorities_read_statement as "+statement.sql); err != nil {
 		t.Fatalf("prepare %s: %v", statement.name, err)
 	}
 	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate priorities_read_statement"); err != nil {
+		if _, err := tx.Exec(ctx, "deallocate priorities_read_statement"); err != nil {
 			t.Errorf("deallocate %s: %v", statement.name, err)
 		}
 	}()
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, format json) execute priorities_read_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) execute priorities_read_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain %s under %s: %v", statement.name, s.plan.called, err)
 	}
 	var plans []struct {

@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -455,8 +458,9 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	}
 	seedLegionRead(t, rig.database, "INFRA", now.Add(-time.Minute), "")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := rig.hub.server.readLegionBoard(t.Context(), "INFRA", []string{"INFRA"}, now); err == nil {
-		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
+	reader := withRequestViewer(rig.hub.server.requestContext(t.Context()), model.BrowserActor("alice"))
+	if _, err := rig.hub.server.readLegionBoard(reader, "INFRA", []string{"INFRA"}, now); !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+		t.Fatalf("the board's read with no handoffs table: %v, want the missing table, or nothing here fails a Legion read", err)
 	}
 
 	board, timeline := newFakeLiveConn(), newFakeLiveConn()

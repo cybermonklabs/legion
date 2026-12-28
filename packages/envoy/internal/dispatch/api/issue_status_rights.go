@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
@@ -100,8 +101,10 @@ type childStatusScope struct {
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string, provenSessions bool) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole, provenSessions).
-		Scan(&scope.managed, &scope.unprovenArchitectIssue, &scope.architectOn); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole, provenSessions).
+			Scan(&scope.managed, &scope.unprovenArchitectIssue, &scope.architectOn)
+	}); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
 	}
 	scope.architect = len(scope.architectOn) > 0
@@ -169,7 +172,7 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 		case listedProtected && !lifecycle:
 			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the daemon cannot move it to %s; use its managing architect, a person or the project's controller.", step.key, step.statusBefore, status))
 		case parentProtected:
-			return statusAuthorization{}, parentWriteRefusal(step)
+			return statusAuthorization{}, parentWriteRefusal(ctx, q, step)
 		}
 		return authorization, nil
 	}
@@ -189,7 +192,7 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 		}
 	}
 	if parentProtected && !slices.ContainsFunc(before.architectOn, func(issue string) bool { return slices.Contains(after.architectOn, issue) }) {
-		return statusAuthorization{}, parentWriteRefusal(step)
+		return statusAuthorization{}, parentWriteRefusal(ctx, q, step)
 	}
 	return authorization, nil
 }
@@ -198,11 +201,18 @@ func defersOrCloses(status string) bool {
 	return status == model.IssueStatusTriage || status == "done" || slices.Contains(model.IssueStatusesParked, status)
 }
 
-func parentWriteRefusal(step issueWriteStep) error {
+func parentWriteRefusal(ctx context.Context, q queryer, step issueWriteStep) error {
 	if step.parentBefore == nil {
 		return statusWriteRefusal(fmt.Sprintf("%s stays a root: only a person or the project's controller can give a Legion root a parent.", step.key))
 	}
-	return statusWriteRefusal(fmt.Sprintf("%s keeps its parent: only a person or the project's controller can clear the parent of work Legion runs or move it out of its Legion tree; its managing architect can move it only under another issue of that tree.", step.key))
+	seen, err := seenIssueKeys(ctx, q, []string{*step.parentBefore})
+	if err != nil {
+		return err
+	}
+	if len(seen) > 0 {
+		return statusWriteRefusal(fmt.Sprintf("%s keeps its parent: only a person or the project's controller can clear the parent of work Legion runs or move it out of its Legion tree; its managing architect can move it only under another issue of that tree.", step.key))
+	}
+	return statusWriteRefusal(fmt.Sprintf("%s keeps its place in the tree: only a person or the project's controller can change its parent.", step.key))
 }
 
 func refuseAgentStatus(ctx context.Context, q queryer, step issueWriteStep, status string, before, after childStatusScope, session string) error {
@@ -215,8 +225,16 @@ func refuseAgentStatus(ctx context.Context, q queryer, step issueWriteStep, stat
 			if before.architect {
 				issue = after.unprovenArchitectIssue
 			}
+			named := *issue
+			seen, err := seenIssueKeys(ctx, q, []string{named})
+			if err != nil {
+				return err
+			}
+			if len(seen) == 0 {
+				named = hiddenAncestor
+			}
 			return statusWriteRefusal(fmt.Sprintf("%s stays %s: %s", step.key, step.statusBefore,
-				unprovenRoleHolderNotice(*issue, specWriterArchitectRole, session)))
+				unprovenRoleHolderNotice(named, specWriterArchitectRole, session)))
 		}
 		return statusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to todo needs the current managing architect's proven session, a person or the project's controller.", step.key, step.statusBefore))
 	}
@@ -261,7 +279,11 @@ func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 	if err != nil {
 		return err
 	}
-	q, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	if admittedIssueWriteProject(ctx) != "" {
+		options.AccessMode = pgx.ReadWrite
+	}
+	q, err := pool.BeginTx(ctx, options)
 	if err != nil {
 		return err
 	}

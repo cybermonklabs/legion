@@ -260,7 +260,7 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 
 func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
 	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		viewer, err := s.viewerOf(ctx, caller)
 		if err != nil {
 			return nil, err
 		}
@@ -285,7 +285,7 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 
 func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		viewer, err := s.viewerOf(ctx, caller)
 		if err != nil {
 			return nil, err
 		}

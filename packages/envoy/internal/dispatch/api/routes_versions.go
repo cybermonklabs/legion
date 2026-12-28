@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type Versions int
@@ -205,6 +206,7 @@ type routeRow struct {
 	Pattern      string
 	Caller       callerRule
 	Sight        sightClass
+	OwnerRules   []store.OwnerRule
 	Description  string
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
@@ -247,30 +249,30 @@ type routeRow struct {
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit              routeBodyLimit
-	RefusesClosedOwner     bool
-	NoRequestKey           bool
-	NoSession              bool
-	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
-	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
-	ProjectScopedCallers   bool
-	OwnProjectOnly         bool
-	Replay                 keyedReplay
-	Reread                 keyedReread
-	Resumes                bool
-	RefuseKey              func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor               func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret      bool
-	CacheControl           string
-	DocumentOwner          documentOwnerKind
-	StatusChangeForm       bool
-	AnswersLatency         bool
-	RefusesCut             bool
-	AbsentFields           []asof.AbsentField
-	Freshness              Freshness
-	Deadline               Deadline
-	DecisionBlockExempt    string
-	GoingExempt            string
+	BodyLimit             routeBodyLimit
+	RefusesClosedOwner    bool
+	NoRequestKey          bool
+	NoSession             bool
+	AuthorizeRequestKey   func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
+	ProjectScopedCallers  bool
+	OwnProjectOnly        bool
+	Replay                keyedReplay
+	Reread                keyedReread
+	Resumes               bool
+	RefuseKey             func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor              func(*http.Request) (keyedRoute, bool)
+	AnswerHoldsSecret     bool
+	CacheControl          string
+	DocumentOwner         documentOwnerKind
+	StatusChangeForm      bool
+	AnswersLatency        bool
+	RefusesCut            bool
+	AbsentFields          []asof.AbsentField
+	Freshness             Freshness
+	Deadline              Deadline
+	DecisionBlockExempt   string
+	GoingExempt           string
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -327,7 +329,7 @@ func (route apiRoute) shape() routeShape {
 
 func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
@@ -352,6 +354,11 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		row.Replay = declaration.Replay(s)
 	}
 	row.RefuseKey = declaration.RefuseKey
+	if authorize := declaration.AuthorizeStoredAnswer; authorize != nil {
+		row.AuthorizeStoredAnswer = func(w http.ResponseWriter, r *http.Request, status int, stored []byte) bool {
+			return authorize(s, w, r, status, stored)
+		}
+	}
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
