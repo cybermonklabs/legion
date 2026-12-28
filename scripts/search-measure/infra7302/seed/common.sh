@@ -193,6 +193,13 @@ restore_seed() {
 	seed_census
 }
 
+# small_projects adds production's small and empty projects to $seed_database, before a build migrates
+# it (small-projects.sql), so that a search of every project reads as many small ones as there. Its log
+# holds each statement's time.
+small_projects() {
+	with_seed_progress stdbuf -oL psql "$(admin_url "$seed_database")" -X -f "$seed_dir/small-projects.sql"
+}
+
 # seed_small fills a new $seed_database with the head's cmd/dispatch-seed, the expert-press profile at
 # $smoke_scale, which migrates it to the head as the measurements' first step migrates the full seed.
 # That migration gives the server's role its default statement_timeout in this database (store
