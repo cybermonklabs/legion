@@ -365,10 +365,16 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
       else {
         await expect
-          .poll(async () => (await activityAfterFrames(page))?.fetching ?? 0, {
-            message: `Conversation still reads after the press that leaves Dashboard ${at}`,
-            timeout: 0,
-          })
+          .poll(
+            async () => {
+              const now = await activityAfterFrames(page);
+              return now === null ? null : now.fetching + now.scheduled;
+            },
+            {
+              message: `Conversation still reads after the press that leaves Dashboard ${at}`,
+              timeout: 0,
+            }
+          )
           .toBe(0);
       }
       await chord(page, "w");
