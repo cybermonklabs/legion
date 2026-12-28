@@ -596,7 +596,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
   failed, every 2 minutes.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
-  the hour (below).
+  the hour, and one whose latest sync refused the source's notes (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
@@ -640,10 +640,21 @@ nothing and met no failure: for example, the sweep before NATS connects, an arch
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import reads a
-source only once an hour has passed since its last successful sync, so while pushes keep every
-source synced its newest attempt can be any age on a healthy server. The intake counts as running
-from its start, before it reaches NATS, so while NATS is out of reach a source is read once its
-hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
+source only once an hour has passed since its last successful sync,
+so while pushes keep every source synced its newest attempt can be any age on a healthy server.
+A sync refuses the notes when one does not parse or a note or the set is over its size limit;
+while the architecture folder keeps its tree, a later sync by a server of the same version records
+the same failure without reading the notes again, and the architecture import does not read such
+a source at all while the intake runs: its next push imports it. The intake hands a push to the
+import only once the import has marked each source of its repository and branch for the next pass
+in the database, and the import that covers the push clears the mark, so a push a server received
+and did not import, because the server stopped or was killed or the import failed, is imported by
+the next pass of any server. A push that never reaches the import leaves a source whose notes were
+refused as it is until its next push or a **Refresh** (`dispatch architecture-sync`): one the
+delivery durable lost, or one the intake could not hand over within its deliveries because the
+database refused each mark, as while it is out of reach for the whole redelivery window. The intake counts as running
+from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
+succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made
 by a route or a command record nothing.
 
@@ -1505,10 +1516,10 @@ Do not start a release that defers these indexes while an earlier release is sti
 This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
 A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.
 Before you upgrade any other existing database, run the query on it.
-If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills, until it does.
+If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 A failed query, including one whose fill tables do not exist yet, does not confirm completion.
-If this version already runs on a database that a release before `legion-envoy-v51.5.9` created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+If this version already runs on a database that a release before `legion-envoy-v51.5.9` created, and the query answers above `0`, run `legion-envoy-v51.1.1` until it answers `0`, then return to this version.
 Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
 
 ```sql
@@ -1746,8 +1757,9 @@ reads the two values it knows, which the check still takes.
 A database on which someone ran the migration's `.down.sql` holds the narrower check, so every
 announcer pass that finds the fleet agreeing on the build that served then fails to make the
 cutover and rolls back, and a server restarted on that build reports `fleet_commit` as `null` on
-`/healthz` until one of its passes finds the announcer's lock taken and only reads the last
-announcement. Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
+`/healthz` until one of its passes commits without making the cutover and reads an earlier
+announcement, as when another server holds the announcer's lock. With one server that never happens.
+Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
 build that serves:
 
 ```sh
