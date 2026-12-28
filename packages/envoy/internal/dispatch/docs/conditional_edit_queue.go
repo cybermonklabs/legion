@@ -63,6 +63,24 @@ func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string)
 	}
 }
 
+// AcquireEditTurn waits for artifactID's turn among this process's edits of it, the turn
+// AcquireConditionalEdit waits for, without a place in the conditional edit queue: an edit with no
+// precondition is never refused as ErrPreconditionBusy, and it does not count toward the queue's
+// limit on conditional edits.
+func (s *Service) AcquireEditTurn(ctx context.Context, artifactID string) (func(), error) {
+	gate := s.joinConditionalGate(artifactID)
+	select {
+	case <-gate.turn:
+		return func() {
+			gate.turn <- struct{}{}
+			s.leaveConditionalGate(artifactID, gate)
+		}, nil
+	case <-ctx.Done():
+		s.leaveConditionalGate(artifactID, gate)
+		return nil, ctx.Err()
+	}
+}
+
 func (s *Service) joinConditionalGate(artifactID string) *conditionalEditGate {
 	for {
 		created := &conditionalEditGate{admit: make(chan struct{}, 1), turn: make(chan struct{}, 1)}

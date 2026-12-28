@@ -283,18 +283,16 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 }
 
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes int64) (*crdt.Doc, error) {
-	if loader, ok := s.persistence.(editLoader); ok {
-		loaded, err := loader.loadForEdit(ctx, write.artifactID, write.clientID)
-		if err != nil {
-			return nil, s.coldLoadFailed(write.artifactID, err)
+	document, err := s.coldDocument(ctx, write)
+	if err != nil {
+		return nil, s.coldLoadFailed(write.artifactID, err)
+	}
+	if document.Doc != nil {
+		if live := s.roomToForkFrom(ctx, write, head, deletes); live != nil {
+			return s.warmFork(write, live)
 		}
-		if loaded.Doc != nil {
-			if live := s.roomToForkFrom(ctx, write, head, deletes); live != nil {
-				return s.warmFork(write, live)
-			}
-			write.takeCold(loaded.Doc, loaded.Stamp.Version)
-			return loaded.Doc, nil
-		}
+		write.takeCold(document.Doc, document.Stamp.Version)
+		return document.Doc, nil
 	}
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
@@ -312,6 +310,92 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 	}
 	write.takeCold(fork, int64(loaded.Version))
 	return fork, nil
+}
+
+func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDocument, error) {
+	edit, err := s.preloaded(ctx, write)
+	if err != nil {
+		return LoadedDocument{}, err
+	}
+	if edit != nil {
+		return edit.take(), nil
+	}
+	if loader, ok := s.persistence.(editLoader); ok {
+		return loader.loadForEdit(ctx, write.artifactID, write.clientID)
+	}
+	return LoadedDocument{}, nil
+}
+
+type preloadedEdit struct {
+	artifactID string
+	loaded     LoadedDocument
+	taken      bool
+}
+
+type preloadedEditKey struct{}
+
+func (e *preloadedEdit) take() LoadedDocument {
+	loaded := e.loaded
+	e.loaded, e.taken = LoadedDocument{}, true
+	return loaded
+}
+
+// LoadBeforeLock loads artifactID's stored document for the edit a request is about to make,
+// before the edit opens its transaction and takes the document's lock, and returns ctx carrying it.
+// Under the lock the edit keeps that document where the stored history has not moved, applies the
+// rows stored since, or loads again where the history was replaced past it. It loads nothing where
+// a room of the document is resident here; where the load fails, the edit loads under the lock as it
+// would without it.
+func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string) context.Context {
+	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
+	loader, ok := s.persistence.(editLoader)
+	if !ok || s.srv.GetDoc(artifactID) != nil {
+		return ctx
+	}
+	loaded, err := loader.loadForEdit(ctx, artifactID, crdt.NewClientID())
+	if err != nil || loaded.Doc == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded})
+}
+
+func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEdit, error) {
+	edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit)
+	if !ok || edit.artifactID != write.artifactID || edit.taken {
+		return nil, nil
+	}
+	if edit.loaded.Doc == nil {
+		return edit, nil
+	}
+	tx, _ := txFromContext(ctx)
+	through := edit.loaded.Stamp.Version
+	low, high, rows, err := readCatchUp(ctx, tx, write.artifactID, through)
+	if err != nil {
+		return nil, err
+	}
+	if !storedHistoryReplaced(through, low, high) && caughtUp(edit.loaded.Doc, rows) {
+		edit.loaded.Stamp = DocumentStamp{Version: high}
+		return edit, nil
+	}
+	edit.loaded = LoadedDocument{}
+	if loader, ok := s.persistence.(editLoader); ok {
+		if edit.loaded, err = loader.loadForEdit(ctx, write.artifactID, crdt.NewClientID()); err != nil {
+			return nil, err
+		}
+	}
+	return edit, nil
+}
+
+func caughtUp(doc *crdt.Doc, rows []storedRow) bool {
+	for _, row := range rows {
+		if len(row.markers) > 0 && string(row.markers) != "null" {
+			return false
+		}
+		if decodeStoredState(doc, row.update) != nil {
+			return false
+		}
+	}
+	return !parks(doc)
 }
 
 func (s *Service) coldLoadFailed(room string, err error) error {

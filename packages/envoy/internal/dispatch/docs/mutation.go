@@ -1603,7 +1603,8 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 }
 
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork != nil || len(write.updates) > 0 {
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil || write.fork != nil || len(write.updates) > 0 {
 		return s.docTree(ctx, artifactID)
 	}
 	live, err := s.residentRoom(ctx, artifactID)
@@ -1612,6 +1613,16 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	}
 	if live != nil {
 		return s.liveTree(live)
+	}
+	edit, err := s.preloaded(ctx, write)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	}
+	if edit != nil && edit.loaded.Doc != nil {
+		return treeOf(edit.loaded.Doc)
 	}
 	return s.storedTree(ctx, artifactID)
 }
