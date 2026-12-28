@@ -280,6 +280,8 @@ _LIVE_TESTS = {
         "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo",
         "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackToInEventMode",
     ],
+    "results_rules_captured_heads_event_test": ["TestResultsRulesReadTheCapturedHeadsInEventMode"],
+    "results_rules_captured_heads_test": ["TestResultsRulesReadTheCapturedHeads"],
     "results_rules_ci_app_event_test": ["TestResultsRulesCountOnlyTheCIAppsRunInEventMode"],
     "results_rules_ci_app_test": ["TestResultsRulesCountOnlyTheCIAppsRun"],
     "results_rules_control_test": [
@@ -296,6 +298,7 @@ _LIVE_TESTS = {
         "TestResultsRulesNameEachChecksRepository",
         "TestResultsRulesNameEachChecksRepositoryInEventMode",
     ],
+    "results_rules_unrecorded_suite_test": ["TestResultsRulesReadTheRowsWhoseRecordLacksASuite"],
     "results_rules_whole_read_test": [
         "TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite",
         "TestResultsRulesRepairAMarkedAliasOfARunningHead",

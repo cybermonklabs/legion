@@ -676,6 +676,8 @@ func startRulesListener(t *testing.T, natsURL string) *rulesListener {
 		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=results-rules",
 		"NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + rulesListenerAPIToken,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + rulesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
+		// The tests wait out this quiet time after the last delivery of each head whose settle they need.
+		"ENVOY_CI_DEBOUNCE=1s",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &rulesListener{process: cmdtest.Start(t, "the listener", cmd), port: held.Port}
