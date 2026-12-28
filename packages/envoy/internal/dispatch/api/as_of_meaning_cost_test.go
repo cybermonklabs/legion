@@ -566,6 +566,19 @@ func (c *asOfSyntheticCorpus) busyProject() int {
 
 var zzNow bool
 
+func zzAskLife(random *rand.Rand) int64 {
+	hours := []float64{0.01, 0.04, 0.09, 0.21, 1.73, 7.91, 11.68, 29.82, 78.82}
+	share := []float64{0, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 1}
+	at := random.Float64()
+	for index := 1; index < len(share); index++ {
+		if at <= share[index] {
+			part := (at - share[index-1]) / (share[index] - share[index-1])
+			return int64((hours[index-1] + part*(hours[index]-hours[index-1])) * 3600 * 1e6)
+		}
+	}
+	return int64(hours[len(hours)-1] * 3600 * 1e6)
+}
+
 var zzCountsNow = func() asOfSyntheticCounts {
 	counts := asOfProductionCounts
 	counts.issues, counts.issueUpdates, counts.issueCloses, counts.issueClaims, counts.issueReleases = 30_241, 259_000, 28_000, 42_300, 14_600
@@ -719,6 +732,9 @@ func (c *asOfSyntheticCorpus) makeAsks() {
 	for number, index := range order[:c.counts.askAnswers+c.counts.askResolutions] {
 		ask := &c.asks[index]
 		ask.closed = c.after(ask.created)
+		if zzNow {
+			ask.closed = min(max(ask.created+zzAskLife(c.random), ask.created+1), c.clock.end())
+		}
 		if number < c.counts.askAnswers {
 			ask.text = ask.closed
 			c.add(ask.closed, asOfAskAnswered, index)

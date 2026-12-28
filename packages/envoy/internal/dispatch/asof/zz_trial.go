@@ -20,6 +20,8 @@ const (
 	ZZListGrouped
 	ZZRewrite
 	ZZCount
+	ZZAsksRow
+	ZZAskDocument
 )
 
 var zzMask atomic.Int64
@@ -73,6 +75,11 @@ func zzArgs(sql string, bound *string, cut Cut, args []any) []any {
 }
 
 func ZZOpenAskCandidates(cut string) string {
+	if ZZOn(ZZAsksRow) {
+		return `(select p.id from public.asks p where p.created_at <= ` + cut + ` and (p.state = 'open'
+			or ($2::timestamptz is not null and p.created_at >= $2)
+			or coalesce(greatest((p.answer->>'at')::timestamptz, (p.resolution->>'at')::timestamptz), 'infinity') > ` + cut + `))`
+	}
 	return `(select p.id from public.asks p where p.state = 'open' or p.node_kind is not null
 		or ($2::timestamptz is not null and p.created_at >= $2)
 		or exists (select from (` + askEvents("p.id") + `) later where later.created_at > ` + cut + `))`
@@ -88,4 +95,9 @@ func ZZCommentCount(cut Cut) string {
 	return `select count(*) from public.comments c cross join lateral (
 			select from (` + postEvents("c.id", commentCreatedList) + `) r where r.created_at <= ` + cut.Literal() + ` limit 1
 		) created where c.issue_key = $1`
+}
+
+func ZZAsksOfDocument(document string) string {
+	return ` and a.id in (select p.id from public.asks p where p.block_artifact_id = ` + document + `
+		or p.issue_key = (select d.issue_key from public.artifacts d where d.id = ` + document + `))`
 }

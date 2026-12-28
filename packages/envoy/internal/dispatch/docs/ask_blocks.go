@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1069,10 +1070,13 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 }
 
 func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {
+	candidates := ""
+	if _, atCut := asof.CutFrom(ctx); atCut && asof.ZZOn(asof.ZZAskDocument) {
+		candidates = asof.ZZAsksOfDocument("$1")
+	}
 	rows, err := tx.Query(ctx, `
 		select `+AskColumns+`
-		from asks a where a.block_artifact_id = $1 and a.block_id is not null
-	`, artifactID)
+		from asks a where a.block_artifact_id = $1 and a.block_id is not null`+candidates, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("load ask blocks: %w", err)
 	}

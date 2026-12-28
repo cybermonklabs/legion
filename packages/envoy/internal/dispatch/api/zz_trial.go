@@ -28,14 +28,14 @@ func zzList() string {
 }
 
 func zzFound(atCut bool, clock string) string {
-	if !atCut || !asof.ZZOn(asof.ZZAsks) {
+	if !atCut || !asof.ZZOn(asof.ZZAsks|asof.ZZAsksRow) {
 		return ""
 	}
 	return `, found as materialized ` + asof.ZZOpenAskCandidates(clock)
 }
 
 func zzFrom(atCut bool) string {
-	if !atCut || !asof.ZZOn(asof.ZZAsks) {
+	if !atCut || !asof.ZZOn(asof.ZZAsks|asof.ZZAsksRow) {
 		return `asks a`
 	}
 	return `found cross join lateral (select one.* from asks one where one.id = found.id offset 0) a`
