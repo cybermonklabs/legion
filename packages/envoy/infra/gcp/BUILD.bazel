@@ -199,6 +199,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
+    shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -206,7 +207,6 @@ go_test(
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
-        "//packages/envoy/infra/provider",
         "//packages/envoy/infra/routes",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
