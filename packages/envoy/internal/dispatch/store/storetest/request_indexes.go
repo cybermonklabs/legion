@@ -191,7 +191,7 @@ func (r indexReport) skips() int {
 
 type indexException struct{ table, function, reason, sizeBound string }
 
-var indexExceptions = []indexException{
+var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_search_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
@@ -214,6 +214,15 @@ var indexExceptions = []indexException{
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
 	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
+}, eventKeyExceptions()...)
+
+func eventKeyExceptions() []indexException {
+	var exceptions []indexException
+	for _, function := range store.EventKeyFunctionsForTest() {
+		exceptions = append(exceptions, indexException{table: "projects", function: function,
+			reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"})
+	}
+	return exceptions
 }
 
 func checkExceptions(exceptions []indexException) error {
