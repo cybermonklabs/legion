@@ -2,24 +2,21 @@ package store
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Conn, error) {
-	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
-		return nil, err
-	}
-	config, err := ConnConfig(databaseURL)
+	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse Postgres URL: %w", err)
 	}
+	applySessionSettings(config)
 	config.RuntimeParams["application_name"] = applicationName
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, fmt.Errorf("connect: %w", err)
 	}
 	return conn, nil
 }
