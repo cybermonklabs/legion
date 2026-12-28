@@ -64,7 +64,7 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 }
 
 func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('priority-rank'))`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('priority-rank'))`); err != nil {
 		return fmt.Errorf("lock priority rank allocation: %w", err)
 	}
 	return nil

@@ -78,27 +78,12 @@ type projectPlansQuery struct {
 	Limit          int    `query:"limit"`
 }
 
-type deliveryWindowQuery struct {
-	From        string   `query:"from"`
-	To          string   `query:"to"`
-	Q           string   `query:"q"`
-	Repo        []string `query:"repo"`
-	ParentAgent []string `query:"parent_agent"`
-	Issue       []string `query:"issue"`
-	Priority    []string `query:"priority"`
-	Component   []string `query:"component"`
-	Author      []string `query:"author"`
-	Rework      []string `query:"rework"`
-	Deployed    []string `query:"deployed"`
-}
-
 type issueResultsQuery struct {
-	At   string `query:"at"`
-	AsOf string `query:"as_of"`
-}
-
-type deliveryPipelineQuery struct {
-	At string `query:"at"`
+	At          string `query:"at"`
+	AsOf        string `query:"as_of"`
+	Results     string `query:"results" enum:"standing"`
+	Check       string `query:"check"`
+	Comparisons string `query:"comparisons" enum:"none"`
 }
 
 type issueListQuery struct {
@@ -150,7 +135,11 @@ type eventLogQuery struct {
 }
 
 type issueReferencesQuery struct {
-	Versions string `query:"versions"`
+	Versions  string `query:"versions"`
+	Counts    string `query:"counts" enum:"only"`
+	Direction string `query:"direction" enum:"out,in"`
+	Limit     int    `query:"limit"`
+	Offset    int    `query:"offset"`
 }
 
 type referenceTargetsQuery struct {
@@ -158,11 +147,12 @@ type referenceTargetsQuery struct {
 }
 
 type referencesQuery struct {
-	To    string `query:"to"`
-	From  string `query:"from"`
-	Kind  string `query:"kind"`
-	Since int64  `query:"since"`
-	View  string `query:"view" enum:"node"`
+	To             string `query:"to"`
+	From           string `query:"from"`
+	Kind           string `query:"kind"`
+	DependencyKind string `query:"dependency_kind" enum:"build,runtime"`
+	Since          int64  `query:"since"`
+	View           string `query:"view" enum:"node"`
 }
 
 type referenceQuestionsQuery struct {
@@ -346,6 +336,14 @@ type publishFrameQuery struct {
 }
 
 type liveWritePauseQuery struct {
+	Wait string `query:"wait"`
+}
+
+type socketPauseQuery struct {
+	Wait string `query:"wait"`
+}
+
+type writePauseQuery struct {
 	Wait string `query:"wait"`
 }
 

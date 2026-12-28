@@ -17,26 +17,26 @@ func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 	}{
 		{
 			name:    "an issue on a gVisor project that no canary moves",
-			refused: "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9]}\n",
-			control: "    sandbox:\n      canary_issues: [LEGSMOKE-7, LEGSMOKE-9]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9]}\n",
+			refused: "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
+			control: "    sandbox:\n      canary_issues: [LEGSMOKE-7, LEGSMOKE-9]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			want:    notInMicroVM,
 		},
 		{
 			name:    "a canary a microVM project moves into gVisor",
-			refused: "    sandbox:\n      type: microvm\n      canary_issues: [LEGSMOKE-9]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9]}\n",
-			control: microVMProjectBlock + "      virtual: {issues: [LEGSMOKE-9]}\n",
+			refused: "    sandbox:\n      type: microvm\n      canary_issues: [LEGSMOKE-9]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
+			control: microVMProjectBlock + "      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			want:    notInMicroVM,
 		},
 		{
 			name:    "an issue with no microvm block beside it",
-			refused: "    sandbox:\n      virtual: {issues: [LEGSMOKE-9]}\n",
-			control: microVMProjectBlock + "      virtual: {issues: [LEGSMOKE-9]}\n",
+			refused: "    sandbox:\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
+			control: microVMProjectBlock + "      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			want:    notInMicroVM,
 		},
 		{
 			name:    "a repository on a gVisor project",
-			refused: "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm: {compute_class: example-microvm}\n      virtual: {repositories: [acme/widgets]}\n",
-			control: microVMProjectBlock + "      virtual: {repositories: [acme/widgets]}\n",
+			refused: "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm: {compute_class: example-microvm}\n      virtual: {repositories: [acme/widgets], git_cache: 'https://git-cache.example.test'}\n",
+			control: microVMProjectBlock + "      virtual: {repositories: [acme/widgets], git_cache: 'https://git-cache.example.test'}\n",
 			want: "runtime.kubernetes.sandbox.virtual.repositories names a repository while runtime.kubernetes.sandbox.type is gvisor:" +
 				" a virtual workspace runs only in a microVM, and every issue of a named repository but a canary runs in gVisor",
 		},
@@ -54,7 +54,7 @@ func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 }
 
 func TestVirtualSelectionAlongsideKeptVolumes(t *testing.T) {
-	const block = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: %t}\n      virtual: {issues: [LEGSMOKE-9]}\n"
+	const block = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: %t}\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n"
 	for _, keep := range []bool{false, true} {
 		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+fmt.Sprintf(block, keep)), noEnv)
 		if err != nil {
@@ -76,7 +76,18 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 		name, block, want string
 	}{
 		{"the block a word", "      virtual: on\n", "runtime.kubernetes.sandbox.virtual must be a mapping"},
-		{"warm_pool before its reader", "      virtual: {warm_pool: {acme/widgets: 2}}\n", "unknown key runtime.kubernetes.sandbox.virtual.warm_pool"},
+		{"warm_pool a word", "      virtual: {repositories: [acme/widgets], warm_pool: two}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool must be a mapping of owner/name to a count"},
+		{"a warm pool of a repository the block does not name", "      virtual: {repositories: [acme/widgets], warm_pool: {acme/gadgets: 2}}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool names acme/gadgets, which runtime.kubernetes.sandbox.virtual.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace"},
+		{"a warm pool of an issue's repository alone", "      virtual: {issues: [LEGSMOKE-9], warm_pool: {acme/widgets: 2}}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool names acme/widgets, which runtime.kubernetes.sandbox.virtual.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace"},
+		{"a warm pool of no pod", "      virtual: {repositories: [acme/widgets], warm_pool: {acme/widgets: 0}}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool[0] must be a positive integer"},
+		{"a warm pool named twice in other cases", "      virtual: {repositories: [acme/widgets], warm_pool: {acme/widgets: 1, Acme/Widgets: 2}}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool names acme/widgets twice"},
+		{"a warm pool that is no owner/name", "      virtual: {repositories: [acme/widgets], warm_pool: {widgets: 1}}\n",
+			`runtime.kubernetes.sandbox.virtual.warm_pool[0] must be "owner/name" (got "widgets")`},
 		{"source before its reader", "      virtual: {source: lattice}\n", "unknown key runtime.kubernetes.sandbox.virtual.source"},
 		{"lattice before its reader", "      virtual: {lattice: {server: https://lattice.example}}\n", "unknown key runtime.kubernetes.sandbox.virtual.lattice"},
 		{"an issue entry that is no issue key", "      virtual: {issues: [legsmoke-9]}\n",
@@ -93,8 +104,6 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 		{"a listing that is neither word", "      virtual: {listing: eager}\n",
 			"runtime.kubernetes.sandbox.virtual.listing must be 'whole' or 'lazy'"},
 		{"store, which the git cache replaced", "      virtual: {store: git-cache}\n", "unknown key runtime.kubernetes.sandbox.virtual.store"},
-		{"a git cache with user information", "      virtual: {git_cache: 'https://x-access-token:" + fakeTokens()[0].text + "@git-cache.example'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+tc.block), noEnv)
@@ -112,8 +121,9 @@ var gitCacheBases = []struct {
 	base string
 	ok   bool
 }{
-	{"https://git-cache-serving.git-cache.svc.cluster.local", true},
+	{"https://git-cache.example.test", true},
 	{"https://host:8443/mirror", true},
+	{"https://git-cache.example:65535", true},
 	{"https://GIT-CACHE.example/Mirror_1.2~x", true},
 	{"HTTPS://git-cache.example/mirror", false},
 	{"HtTpS://git-cache.example/mirror", false},
@@ -129,6 +139,8 @@ var gitCacheBases = []struct {
 	{"https://user@git-cache.example/mirror", false},
 	{"https://git-cache.example//mirror", false},
 	{"https://git-cache.example:/mirror", false},
+	{"https://git-cache.example:0/mirror", false},
+	{"https://git-cache.example:65536/mirror", false},
 	{"https://git-cache_example/mirror", false},
 	{"http://git-cache.example", false},
 	{"https://git-cache.example?x=1", false},
@@ -137,15 +149,58 @@ var gitCacheBases = []struct {
 }
 
 func TestTheLoaderHoldsGitCacheToTheCharacterRule(t *testing.T) {
-	const rule = "runtime.kubernetes.sandbox.virtual.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /"
+	const key = "runtime.kubernetes.sandbox.virtual.git_cache"
 	for _, tc := range gitCacheBases {
-		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+"      virtual: {git_cache: '"+tc.base+"'}\n"), noEnv)
+		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+"      virtual: {issues: [EXAMPLE-9], git_cache: '"+tc.base+"'}\n"), noEnv)
 		switch {
 		case tc.ok && (err != nil || cfg.Runtime.Kubernetes.Sandbox.Virtual == nil || cfg.Runtime.Kubernetes.Sandbox.Virtual.GitCache != tc.base):
 			t.Errorf("git_cache %s: LoadForValidation = %v, want it loaded as written", tc.base, err)
-		case !tc.ok && (err == nil || err.Error() != rule):
-			t.Errorf("git_cache %s: LoadForValidation error = %v, want %q", tc.base, err, rule)
+		case !tc.ok && (err == nil || !strings.Contains(err.Error(), key)):
+			t.Errorf("git_cache %s: LoadForValidation error = %v, want a malformed address refusal naming %s", tc.base, err, key)
 		}
+	}
+}
+
+func TestVirtualGitCacheRefusalDoesNotEchoCredentials(t *testing.T) {
+	token := fakeTokens()[0].text
+	body := kubernetesFile + microVMProjectBlock +
+		"      virtual: {issues: [EXAMPLE-9], git_cache: 'https://x-access-token:" + token + "@git-cache.example.test'}\n"
+	_, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "runtime.kubernetes.sandbox.virtual.git_cache") {
+		t.Fatal("the loader did not refuse an address with credentials")
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatal("the refusal printed the credential")
+	}
+}
+
+func TestVirtualGitCacheRequiredOnlyWhenSelected(t *testing.T) {
+	for _, tc := range []struct {
+		name, virtual string
+		selected      bool
+	}{
+		{"empty block", "{}", false},
+		{"empty selectors", "{issues: [], repositories: [], warm_pool: {}}", false},
+		{"issue without address", "{issues: [EXAMPLE-9]}", true},
+		{"repository without address", "{repositories: [acme/widgets]}", true},
+		{"warm pool without address", "{repositories: [acme/widgets], warm_pool: {acme/widgets: 1}}", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, kubernetesFile+microVMProjectBlock+"      virtual: "+tc.virtual+"\n")
+			cfg, err := LoadForValidation(path, noEnv)
+			if tc.selected {
+				if err == nil || !strings.Contains(err.Error(), virtualKey+".git_cache") {
+					t.Fatalf("LoadForValidation error = %v, want missing git_cache refusal", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sandbox := cfg.Runtime.Kubernetes.Sandbox; sandbox.Virtual.GitCache != "" || sandbox.VirtualWorkspace("EXAMPLE-9", "acme/widgets") {
+				t.Fatalf("virtual workspace has no selector or cache address, got %+v", sandbox.Virtual)
+			}
+		})
 	}
 }
 
@@ -154,9 +209,10 @@ func TestTheVirtualBlockSettlesAndNamesItsIssues(t *testing.T) {
 		name, block string
 		want        VirtualConfig
 	}{
-		{"an empty block", "      virtual: {}\n", VirtualConfig{DiskSize: "64Gi", Listing: VirtualListingWhole, GitCache: "https://git-cache-serving.git-cache.svc.cluster.local"}},
-		{"every key", "      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], disk_size: 128Gi, listing: lazy, git_cache: 'https://git-cache.example:8443/mirror'}\n",
-			VirtualConfig{Issues: []string{"LEGSMOKE-9"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: VirtualListingLazy, GitCache: "https://git-cache.example:8443/mirror"}},
+		{"an empty block", "      virtual: {}\n", VirtualConfig{DiskSize: "64Gi", Listing: VirtualListingWhole}},
+		{"every key", "      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], disk_size: 128Gi, listing: lazy, git_cache: 'https://git-cache.example:8443/mirror', warm_pool: {Acme/Widgets: 3}}\n",
+			VirtualConfig{Issues: []string{"LEGSMOKE-9"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: VirtualListingLazy, GitCache: "https://git-cache.example:8443/mirror",
+				WarmPool: map[string]int{"acme/widgets": 3}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+tc.block), noEnv)
@@ -169,7 +225,7 @@ func TestTheVirtualBlockSettlesAndNamesItsIssues(t *testing.T) {
 		})
 	}
 	block := "    sandbox:\n      type: microvm\n      canary_issues: [LEGSMOKE-3]\n      microvm: {compute_class: example-microvm}\n" +
-		"      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets]}\n"
+		"      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], git_cache: 'https://git-cache.example.test'}\n"
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation: %v", err)

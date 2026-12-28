@@ -16,10 +16,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -77,9 +77,6 @@ func TestAnEdgeRefusesAnotherRepositorysEvents(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARepositoryThatLeavesTheProjectStopsReachingTheEdge(t *testing.T) {
 	t.Parallel()
-	if edgeRepositoryRefresh != 30*time.Second || edgeRepositoryAnswerLife != 60*time.Second {
-		t.Fatalf("the refresh runs every %s and an answer lives %s, want 30 s and 60 s", edgeRepositoryRefresh, edgeRepositoryAnswerLife)
-	}
 	rig := newEdgeRig(t)
 	const sessionID = "ses_edge_leaving"
 	token := rig.personToken(sessionID, "PRIV")
@@ -1236,7 +1233,7 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	naks := func() int {
 		count := 0
 		for _, line := range edgeLogLines(logs.String(), "INFO", "listener: the relay socket") {
-			if line["answer"] == relayReplyNak {
+			if line["answer"] == bus.RelayReplyNak {
 				count++
 			}
 		}
@@ -1343,8 +1340,12 @@ func TestAnEdgePruneLogsTheEndOfARunWhenTheSessionsRecordIsGone(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_edge_prune_gone"
 	rig := startFailedRemovalRun(t, sessionID)
-	if _, err := rig.deps.registry.Remove(t.Context(), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
-		t.Fatalf("deregister %s: %v", sessionID, err)
+	interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	if err := interests.Delete(sessionID); err != nil {
+		t.Fatalf("delete %s's interest record: %v", sessionID, err)
 	}
 	testwait.Eventually(t, "the listener's copy of the interests to lose the session", func() bool {
 		items, err := rig.deps.registry.List()

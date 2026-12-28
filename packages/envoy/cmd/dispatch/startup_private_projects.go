@@ -3,13 +3,13 @@ package main
 import (
 	"log/slog"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 )
 
 func (state *startupState) startPrivateProjects() (closeBucket func()) {
-	if state.natsClient == nil {
+	if state.natsClient == nil || !state.runner.allows(jobPrivateProjects) {
 		return func() {}
 	}
 	if envoybus.ConnectsAsStaticUser(state.env.lookup) {
@@ -21,6 +21,8 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 		slog.Error("dispatch: connect the private-projects bucket's writer", "error", err)
 		state.exitBoot()
 	}
-	go (&privateprojects.Writer{Bucket: bucket, DB: state.database.Pool, Wake: state.wakes.privateProjects}).Run(state.ctx)
+	state.runner.startJob(jobPrivateProjects, func() {
+		(&privateprojects.Writer{Bucket: bucket, DB: state.database.Pool, Wake: state.wakes.privateProjects}).Run(state.ctx)
+	})
 	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
 }

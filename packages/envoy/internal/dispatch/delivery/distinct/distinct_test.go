@@ -67,9 +67,20 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 		defer cancel()
 		timeout = max(time.Until(end), time.Millisecond).String()
 	}
-	child := exec.CommandContext(ctx, "go", "test", "-count=1", "-timeout="+timeout, "-run", "^TestAddingEachValueThreeTimesKeepsItOnce$",
-		"-coverpkg=slices,"+self, "-covermode=atomic", "-coverprofile="+profile, ".")
-	child.Dir = testcheckout.Dir(t)
+	var child *exec.Cmd
+	const run = "^TestAddingEachValueThreeTimesKeepsItOnce$"
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		rel := os.Getenv("DISTINCT_COUNTED_BINARY")
+		if rel == "" {
+			t.Fatal("DISTINCT_COUNTED_BINARY is unset; Bazel must supply the counting child")
+		}
+		child = exec.CommandContext(ctx, filepath.Join(root, filepath.FromSlash(rel)),
+			"-test.count=1", "-test.timeout="+timeout, "-test.run", run, "-test.coverprofile="+profile)
+	} else {
+		child = exec.CommandContext(ctx, "go", "test", "-count=1", "-timeout="+timeout, "-run", run,
+			"-coverpkg=slices,"+self, "-covermode=atomic", "-coverprofile="+profile, ".")
+		child.Dir = testcheckout.Dir(t)
+	}
 	out, err := testgo.Output(child)
 	if ctx.Err() != nil {
 		if err == nil {

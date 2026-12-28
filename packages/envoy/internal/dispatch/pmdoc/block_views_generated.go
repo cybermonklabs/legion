@@ -248,6 +248,25 @@ func CheckOf(node *Node) CheckView { return CheckOfValues(&node.Attrs.Block) }
 // CheckOfValues views a block's attributes, an opener's attributes, or a patch.
 func CheckOfValues(values *BlockValues) CheckView { return CheckView{values: values} }
 
+func (v CheckView) Base() (string, bool) {
+	value, ok := (*v.values)["base"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetBase(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["base"] = value
+}
+
+// ClearBase removes the attribute and reports whether it was present.
+func (v CheckView) ClearBase() bool {
+	_, present := (*v.values)["base"]
+	delete(*v.values, "base")
+	return present
+}
+
 func (v CheckView) Branches() (string, bool) {
 	value, ok := (*v.values)["branches"].(string)
 	return value, ok
@@ -305,6 +324,25 @@ func (v CheckView) ClearCIRepo() bool {
 	return present
 }
 
+func (v CheckView) Job() (string, bool) {
+	value, ok := (*v.values)["job"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetJob(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["job"] = value
+}
+
+// ClearJob removes the attribute and reports whether it was present.
+func (v CheckView) ClearJob() bool {
+	_, present := (*v.values)["job"]
+	delete(*v.values, "job")
+	return present
+}
+
 func (v CheckView) NegativeControl() (string, bool) {
 	value, ok := (*v.values)["negative_control"].(string)
 	return value, ok
@@ -321,6 +359,34 @@ func (v CheckView) SetNegativeControl(value string) {
 func (v CheckView) ClearNegativeControl() bool {
 	_, present := (*v.values)["negative_control"]
 	delete(*v.values, "negative_control")
+	return present
+}
+
+// CheckProcedure is the string held by the "procedure" attribute. The installed manifest may add choices.
+type CheckProcedure string
+
+const (
+	CheckProcedureProgram CheckProcedure = "program"
+	CheckProcedureQuery   CheckProcedure = "query"
+	CheckProcedureAgent   CheckProcedure = "agent"
+)
+
+func (v CheckView) Procedure() (CheckProcedure, bool) {
+	value, ok := (*v.values)["procedure"].(string)
+	return CheckProcedure(value), ok
+}
+
+func (v CheckView) SetProcedure(value CheckProcedure) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["procedure"] = string(value)
+}
+
+// ClearProcedure removes the attribute and reports whether it was present.
+func (v CheckView) ClearProcedure() bool {
+	_, present := (*v.values)["procedure"]
+	delete(*v.values, "procedure")
 	return present
 }
 
@@ -343,6 +409,25 @@ func (v CheckView) ClearProgram() bool {
 	return present
 }
 
+func (v CheckView) Removes() (bool, bool) {
+	value, ok := (*v.values)["removes"].(bool)
+	return value, ok
+}
+
+func (v CheckView) SetRemoves(value bool) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["removes"] = value
+}
+
+// ClearRemoves removes the attribute and reports whether it was present.
+func (v CheckView) ClearRemoves() bool {
+	_, present := (*v.values)["removes"]
+	delete(*v.values, "removes")
+	return present
+}
+
 func (v CheckView) Run() (string, bool) {
 	value, ok := (*v.values)["run"].(string)
 	return value, ok
@@ -362,6 +447,44 @@ func (v CheckView) ClearRun() bool {
 	return present
 }
 
+func (v CheckView) Runner() (string, bool) {
+	value, ok := (*v.values)["runner"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetRunner(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["runner"] = value
+}
+
+// ClearRunner removes the attribute and reports whether it was present.
+func (v CheckView) ClearRunner() bool {
+	_, present := (*v.values)["runner"]
+	delete(*v.values, "runner")
+	return present
+}
+
+func (v CheckView) Selector() (string, bool) {
+	value, ok := (*v.values)["selector"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetSelector(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["selector"] = value
+}
+
+// ClearSelector removes the attribute and reports whether it was present.
+func (v CheckView) ClearSelector() bool {
+	_, present := (*v.values)["selector"]
+	delete(*v.values, "selector")
+	return present
+}
+
 func (v CheckView) Serves() ([]string, bool) {
 	value, ok := (*v.values)["serves"].([]string)
 	return value, ok
@@ -378,6 +501,25 @@ func (v CheckView) SetServes(value []string) {
 func (v CheckView) ClearServes() bool {
 	_, present := (*v.values)["serves"]
 	delete(*v.values, "serves")
+	return present
+}
+
+func (v CheckView) Statement() (string, bool) {
+	value, ok := (*v.values)["statement"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetStatement(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["statement"] = value
+}
+
+// ClearStatement removes the attribute and reports whether it was present.
+func (v CheckView) ClearStatement() bool {
+	_, present := (*v.values)["statement"]
+	delete(*v.values, "statement")
 	return present
 }
 
@@ -434,6 +576,25 @@ func (v CheckView) SetSurface(value CheckSurface) {
 func (v CheckView) ClearSurface() bool {
 	_, present := (*v.values)["surface"]
 	delete(*v.values, "surface")
+	return present
+}
+
+func (v CheckView) TimeLimit() (string, bool) {
+	value, ok := (*v.values)["time_limit"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetTimeLimit(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["time_limit"] = value
+}
+
+// ClearTimeLimit removes the attribute and reports whether it was present.
+func (v CheckView) ClearTimeLimit() bool {
+	_, present := (*v.values)["time_limit"]
+	delete(*v.values, "time_limit")
 	return present
 }
 

@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -11,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -23,6 +26,7 @@ import (
 type Raw struct {
 	Subject     string
 	Data        []byte
+	Stream      string
 	StreamEpoch int64
 	StreamSeq   uint64
 	PublishedAt time.Time
@@ -77,22 +81,60 @@ func (r *Refusal) Error() string { return "cievents: refused (" + r.Reason + "):
 
 func (r *Refusal) Unwrap() error { return r.Err }
 
-func subjectRefusal(raw Raw) *Refusal {
+func ciCopyKind(kind string) bool {
+	switch kind {
+	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubWorkflowRun,
+		contracts.GithubWorkflowJob, contracts.GithubStatusKind:
+		return true
+	default:
+		return false
+	}
+}
+
+func subjectKind(raw Raw) string {
+	if raw.Stream == cievidence.ReceiptsStream {
+		if strings.HasPrefix(raw.Subject, cievidence.ReceiptsSubjectPrefix) && contracts.IsGitHubCIReceiptSubject(raw.Subject) {
+			return contracts.GitHubCIReceiptKind
+		}
+		return ""
+	}
+	if raw.Stream == cievidence.CopiesStream {
+		if rest, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesSubjectPrefix); ok {
+			tokens := strings.Split(rest, ".")
+			if len(tokens) == 4 && tokens[0] != "" && tokens[1] != "" && ciCopyKind(tokens[2]) && tokens[3] != "" {
+				return tokens[2]
+			}
+		}
+		return ""
+	}
+	if raw.Stream != "" && raw.Stream != bus.Stream {
+		return ""
+	}
 	tokens := strings.Split(raw.Subject, ".")
 	if (len(tokens) == 6 || len(tokens) == 7) && tokens[0] == "notifications" && tokens[1] == "github" &&
 		tokens[2] != "" && tokens[3] != "" && tokens[4] == "ci" {
-		if len(tokens) == 6 && (tokens[5] == contracts.GithubCIRepair || tokens[5] == contracts.GitHubCIReceiptKind) {
-			return nil
+		if len(tokens) == 6 && (tokens[5] == contracts.GithubCIRepair ||
+			raw.Stream == bus.Stream && tokens[5] == contracts.GitHubCIReceiptKind) {
+			return tokens[5]
 		}
-		if len(tokens) == 7 && tokens[6] != "" {
-			switch tokens[5] {
-			case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubWorkflowRun,
-				contracts.GithubWorkflowJob, contracts.GithubStatusKind:
-				return nil
-			}
+		if len(tokens) == 7 && tokens[6] != "" && ciCopyKind(tokens[5]) {
+			return tokens[5]
 		}
 	}
-	return &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q is not a CI copy or repair subject", raw.Subject)}
+	return ""
+}
+
+// The parked record has no transport column. Only the dedicated lanes use
+// these subject prefixes; the remaining parked messages came from notifications.
+func parkedStream(subject string) string {
+	switch {
+	case strings.HasPrefix(subject, cievidence.CopiesSubjectPrefix):
+		return cievidence.CopiesStream
+	case strings.HasPrefix(subject, cievidence.ReceiptsSubjectPrefix):
+		return cievidence.ReceiptsStream
+	default:
+		return bus.Stream
+	}
 }
 
 var errApplied = errors.New("its dedupe key is applied already")
@@ -140,14 +182,14 @@ type Result struct {
 // does not decode, or that names no message id, is an error, which parks it as undecodable.
 func Decode(raw Raw) (Message, error) {
 	msg := Message{
-		Subject: raw.Subject, Kind: subjectKind(raw.Subject), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
+		Subject: raw.Subject, Kind: subjectKind(raw), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
 		PublishedAt: raw.PublishedAt, CanHold: raw.CanHold,
 	}
 	if msg.CanHold == nil {
 		msg.CanHold = func() bool { return false }
 	}
-	if refused := subjectRefusal(raw); refused != nil {
-		return msg, refused
+	if msg.Kind == "" {
+		return msg, &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q on %q is not a CI copy, receipt or repair subject", raw.Subject, raw.Stream)}
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
@@ -157,8 +199,20 @@ func Decode(raw Raw) (Message, error) {
 		if err != nil {
 			return msg, &Refusal{Reason: RefusedReceipt, Err: err}
 		}
-		if r.RawSequence >= msg.StreamSeq || msg.StreamEpoch <= 0 {
-			return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("receipt does not follow its raw copy")}
+		if msg.StreamEpoch <= 0 || msg.StreamSeq == 0 {
+			return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("receipt has no transport position")}
+		}
+		switch raw.Stream {
+		case cievidence.ReceiptsStream:
+			if r.RawStream != cievidence.CopiesStream || r.RawEpoch <= 0 {
+				return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("receipt has no CI copy stream incarnation")}
+			}
+		case bus.Stream:
+			// A legacy fixture stores both messages in the notification stream.
+			if r.RawStream != "" || r.RawEpoch != 0 || r.RawSequence >= msg.StreamSeq {
+				return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("legacy receipt does not follow its raw copy")}
+			}
+			r.RawEpoch = msg.StreamEpoch
 		}
 		msg.Receipt = &r
 		return msg, nil
@@ -211,14 +265,6 @@ func decodeLaneControl(msg Message) (Message, error) {
 	}
 	msg.LaneControl = &control
 	return msg, nil
-}
-
-func subjectKind(subject string) string {
-	tokens := strings.Split(subject, ".")
-	if len(tokens) < 6 || tokens[4] != "ci" {
-		return ""
-	}
-	return tokens[5]
 }
 
 func payloadKind(payload string) string {

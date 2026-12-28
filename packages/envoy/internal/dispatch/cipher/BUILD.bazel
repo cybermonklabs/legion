@@ -15,12 +15,17 @@ go_library(
 
 go_test(
     name = "cipher_test",
-    srcs = ["client_test.go"],
+    srcs = [
+        "client_test.go",
+        "relayed_bound_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cipher/cipher_test.tsv",
     embed = [":cipher"],
     deps = [
+        "//packages/envoy/cipherwire",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
     ],
 )

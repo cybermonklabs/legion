@@ -44,8 +44,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
-		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
+		AckWait:  cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
@@ -152,6 +151,9 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (w *workflowRuntime) run(ctx context.Context) error {
+	if w.endLife != nil {
+		defer w.endLife()
+	}
 	group, running := errgroup.WithContext(ctx)
 
 	group.Go(func() error {
@@ -232,10 +234,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.tickIdle(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		w.tickWakes(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {

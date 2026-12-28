@@ -44,7 +44,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 	}
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		rig.deps.consumers.afterStoredRowRead = func() { reads++ }
 		defer func() { rig.deps.consumers.afterStoredRowRead = nil }()
 
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesA, "narrowed test"); outcome != filterWriteLanded || reads != 1 {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesA, "narrowed test", rig.deps.consumers.bucketRow(registry, rig.deps.sessions, sesA, "narrowed test")); outcome != filterWriteLanded || reads != 1 {
 			t.Errorf("storedFilterStep read the row %d times and answered %v, want one read and a write that landed", reads, outcome)
 		}
 		filterHolds(t, "storedFilterStep", sesA, teamT, newerX)
@@ -216,7 +216,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			}
 		}
 		defer func() { rig.deps.consumers.afterStoredRowRead = nil }()
-		if err := rig.deps.consumers.storedFilterWrite(testwait.Context(t), registry, sesA, "narrowed test"); err != nil {
+		if err := rig.deps.consumers.storedFilterWrite(testwait.Context(t), registry, rig.deps.sessions, sesA, "narrowed test"); err != nil {
 			t.Errorf("the fenced write did not settle: %v", err)
 		}
 		if passes != 2 {
@@ -267,7 +267,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesD, err)
 		}
 		ctx := testwait.Context(t)
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesD, "narrowed test"); outcome != filterWriteLanded {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesD, "narrowed test", rig.deps.consumers.bucketRow(registry, rig.deps.sessions, sesD, "narrowed test")); outcome != filterWriteLanded {
 			t.Errorf("storedFilterStep for %s answered %v, want a write that landed", sesD, outcome)
 		}
 		filters := rig.filters(t, sesD)

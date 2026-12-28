@@ -250,10 +250,10 @@ func envoyModule() (string, error) {
 	return module, nil
 }
 
-func ProvisionFixtureBuckets(t testing.TB, natsURL string) {
+func ProvisionFixtureBuckets(t testing.TB, natsURL string, flags ...string) {
 	t.Helper()
 	binary := EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
-	if output, err := exec.Command(binary, "-url", natsURL).CombinedOutput(); err != nil {
+	if output, err := exec.Command(binary, append([]string{"-url", natsURL}, flags...)...).CombinedOutput(); err != nil {
 		t.Fatalf("fixturebuckets could not provision %s with the buckets a listener copies: %v\n%s", natsURL, err, output)
 	}
 }

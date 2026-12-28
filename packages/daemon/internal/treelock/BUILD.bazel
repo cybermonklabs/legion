@@ -23,6 +23,7 @@ go_test(
         "lock_order_test.go",
         "treelock_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/treelock/treelock_test.tsv",
     services = ["postgres"],
     deps = [
         ":treelock",

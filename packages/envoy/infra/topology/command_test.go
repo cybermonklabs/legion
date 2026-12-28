@@ -21,8 +21,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	command "github.com/sjawhar/envoy/infra/topology"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -132,6 +132,10 @@ func madeLines() []string {
 		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 		"made stream OBJ_envoy_intake_bodies",
+		"made stream ENVOY_CI_COPIES",
+		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
+		"made stream ENVOY_CI_RECEIPTS",
+		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 	}
 }
 
@@ -161,13 +165,13 @@ func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 	}
-	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
 	return w
 }
 
 func (w *writeWatch) take(t *testing.T) []string {
 	t.Helper()
-	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
 	var subjects []string
 	for {
 		select {
@@ -196,6 +200,10 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"stream OBJ_envoy_intake_bodies is missing",
+		"stream ENVOY_CI_COPIES is missing",
+		"consumer dispatch-ci on stream ENVOY_CI_COPIES is missing",
+		"stream ENVOY_CI_RECEIPTS is missing",
+		"consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
@@ -413,6 +421,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
 						require.NotContains(t, text, "admission wait of")
+						require.NotContains(t, text, "may have been applied")
 					case "A6":
 						require.Contains(t, text, context.Canceled.Error())
 					}

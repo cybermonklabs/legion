@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -18,7 +20,7 @@ import (
 )
 
 func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	s.writeItemBlocks(w, r, refs.ItemComment)
@@ -48,6 +50,9 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
 	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
+		return displaymodel.ItemBlocks{}, err
+	}
+	if who, err = s.graphReader(ctx, who); err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
 	item, found, err := refs.Node(ctx, q, who, string(kind), id, false)
@@ -100,10 +105,21 @@ type placedBlock struct {
 }
 
 func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]placedBlock, bool, error) {
-	if stored.owed || stored.bodySHA256 == nil || *stored.bodySHA256 != itemblocks.BodySHA256(stored.body) {
+	indexedBody := stored.body
+	if stored.originalBody != "" {
+		indexedBody = stored.originalBody
+	}
+	if stored.owed || stored.bodySHA256 == nil || *stored.bodySHA256 != itemblocks.BodySHA256(indexedBody) {
 		return nil, false, nil
 	}
-	split := itemblocks.Split(stored.body)
+	indexed := itemblocks.Split(indexedBody)
+	split := indexed
+	if stored.originalBody != "" {
+		split = itemblocks.Split(stored.body)
+	}
+	if len(indexed) != len(stored.rows) {
+		return nil, false, nil
+	}
 	if len(split) != len(stored.rows) {
 		return nil, false, nil
 	}
@@ -119,7 +135,7 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 	}
 	for index, block := range split {
 		row := stored.rows[index]
-		if row.position != index || row.textSHA256 != block.Hash {
+		if row.position != index || row.textSHA256 != indexed[index].Hash {
 			return nil, false, nil
 		}
 		from, err := units(block.From)
@@ -143,11 +159,12 @@ func blockEmbedding(states map[string]string, blockID string) string {
 }
 
 type storedItemBlocks struct {
-	body       string
-	revision   *int
-	owed       bool
-	bodySHA256 *string
-	rows       []itemBlockRow
+	body         string
+	originalBody string
+	revision     *int
+	owed         bool
+	bodySHA256   *string
+	rows         []itemBlockRow
 }
 
 func (stored storedItemBlocks) commentRevision() int {
@@ -167,7 +184,7 @@ type itemBlockRow struct {
 var itemBlockRowsQueries = map[refs.ItemKind]string{
 	refs.ItemComment: `
 		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
-		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats
+		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
 		from comments c
 		left join comment_block_state st on st.comment_id = c.id
 		cross join lateral (
@@ -179,7 +196,7 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 		where c.id = $1`,
 	refs.ItemMessage: `
 		select m.body, null::integer, st.owed_at is not null, st.body_sha256,
-		       b.ids, b.types, b.sums, b.positions, null::integer[], null::timestamptz[]
+		       b.ids, b.types, b.sums, b.positions, null::integer[], null::timestamptz[], null::jsonb
 		from messages m
 		left join message_block_state st on st.message_id = m.id
 		cross join lateral (
@@ -196,8 +213,9 @@ func readItemBlockRows(ctx context.Context, q queryer, kind refs.ItemKind, id st
 	var positions []int
 	var revisions []*int
 	var ats []*time.Time
+	var authorJSON []byte
 	err := q.QueryRow(ctx, itemBlockRowsQueries[kind], id).Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
-		&ids, &types, &sums, &positions, &revisions, &ats)
+		&ids, &types, &sums, &positions, &revisions, &ats, &authorJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedItemBlocks{}, err
 	}
@@ -210,6 +228,17 @@ func readItemBlockRows(ctx context.Context, q queryer, kind refs.ItemKind, id st
 			row.changedRevision, row.changedAt = revisions[index], ats[index]
 		}
 		stored.rows = append(stored.rows, row)
+	}
+	if kind == refs.ItemComment && viewerHidesRows(ctx) {
+		var author model.Actor
+		if err := json.Unmarshal(authorJSON, &author); err != nil {
+			return storedItemBlocks{}, fmt.Errorf("read the author of comment %s: %w", id, err)
+		}
+		if contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) {
+			if body, changed := contracts.RedactDispatchStatusComment(stored.body, projectSeen(ctx)); changed {
+				stored.originalBody, stored.body = stored.body, body
+			}
+		}
 	}
 	return stored, nil
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -45,9 +46,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		t.Fatalf("open the shared store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the shared store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	now := time.Now().UTC()
 	var base int
@@ -132,13 +131,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	})
 	awaitHealthz(t, cfg, done)
 
-	var active []string
-	deadline := time.Now().Add(60 * time.Second)
-	for !slices.Equal(active, []string{own}) {
-		if time.Now().After(deadline) {
-			t.Fatalf("admission is %v, want %s alone: another project's slots and waiting root are not this daemon's", active, own)
-		}
-		time.Sleep(50 * time.Millisecond)
+	active := testwait.Until(t, "admission to hold "+own, func() ([]string, bool) {
 		var state struct {
 			Admission struct {
 				Active []string `json:"active"`
@@ -146,12 +139,16 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		}
 		response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state")
 		if err != nil {
-			continue
+			return nil, false
 		}
-		if err := json.NewDecoder(response.Body).Decode(&state); err == nil && response.StatusCode == http.StatusOK {
-			active = state.Admission.Active
+		defer response.Body.Close()
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != http.StatusOK {
+			return nil, false
 		}
-		response.Body.Close()
+		return state.Admission.Active, slices.Contains(state.Admission.Active, own)
+	})
+	if !slices.Equal(active, []string{own}) {
+		t.Fatalf("admission is %v, want %s alone: another project's slots and waiting root are not this daemon's", active, own)
 	}
 
 	select {
@@ -642,7 +639,7 @@ func acrossProjectsBasis() record.GateBasis {
 		RegisteredAt: time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)}
 }
 
-func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
+func TestARestingRootOfAnotherProjectDoesNotHoldTheSignOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -673,22 +670,17 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 		}
 		return refusal
 	}
-	if refusal := judged(); refusal == nil || refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refusal.Message, "OTHR-2") {
-		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming OTHR-2", refusal)
-	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		resting, err := raw.Issue(ctx, tx, "OTHR-2")
-		if err != nil || resting == nil {
-			return fmt.Errorf("read OTHR-2: %v (recorded %t)", err, resting != nil)
+		gates, err := raw.GatesRestingOn(ctx, tx, "LEGION-1")
+		if err == nil && (len(gates) != 1 || gates[0].Issue != "OTHR-2") {
+			err = fmt.Errorf("the gates resting on LEGION-1 = %+v, want OTHR-2's", gates)
 		}
-		resting.Status, resting.DispatchStatus = "done", "done"
-		_, err = seedIssueAt(ctx, tx, raw, *resting, phase.Done)
 		return err
 	}); err != nil {
-		t.Fatalf("close OTHR-2: %v", err)
+		t.Fatalf("premise: %v", err)
 	}
 	if refusal := judged(); refusal != nil {
-		t.Fatalf("the sign-off of LEGION-1 once OTHR-2 is done = %+v, want it taken", refusal)
+		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want it taken: a resting root holds no sign-off", refusal)
 	}
 }
 

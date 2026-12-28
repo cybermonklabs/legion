@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { baseUrl, e2eAgentToken } from "./api";
@@ -8,11 +9,20 @@ export const dispatchEntry = fileURLToPath(
   new URL("../../envoy-client/bin/dispatch.ts", import.meta.url)
 );
 
-const bun = execFileSync("bun", ["-e", "console.log(process.execPath)"], {
-  encoding: "utf8",
-}).trim();
-
 export const cliSession = "e2e-dispatch-cli";
+
+let bun: string | undefined;
+function bunExecutable(): string {
+  if (bun === undefined) {
+    const found = execFileSync("bun", ["-e", "console.log(process.execPath)"], {
+      encoding: "utf8",
+    }).trim();
+    if (!isAbsolute(found))
+      throw new Error(`bun named no executable of its own: ${JSON.stringify(found)}`);
+    bun = found;
+  }
+  return bun;
+}
 
 export interface CliRun {
   readonly code: number;
@@ -45,8 +55,8 @@ export function runDispatch(
   };
   const child =
     stdin === undefined
-      ? spawn(bun, argv, { ...options, stdio: ["ignore", "pipe", "pipe"] })
-      : spawn(bun, argv, { ...options, stdio: ["pipe", "pipe", "pipe"] });
+      ? spawn(bunExecutable(), argv, { ...options, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn(bunExecutable(), argv, { ...options, stdio: ["pipe", "pipe", "pipe"] });
   const finished = Promise.withResolvers<CliRun>();
   if (child.stdin !== null) {
     child.stdin.once("error", finished.reject);

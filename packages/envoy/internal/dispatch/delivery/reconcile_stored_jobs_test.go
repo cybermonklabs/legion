@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,13 +39,10 @@ type storedJobsGitHub struct {
 func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 	t.Helper()
 	g := &storedJobsGitHub{fake: newFakeGitHub(t), asked: map[string]int{}, listed: []map[string]any{}, jobs: map[string][]map[string]any{}, paging: map[string]string{}}
-	g.fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	for _, id := range runs {
 		g.listed = append(g.listed, listedRun(id, 0, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z"))
 	}
-	g.fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+	g.fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		listed, windowed, onList := g.listed, g.windowed, g.onList
 		g.mu.Unlock()
@@ -64,9 +61,6 @@ func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 			})
 		}
 		mustEncode(t, w, map[string]any{"total_count": len(listed), "workflow_runs": listed})
-	})
-	g.fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
 	g.fake.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
 		run := r.PathValue("id")
@@ -166,9 +160,9 @@ func listedRun(id, attempt int, started, ended string) map[string]any {
 	return run
 }
 
-func runningDeployRun(id, attempt int, started string) DeliveryRun {
+func runningCheckRun(id, attempt int, started string) DeliveryRun {
 	return DeliveryRun{
-		Repo: "acme/widgets", RunID: int64(id), Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", id),
+		Repo: "acme/widgets", RunID: int64(id), Kind: DeliveryRunKindPRChecks, HeadSHA: fmt.Sprintf("%040x", id),
 		HeadCommitAt: *ptrTime("2024-01-01T01:55:00Z"), StartedAt: *ptrTime(started),
 		CreatedAt: ptrTime("2024-01-01T02:00:00Z"), URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id), RunAttempt: new(attempt),
 	}
@@ -386,11 +380,11 @@ func TestJobsAPassStoredUnderReplacedSettingsAreReadAgain(t *testing.T) {
 				t.Fatalf("the racing pass read run 971's jobs %d times; the change did not land where the case puts it", racingReads)
 			}
 			var progressRows int
-			if err := pool.QueryRow(ctx, `select count(*) from delivery_reconcile_progress where step = $1`, runsStep(DeliveryRunKindDeploy)).Scan(&progressRows); err != nil {
-				t.Fatalf("read the deploy runs' progress: %v", err)
+			if err := pool.QueryRow(ctx, `select count(*) from delivery_reconcile_progress where step = $1`, checksRunsStep).Scan(&progressRows); err != nil {
+				t.Fatalf("read the PR-checks runs' progress: %v", err)
 			}
 			if progressRows != 1 {
-				t.Fatalf("the racing pass left %d deploy-runs progress rows after the change deleted them, want the one it recorded", progressRows)
+				t.Fatalf("the racing pass left %d PR-checks progress rows after the change deleted them, want the one it recorded", progressRows)
 			}
 			before = github.requestsOf(971)
 			reconcile.runOnce(ctx)
@@ -413,23 +407,34 @@ func TestAPassWhoseProductionSettingsWereReplacedRecordsNoDeploys(t *testing.T) 
 	settings := seedDeliverySettings(t, ctx, pool)
 	release := "widgets-release / widgets-release"
 	github := newStoredJobsGitHub(t)
-	var runs []map[string]any
+	broker, client := events.NewBroker(), github.fake.newTestClient()
+	reconcile := NewReconcile(pool, client, broker, NewAttributor())
 	for _, deploy := range []struct {
 		id    int
 		apply string
 	}{{973, "failure"}, {974, "success"}} {
 		run := listedRun(deploy.id, 0, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z")
 		run["head_branch"], run["event"] = "main", "push"
-		runs = append(runs, run)
+		github.fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", deploy.id), func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, run)
+		})
 		job := listedJob(release, "2024-01-01T02:00:00Z", "2024-01-01T02:09:00Z", "success")
 		job["steps"] = []map[string]any{{"name": "apply", "status": "completed", "conclusion": deploy.apply}}
 		github.answerJobs(deploy.id, job)
 	}
-	github.list(runs...)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
+	storeDeployRuns := func(settings DeliverySettings) {
+		t.Helper()
+		for _, id := range []string{"973", "974"} {
+			payload := map[string]string{"kind": "workflow", "action": "completed", "run_id": id}
+			if stored, err := storeWorkflowDelivery(ctx, fakeIntakeClock(), pool, client, settings, DeliveryRunKindDeploy, payload); err != nil || !stored {
+				t.Fatalf("store deploy run %s: stored=%t, %v", id, stored, err)
+			}
+		}
+	}
+	storeDeployRuns(settings)
 	settings.ProductionApplyStepName = new("apply")
 	var change sync.Once
-	github.beforeJobs(func() {
+	github.beforeRunsListing(func() {
 		change.Do(func() {
 			if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
 				t.Errorf("change the production apply step during the pass: %v", err)
@@ -453,6 +458,7 @@ func TestAPassWhoseProductionSettingsWereReplacedRecordsNoDeploys(t *testing.T) 
 	if got := recorded(); len(got) != 0 {
 		t.Fatalf("the pass whose production settings were replaced recorded deploys of runs %v, want none", got)
 	}
+	storeDeployRuns(settings)
 	reconcile.runOnce(ctx)
 	if got := recorded(); !slices.Equal(got, []int64{974}) {
 		t.Fatalf("the pass under the new settings recorded deploys of runs %v, want 974 alone", got)
@@ -669,7 +675,7 @@ func TestARunWhoseStoredJobsWereReadWhileItRanIsReadAgain(t *testing.T) {
 	github := newStoredJobsGitHub(t, 950)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	if err := UpsertRun(ctx, pool, DeliveryRun{
-		Repo: "acme/widgets", RunID: 950, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", 950),
+		Repo: "acme/widgets", RunID: 950, Kind: DeliveryRunKindPRChecks, HeadSHA: fmt.Sprintf("%040x", 950),
 		HeadCommitAt: *ptrTime("2024-01-01T01:55:00Z"), StartedAt: *ptrTime("2024-01-01T02:00:00Z"),
 		URL: "https://github.com/acme/widgets/actions/runs/950",
 	}); err != nil {
@@ -704,7 +710,7 @@ func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-	if err := UpsertRun(ctx, pool, runningDeployRun(960, 1, "2024-01-01T02:00:00Z")); err != nil {
+	if err := UpsertRun(ctx, pool, runningCheckRun(960, 1, "2024-01-01T02:00:00Z")); err != nil {
 		t.Fatalf("store the running run: %v", err)
 	}
 	build := listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success")
@@ -792,7 +798,7 @@ func TestAJobsListingOfAReplacedAttemptLeavesTheRerunToBeRead(t *testing.T) {
 	github.beforeJobs(func() {
 		rerun.Do(func() {
 			github.list(listedRun(990, 2, "2024-01-01T02:20:00Z", ""))
-			if err := UpsertRun(ctx, pool, runningDeployRun(990, 2, "2024-01-01T02:20:00Z")); err != nil {
+			if err := UpsertRun(ctx, pool, runningCheckRun(990, 2, "2024-01-01T02:20:00Z")); err != nil {
 				t.Errorf("store the re-run's start: %v", err)
 			}
 		})

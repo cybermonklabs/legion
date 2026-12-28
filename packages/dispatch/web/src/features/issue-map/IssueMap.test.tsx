@@ -142,7 +142,7 @@ test("the map draws the seed's lanes in order, with each card in its own column"
 });
 
 test.each([false, true])(
-  "an empty head slot is drawn only when another lane has a head (%s)",
+  "an empty head slot is drawn only when another lane has a head (has head: %j)",
   async (hasHead) => {
     const media = window.matchMedia("(min-width: 64rem)");
     Object.defineProperty(media, "matches", { value: true });
@@ -196,7 +196,13 @@ test("each card names the cards it waits on and the cards that wait on it", asyn
 test("a card that waits on an issue outside the tree names it with its title and status", async () => {
   await drawMap(seed());
 
-  within(cardOf("A")).getByText("Waits on X The outside issue · Todo");
+  const statusWords = cardOf("A").querySelectorAll(
+    '[data-list-part="status"][data-list-form="word"]'
+  );
+  const waits = [...statusWords].find(
+    (word) => word.parentElement?.textContent === "Waits on X The outside issue · Todo"
+  );
+  expect(waits?.textContent).toBe("Todo");
 });
 
 test("each card of a loop names the other two", async () => {
@@ -630,7 +636,7 @@ test("a refused map reports a failed event reread and Retry recovers a valid map
 });
 
 test.each([false, true])(
-  "a failed map read keeps a cached answer or names the failure (cached=%s)",
+  "a failed map read keeps a cached answer or names the failure (cached=%j)",
   async (cached) => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const user = userEvent.setup();
