@@ -281,6 +281,7 @@ const busProjects = [
   },
 ] satisfies Project[];
 
+process.env.DEBUG = "pw:browser";
 const visualRuntime = process.env.DISPATCH_E2E_VISUAL_RUNTIME;
 const VISUAL_CAPTURE = {
   args: ["--disable-partial-raster"],
