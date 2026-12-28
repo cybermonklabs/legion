@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Restore fixtures settle synthetic deletions before restoring counters, and block-index tests wake
+  the existing reconciler while work remains instead of waiting for a served periodic lease.
+  The generated text-read cost snapshot records the document-comment route's removed detail batch.
+time: 2026-12-26T05:50:00Z
+custom:
+  Issue: INFRA-7293

@@ -96,7 +96,9 @@ var (
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
 	//carry:part search_codes.go
-	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded).
+	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded),
+	// and an offset above 0 on a list whose rows move between two reads (PositionField.Moves),
+	// GET /api/v2/agents, whose OpenAPI entry states offset's maximum 0, naming after.
 	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest)
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go

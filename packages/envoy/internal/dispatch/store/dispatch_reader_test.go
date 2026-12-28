@@ -77,6 +77,27 @@ var readerRunReportColumns = []string{
 	"workflow_run_reports.verdict",
 }
 
+var readerAgentListColumns = []string{
+	"agent_activity.last_activity",
+	"agent_activity.open_asks",
+	"agent_activity.session_id",
+	"agent_activity_fill.session_id",
+	"agent_activity_fill.singleton",
+	"agent_roster.last_seen",
+	"agent_roster.session",
+	"agent_roster.session_id",
+	"agent_roster.state",
+	"agent_roster_state.sent_at",
+	"agent_roster_state.sessions",
+	"agent_roster_state.singleton",
+	"user_agent_unread.login",
+	"user_agent_unread.session_id",
+	"user_agent_unread.unread",
+	"user_agent_unread_fill.login",
+	"user_agent_unread_fill.session_id",
+	"user_agent_unread_fill.singleton",
+}
+
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -187,8 +208,10 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	if unread := unreadColumns(columns); !slices.Equal(unread, []string{readerColumnBeforeTheCutover}) {
-		t.Errorf("reader cannot read %v at the cutover, want %s alone; name non-secret columns in the grant migration", unread, readerColumnBeforeTheCutover)
+	wantUnread := append(slices.Clone(readerAgentListColumns), readerColumnBeforeTheCutover)
+	slices.Sort(wantUnread)
+	if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {
+		t.Errorf("reader cannot read %v at the cutover, want %v; name non-secret columns in the grant migration", unread, wantUnread)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -230,7 +253,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := append(slices.Clone(readerRunReportColumns),
+			wantUnread := append(slices.Concat(readerRunReportColumns, readerAgentListColumns),
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",

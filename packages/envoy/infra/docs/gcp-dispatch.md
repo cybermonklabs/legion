@@ -288,7 +288,10 @@ component's generated one when `databasePassword` is unset. The RandomPassword
 `DATABASE_URL` carries it unless `databasePassword` is set. No output carries either password. A
 promoted replica of the component's own instance holds the database and the login with the
 generated password. A second Dispatch on an instance that another program owns gets a database
-and a login of its own from that program, and names them with the three inputs.
+and a login of its own from that program, and names them with the three inputs. The login also
+needs the `TEMP` right on that database, since the triggers of the agent and mark lists make
+temporary tables. PostgreSQL gives it to every login by default; where that default was revoked,
+the program that owns the instance runs `GRANT TEMPORARY ON DATABASE <database> TO <login>`.
 
 That instance should also load the extension `pg_textsearch` in `shared_preload_libraries`, so that
 Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot, where its login may. On a server

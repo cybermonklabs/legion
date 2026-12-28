@@ -169,6 +169,7 @@ type v2DecoderKey struct {
 	optional        bool
 	textChecked     bool
 	list            listBounds
+	position        positionField
 	bodyLimit       routeBodyLimit
 	delegation      delegationWrite
 	delegationState string
@@ -211,7 +212,7 @@ func newV2Decoder(route apiRoute) (*v2Decoder, error) {
 		pattern: route.Pattern, queryType: reflect.TypeOf(route.Query),
 		bodyType: reflect.TypeOf(route.Body.Type), bodyKind: route.Body.Kind,
 		optional: route.Body.Optional, textChecked: route.Body.TextChecked,
-		list: route.List, bodyLimit: route.bodyLimit(),
+		list: route.List, position: route.Position, bodyLimit: route.bodyLimit(),
 		delegation: route.Delegation, delegationState: route.DelegationState,
 		noSession: route.NoSession, sensitive: route.Body.Sensitive,
 	}, route.Body)
@@ -620,7 +621,7 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		value := reflect.New(d.query.Type).Elem()
 		for _, field := range d.query.Fields {
 			values, present := given[field.Key]
-			accepted, refusal := field.Decode(values, present, value.FieldByIndex(field.Index), d.list)
+			accepted, refusal := field.Decode(values, present, value.FieldByIndex(field.Index), d.list, d.position)
 			if refusal != nil {
 				return r, errorf(refusal.Code, "%s", refusal.Message)
 			}
@@ -636,7 +637,7 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 	return withDecodedV2(r, decoded), nil
 }
 
-func (field QueryField) Decode(values []string, present bool, into reflect.Value, bounds ListBounds) ([]string, *QueryRefusal) {
+func (field QueryField) Decode(values []string, present bool, into reflect.Value, bounds ListBounds, position PositionField) ([]string, *QueryRefusal) {
 	switch field.Kind {
 	case QueryLimit:
 		return values, field.decodeLimit(values, present, into, bounds)
@@ -647,6 +648,11 @@ func (field QueryField) Decode(values []string, present bool, into reflect.Value
 		offset, err := strconv.ParseInt(SoleValue(values), 10, 0)
 		if len(values) != 1 || err != nil || offset < 0 {
 			return nil, queryRefusalf(apicode.InvalidOffset, "offset must be one integer of 0 or more")
+		}
+		if offset > 0 && position.Moves {
+			return nil, queryRefusalf(apicode.InvalidOffset,
+				"offset reads only 0 on this list; page by after=<%s>, the position of the last row a page answered",
+				strings.ReplaceAll(position.Field, ",", ">,<"))
 		}
 		into.SetInt(offset)
 		return values, nil
