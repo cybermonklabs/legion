@@ -130,7 +130,7 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	}
 }
 
-func TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testing.T) {
+func TestAnEnrollmentAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testing.T) {
 	t.Parallel()
 	var trades atomic.Int64
 	tradeStarted := make(chan struct{})
@@ -175,22 +175,27 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testi
 	}()
 	testwait.Receive(t, "the registered session's enrollment to trade for the person's token", tradeStarted)
 
-	const what = "enroll-session-key while the box's sign-in is trading"
-	replies := sendCall(t, r.sock, Request{Op: "enroll-session-key", RuntimeID: "rt-during-the-trade", Thumbprint: "tp-during-the-trade"})
-	armBrokerCall(t, r.clock, replies, what)
-	r.clock.Advance(DefaultBrokerCallBound)
-	resp := replyOf(t, replies, what)
+	const what = "an enrollment while the box's sign-in is trading"
+	waiting := make(chan error, 1)
+	go func() {
+		ctx, cancel := r.clock.WithTimeout(context.Background(), DefaultBrokerCallBound)
+		defer cancel()
+		_, _, err := r.srv.Broker.EnrollIdentity(ctx, identity{RuntimeID: "rt-during-the-trade", Thumbprint: "tp-during-the-trade"})
+		waiting <- err
+	}()
+	fireArmedAt(t, r.clock, r.clock.Now().Add(DefaultBrokerCallBound), what+": its bound")
+	failure := testwait.Receive(t, what, waiting)
 	r.fake.mu.Lock()
 	arrivals := r.fake.enrollArrivals
 	r.fake.mu.Unlock()
-	if resp.OK || resp.Code != CodeEnrollFailed {
-		t.Errorf("%s: %+v; want %s, a known failure: the op sent the broker nothing", what, resp, CodeEnrollFailed)
+	if failure == nil || outcomeUnknown(failure) {
+		t.Errorf("%s: %v; want a known failure: the op sent the broker nothing", what, failure)
 	}
-	if want := "timed out waiting for " + signedInPerson + "'s sign-in on this machine"; !strings.Contains(resp.Error, want) {
-		t.Errorf("%s: error %q; want it to name the sign-in it waited on: %q", what, resp.Error, want)
+	if want := "timed out waiting for " + signedInPerson + "'s sign-in on this machine"; failure == nil || !strings.Contains(failure.Error(), want) {
+		t.Errorf("%s: error %v; want it to name the sign-in it waited on: %q", what, failure, want)
 	}
 	if arrivals != 0 {
-		t.Errorf("the fake received %d POST /v1/enrollments while enroll-session-key waited for the sign-in; want none", arrivals)
+		t.Errorf("the fake received %d POST /v1/enrollments while the enrollment waited for the sign-in; want none", arrivals)
 	}
 
 	releaseTrade()

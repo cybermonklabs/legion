@@ -1745,55 +1745,6 @@ func TestCredentialExpiryLine(t *testing.T) {
 	}
 }
 
-func TestEnrollHelperPrintsEnrollmentID(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	sock, _ := fakeHelper(t, helper.Response{OK: true, EnrollmentID: "enr-box-1", LeaseExpires: time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)})
-	keyDir := t.TempDir()
-	stdout, stderr, exit := runAgentSecrets(t, binary, "http://unused", keyDir,
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock},
-		"enroll", "--helper", "--runtime-id", "box-1", "--thumbprint", "tp-box")
-	if exit != 0 {
-		t.Fatalf("enroll --helper exit = %d: stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	if stdout != "enr-box-1\n" {
-		t.Fatalf("stdout = %q, want the bare enrollment id", stdout)
-	}
-	data, err := os.ReadFile(filepath.Join(keyDir, "enrollment"))
-	if err != nil || strings.TrimSpace(string(data)) != "enr-box-1" {
-		t.Fatalf("enrollment file: err=%v content=%q", err, string(data))
-	}
-}
-
-func TestUnenrollHelperSucceeds(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	sock, _ := fakeHelper(t, helper.Response{OK: true})
-	stdout, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "unenroll", "--helper", "--enrollment", "enr-box-1")
-	if exit != 0 {
-		t.Fatalf("unenroll --helper exit = %d: stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	if stdout != "" {
-		t.Fatalf("stdout = %q, want nothing on success", stdout)
-	}
-}
-
-func TestEnrollHelperFlagValidation(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	keyDir := t.TempDir()
-
-	if _, stderr, exit := runAgentSecrets(t, binary, "http://unused", keyDir, nil,
-		"enroll", "--runtime-id", "box-1", "--thumbprint", "tp-box"); exit != exitUsageError {
-		t.Fatalf("enroll without --helper exit = %d, want a usage error: %s", exit, stderr)
-	}
-	if _, stderr, exit := runAgentSecrets(t, binary, "http://unused", keyDir, nil,
-		"unenroll", "--enrollment", "enr-1"); exit != exitUsageError {
-		t.Fatalf("unenroll without --helper exit = %d, want a usage error: %s", exit, stderr)
-	}
-}
-
 func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

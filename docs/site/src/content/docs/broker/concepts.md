@@ -40,7 +40,7 @@ pod for itself. An enrollment has one of two kinds:
 
 | Kind | What it is | Who holds its key | Who enrolls it |
 | --- | --- | --- | --- |
-| `session` | An agent session on a machine a person logged in: running directly on the machine, or in a container on it (a **box**). | For a session on the machine, the machine's helper, in memory; for a box, the container, in `key.pem` under `AGENT_SECRETS_KEY_DIR`. | The machine's helper: when the session registers with `agent-secrets register`, or, for a box, when whoever starts the container runs `agent-secrets enroll --helper` ([run an agent in a container](/legion/broker/guides/run-an-agent-in-a-container/)). |
+| `session` | An agent session on a machine a person logged in. | The machine's helper, in memory. | The machine's helper, when the session registers with `agent-secrets register`. |
 | `pod` | A Kubernetes pod: a Legion worker pod, or one an operator launches by hand. | The pod, in its key directory. | The Legion daemon, which proves the pod with a projected service-account token that the broker verifies against the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, one issuer for each cluster; or the pod itself, with `agent-secrets enroll --pod`, when its ServiceAccount is one `BROKER_SERVICE_LOGINS` names or it is [a person's pod](#a-persons-pod) of a role namespace. An enrollment's runtime id must be the pod UID of the token presented with it, which the broker verifies against that issuer and refuses otherwise, so a pod enrolling itself enrols the pod whose token it holds. While the broker cannot read the token's issuer, it answers `503 ISSUER_UNAVAILABLE` with `Retry-After`, which decides nothing about the pod, and the daemon tries the enrollment again once that wait has passed. |
 
 A machine holding a Google identity token enrols a `session` too: it trades that token at the
@@ -371,31 +371,16 @@ machine loses the person's access with nobody revoking anything. A machine told 
 client cannot trade at all, and its sign-in enrollment ends an hour after the trade that
 registered it. Revoking the sign-in still ends its sessions at once.
 
-`agent-secrets-helper` keeps the same credential live for the sessions it holds under a sign-in
-and for the boxes it enrolled under one, while one of them may still stand under it. It asks for
+`agent-secrets-helper` keeps the same credential live for the sessions it holds under a sign-in,
+while one of them may still stand under it. It asks for
 the sign-in every five minutes and trades again once the access token it holds is five minutes
 from its end, or the credential fifteen minutes from its, whichever comes first, so a trade that
 fails is tried twice more before the credential lapses; it logs each such failure at WARN. A
 helper that holds no such enrollment trades nothing, so the sign-in's **Last used** on Dispatch
-says whether the box is in use, but for the two cases below. A box renews with its own key and
-tells the helper nothing, so the helper keeps a record of each box it enrolled, with the sign-in
-it enrolled it under, beside its session records. A record counts while its sign-in is the one on
-the box, and goes once that sign-in leaves, since nothing there can trade it again. A box that
-ends without being unenrolled keeps its record, and with it the trades and the **Last used** of
-its sign-in: unenrol it through the helper (`agent-secrets unenroll --helper --enrollment <id>`,
-the id in the record), which removes the record also where the broker answers that the
-enrollment is gone. Where the helper finds no record it can read, as at its first start after a
-release that kept none, it cannot tell which boxes stand under the sign-in on the box: it keeps
-that sign-in traded until the sign-in leaves the box, by a sign-out or a new `agent-secrets
-login`, and logs a WARN naming the person; until then that sign-in's **Last used** moves with the
-helper's trades, not with a box's use. A helper on a new machine, whose identity key it made at
-its start, holds nothing, and one that cannot tell which sign-in is on the box saves no record
-until it can. Where the person can no longer be traded, the broker refuses those sessions' next
-renewal
+says whether the box is in use. Where the person can no longer be traded, the broker refuses those
+sessions' next renewal
 and the helper enrols each again under the machine's own credential: the person's access through
-them ends, and the sessions go on as the machine's. A box renews with its own `agent-secrets
-renew`, which exits 76 when refused instead, and is enrolled again only by running `agent-secrets
-enroll --helper` again.
+them ends, and the sessions go on as the machine's.
 
 A renewer that is killed, with its machine or its process tree, renews nothing until a command
 starts one: the next command of the sign-in, or within a second a use command still waiting for

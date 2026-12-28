@@ -11,9 +11,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -26,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -274,6 +278,48 @@ func realHelper(t *testing.T) (sock, broker string) {
 	broker = "http://" + testport.Refused(t)
 	_, sock = serveRealHelper(t, broker, "ada@example.com")
 	return sock, broker
+}
+
+func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.Client, tune ...func(*helper.Server)) (*helper.Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	operatorFile := filepath.Join(dir, "operator")
+	if err := os.WriteFile(operatorFile, []byte(operator+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := &helper.Server{
+		Registry: helper.NewRegistry(filepath.Join(dir, "sessions.json")),
+		Broker:   &helper.Broker{URL: cipheraddr.New(brokerURL), OperatorFile: operatorFile, MachineFile: filepath.Join(dir, "machine.json"), HTTP: client},
+		Hostname: "testhost",
+		PeerOf:   helper.PeerOf,
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MinRenew: 50 * time.Millisecond,
+	}
+	for _, apply := range tune {
+		apply(srv)
+	}
+	if srv.Clock == nil {
+		srv.ExchangeBound = testwait.UntilGiveUp(t)
+	}
+	sock := filepath.Join(shortTempDir(t), "helper.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	served := make(chan struct{})
+	go func() { defer close(served); _ = srv.Serve(ctx, ln) }()
+	t.Cleanup(func() {
+		testwait.Until(t, "the helper's registry to hold no session", func() (string, bool) {
+			n := len(srv.Registry.List())
+			return fmt.Sprintf("it holds %d", n), n == 0
+		})
+		cancel()
+		testwait.Receive(t, "the helper's Serve to return", served)
+		srv.Registry.Close()
+		srv.Broker.Close()
+	})
+	return srv, sock
 }
 
 // serveRealHelper is serveRealHelperWith sending the helper's broker calls through a client of

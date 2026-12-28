@@ -97,9 +97,7 @@ tree only: a process a
 session sends out of it (`( cmd & )`, `setsid -f`, a tmux server it started) passes, and the same user can stop
 the helper anyway. Such a process can list and revoke its operator's own machine logins, never a
 service's machine login, and its operator's grants, which include grants the operator approved on
-any session. `agent-secrets enroll --helper` is open to any process of the user, so such a process
-can also enroll a box and read the operator's agent secrets. `agent-secrets --help` lists every
-form, and each form answers `-h`.
+any session. `agent-secrets --help` lists every form, and each form answers `-h`.
 
 Before the broker spends a stored value, it removes that value's trailing line endings under one
 rule, which reads the value itself and no tag at all: the whole trailing run of carriage returns
@@ -252,7 +250,7 @@ this order, and needs no registered agent session:
    that exited or is another one, or one in no registered session, and one whose chain of
    requesters under the broker repeats a process, runs past four, or meets such a value. The value
    is the requester's claim: any process of the same user can set it, as it can stop the helper
-   or run `enroll --helper` (above), and the helper does not authenticate it. The helper knows the
+   or register a session of its own (`register`, below), and the helper does not authenticate it. The helper knows the
    broker by its argv, an executable and that argument alone, and an executable named `omp` or
    `omp.<suffix>`: the broker a compiled omp starts. A broker of an omp run from source, or of a
    renamed binary, is not known, and its services keep the ancestry rule.
@@ -302,10 +300,8 @@ its first renewal and each time a third of the sign-in credential's remaining li
 since the broker renews a sign-in's session only while that credential (an hour from each trade)
 is live; where the person can no longer be traded, as for a suspended Google account, the
 credential lapses, the broker refuses the next renewal, and the enrollment ends one lease later.
-`agent-secrets-helper` keeps the same credential live for the sessions it holds under a sign-in,
-and for the boxes it enrolled under one, while one of them may still need it, and trades nothing
-while none does; a helper that finds no record of its boxes keeps the sign-in on the box traded
-until that sign-in leaves the box.
+`agent-secrets-helper` keeps the same credential live for the sessions it holds under a sign-in
+while one of them may still need it, and trades nothing while none does.
 A command that cannot keep the sign-in renewed says so on stderr, for each enrollment it keeps,
 and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
 
@@ -351,7 +347,7 @@ login a person approves: it logs in and enrols itself with the projected Service
 own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, or a person's
 pod's (below), and the token must be the pod's own projection, not one `kubectl create token`
 minted, since a login bound to no pod enrols nothing. It then holds a session key and its
-enrollment id in its key dir, as a box does, and a machine login, which Dispatch's machine-login
+enrollment id in its key dir, and a machine login, which Dispatch's machine-login
 page lists; each `enroll --pod` run logs in again with a launcher key it keeps only in memory.
 
 ```sh
@@ -442,8 +438,8 @@ renewal, so `renew` must name the pod's token file. A refusal names its cause: `
 which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
 `ACCOUNT_NOT_LISTED`, and the line says to name its service with `--service`.
 
-**Nothing in the pod ends its enrollment.** `unenroll` goes through the machine's
-`agent-secrets-helper`, which a pod has not, so a pod cannot end its own; and the broker is never
+**Nothing in the pod ends its enrollment.** No `agent-secrets` form ends an enrollment from
+inside a pod; and the broker is never
 told the pod is gone, so a pod that dies leaves its enrollment until its lease lapses —
 `BROKER_LEASE_SECONDS` after the last renewal, since `renew` dies with the pod, while a broker
 is serving. That bound holds only then: a broker coming back from an outage gives every
@@ -693,7 +689,7 @@ Start omp under `register --exec`.
 A session that works on a private Dispatch project names it when it starts, so the broker
 releases that project's secrets to it: set `AGENT_SECRETS_PROJECTS` to the project keys, separated
 by spaces (`AGENT_SECRETS_PROJECTS="PRIV CORE"`), or pass `register --projects` (and
-`enroll --helper --projects` for a box, or `enroll --pod --projects` for a person's pod). The
+`enroll --pod --projects` for a person's pod). The
 session's token trade reads the same variable. The
 broker takes the list only when Dispatch says your person may see every project on it, and the
 list is fixed for the session's life. `agent-secrets self` prints it as a `projects:` line. A

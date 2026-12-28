@@ -110,10 +110,8 @@ such a request or refuses it for good, and a request it cannot decide goes to th
 every other request waits for its person exactly as it does today
 ([Concepts](/legion/broker/concepts/#the-model-judge)).
 
-On a machine, `agent-secrets-helper` holds each agent session's key and signs for it. In a
-container (a **box**) the container holds its own key, and in Kubernetes each Legion worker pod
-does; the request flow is the same. [Run an agent in a
-container](/legion/broker/guides/run-an-agent-in-a-container/) shows a box's setup.
+On a machine, `agent-secrets-helper` holds each agent session's key and signs for it. In
+Kubernetes each Legion worker pod holds its own key; the request flow is the same.
 
 ## The pieces
 
@@ -157,7 +155,6 @@ pod. See [how Legion, Dispatch and the broker fit together](/legion/how-it-fits/
   [create a GitHub App for a development box](/legion/broker/guides/github-app-for-a-dev-box/),
   [approve a request](/legion/broker/guides/approve-a-request/),
   [log a machine in](/legion/broker/guides/log-a-machine-in/),
-  [run an agent in a container](/legion/broker/guides/run-an-agent-in-a-container/),
   [revoke a session or a grant](/legion/broker/guides/revoke-a-session/), from Dispatch or from your
   shell (`agent-secrets machine list`, `agent-secrets grant list`),
   [run the broker locally](/legion/broker/guides/run-locally/), and

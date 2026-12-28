@@ -118,10 +118,6 @@ environment:
                                records found beside this helper's socket, where they used to
                                live, are moved here once (default: sessions.json beside
                                AGENT_SECRETS_MACHINE_FILE, so ~/.config/agent-secrets/sessions.json).
-                               Beside them, the same name with .signin-boxes after it names the
-                               boxes the helper enrolled under a person's sign-in, whose sign-in
-                               it keeps traded until each is unenrolled; a helper that finds no
-                               such record keeps the sign-in on the box traded until it leaves
   AGENT_SECRETS_MACHINE_IDENTITY
                                the identity this machine proves at the broker's token exchange:
                                kubernetes (AGENT_SECRETS_MACHINE_TOKEN_FILE), metadata
@@ -192,7 +188,7 @@ func serve(cfg config) error {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	identity, identityKeyMade, err := identityClient(cfg, log)
+	identity, _, err := identityClient(cfg, log)
 	if err != nil {
 		return err
 	}
@@ -201,9 +197,8 @@ func serve(cfg config) error {
 	srv := &helper.Server{
 		Registry: registry,
 		Broker: &helper.Broker{URL: cfg.URL, OperatorFile: cfg.OperatorFile, MachineFile: cfg.MachineFile,
-			Identity: identity, SignIns: signInAuthority(cfg, log), SignInBoxesFile: helper.SignInBoxesPath(cfg.StatePath),
-			FirstOnMachine: identityKeyMade,
-			HTTP:           &http.Client{Timeout: leasetime.RenewClientTimeout}, Log: log},
+			Identity: identity, SignIns: signInAuthority(cfg, log),
+			HTTP: &http.Client{Timeout: leasetime.RenewClientTimeout}, Log: log},
 		Hostname: hostname,
 		PeerOf:   helper.PeerOf,
 		Log:      log,

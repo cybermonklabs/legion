@@ -436,9 +436,9 @@ func wantDelim(d *json.Decoder, delim json.Delim) error {
 // each does then is its own: a session the helper holds is enrolled again by the helper's own
 // loop, under whatever credential it holds then (helper.Server.enrollLoop); `agent-secrets renew`
 // stops, exit 76 naming the enrollment, and leaves the enrolling again to whatever enrolled the
-// box or pod in the first place, which for a sign-in is the next command that signs as it
-// (registerSignInSession) and for a box enrolled through `enroll-session-key` is a person running
-// that command again. The WARN beside each is the only record naming which refusal an operator
+// session in the first place, which for a sign-in is the next command that signs as it
+// (registerSignInSession) and for a pod is its start running `agent-secrets enroll --pod` again.
+// The WARN beside each is the only record naming which refusal an operator
 // is looking at.
 func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id string) {
 	urlID, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")

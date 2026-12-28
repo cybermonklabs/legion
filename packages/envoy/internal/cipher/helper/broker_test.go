@@ -92,6 +92,7 @@ type fakeBroker struct {
 	clock              func() time.Time
 	refuseKinds        map[string]bool
 	deviceAuthFail     int
+	deviceAuthArrivals int
 	deviceAuthHold     bool
 	deviceAuthHeld     int
 	deviceAuthEnded    int
@@ -308,6 +309,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 	})
 	mux.HandleFunc("POST /v1/oauth/device_authorization", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		f.deviceAuthArrivals++
 		if f.deviceAuthHold {
 			f.mu.Unlock()
 			_ = r.ParseForm()

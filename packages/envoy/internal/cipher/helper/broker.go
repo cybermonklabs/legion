@@ -87,16 +87,14 @@ type loginState struct {
 }
 
 type Broker struct {
-	URL             cipheraddr.Address
-	OperatorFile    string
-	MachineFile     string
-	Identity        *cipherclient.Client
-	SignIns         SignIns
-	SignInBoxesFile string
-	FirstOnMachine  bool
-	HTTP            *http.Client
-	Log             *slog.Logger
-	Clock           clock.Clock
+	URL          cipheraddr.Address
+	OperatorFile string
+	MachineFile  string
+	Identity     *cipherclient.Client
+	SignIns      SignIns
+	HTTP         *http.Client
+	Log          *slog.Logger
+	Clock        clock.Clock
 
 	cred                                                        atomic.Pointer[machineCredential]
 	identityStopped                                             atomic.Bool
@@ -647,9 +645,6 @@ func (b *Broker) retireReplaced(old *machineCredential) {
 
 func (b *Broker) Start(ctx context.Context) error {
 	if b.SignIns != nil {
-		if b.SignInBoxesFile != "" {
-			b.loadSignInHolds()
-		}
 		go b.keepSignIns(ctx)
 	}
 	if b.Identity != nil {
@@ -1222,24 +1217,6 @@ func (b *Broker) EnrollIdentity(ctx context.Context, cur identity) (string, time
 	return id, lease, err
 }
 
-func (b *Broker) EnrollSessionKey(ctx context.Context, runtimeID, thumbprint string, sessionID *string, projects []string) (string, time.Time, error) {
-	id, lease, signIn, err := b.enroll(ctx, runtimeID, thumbprint, sessionID, projects, "box")
-	if err != nil || signIn == nil {
-		return id, lease, err
-	}
-	under, err := proof.Thumbprint(&signIn.Key.PublicKey)
-	if err != nil {
-		b.logger().Warn("the helper could not read the thumbprint of the sign-in it enrolled a box under, so it recorded no box and does not count it among what keeps that sign-in live; the broker refuses the box its renewal an hour after the sign-in's last trade",
-			"enrollment_id", id, "error", err)
-		return id, lease, nil
-	}
-	if err := b.signInHolds.box(id, under); err != nil {
-		b.logger().Warn("the helper could not save the record of a box it enrolled under a person's sign-in; it keeps the sign-in live for it until the helper stops, and not after a restart",
-			"enrollment_id", id, "file", SignInBoxesNamed, "error", redact.File(err))
-	}
-	return id, lease, nil
-}
-
 func (b *Broker) enroll(ctx context.Context, runtimeID, thumbprint string, sessionID *string, projects []string, legacyKind string) (string, time.Time, *cipherclient.Authority, error) {
 	id, lease, signIn, err := b.enrollAs(ctx, "session", runtimeID, thumbprint, sessionID, projects)
 	var be *BrokerError
@@ -1374,10 +1351,7 @@ func (b *Broker) Revoke(ctx context.Context, enrollmentID string) error {
 	if err != nil {
 		return err
 	}
-	if err := b.signInHolds.ended(enrollmentID); err != nil {
-		b.logger().Warn("the helper could not record that a box it enrolled under a person's sign-in was unenrolled; a helper started again keeps the sign-in live for it until it is unenrolled again",
-			"file", SignInBoxesNamed, "error", redact.File(err))
-	}
+	b.signInHolds.ended(enrollmentID)
 	return nil
 }
 

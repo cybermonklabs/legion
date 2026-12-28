@@ -63,10 +63,10 @@ func TestNoLineMadeFromARevokesFailurePrintsItsID(t *testing.T) {
 	const typed = "hunter2pw-typed-walk-3c9"
 	credentialed := cipheraddr.New("http://" + "walkuser" + ":" + "hunter2pwADDR" + "@127.0.0.1:1")
 	for _, row := range []struct {
-		name, address, class, code string
+		name, address, class string
 	}{
-		{"a refused connection", closedBroker(t), "connection refused", CodeUnenrollFailed},
-		{"a status line HTTP cannot read", brokenHTTPBroker(t), "the request failed", CodeUnenrollUnknown},
+		{"a refused connection", closedBroker(t), "connection refused"},
+		{"a status line HTTP cannot read", brokenHTTPBroker(t), "the request failed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			key, err := proof.NewKey()
@@ -111,11 +111,6 @@ func TestNoLineMadeFromARevokesFailurePrintsItsID(t *testing.T) {
 					}
 				}
 			}
-			resp := (&Server{Broker: b}).unenrollSessionKey(context.Background(), typed)
-			if resp.OK || resp.Code != row.code {
-				t.Errorf("unenroll-session-key answered OK %t, code %q; want code %q", resp.OK, resp.Code, row.code)
-			}
-			wantNamedNotPrinted(t, "the unenroll-session-key answer", resp.Error, []string{route, row.class}, typed)
 			wantNamedNotPrinted(t, "mayHaveReachedCause", mayHaveReachedCause(failed), []string{route, row.class}, typed)
 		})
 	}

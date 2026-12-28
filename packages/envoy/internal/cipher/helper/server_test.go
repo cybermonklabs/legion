@@ -207,11 +207,9 @@ func TestDrainRefusesARegisterThatArrivesAfterIt(t *testing.T) {
 	if d := r.call(t, Request{Op: "drain"}); !d.OK || len(d.Sessions) != 0 {
 		t.Fatalf("drain: %+v", d)
 	}
-	for _, op := range []string{"register", "enroll-session-key"} {
-		resp := r.call(t, Request{Op: op, RuntimeID: "rt", Thumbprint: "tp"})
-		if resp.OK || resp.Code != CodeDraining || resp.Error != "the helper is restarting; retry" {
-			t.Fatalf("%s after drain: %+v", op, resp)
-		}
+	resp := r.call(t, Request{Op: "register"})
+	if resp.OK || resp.Code != CodeDraining || resp.Error != "the helper is restarting; retry" {
+		t.Fatalf("register after drain: %+v", resp)
 	}
 	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 0 {
 		t.Fatalf("a session registered after drain: %+v", s)
@@ -891,12 +889,12 @@ func TestUnregisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T
 	}
 }
 
-func TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue(t *testing.T) {
+func TestLoginOverTheSocketReturnsTheCodeAndASessionEnrollsAfterIssue(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "")
-	before := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
-	if before.OK || before.Code != CodeEnrollFailed || !strings.Contains(before.Error, "agent-secrets machine login") {
-		t.Fatalf("enroll-session-key before any login must name the login command: %+v", before)
+	before := r.call(t, Request{Op: "register"})
+	if !before.OK || before.Code != CodeNoCredential || !strings.Contains(before.Error, "agent-secrets machine login") {
+		t.Fatalf("register before any login must name the login command: %+v", before)
 	}
 	login1 := r.call(t, Request{Op: "login"})
 	if !login1.OK || login1.Code == "" || login1.LoginState != "pending" {
@@ -912,43 +910,16 @@ func TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue(t *t
 	if !status.OK || status.LoginState != "issued" {
 		t.Fatalf("login-status: %+v", status)
 	}
-	enroll := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
-	if !enroll.OK || enroll.EnrollmentID == "" || enroll.LeaseExpires == "" {
-		t.Fatalf("enroll-session-key after issue: %+v", enroll)
+	enroll := r.call(t, Request{Op: "register", WaitSeconds: 10})
+	if !enroll.OK || enroll.State != "enrolled" || enroll.EnrollmentID == "" {
+		t.Fatalf("the session's enrollment after issue: %+v", enroll)
 	}
-	un1 := r.call(t, Request{Op: "unenroll-session-key", EnrollmentID: enroll.EnrollmentID})
-	if !un1.OK {
-		t.Fatalf("unenroll-session-key: %+v", un1)
+	ctx := context.Background()
+	if err := r.srv.Broker.Revoke(ctx, enroll.EnrollmentID); err != nil {
+		t.Fatalf("revoke the enrollment: %v", err)
 	}
-	un2 := r.call(t, Request{Op: "unenroll-session-key", EnrollmentID: enroll.EnrollmentID})
-	if !un2.OK {
-		t.Fatalf("unenroll-session-key must be idempotent, like Revoke's 204/404-both-succeed contract: %+v", un2)
-	}
-}
-
-func TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, "")
-	child := sleeper(t)
-	r.callerPID.Store(int64(child.Process.Pid))
-	reg := r.call(t, Request{Op: "register"})
-	if !reg.OK {
-		t.Fatalf("register child: %+v", reg)
-	}
-	r.callerPID.Store(int64(0))
-	signed := r.call(t, Request{Op: "sign", Method: "GET", URL: "https://secrets.test/v1/enrollments/self"})
-	if signed.OK || signed.Code != CodeNotASession {
-		t.Fatalf("a non-descendant must still be refused sign: %+v", signed)
-	}
-	login := r.call(t, Request{Op: "login"})
-	if !login.OK {
-		t.Fatalf("login: %+v", login)
-	}
-	fireFirstPoll(t, r.srv.Broker)
-	waitFor(t, func() bool { return r.srv.Broker.LoginStatus().State == "issued" })
-	enroll := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-2", Thumbprint: "tp-2"})
-	if !enroll.OK || enroll.EnrollmentID == "" {
-		t.Fatalf("a non-descendant peer must still be able to enroll-session-key: %+v", enroll)
+	if err := r.srv.Broker.Revoke(ctx, enroll.EnrollmentID); err != nil {
+		t.Fatalf("a revoke must be idempotent, like the broker's 204/404-both-succeed contract: %v", err)
 	}
 }
 

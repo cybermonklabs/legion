@@ -218,7 +218,7 @@ func TestAMachinesSessionEnrolsWithNoOperatorAtAll(t *testing.T) {
 	f := newEnrolBroker(t)
 	b, _, credential := machineIdentityBroker(t, f)
 
-	id, _, err := b.EnrollSessionKey(context.Background(), "example-host:1234:77", "thumbprint-of-the-box-key", nil, nil)
+	id, _, err := b.EnrollIdentity(context.Background(), identity{RuntimeID: "example-host:1234:77", Thumbprint: "thumbprint-of-the-session-key"})
 	if err != nil {
 		t.Fatalf("a machine with no operator file could not enrol a session: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestAMachineLoginsSessionStillStatesItsApprover(t *testing.T) {
 	b.installCredential(&machineCredential{key: key, id: f.mint("credential-of-the-machine-login", key), expiresAt: time.Now().Add(24 * time.Hour), gone: make(chan struct{})}, &loginState{State: "issued"})
 	b.credMu.Unlock()
 
-	if _, _, err := b.EnrollSessionKey(context.Background(), "example-host:1234:77", "thumbprint", nil, nil); err != nil {
+	if _, _, err := b.EnrollIdentity(context.Background(), identity{RuntimeID: "example-host:1234:77", Thumbprint: "thumbprint"}); err != nil {
 		t.Fatal(err)
 	}
 	enrols, _ := f.calls()
@@ -266,7 +266,7 @@ func TestASignedInPersonsSessionEnrolsAsThem(t *testing.T) {
 	person := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 	b.SignIns = &stubSignIns{authority: person}
 
-	if _, _, err := b.EnrollSessionKey(context.Background(), "example-host:1234:77", "thumbprint", nil, nil); err != nil {
+	if _, _, err := b.EnrollIdentity(context.Background(), identity{RuntimeID: "example-host:1234:77", Thumbprint: "thumbprint"}); err != nil {
 		t.Fatal(err)
 	}
 	enrols, _ := f.calls()
@@ -292,7 +292,7 @@ func TestARevokedSignInEnrolsUnderTheMachineInTheSameCall(t *testing.T) {
 	b.SignIns = signIns
 	f.enrolRefusals, f.enrolStatus, f.enrolCode = 1, http.StatusUnauthorized, "LAUNCHER_INVALID"
 
-	if _, _, err := b.EnrollSessionKey(context.Background(), "example-host:1234:77", "thumbprint", nil, nil); err != nil {
+	if _, _, err := b.EnrollIdentity(context.Background(), identity{RuntimeID: "example-host:1234:77", Thumbprint: "thumbprint"}); err != nil {
 		t.Fatalf("a session registered after the sign-in was revoked must still enrol: %v", err)
 	}
 	enrols, _ := f.calls()
@@ -319,7 +319,7 @@ func TestAPersonsCredentialRefusedTwiceIsTheEnrolmentsAnswer(t *testing.T) {
 	b, _, _ := machineIdentityBroker(t, f)
 	b.SignIns = &stubSignIns{authority: signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")}
 	f.enrolRefusals, f.enrolStatus, f.enrolCode = 2, http.StatusUnauthorized, "LAUNCHER_INVALID"
-	_, _, err := b.EnrollSessionKey(context.Background(), "example-host:1234:77", "thumbprint", nil, nil)
+	_, _, err := b.EnrollIdentity(context.Background(), identity{RuntimeID: "example-host:1234:77", Thumbprint: "thumbprint"})
 	var be *BrokerError
 	if !errors.As(err, &be) || be.Code != "LAUNCHER_INVALID" {
 		t.Fatalf("two refusals answered %v, want the broker's own refusal", err)
@@ -336,7 +336,7 @@ func TestAnUndecidedSignInFailsTheEnrolmentRatherThanDownscopingIt(t *testing.T)
 	b, _, _ := machineIdentityBroker(t, f)
 	b.SignIns = &stubSignIns{err: errors.New("2 people are signed in on this machine")}
 
-	_, _, err := b.EnrollSessionKey(context.Background(), "example-host:1234:77", "thumbprint", nil, nil)
+	_, _, err := b.EnrollIdentity(context.Background(), identity{RuntimeID: "example-host:1234:77", Thumbprint: "thumbprint"})
 	if err == nil || !strings.Contains(err.Error(), "2 people are signed in") {
 		t.Fatalf("an undecided box answered %v, want the refusal that says why", err)
 	}
@@ -377,7 +377,7 @@ func TestRevokeUnderOneCredentialIsOneCall(t *testing.T) {
 	}
 }
 
-func TestBothKindsOfSessionFollowTheBoxAcrossASignIn(t *testing.T) {
+func TestASessionFollowsTheBoxAcrossASignIn(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
 	b, _, machine := machineIdentityBroker(t, f)
@@ -394,38 +394,29 @@ func TestBothKindsOfSessionFollowTheBoxAcrossASignIn(t *testing.T) {
 			t.Fatalf("enrol a host session: %v", err)
 		}
 	}
-	box := func(t *testing.T, n int) {
-		t.Helper()
-		if _, _, err := b.EnrollSessionKey(context.Background(), "agent-box-"+strconv.Itoa(n), "thumbprint-of-box-"+strconv.Itoa(n), nil, nil); err != nil {
-			t.Fatalf("enrol an agent box: %v", err)
-		}
-	}
 	hostSession(t, 1234)
-	box(t, 1)
 
 	person := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 	signIns.mu.Lock()
 	signIns.authority = person
 	signIns.mu.Unlock()
 	hostSession(t, 5678)
-	box(t, 2)
 
 	signIns.mu.Lock()
 	signIns.authority = nil
 	signIns.mu.Unlock()
 	hostSession(t, 9012)
-	box(t, 3)
 
 	enrols, _ := f.calls()
-	if len(enrols) != 6 {
-		t.Fatalf("%d enrolments, want six: a host session and an agent box before, during and after the sign-in", len(enrols))
+	if len(enrols) != 3 {
+		t.Fatalf("%d enrolments, want three: a host session before, during and after the sign-in", len(enrols))
 	}
 	for i, want := range []struct {
 		credential, operator string
 	}{
-		{machine, ""}, {machine, ""},
-		{person.CredentialID, "ada@example.com"}, {person.CredentialID, "ada@example.com"},
-		{machine, ""}, {machine, ""},
+		{machine, ""},
+		{person.CredentialID, "ada@example.com"},
+		{machine, ""},
 	} {
 		if enrols[i].credential != want.credential {
 			t.Errorf("enrolment %d was signed with %q, want %q", i, enrols[i].credential, want.credential)

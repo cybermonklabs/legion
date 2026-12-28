@@ -4,6 +4,7 @@ package helper
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -16,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
+func TestEnrollIdentityEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
 	cr.login(t)
@@ -29,13 +30,13 @@ func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enrolled := cr.call(t, Request{Op: "enroll-session-key", RuntimeID: "container-" + t.Name(), Thumbprint: thumbprint})
-	if !enrolled.OK || enrolled.EnrollmentID == "" || enrolled.LeaseExpires == "" {
-		t.Fatalf("enroll-session-key: %+v", enrolled)
+	enrolled, lease, err := cr.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: "container-" + t.Name(), Thumbprint: thumbprint})
+	if err != nil || enrolled == "" || lease.IsZero() {
+		t.Fatalf("the enrollment of an external key: %q %v %v", enrolled, lease, err)
 	}
 	self := func() (int, []byte) {
 		url := cr.broker.URL + "/v1/enrollments/self"
-		p, err := proof.Sign(key, enrolled.EnrollmentID, http.MethodGet, url, time.Now())
+		p, err := proof.Sign(key, enrolled, http.MethodGet, url, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,12 +48,12 @@ func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	}
 
 	for range 2 {
-		if un := cr.call(t, Request{Op: "unenroll-session-key", EnrollmentID: enrolled.EnrollmentID}); !un.OK {
-			t.Fatalf("unenroll-session-key (twice, idempotent): %+v", un)
+		if err := cr.srv.Broker.Revoke(context.Background(), enrolled); err != nil {
+			t.Fatalf("the revoke (twice, idempotent): %v", err)
 		}
 	}
 	if status, body := self(); status != http.StatusUnauthorized {
-		t.Fatalf("GET /v1/enrollments/self after unenroll-session-key = %d %s, want 401", status, body)
+		t.Fatalf("GET /v1/enrollments/self after the revoke = %d %s, want 401", status, body)
 	}
 }
 

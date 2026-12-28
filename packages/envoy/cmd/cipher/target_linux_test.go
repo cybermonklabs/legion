@@ -13,14 +13,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
@@ -102,19 +99,8 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
-	boxKey, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := proof.Thumbprint(&boxKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enrolled, err := helper.CallContext(testwait.Context(t), h.sock, helper.Request{Op: "enroll-session-key", RuntimeID: "target-box-" + t.Name(), Thumbprint: thumbprint})
-	if err != nil || !enrolled.OK {
-		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
-	}
-	keyDir := writeKeyDir(t, boxKey, enrolled.EnrollmentID)
+	enrollmentID, sessionKey := rig.NewSession(t, rig.Operator)
+	keyDir := writeKeyDir(t, sessionKey, enrollmentID)
 	run := func(name string, flags ...string) (stdout, stderr string, exit int) {
 		t.Helper()
 		args := append(append([]string{name, "--reason", "profile end to end"}, flags...), "--", "sh", "-c", `printf %s "$`+name+`"`)

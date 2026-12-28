@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -95,16 +94,8 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	if stdout, stderr, exit := machine("revoke", laptopID); exit != 0 || stdout != "revoked "+laptopID+at || stderr != "" {
 		t.Fatalf("machine revoke the laptop: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 	}
-	boxKey, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := proof.Thumbprint(&boxKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := laptop.EnrollSessionKey(testwait.Context(t), "laptop-box", thumbprint, nil, nil); err == nil || laptop.HasCredential() {
-		t.Fatalf("the laptop enrolling after its login was revoked: %v, credential held %v; want the broker's refusal", err, laptop.HasCredential())
+	if err := laptop.Revoke(testwait.Context(t), uuid.NewString()); err == nil || laptop.HasCredential() {
+		t.Fatalf("the laptop asking the broker after its login was revoked: %v, credential held %v; want the broker's refusal", err, laptop.HasCredential())
 	}
 	if stdout, _, _ := machine("list"); strings.Contains(stdout, laptopID) || !strings.Contains(stdout, own) {
 		t.Fatalf("machine list after revoking the laptop = %q, want this machine's login alone", stdout)
@@ -132,20 +123,9 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 		t.Helper()
 		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"grant"}, args...)...)
 	}
-	boxKey, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := proof.Thumbprint(&boxKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtimeID := "grant-box-" + t.Name()
-	enrolled, err := helper.CallContext(testwait.Context(t), h.sock, helper.Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: thumbprint})
-	if err != nil || !enrolled.OK {
-		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
-	}
-	keyDir := writeKeyDir(t, boxKey, enrolled.EnrollmentID)
+	enrollmentID, sessionKey := rig.NewSession(t, rig.Operator)
+	runtimeID := "session-" + enrollmentID
+	keyDir := writeKeyDir(t, sessionKey, enrollmentID)
 	stdout, stderr, exit := runAgentSecrets(t, binary, rig.URL, keyDir, nil, "request", "TEST_AUTO_SECRET", "--json")
 	var granted RequestResult
 	if err := json.Unmarshal([]byte(stdout), &granted); exit != 0 || err != nil || granted.State != "granted" || granted.GrantID == nil {
@@ -171,7 +151,7 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	if stdout, stderr, exit := grant("revoke", grantID); exit != 0 || stdout != "revoked "+grantID+" at "+brokerSource(cipheraddr.New(rig.URL)).String()+"\n" || stderr != "" {
 		t.Fatalf("grant revoke: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 	}
-	if _, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &fileSigner{key: boxKey, enrollmentID: enrolled.EnrollmentID}, grantID, releaseCall{}); err == nil {
+	if _, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &fileSigner{key: sessionKey, enrollmentID: enrollmentID}, grantID, releaseCall{}); err == nil {
 		t.Fatal("the box read the revoked grant's values")
 	}
 	if stdout, _, _ := grant("list"); strings.Contains(stdout, grantID) {

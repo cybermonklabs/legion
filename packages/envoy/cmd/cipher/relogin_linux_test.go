@@ -19,11 +19,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,19 +62,8 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 		t.Fatalf("login-status after the approved login: exit %d, stdout %q, stderr %q; want 0, %q, one of %q", exit, stdout, stderr, "issued\n", lines)
 	}
 
-	boxKey, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := proof.Thumbprint(&boxKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enrolled, err := helper.CallContext(testwait.Context(t), h.sock, helper.Request{Op: "enroll-session-key", RuntimeID: "self-box-" + t.Name(), Thumbprint: thumbprint})
-	if err != nil || !enrolled.OK {
-		t.Fatalf("enroll-session-key with the approved login's credential: %+v %v", enrolled, err)
-	}
-	keyDir := writeKeyDir(t, boxKey, enrolled.EnrollmentID)
+	enrollmentID, sessionKey := rig.NewSession(t, rig.Operator)
+	keyDir := writeKeyDir(t, sessionKey, enrollmentID)
 	stdout, stderr, exit := runAgentSecrets(t, binary, rig.URL, keyDir, nil, "request", "TEST_AUTO_SECRET", "--json")
 	var granted RequestResult
 	if err := json.Unmarshal([]byte(stdout), &granted); exit != 0 || err != nil || granted.State != "granted" || granted.GrantID == nil {
@@ -83,7 +73,7 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	if stdout, stderr, exit := runAgentSecrets(t, binary, rig.URL, keyDir, nil, "self"); exit != 0 || !strings.Contains(stdout, wantGrant) {
 		t.Fatalf("self after the grant: exit %d, stdout %q, stderr %q; want a line starting %q", exit, stdout, stderr, wantGrant)
 	}
-	values, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &fileSigner{key: boxKey, enrollmentID: enrolled.EnrollmentID}, *granted.GrantID, releaseCall{})
+	values, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &fileSigner{key: sessionKey, enrollmentID: enrollmentID}, *granted.GrantID, releaseCall{})
 	if err != nil || values.Values["TEST_AUTO_SECRET"] != "test-auto-secret-v1" {
 		t.Fatalf("grant values of the agent-tier secret: %+v %v; want TEST_AUTO_SECRET released", values, err)
 	}
@@ -338,16 +328,8 @@ func refuseTheHeldCredential(t *testing.T, rig *ciphertest.Rig, srv *helper.Serv
 		`update launcher_credentials set expires_at = now() - interval '1 minute' where expires_at > now()`); err != nil {
 		t.Fatalf("expire the launcher credential: %v", err)
 	}
-	boxKey, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := proof.Thumbprint(&boxKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp, err := helper.CallContext(testwait.Context(t), sock, helper.Request{Op: "enroll-session-key", RuntimeID: "box-" + t.Name(), Thumbprint: thumbprint}); err != nil || resp.OK {
-		t.Fatalf("enroll-session-key with an expired credential: %+v %v; want the broker's refusal", resp, err)
+	if err := srv.Broker.Revoke(testwait.Context(t), uuid.NewString()); err == nil {
+		t.Fatalf("a broker call with an expired credential: %v; want the broker's refusal", err)
 	}
 	if srv.Broker.HasCredential() {
 		t.Fatal("the broker's refusal must clear the launcher credential")

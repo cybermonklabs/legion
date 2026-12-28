@@ -19,9 +19,9 @@ import (
 )
 
 // Request is the client's one line. Op is register, sign, sign-request, sign-launcher,
-// unregister, sessions, login, login-status, enroll-session-key, unenroll-session-key, or an
-// installer's drain and undrain; an unrecognized op is answered BAD_REQUEST, `unknown op <op>`. A
-// field the helper does not read is ignored.
+// unregister, sessions, login, login-status, version, or an installer's drain and undrain; an
+// unrecognized op is answered BAD_REQUEST, `unknown op <op>`. A field the helper does not read is
+// ignored.
 type Request struct {
 	Op              string   `json:"op"`
 	Method          string   `json:"method,omitempty"`           // sign, sign-launcher: the HTTP method of the broker call
@@ -31,11 +31,8 @@ type Request struct {
 	LifetimeSeconds *int     `json:"lifetime_seconds,omitempty"` // sign-request: how many seconds the grant lasts; nil for until the session ends
 	Locations       []string `json:"locations,omitempty"`        // sign-request: the target that narrows its one secret, as the one detail's locations; nil for none
 	WaitSeconds     int      `json:"wait_seconds,omitempty"`     // register: wait up to this many seconds, 0 to MaxWaitSeconds, for the enrollment, unless the helper holds no launcher credential
-	RuntimeID       string   `json:"runtime_id,omitempty"`       // enroll-session-key: the session's runtime id on this machine
-	Thumbprint      string   `json:"thumbprint,omitempty"`       // enroll-session-key: the session key's thumbprint
-	SessionID       *string  `json:"session_id,omitempty"`       // enroll-session-key: optional registry session id; register: the omp session id this session is to be known by
-	EnrollmentID    string   `json:"enrollment_id,omitempty"`    // unenroll-session-key: which enrollment to end
-	Projects        []string `json:"projects,omitempty"`         // register, enroll-session-key: the Dispatch projects the session names, fixed at its first register
+	SessionID       *string  `json:"session_id,omitempty"`       // register: the omp session id this session is to be known by
+	Projects        []string `json:"projects,omitempty"`         // register: the Dispatch projects the session names, fixed at its first register
 	// Attach is register only: the caller is `agent-secrets register` run without --exec, whose
 	// own process ends with the command, so the helper never pins it. The caller is answered from
 	// the session it is already in; outside one, the helper pins RootPID, and with no RootPID it
@@ -84,7 +81,6 @@ type Response struct {
 	CredentialDropped   string        `json:"credential_dropped,omitempty"`    // login-status: why, set exactly when LoginRefused (dropRefused, dropRefreshRefused or dropExpired); a helper from before this field sends LoginRefused alone
 	MachineIdentity     bool          `json:"machine_identity,omitempty"`      // login-status, sign-launcher: the helper trades this machine's own identity (AGENT_SECRETS_MACHINE_IDENTITY) and holds no machine login; a helper before this field sends none, which reads as machine-login mode
 	IdentityStopped     bool          `json:"identity_stopped,omitempty"`      // login-status, sign-launcher: beside MachineIdentity, the helper's trade loop stopped on a refusal no retry cures, and nothing trades again until the helper restarts
-	LeaseExpires        string        `json:"lease_expires,omitempty"`         // enroll-session-key: RFC3339Nano
 	Proof               string        `json:"proof,omitempty"`                 // sign: a session proof; sign-launcher: a launcher proof of the machine credential
 	CredentialID        string        `json:"credential_id,omitempty"`         // sign-launcher: the machine credential the proof names, so a machine revoke can tell this machine's own login
 	RequestObject       string        `json:"request_object,omitempty"`        // sign-request: the signed compact JWS
@@ -178,32 +174,14 @@ const (
 	// safe to run again: no confirmation code was shown, so nobody can approve a login the broker
 	// may hold, and it expires by itself.
 	CodeLoginFailed = "LOGIN_FAILED"
-	// CodeEnrollFailed answers an enroll-session-key whose outcome is known: the broker refused it,
-	// or the helper never asked the broker (it holds no launcher credential, could not read a
-	// sign-in, or could not send the request). This request made no enrollment; the error says why.
-	CodeEnrollFailed = "ENROLL_FAILED"
-	// CodeEnrollUnknown answers an enroll-session-key whose outcome the helper does not know: the
-	// request may have reached the broker and no answer the helper could read came back, or the
-	// operation did not end within the helper's bound. So the broker may have made the enrollment.
-	// The same enroll again answers the enrollment the broker made, if it made one; the error says
-	// why the outcome is unknown.
-	CodeEnrollUnknown = "ENROLL_OUTCOME_UNKNOWN"
-	// CodeUnenrollFailed answers an unenroll-session-key whose outcome is known: the broker refused
-	// it, or the helper never asked the broker. This request revoked nothing; the error says why.
-	CodeUnenrollFailed = "UNENROLL_FAILED"
-	// CodeUnenrollUnknown answers an unenroll-session-key whose outcome the helper does not know:
-	// the request may have reached the broker and no answer the helper could read came back, or the
-	// operation did not end within the helper's bound. So the broker may have revoked the
-	// enrollment. An unenroll is safe to run again; the error says why the outcome is unknown.
-	CodeUnenrollUnknown = "UNENROLL_OUTCOME_UNKNOWN"
 	// CodeKeygen answers a register the helper could not make the new session's signing key for;
 	// the error says why.
 	CodeKeygen = "KEYGEN"
 	// CodeSign answers sign, sign-request or sign-launcher when signing the proof or the request
 	// object failed; the error says why.
 	CodeSign = "SIGN"
-	// CodeDraining answers register and enroll-session-key once `drain` found no sessions: the
-	// helper is about to be restarted, and the caller should retry against the new one.
+	// CodeDraining answers register once `drain` found no sessions: the helper is about to be
+	// restarted, and the caller should retry against the new one.
 	CodeDraining = "DRAINING"
 	// CodeServiceSession answers sign, sign-request or unregister from a process below omp's
 	// service broker (`omp __omp_worker_daemon_broker`), with no registered session root between

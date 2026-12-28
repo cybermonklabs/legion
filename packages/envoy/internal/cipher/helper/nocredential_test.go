@@ -57,20 +57,21 @@ func waitForRecord(t *testing.T, out *syncBuffer, msg string) map[string]any {
 	})
 }
 
-func TestASessionKeyTheHelperCannotEnrollIsAnError(t *testing.T) {
+func TestASessionTheHelperCannotEnrollIsAnError(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
 	r := newLoggedRig(t, "", slog.New(slog.NewJSONHandler(&out, nil)))
-	if key := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"}); key.OK || key.Code != CodeEnrollFailed || key.Error != noCredentialMsg {
-		t.Fatalf("enroll-session-key with no credential: %+v; want %s naming %q", key, CodeEnrollFailed, noCredentialMsg)
+	reg := r.call(t, Request{Op: "register"})
+	if !reg.OK || reg.Code != CodeNoCredential || reg.Error != noCredentialMsg {
+		t.Fatalf("register with no credential: %+v; want OK naming %q", reg, noCredentialMsg)
 	}
 	line := waitForRecord(t, &out, "session cannot enroll: the helper holds no launcher credential; run: agent-secrets machine login, and have a human approve it")
 	for k, v := range map[string]any{
-		"level": "ERROR", "runtime_id": "box-1",
+		"level": "ERROR", "runtime_id": reg.RuntimeID,
 		"why": "no machine login since the helper started, and none kept on this machine",
 	} {
 		if line[k] != v {
-			t.Fatalf("the line for the session key: %s = %v; want %v (line %v)", k, line[k], v, line)
+			t.Fatalf("the line for the session: %s = %v; want %v (line %v)", k, line[k], v, line)
 		}
 	}
 }
@@ -225,8 +226,8 @@ func TestSignAnswersNoCredentialWhileTheHelperHoldsNone(t *testing.T) {
 	r.fake.mu.Lock()
 	r.fake.enrollUnauthorizedNext = 1
 	r.fake.mu.Unlock()
-	if key := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"}); key.OK {
-		t.Fatalf("enroll-session-key with a refused credential: %+v", key)
+	if _, _, err := r.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: "session-1", Thumbprint: "tp-1"}); err == nil {
+		t.Fatal("an enrollment with a refused credential answered no error")
 	}
 	testwait.Until(t, "the clear of the credential the broker refused with 401 LAUNCHER_INVALID", func() (bool, bool) {
 		held := r.srv.Broker.HasCredential()
@@ -364,8 +365,8 @@ func TestARegisterWaitAnswersWithinTheBoundWhenTheCredentialWentAwayUnderTheRene
 	r.fake.mu.Lock()
 	r.fake.enrollUnauthorizedNext = 1
 	r.fake.mu.Unlock()
-	if key := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"}); key.OK {
-		t.Fatalf("enroll-session-key with a refused credential: %+v", key)
+	if _, _, err := r.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: "session-1", Thumbprint: "tp-1"}); err == nil {
+		t.Fatal("an enrollment with a refused credential answered no error")
 	}
 	if r.srv.Broker.HasCredential() {
 		t.Fatal("a refused credential must be cleared")

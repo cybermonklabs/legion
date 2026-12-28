@@ -147,10 +147,6 @@ func TestHelperRefusesAProjectElementThatIsNotOneKey(t *testing.T) {
 		if reg.OK || reg.Code != CodeBadRequest || !said(reg) {
 			t.Errorf("register naming the projects %q = %+v; want BAD_REQUEST naming projects, one key in each element", projects, reg)
 		}
-		key := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box:1", Thumbprint: "tp", Projects: projects})
-		if key.OK || key.Code != CodeBadRequest || !said(key) {
-			t.Errorf("enroll-session-key naming the projects %q = %+v; want BAD_REQUEST naming projects, one key in each element", projects, key)
-		}
 	}
 	r.callerPID.Store(0)
 	if posts, _, _ := r.fake.snapshot(); len(posts) != 0 {

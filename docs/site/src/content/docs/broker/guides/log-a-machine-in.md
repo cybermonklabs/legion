@@ -176,9 +176,6 @@ environment needs `AGENT_SECRETS_URL` (step 1's profile line gives it), and
 a machine login it starts the agent anyway, with a warning that the session's `agent-secrets` calls
 fail until the machine is logged in.
 
-An agent in a container instead holds its own key: [run an agent in a
-container](/legion/broker/guides/run-an-agent-in-a-container/) shows how the helper enrolls it.
-
 ## When to log in again
 
 A login lapses `BROKER_LAUNCHER_CREDENTIAL_SECONDS` after its last refresh (the

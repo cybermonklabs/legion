@@ -38,35 +38,12 @@ func TestEnrollPodNeverPrintsTheOutDirectory(t *testing.T) {
 	}
 }
 
-func TestEnrollHelperNeverPrintsTheKeyDirectory(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	const secret = "hunter2keydir-helper-4d1a"
-	dir := t.TempDir()
-	blocked := filepath.Join(dir, secret)
-	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sock := filepath.Join(t.TempDir(), "none.sock")
-	args := []string{"enroll", "--helper", "--runtime-id", "r1", "--thumbprint", "tp1"}
-	_, stderr, exit := runAgentSecrets(t, binary, "http://unused", "", []string{"AGENT_SECRETS_KEY_DIR=" + filepath.Join(blocked, "keys"), "AGENT_SECRETS_HELPER_SOCK=" + sock}, args...)
-	if exit == 0 || strings.Contains(stderr, secret) || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR") || !strings.Contains(stderr, "not a directory") {
-		t.Errorf("exit %d, stderr %q; want a refusal naming AGENT_SECRETS_KEY_DIR and the system's reason, and not the path", exit, stderr)
-	}
-	_, stderr, exit = runAgentSecrets(t, binary, "http://unused", "", []string{"AGENT_SECRETS_KEY_DIR=" + filepath.Join(dir, "ok-"+secret), "AGENT_SECRETS_HELPER_SOCK=" + sock}, args...)
-	if exit == 0 || strings.Contains(stderr, secret) || strings.Contains(stderr, "not a directory") {
-		t.Errorf("control: exit %d, stderr %q; want the run to get past the directory and fail at the helper", exit, stderr)
-	}
-}
-
 func TestAnArgumentAFormDoesNotTakeIsNotEchoed(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	const secret = "hunter2pw-posarg-61c2"
 	sock := filepath.Join(t.TempDir(), "none.sock")
 	for _, args := range [][]string{
-		{"enroll", "--helper", secret},
-		{"unenroll", secret},
 		{"machine", "login", secret},
 		{"machine", "login-status", secret},
 		{"machine", "list", secret},
@@ -87,7 +64,6 @@ func TestAProjectsListThatIsNoListIsNotEchoed(t *testing.T) {
 		name, setting string
 		env, args     []string
 	}{
-		{"enroll --helper --projects", "--projects", nil, []string{"enroll", "--helper", "--runtime-id", "r1", "--thumbprint", "tp1", "--projects", secret}},
 		{"register --projects", "--projects", nil, []string{"register", "--projects", secret}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

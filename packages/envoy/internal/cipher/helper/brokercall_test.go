@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -53,32 +52,54 @@ func armBrokerCall(t *testing.T, clock *clocktest.Fake, replies <-chan callAnswe
 
 func TestAFailedRequestIsKnownOrUnknownByWhetherTheBrokerGotIt(t *testing.T) {
 	t.Parallel()
-	enroll := Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"}
-	unenroll := Request{Op: "unenroll-session-key", EnrollmentID: "enr-1"}
-	login := Request{Op: "login"}
+	enroll := func(t *testing.T, r *rig) (string, bool) {
+		t.Helper()
+		_, _, err := r.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: "box-1", Thumbprint: "tp-1"})
+		if err == nil {
+			t.Fatal("the enrollment answered no error; want the broker's failure")
+		}
+		return err.Error(), outcomeUnknown(err)
+	}
+	revoke := func(t *testing.T, r *rig) (string, bool) {
+		t.Helper()
+		err := r.srv.Broker.Revoke(context.Background(), "enr-1")
+		if err == nil {
+			t.Fatal("the revoke answered no error; want the broker's failure")
+		}
+		return err.Error(), outcomeUnknown(err)
+	}
+	login := func(t *testing.T, r *rig) (string, bool) {
+		t.Helper()
+		resp := r.call(t, Request{Op: "login"})
+		if resp.OK || resp.Code != CodeLoginFailed {
+			t.Fatalf("login: %+v; want %s", resp, CodeLoginFailed)
+		}
+		return resp.Error, strings.Contains(resp.Error, "the outcome is unknown")
+	}
 	for _, tc := range []struct {
-		name    string
-		req     Request
-		refuse  bool
-		fail    func(f *fakeBroker)
-		code    string
-		unknown bool
+		name       string
+		what       string
+		run        func(t *testing.T, r *rig) (string, bool)
+		credential bool
+		refuse     bool
+		fail       func(f *fakeBroker)
+		unknown    bool
 	}{
-		{name: "a 503 on the enrollment is unknown", req: enroll, fail: func(f *fakeBroker) { f.failFirst = 1 }, code: CodeEnrollUnknown, unknown: true},
-		{name: "the broker's 503 MEMBER_KIND_UNCHECKABLE on the enrollment is a known failure", req: enroll, fail: func(f *fakeBroker) { f.enrollUncheckable = true }, code: CodeEnrollFailed},
-		{name: "a front door's 408 on the enrollment is unknown", req: enroll, fail: func(f *fakeBroker) { f.enrollPage = http.StatusRequestTimeout }, code: CodeEnrollUnknown, unknown: true},
-		{name: "a front door's 429 on the enrollment is a known failure", req: enroll, fail: func(f *fakeBroker) { f.enrollPage = http.StatusTooManyRequests }, code: CodeEnrollFailed},
-		{name: "a 200 with no enrollment_id on the enrollment is unknown", req: enroll, fail: func(f *fakeBroker) { f.enrollEmpty2xx = true }, code: CodeEnrollUnknown, unknown: true},
-		{name: "a refused dial on the enrollment is a known failure", req: enroll, refuse: true, code: CodeEnrollFailed},
-		{name: "a 503 on the revoke is unknown", req: unenroll, fail: func(f *fakeBroker) { f.revokeFailFirst = 1 }, code: CodeUnenrollUnknown, unknown: true},
-		{name: "a refused dial on the revoke is a known failure", req: unenroll, refuse: true, code: CodeUnenrollFailed},
-		{name: "a 503 on the device authorization is unknown", req: login, fail: func(f *fakeBroker) { f.deviceAuthFail = 1 }, code: CodeLoginFailed, unknown: true},
-		{name: "a 200 with no device_code or user_code on the device authorization is unknown", req: login, fail: func(f *fakeBroker) { f.deviceAuthEmpty2xx = true }, code: CodeLoginFailed, unknown: true},
-		{name: "a refused dial on the device authorization is a known failure", req: login, refuse: true, code: CodeLoginFailed},
+		{name: "a 503 on the enrollment is unknown", what: "the enrollment", run: enroll, credential: true, fail: func(f *fakeBroker) { f.failFirst = 1 }, unknown: true},
+		{name: "the broker's 503 MEMBER_KIND_UNCHECKABLE on the enrollment is a known failure", what: "the enrollment", run: enroll, credential: true, fail: func(f *fakeBroker) { f.enrollUncheckable = true }},
+		{name: "a front door's 408 on the enrollment is unknown", what: "the enrollment", run: enroll, credential: true, fail: func(f *fakeBroker) { f.enrollPage = http.StatusRequestTimeout }, unknown: true},
+		{name: "a front door's 429 on the enrollment is a known failure", what: "the enrollment", run: enroll, credential: true, fail: func(f *fakeBroker) { f.enrollPage = http.StatusTooManyRequests }},
+		{name: "a 200 with no enrollment_id on the enrollment is unknown", what: "the enrollment", run: enroll, credential: true, fail: func(f *fakeBroker) { f.enrollEmpty2xx = true }, unknown: true},
+		{name: "a refused dial on the enrollment is a known failure", what: "the enrollment", run: enroll, credential: true, refuse: true},
+		{name: "a 503 on the revoke is unknown", what: "the revoke", run: revoke, credential: true, fail: func(f *fakeBroker) { f.revokeFailFirst = 1 }, unknown: true},
+		{name: "a refused dial on the revoke is a known failure", what: "the revoke", run: revoke, credential: true, refuse: true},
+		{name: "a 503 on the device authorization is unknown", what: "login", run: login, fail: func(f *fakeBroker) { f.deviceAuthFail = 1 }, unknown: true},
+		{name: "a 200 with no device_code or user_code on the device authorization is unknown", what: "login", run: login, fail: func(f *fakeBroker) { f.deviceAuthEmpty2xx = true }, unknown: true},
+		{name: "a refused dial on the device authorization is a known failure", what: "login", run: login, refuse: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, "")
-			if tc.req.Op != "login" {
+			if tc.credential {
 				r.login(t)
 			}
 			if tc.refuse {
@@ -89,60 +110,52 @@ func TestAFailedRequestIsKnownOrUnknownByWhetherTheBrokerGotIt(t *testing.T) {
 				tc.fail(r.fake)
 				r.fake.mu.Unlock()
 			}
-			resp := r.call(t, tc.req)
-			if resp.OK || resp.Code != tc.code {
-				t.Fatalf("%s: %+v; want %s", tc.req.Op, resp, tc.code)
+			failure, unknown := tc.run(t, r)
+			if unknown != tc.unknown {
+				t.Fatalf("%s: error %q says the outcome is unknown: %v, want %v", tc.what, failure, unknown, tc.unknown)
 			}
-			if said := strings.Contains(resp.Error, "the outcome is unknown"); said != tc.unknown {
-				t.Fatalf("%s: error %q says the outcome is unknown: %v, want %v", tc.req.Op, resp.Error, said, tc.unknown)
-			}
-			if strings.Contains(resp.Error, "ALREADY_ENROLLED") {
-				t.Fatalf("%s: error %q holds ALREADY_ENROLLED, which agentbox reads as a refusal", tc.req.Op, resp.Error)
+			if strings.Contains(failure, "ALREADY_ENROLLED") {
+				t.Fatalf("%s: error %q holds ALREADY_ENROLLED, which agentbox reads as a refusal", tc.what, failure)
 			}
 		})
 	}
 }
 
-type heldSignIns struct{ release <-chan struct{} }
-
-func (s *heldSignIns) Current(context.Context) (*cipherclient.Authority, error) {
-	<-s.release
-	return nil, nil
-}
-
-func (s *heldSignIns) Refused(context.Context, string) error { return nil }
-
-func (s *heldSignIns) SignedIn() (string, string, error) { return "", "", nil }
-
 func TestAnOpHeldOnALockAnswersUnknownAtTheBoundAndSendsNothingAfter(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
 	r := newLoggedRigOn(t, "", slog.New(slog.NewTextHandler(&out, nil)))
-	r.login(t)
-	release, open := testGate(t)
-	r.srv.Broker.SignIns = &heldSignIns{release: release}
+	r.srv.Broker.loginMu.Lock()
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			r.srv.Broker.loginMu.Unlock()
+		}
+	}
+	defer release()
 
-	const what = "enroll-session-key held on a lock past its bound"
-	replies := sendCall(t, r.sock, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
+	const what = "login held on a lock past its bound"
+	replies := sendCall(t, r.sock, Request{Op: "login"})
 	armBrokerCall(t, r.clock, replies, what)
 	r.clock.Advance(DefaultBrokerCallBound + time.Second)
 	resp := replyOf(t, replies, what)
-	if resp.OK || resp.Code != CodeEnrollUnknown || !strings.Contains(resp.Error, "the outcome is unknown") {
-		t.Fatalf("%s: %+v; want %s saying the outcome is unknown", what, resp, CodeEnrollUnknown)
+	if resp.OK || resp.Code != CodeLoginFailed || !strings.Contains(resp.Error, "the outcome is unknown") {
+		t.Fatalf("%s: %+v; want %s saying the outcome is unknown", what, resp, CodeLoginFailed)
 	}
 	if !strings.Contains(resp.Error, "did not end in") {
 		t.Fatalf("%s: error %q; want the timer's answer, that the operation did not end in its bound", what, resp.Error)
 	}
 
-	open()
-	ended := `msg="a broker call answered as unknown has ended" op=enroll-session-key`
+	release()
+	ended := `msg="a broker call answered as unknown has ended" op=login`
 	waitUpTo(t, func() bool { return strings.Contains(out.String(), ended) },
 		"the op did not end once the lock it waited on was released, though its context had ended at the bound")
 	r.fake.mu.Lock()
-	arrivals := r.fake.enrollArrivals
+	arrivals := r.fake.deviceAuthArrivals
 	r.fake.mu.Unlock()
 	if arrivals != 0 {
-		t.Fatalf("the fake received %d POST /v1/enrollments after the helper answered; want none (log: %s)", arrivals, out.Lines("broker call"))
+		t.Fatalf("the fake received %d POST /v1/oauth/device_authorization after the helper answered; want none (log: %s)", arrivals, out.Lines("broker call"))
 	}
 }
 
@@ -175,9 +188,9 @@ func TestALoginPastTheBoundEndsItsDeviceAuthorizationAndAnswersUnknown(t *testin
 func TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
-	gate, open := testGate(t)
+	t.Cleanup(r.fake.srv.CloseClientConnections)
 	r.fake.mu.Lock()
-	r.fake.enrollGate = gate
+	r.fake.deviceAuthHold = true
 	r.fake.mu.Unlock()
 
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: r.sock, Net: "unix"})
@@ -185,7 +198,7 @@ func TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	line, err := json.Marshal(Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
+	line, err := json.Marshal(Request{Op: "login"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +208,7 @@ func TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns(t *testing.T) {
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
-		return r.fake.enrollArrivals == 1
+		return r.fake.deviceAuthHeld == 1
 	})
 
 	r.cancel()
@@ -230,10 +243,9 @@ func TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(answer), &resp); err != nil {
 		t.Fatalf("the answer %q is not one JSON object: %v", answer, err)
 	}
-	if resp.OK || resp.Code != CodeEnrollUnknown || !strings.Contains(resp.Error, "the outcome is unknown") {
-		t.Fatalf("enroll-session-key cut off by the stop: %+v; want %s saying the outcome is unknown", resp, CodeEnrollUnknown)
+	if resp.OK || resp.Code != CodeLoginFailed || !strings.Contains(resp.Error, "the outcome is unknown") {
+		t.Fatalf("login cut off by the stop: %+v; want %s saying the outcome is unknown", resp, CodeLoginFailed)
 	}
-	open()
 }
 
 func TestARegisterWaitingForItsEnrollmentDoesNotHoldTheStop(t *testing.T) {

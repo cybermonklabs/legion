@@ -1952,8 +1952,7 @@ machine's first trade. A restart therefore trades the same subject and moves the
 the machine already holds, so the sessions enrolled under it keep renewing. A machine that makes
 a new key — one whose key file was removed, or a machine rebuilt — leaves its old credential
 behind until that credential's own expiry, and starts a new one at its next trade; the sessions
-enrolled under the old one stop renewing when it lapses, and a box enrolled with
-`agent-secrets enroll --helper` is enrolled again by running that command again.
+enrolled under the old one stop renewing when it lapses, and the helper enrols each again.
 
 Only a trade that asks for a credential holds one, and a trade asks unless it says otherwise, so
 `agent-secrets` and the helper hold theirs by doing nothing. A trade that asks for the scope `read`

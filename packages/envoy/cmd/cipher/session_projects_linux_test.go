@@ -63,14 +63,11 @@ func TestRegisterReadsAgentSecretsProjects(t *testing.T) {
 	if code := cmdRegister([]string{"--projects", "CORE"}, &out, &errOut); code != 0 {
 		t.Fatalf("register --projects CORE: exit %d stderr %q", code, errOut.String())
 	}
-	if code := cmdEnroll([]string{"--helper", "--runtime-id", "box:1", "--thumbprint", "tp"}, &out, &errOut); code != 0 {
-		t.Fatalf("enroll --helper: exit %d stderr %q", code, errOut.String())
-	}
 	got := requests()
-	if len(got) != 3 {
-		t.Fatalf("the helper got %d requests, want 3: %+v", len(got), got)
+	if len(got) != 2 {
+		t.Fatalf("the helper got %d requests, want 2: %+v", len(got), got)
 	}
-	for i, want := range [][]string{{"PRIV", "PUB"}, {"CORE"}, {"PRIV", "PUB"}} {
+	for i, want := range [][]string{{"PRIV", "PUB"}, {"CORE"}} {
 		if !slices.Equal(got[i].Projects, want) {
 			t.Errorf("request %d (%s) names projects %v, want %v", i, got[i].Op, got[i].Projects, want)
 		}
@@ -84,7 +81,7 @@ func TestRegisterReadsAgentSecretsProjects(t *testing.T) {
 	if code := cmdRegister(nil, &out, &errOut); code != exitUsageError || !strings.Contains(errOut.String(), cipherclient.ProjectsVar) {
 		t.Fatalf("register under %s=PRIV PRIV: exit %d stderr %q; want a usage error naming the variable", cipherclient.ProjectsVar, code, errOut.String())
 	}
-	if n := len(requests()); n != 3 {
-		t.Fatalf("a refused list reached the helper: it got %d requests, want 3", n)
+	if n := len(requests()); n != 2 {
+		t.Fatalf("a refused list reached the helper: it got %d requests, want 2", n)
 	}
 }

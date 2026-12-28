@@ -4,7 +4,6 @@ package helper
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -97,26 +96,41 @@ func liveIDs(rows []brokerEnrollment) []string {
 	return ids
 }
 
+type enrollResult struct {
+	id  string
+	err error
+}
+
+func enrollInBackground(t *testing.T, ctx context.Context, cr *contractRig, runtimeID, thumbprint string) <-chan enrollResult {
+	t.Helper()
+	done := make(chan enrollResult, 1)
+	go func() {
+		id, _, err := cr.srv.Broker.EnrollIdentity(ctx, identity{RuntimeID: runtimeID, Thumbprint: thumbprint})
+		done <- enrollResult{id: id, err: err}
+	}()
+	return done
+}
+
 func TestContractASlowBrokersEnrollmentAnswersWithItsID(t *testing.T) {
 	t.Parallel()
 	held := &holdingTransport{base: http.DefaultTransport, method: http.MethodPost, path: "/v1/enrollments", hold: 8 * time.Second, clock: clocktest.New(time.Now())}
 	cr := heldContractRig(t, held)
 	runtimeID := "slow-box-" + t.Name()
 
-	const what = "enroll-session-key against a broker 8 s slow to answer"
+	const what = "an enrollment against a broker 8 s slow to answer"
 	held.holds.Store(1)
-	replies := sendCall(t, cr.sock, Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: sessionThumbprint(t)})
+	done := enrollInBackground(t, context.Background(), cr, runtimeID, sessionThumbprint(t))
 	fireArmedAt(t, held.clock, held.clock.Now().Add(held.hold), what+": the transport's hold of the broker's answer")
-	resp := replyOf(t, replies, what)
+	got := testwait.Receive(t, what, done)
 	rows := enrollmentsOf(t, cr, runtimeID)
 	if n := held.held.Load(); n != 1 {
-		t.Fatalf("the transport held %d answers of POST /v1/enrollments, want 1; answer %+v, the broker's rows %+v", n, resp, rows)
+		t.Fatalf("the transport held %d answers of POST /v1/enrollments, want 1; the enrollment answered %q %v, the broker's rows %+v", n, got.id, got.err, rows)
 	}
-	if !resp.OK || resp.EnrollmentID == "" {
-		t.Fatalf("%s: %+v; want OK with an id (the broker's rows %+v)", what, resp, rows)
+	if got.err != nil || got.id == "" {
+		t.Fatalf("%s: %q %v; want an enrollment id (the broker's rows %+v)", what, got.id, got.err, rows)
 	}
-	if live := liveIDs(rows); len(live) != 1 || live[0] != resp.EnrollmentID {
-		t.Fatalf("the broker's rows for %s: %+v; want exactly one live row, %s", runtimeID, rows, resp.EnrollmentID)
+	if live := liveIDs(rows); len(live) != 1 || live[0] != got.id {
+		t.Fatalf("the broker's rows for %s: %+v; want exactly one live row, %s", runtimeID, rows, got.id)
 	}
 }
 
@@ -125,59 +139,63 @@ func TestContractASlowBrokersRevokeAnswersOK(t *testing.T) {
 	held := &holdingTransport{base: http.DefaultTransport, method: http.MethodDelete, path: "/v1/enrollments/", hold: 8 * time.Second, clock: clocktest.New(time.Now())}
 	cr := heldContractRig(t, held)
 	runtimeID := "slow-revoke-box-" + t.Name()
-	enrolled := cr.call(t, Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: sessionThumbprint(t)})
-	if !enrolled.OK || enrolled.EnrollmentID == "" {
-		t.Fatalf("enroll-session-key: %+v", enrolled)
+	enrolled, _, err := cr.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: runtimeID, Thumbprint: sessionThumbprint(t)})
+	if err != nil || enrolled == "" {
+		t.Fatalf("the enrollment this test revokes: %q %v", enrolled, err)
 	}
 
-	const what = "unenroll-session-key against a broker 8 s slow to answer"
+	const what = "a revoke against a broker 8 s slow to answer"
 	held.holds.Store(1)
-	replies := sendCall(t, cr.sock, Request{Op: "unenroll-session-key", EnrollmentID: enrolled.EnrollmentID})
+	revoked := make(chan error, 1)
+	go func() { revoked <- cr.srv.Broker.Revoke(context.Background(), enrolled) }()
 	fireArmedAt(t, held.clock, held.clock.Now().Add(held.hold), what+": the transport's hold of the broker's answer")
-	resp := replyOf(t, replies, what)
+	failure := testwait.Receive(t, what, revoked)
 	rows := enrollmentsOf(t, cr, runtimeID)
 	if n := held.held.Load(); n != 1 {
-		t.Fatalf("the transport held %d answers of DELETE /v1/enrollments/{id}, want 1; answer %+v, the broker's rows %+v", n, resp, rows)
+		t.Fatalf("the transport held %d answers of DELETE /v1/enrollments/{id}, want 1; the revoke answered %v, the broker's rows %+v", n, failure, rows)
 	}
-	if !resp.OK {
-		t.Fatalf("%s: %+v; want OK (the broker's rows %+v)", what, resp, rows)
+	if failure != nil {
+		t.Fatalf("%s: %v; want it to answer with no error (the broker's rows %+v)", what, failure, rows)
 	}
-	if len(rows) != 1 || rows[0].ID != enrolled.EnrollmentID || rows[0].Live {
-		t.Fatalf("the broker's rows for %s: %+v; want only %s, revoked", runtimeID, rows, enrolled.EnrollmentID)
+	if len(rows) != 1 || rows[0].ID != enrolled || rows[0].Live {
+		t.Fatalf("the broker's rows for %s: %+v; want only %s, revoked", runtimeID, rows, enrolled)
 	}
 }
 
-func TestContractAnEnrollPastTheBoundIsUnknownAndTheSameEnrollAgainAnswersItsRow(t *testing.T) {
+func TestContractAnEnrollWhoseAnswerNeverArrivesIsUnknownAndTheSameEnrollAgainAnswersItsRow(t *testing.T) {
 	t.Parallel()
 	held := &holdingTransport{base: http.DefaultTransport, method: http.MethodPost, path: "/v1/enrollments", clock: clocktest.New(time.Now())}
 	cr := heldContractRig(t, held)
-	runtimeID := "past-bound-box-" + t.Name()
-	req := Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: sessionThumbprint(t)}
+	runtimeID := "answer-lost-box-" + t.Name()
+	thumbprint := sessionThumbprint(t)
 
-	const what = "enroll-session-key past its bound"
+	const what = "an enrollment whose answer never reaches the helper"
 	held.holds.Store(1)
-	replies := sendCall(t, cr.sock, req)
-	armBrokerCall(t, held.clock, replies, what)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := enrollInBackground(t, ctx, cr, runtimeID, thumbprint)
 	testwait.Until(t, "the transport to hold the broker's answer to POST /v1/enrollments", func() (int64, bool) {
 		n := held.held.Load()
 		return n, n == 1
 	})
-	held.clock.Advance(DefaultBrokerCallBound)
-	first := replyOf(t, replies, what)
+	cancel()
+	first := testwait.Receive(t, what, done)
 	rows := enrollmentsOf(t, cr, runtimeID)
 	if n := held.held.Load(); n != 1 {
-		t.Fatalf("the transport held %d answers of POST /v1/enrollments, want 1; answer %+v, the broker's rows %+v", n, first, rows)
+		t.Fatalf("the transport held %d answers of POST /v1/enrollments, want 1; the enrollment answered %q %v, the broker's rows %+v", n, first.id, first.err, rows)
 	}
-	wantSettled(t, fmt.Sprintf("%s (the broker's rows %+v)", what, rows), first, CodeEnrollUnknown)
+	if first.err == nil || !outcomeUnknown(first.err) {
+		t.Fatalf("%s: %q %v; want a failure whose outcome is unknown (the broker's rows %+v)", what, first.id, first.err, rows)
+	}
 	live := liveIDs(rows)
 	if len(live) != 1 {
-		t.Fatalf("the broker's rows for %s after the enroll past the bound: %+v; want the one live row it made", runtimeID, rows)
+		t.Fatalf("the broker's rows for %s after the enrollment whose answer was lost: %+v; want the one live row it made", runtimeID, rows)
 	}
 
-	again := cr.call(t, req)
+	again, _, err := cr.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: runtimeID, Thumbprint: thumbprint})
 	rows = enrollmentsOf(t, cr, runtimeID)
-	if !again.OK || again.EnrollmentID != live[0] {
-		t.Fatalf("the same enroll again: %+v; want OK with %s, the row the first made (the broker's rows %+v)", again, live[0], rows)
+	if err != nil || again != live[0] {
+		t.Fatalf("the same enroll again: %q %v; want %s, the row the first made (the broker's rows %+v)", again, err, live[0], rows)
 	}
 	if now := liveIDs(rows); len(now) != 1 || now[0] != live[0] {
 		t.Fatalf("the broker's rows for %s after the same enroll again: %+v; want exactly one live row, %s", runtimeID, rows, live[0])
@@ -189,21 +207,21 @@ func TestContractAnEnrollTheBrokerRefusesIsAKnownFailureThatAddsNoRow(t *testing
 	cr := newContractRig(t)
 	cr.login(t)
 	runtimeID := "refused-box-" + t.Name()
-	first := cr.call(t, Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: sessionThumbprint(t)})
-	if !first.OK || first.EnrollmentID == "" {
-		t.Fatalf("enroll-session-key: %+v", first)
+	first, _, err := cr.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: runtimeID, Thumbprint: sessionThumbprint(t)})
+	if err != nil || first == "" {
+		t.Fatalf("the first enrollment: %q %v", first, err)
 	}
 	before := enrollmentsOf(t, cr, runtimeID)
 
-	refused := cr.call(t, Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: sessionThumbprint(t)})
+	_, _, refused := cr.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: runtimeID, Thumbprint: sessionThumbprint(t)})
 	after := enrollmentsOf(t, cr, runtimeID)
-	if refused.OK || refused.Code != CodeEnrollFailed {
-		t.Fatalf("a second key under a live runtime id: %+v; want %s (the broker's rows %+v)", refused, CodeEnrollFailed, after)
+	if refused == nil || outcomeUnknown(refused) {
+		t.Fatalf("a second key under a live runtime id: %v; want a known failure (the broker's rows %+v)", refused, after)
 	}
 	if len(after) != len(before) {
 		t.Fatalf("the broker's rows for %s: %+v before the refused enroll, %+v after; want no new row", runtimeID, before, after)
 	}
-	if live := liveIDs(after); len(live) != 1 || live[0] != first.EnrollmentID {
-		t.Fatalf("the broker's rows for %s after the refused enroll: %+v; want only %s live", runtimeID, after, first.EnrollmentID)
+	if live := liveIDs(after); len(live) != 1 || live[0] != first {
+		t.Fatalf("the broker's rows for %s after the refused enroll: %+v; want only %s live", runtimeID, after, first)
 	}
 }

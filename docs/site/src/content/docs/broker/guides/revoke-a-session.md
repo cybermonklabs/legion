@@ -80,8 +80,6 @@ A process that leaves the tree can pass it, and any process running as your user
 Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
 It can list your grants: every grant whose approver is you or a group the broker lists you in, on any session, a service's pod among them, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
 It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
-`agent-secrets enroll --helper` is open to any process of your user, so such a process can also
-enroll a box and read your agent secrets.
 
 ```console
 $ agent-secrets grant list
@@ -175,8 +173,7 @@ in one step, and the approver's Inbox drops them. A session ends in one of five 
 - **Its launcher revokes it.** A machine session ends when its process exits: the helper sees the
   registered process go and revokes its enrollment (it logs
   `session retired … why="process exited"`). `agent-secrets-helper sessions` lists the live ones.
-  A box's launcher revokes it with `agent-secrets unenroll --helper --enrollment <id>`.
-- **Its lease lapses.** A session that stops renewing (a pod that is gone, a box whose
+- **Its lease lapses.** A session that stops renewing (a pod that is gone or whose
   `agent-secrets renew` stopped, or a machine that went away) is refused
   `ENROLLMENT_NOT_LIVE` on its next renewal from the moment its lease lapses,
   `BROKER_LEASE_SECONDS` after its last renewal. Other session calls are refused `PROOF_INVALID`.
@@ -357,13 +354,9 @@ secrets until the daemon replaces it, and only the pods launched after its new l
 
 Stopping the helper stops the machine from enrolling sessions until it starts again, but it ends
 none, and the helper resumes its login when it starts. A machine session lapses within
-`BROKER_LEASE_SECONDS` once the helper stops, since the helper is what renews it. A box renews
-itself (`agent-secrets renew`), so it keeps working after the helper stops and after the machine's
-credential expires. Revoking the
-machine login ends both, and its row stays on the machine-login page while either runs, marked
-`expired, sessions still running` once the login has expired. Without Dispatch, end each box with
-`agent-secrets unenroll --helper --enrollment <id>`, run against a helper logged in as the box's
-operator, or stop its `agent-secrets renew`, after which it lapses within `BROKER_LEASE_SECONDS`.
+`BROKER_LEASE_SECONDS` once the helper stops, since the helper is what renews it. Revoking the
+machine login ends its sessions, and its row stays on the machine-login page while one runs, marked
+`expired, sessions still running` once the login has expired.
 
 ## End your sign-in on a machine
 

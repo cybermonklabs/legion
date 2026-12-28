@@ -10,11 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI(t *testing.T) {
@@ -26,19 +23,8 @@ func TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI(t *tes
 	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
-	boxKey, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := proof.Thumbprint(&boxKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enrolled, err := helper.CallContext(testwait.Context(t), h.sock, helper.Request{Op: "enroll-session-key", RuntimeID: "reason-box-" + t.Name(), Thumbprint: thumbprint})
-	if err != nil || !enrolled.OK {
-		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
-	}
-	keyDir := writeKeyDir(t, boxKey, enrolled.EnrollmentID)
+	enrollmentID, sessionKey := rig.NewSession(t, rig.Operator)
+	keyDir := writeKeyDir(t, sessionKey, enrollmentID)
 	reason := func(projects int) string {
 		keys := make([]string, projects)
 		for i := range keys {

@@ -151,17 +151,17 @@ func TestContractASaveFailingThroughTwoRestartsRevokesNothing(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t, ciphertest.WithLease(time.Hour))
 	credentialID := cr.login(t)
-	boxKey, err := proof.NewKey()
+	sessionKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	tp, err := proof.Thumbprint(&boxKey.PublicKey)
+	tp, err := proof.Thumbprint(&sessionKey.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	box := cr.call(t, Request{Op: "enroll-session-key", RuntimeID: "box:unsaved:1", Thumbprint: tp})
-	if !box.OK || box.EnrollmentID == "" {
-		t.Fatalf("enroll-session-key: %+v", box)
+	enrolled, _, err := cr.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: "session:unsaved:1", Thumbprint: tp})
+	if err != nil || enrolled == "" {
+		t.Fatalf("the enrollment this test keeps live: %q %v", enrolled, err)
 	}
 	ctx := context.Background()
 	cr.srv.Broker.credMu.Lock()
@@ -192,16 +192,16 @@ func TestContractASaveFailingThroughTwoRestartsRevokesNothing(t *testing.T) {
 	if err := cr.broker.Store.Pool.QueryRow(ctx, `select revoked_at is not null from launcher_credentials where id = $1`, credentialID).Scan(&credRevoked); err != nil {
 		t.Fatal(err)
 	}
-	var boxLive bool
-	if err := cr.broker.Store.Pool.QueryRow(ctx, `select revoked_at is null from enrollments where id = $1`, box.EnrollmentID).Scan(&boxLive); err != nil {
+	var enrollmentLive bool
+	if err := cr.broker.Store.Pool.QueryRow(ctx, `select revoked_at is null from enrollments where id = $1`, enrolled).Scan(&enrollmentLive); err != nil {
 		t.Fatal(err)
 	}
 	var audit int
 	if err := cr.broker.Store.Pool.QueryRow(ctx, `select count(*) from audit where actor = 'broker:refresh-token-reuse'`).Scan(&audit); err != nil {
 		t.Fatal(err)
 	}
-	if credRevoked || !boxLive || audit != 0 {
-		t.Fatalf("after two restarts: credential revoked %v, box enrollment live %v, reuse audit rows %d; want not revoked, live, none", credRevoked, boxLive, audit)
+	if credRevoked || !enrollmentLive || audit != 0 {
+		t.Fatalf("after two restarts: credential revoked %v, session enrollment live %v, reuse audit rows %d; want not revoked, live, none", credRevoked, enrollmentLive, audit)
 	}
 	for i, b := range []*Broker{first, second} {
 		if ls := b.LoginStatus(); ls.State != "" || b.HasCredential() {

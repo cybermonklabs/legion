@@ -1,0 +1,14 @@
+kind: Removed
+body: |-
+  **Breaking:** `agent-secrets enroll --helper` and `agent-secrets unenroll` are gone, with the
+  helper ops behind them (`enroll-session-key` and `unenroll-session-key`) and their codes
+  (`ENROLL_FAILED`, `ENROLL_OUTCOME_UNKNOWN`, `UNENROLL_FAILED`, `UNENROLL_OUTCOME_UNKNOWN`).
+  `enroll` takes `--pod` only; a helper answers either op `unknown op`. The helper keeps no record
+  of the boxes it enrolled under a person's sign-in (`sessions.json.signin-boxes`), and trades a
+  sign-in only while a session it holds under it may need it. A box enrolled through the helper
+  before this release keeps renewing with its own `agent-secrets renew` until its lease or its
+  sign-in credential ends; nothing enrols it again. The broker is unchanged: it has stored these
+  enrollments as kind `session` since migration 0012, so no row changes.
+time: 2026-12-28T11:53:43Z
+custom:
+  Issue: INFRA-9191

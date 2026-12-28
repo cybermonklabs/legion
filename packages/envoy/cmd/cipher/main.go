@@ -61,11 +61,9 @@ var commands = []command{
 	{"github-session", "agent-secrets github-session --runtime-dir DIR --profile NAME --target OWNER/REPO --ready-fd FD",
 		"Serve the read-only GitHub CLI pilot over a private Unix socket until stdin closes.\nWrite ready to FD after the socket, configuration and grant are usable."},
 	{"keygen", "agent-secrets keygen --out <dir>",
-		"Write a new signing key to <dir>/key.pem and print its thumbprint. A box's launcher runs it\ninside the box before enrolling it."},
-	{"enroll", "agent-secrets enroll --helper --runtime-id <id> --thumbprint <tp> [--session-id <id>] [--projects <keys>] | --pod [--service <name>] [--pod-token-file <file>] [--out <dir>] [--projects <keys>]",
-		"Enroll a session key a launcher holds (a box's) through this machine's agent-secrets-helper,\nor, with --pod, enroll this Kubernetes pod itself, for the broker-side service --service\nnames, or, with no --service, as a person's pod, which acts for the person its owner label\nnames: a pod proves who it is with the projected service-account token its own kubelet\nmounts (--pod-token-file, default " + defaultPodTokenFile + ").\nEach writes the enrollment id to AGENT_SECRETS_KEY_DIR/enrollment and prints it, alone, on\nstdout. --pod also writes key.pem there, reusing the one already in --out: a re-run keeps\nthat key's enrollment and renews its lease, and runs on one directory take turns. A pod keeps\nits own lease alive with the command --pod prints, which names the key directory because renew\nreads AGENT_SECRETS_KEY_DIR and never --out:\n`AGENT_SECRETS_KEY_DIR=<dir> agent-secrets renew --pod-token-file <file>`.\nWith --projects (default AGENT_SECRETS_PROJECTS), the box's session, or a person's pod, names\nthe Dispatch projects it works on, as register does; a service's pod names none."},
-	{"unenroll", "agent-secrets unenroll --helper --enrollment <id>",
-		"End an enrollment `enroll --helper` made, through this machine's agent-secrets-helper."},
+		"Write a new signing key to <dir>/key.pem and print its thumbprint, for a launcher that enrolls\nthe key itself."},
+	{"enroll", "agent-secrets enroll --pod [--service <name>] [--pod-token-file <file>] [--out <dir>] [--projects <keys>]",
+		"Enroll this Kubernetes pod itself, for the broker-side service --service names, or, with no\n--service, as a person's pod, which acts for the person its owner label names: a pod proves\nwho it is with the projected service-account token its own kubelet mounts (--pod-token-file,\ndefault " + defaultPodTokenFile + ").\nIt writes the enrollment id to --out's enrollment file (--out defaults to AGENT_SECRETS_KEY_DIR)\nand prints it, alone, on stdout. It also writes key.pem there, reusing the one already in\n--out: a re-run keeps that key's enrollment and renews its lease, and runs on one directory\ntake turns. A pod keeps its own lease alive with the command enroll prints, which names the key\ndirectory because renew reads AGENT_SECRETS_KEY_DIR and never --out:\n`AGENT_SECRETS_KEY_DIR=<dir> agent-secrets renew --pod-token-file <file>`.\nWith --projects (default AGENT_SECRETS_PROJECTS), a person's pod names the Dispatch projects it\nworks on, as register does; a service's pod names none."},
 	{"machine login", "agent-secrets machine login",
 		"Log this machine in: print the confirmation code its operator types into Dispatch, then wait\nfor the decision (exit 0 once approved, 1 when denied or expired)."},
 	{"machine login-status", "agent-secrets machine login-status",
@@ -216,8 +214,6 @@ func runWithSessionAncestors(args []string, stdout, stderr io.Writer, ancestorOw
 		return cmdKeygen(args[1:], stdout, stderr)
 	case "enroll":
 		return cmdEnroll(args[1:], stdout, stderr)
-	case "unenroll":
-		return cmdUnenroll(args[1:], stdout, stderr)
 	case "machine", "grant", "container":
 		return cmdGroup(args[0], args[1:], stdout, stderr)
 	case "login":

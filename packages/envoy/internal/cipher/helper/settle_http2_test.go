@@ -3,6 +3,7 @@
 package helper
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +52,7 @@ func wantHTTP2(t *testing.T, proto <-chan string) {
 	t.Logf("the stand-in spoke %s", p)
 }
 
-func TestAnEnrollWhoseBodyIsStillBeingWrittenAtTheBoundIsUnknown(t *testing.T) {
+func TestAnEnrollWhoseBodyIsStillBeingWrittenWhenItsContextEndsIsUnknown(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
 	r.login(t)
@@ -60,12 +61,19 @@ func TestAnEnrollWhoseBodyIsStillBeingWrittenAtTheBoundIsUnknown(t *testing.T) {
 		_, _ = io.Copy(io.Discard, req.Body)
 	})
 
-	const what = "enroll whose body is still being written at the bound"
-	replies := sendCall(t, r.sock, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
-	armBrokerCall(t, r.clock, replies, what)
+	const what = "an enrollment whose body is still being written when its context ends"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failed := make(chan error, 1)
+	go func() {
+		_, _, err := r.srv.Broker.EnrollIdentity(ctx, identity{RuntimeID: "box-1", Thumbprint: "tp-1"})
+		failed <- err
+	}()
 	wantHTTP2(t, proto)
-	r.clock.Advance(DefaultBrokerCallBound)
-	wantSettled(t, what, replyOf(t, replies, what), CodeEnrollUnknown)
+	cancel()
+	if err := testwait.Receive(t, what, failed); err == nil || !outcomeUnknown(err) {
+		t.Fatalf("%s: %v; want a failure whose outcome is unknown", what, err)
+	}
 }
 
 func TestAnEnrollWhoseAnswerBeginsBeforeItsBodyIsWrittenIsUnknown(t *testing.T) {
@@ -78,7 +86,9 @@ func TestAnEnrollWhoseAnswerBeginsBeforeItsBodyIsWrittenIsUnknown(t *testing.T) 
 		_, _ = w.Write([]byte("{"))
 	})
 
-	resp := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
+	_, _, err := r.srv.Broker.EnrollIdentity(context.Background(), identity{RuntimeID: "box-1", Thumbprint: "tp-1"})
 	wantHTTP2(t, proto)
-	wantSettled(t, "enroll whose answer begins before its body is written", resp, CodeEnrollUnknown)
+	if err == nil || !outcomeUnknown(err) {
+		t.Fatalf("an enrollment whose answer begins before its body is written: %v; want a failure whose outcome is unknown", err)
+	}
 }

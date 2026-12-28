@@ -3,6 +3,7 @@
 package helper
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -10,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAPassThroughOpAnswersInsideItsBoundWhileARefreshHoldsTheMachineLogin(t *testing.T) {
+func TestAnEnrollmentAnswersInsideItsBoundWhileARefreshHoldsTheMachineLogin(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
 	dropping := make(chan struct{})
@@ -25,14 +26,19 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileARefreshHoldsTheMachineLogin(t 
 	r.fake.mu.Lock()
 	r.fake.enrollUnauthorizedNext = 1
 	r.fake.mu.Unlock()
-	const what = "enroll-session-key refused while the machine login is refreshing"
-	replies := sendCall(t, r.sock, Request{Op: "enroll-session-key", RuntimeID: "rt-during-the-refresh", Thumbprint: "tp-during-the-refresh"})
-	armBrokerCall(t, r.clock, replies, what)
+	const what = "an enrollment refused while the machine login is refreshing"
+	failed := make(chan error, 1)
+	ctx, cancel := r.clock.WithTimeout(context.Background(), DefaultBrokerCallBound)
+	t.Cleanup(cancel)
+	go func() {
+		_, _, err := r.srv.Broker.EnrollIdentity(ctx, identity{RuntimeID: "rt-during-the-refresh", Thumbprint: "tp-during-the-refresh"})
+		failed <- err
+	}()
 	testwait.Receive(t, what+": the drop of the refused credential to wait for the refresh", dropping)
 	r.clock.Advance(DefaultBrokerCallBound)
-	resp := replyOf(t, replies, what)
-	if resp.OK || resp.Code != CodeEnrollFailed || !strings.Contains(resp.Error, "LAUNCHER_INVALID") || strings.Contains(resp.Error, "the outcome is unknown") {
-		t.Fatalf("%s: %+v; want %s with the broker's LAUNCHER_INVALID, a known refusal", what, resp, CodeEnrollFailed)
+	err := testwait.Receive(t, what, failed)
+	if err == nil || !strings.Contains(err.Error(), "LAUNCHER_INVALID") || outcomeUnknown(err) {
+		t.Fatalf("%s: %v; want the broker's LAUNCHER_INVALID, a known refusal", what, err)
 	}
 
 	if err := finishRefresh(); err != nil {

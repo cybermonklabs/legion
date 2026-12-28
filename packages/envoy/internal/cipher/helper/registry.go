@@ -644,7 +644,8 @@ func nearestRoot(pid int, roots map[int]*Session, parent func(int) (int, error))
 // another session's value sign as that other session, also where it runs its own broker.
 //
 // The value is the requester's claim: any process of the same user can set it, as it can stop this
-// helper or run `agent-secrets enroll --helper`, and the helper does not authenticate it.
+// helper or register a session of its own with `agent-secrets register`, and the helper does not
+// authenticate it.
 //
 // The caller's pid, and so the variable read from it, is trusted only once the caller's pidfd
 // still names it after the walk (Server.resolveDescendant), and the requester only while its pin

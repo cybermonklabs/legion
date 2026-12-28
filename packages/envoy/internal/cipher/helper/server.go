@@ -193,23 +193,6 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		resp = s.brokerCall(ctx, deadline, req.Op, s.login)
 	case "login-status":
 		resp = s.loginStatus()
-	case "enroll-session-key":
-		if s.Registry.Draining() {
-			resp = drainingResponse
-			break
-		}
-		projects, err := sessionProjects(req.Projects)
-		if err != nil {
-			resp = Response{Code: CodeBadRequest, Error: err.Error()}
-			break
-		}
-		resp = s.brokerCall(ctx, deadline, req.Op, func(ctx context.Context) Response {
-			return s.enrollSessionKey(ctx, req.RuntimeID, req.Thumbprint, req.SessionID, projects)
-		})
-	case "unenroll-session-key":
-		resp = s.brokerCall(ctx, deadline, req.Op, func(ctx context.Context) Response {
-			return s.unenrollSessionKey(ctx, req.EnrollmentID)
-		})
 	case "version":
 		resp = Response{OK: true, Version: buildversion.String()}
 	default:
@@ -260,7 +243,7 @@ func (c *connDeadline) stop() {
 	}
 }
 
-var brokerCallOps = map[string]func(cause string) Response{"login": loginUnknown, "enroll-session-key": enrollUnknown, "unenroll-session-key": unenrollUnknown}
+var brokerCallOps = map[string]func(cause string) Response{"login": loginUnknown}
 
 const brokerCallConnSpare = DefaultExchangeBound - DefaultBrokerCallSlack
 
@@ -852,44 +835,6 @@ func heldPrincipal(err error) (string, bool) {
 	default:
 		return "this machine", true
 	}
-}
-
-func (s *Server) enrollSessionKey(ctx context.Context, runtimeID, thumbprint string, sessionID *string, projects []string) Response {
-	if runtimeID == "" || thumbprint == "" {
-		return Response{Code: CodeBadRequest, Error: "enroll-session-key needs runtime_id and thumbprint"}
-	}
-	id, lease, err := s.Broker.EnrollSessionKey(ctx, runtimeID, thumbprint, sessionID, projects)
-	if err != nil {
-		if s.lacksCredential(err) {
-			s.Log.Error(s.cannotEnrollText(), "runtime_id", runtimeID, "why", s.Broker.noCredentialReason())
-		}
-		if outcomeUnknown(err) {
-			return enrollUnknown(mayHaveReachedCause(err))
-		}
-		return Response{Code: CodeEnrollFailed, Error: err.Error()}
-	}
-	return Response{OK: true, EnrollmentID: id, LeaseExpires: lease.UTC().Format(time.RFC3339Nano)}
-}
-
-func (s *Server) unenrollSessionKey(ctx context.Context, enrollmentID string) Response {
-	if enrollmentID == "" {
-		return Response{Code: CodeBadRequest, Error: "unenroll-session-key needs enrollment_id"}
-	}
-	if err := s.Broker.Revoke(ctx, enrollmentID); err != nil {
-		if outcomeUnknown(err) {
-			return unenrollUnknown(mayHaveReachedCause(err))
-		}
-		return Response{Code: CodeUnenrollFailed, Error: err.Error()}
-	}
-	return Response{OK: true}
-}
-
-func enrollUnknown(cause string) Response {
-	return Response{Code: CodeEnrollUnknown, Error: "the outcome is unknown: " + cause + "; the broker may have made the enrollment; run the same enroll again: it answers the enrollment the broker made, if there is one"}
-}
-
-func unenrollUnknown(cause string) Response {
-	return Response{Code: CodeUnenrollUnknown, Error: "the outcome is unknown: " + cause + "; the broker may have revoked the enrollment; it is safe to run the same unenroll again"}
 }
 
 func loginUnknown(cause string) Response {

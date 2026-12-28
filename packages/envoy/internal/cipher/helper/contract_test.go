@@ -227,12 +227,12 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boxEnrollmentID, _, err := b.EnrollSessionKey(context.Background(), "box-"+t.Name(), boxThumbprint, nil, nil)
+	boxEnrollmentID, _, err := b.EnrollIdentity(context.Background(), identity{RuntimeID: "box-" + t.Name(), Thumbprint: boxThumbprint})
 	if err != nil {
-		t.Fatalf("EnrollSessionKey: %v", err)
+		t.Fatalf("EnrollIdentity: %v", err)
 	}
 	if boxEnrollmentID == "" {
-		t.Fatal("EnrollSessionKey returned no enrollment id")
+		t.Fatal("EnrollIdentity returned no enrollment id")
 	}
 
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
@@ -270,9 +270,9 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused := cr.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-2-" + t.Name(), Thumbprint: secondThumbprint})
-	if refused.OK || refused.Code != CodeEnrollFailed || !strings.Contains(refused.Error, "agent-secrets machine login") {
-		t.Fatalf("enroll-session-key after expiry: %+v, want %s naming the login command", refused, CodeEnrollFailed)
+	_, _, refused := b.EnrollIdentity(context.Background(), identity{RuntimeID: "box-2-" + t.Name(), Thumbprint: secondThumbprint})
+	if refused == nil || !strings.Contains(refused.Error(), "agent-secrets machine login") {
+		t.Fatalf("the enrollment after expiry: %v, want a failure naming the login command", refused)
 	}
 	if b.cred.Load() != nil {
 		t.Fatal("an expired credential (401 LAUNCHER_INVALID) must clear the in-memory credential")

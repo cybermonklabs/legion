@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -274,16 +273,6 @@ func TestTheBrokersValuesPrintNothingBesideACredentialedAddress(t *testing.T) {
 
 func TestTheEnrollmentIDsPrintOnOneLine(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at broker_values_line_test.go:309).
-	t.Run("enroll", func(t *testing.T) {
-		sock, _ := fakeHelperByOp(t, map[string]helper.Response{"enroll-session-key": {OK: true, EnrollmentID: forged}})
-		t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
-		t.Setenv("AGENT_SECRETS_KEY_DIR", t.TempDir())
-		var stdout, stderr bytes.Buffer
-		if code := cmdEnroll([]string{"--helper", "--runtime-id", "box:1:1", "--thumbprint", "thumbprint-1"}, &stdout, &stderr); code != 0 {
-			t.Fatalf("enroll = %d (stderr %q), want 0", code, stderr.String())
-		}
-		everyLineIsOne(t, "enroll's stdout", stdout.String(), 1)
-	})
 	t.Run("a pod's enrolment", func(t *testing.T) {
 		tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
 		out := t.TempDir()
