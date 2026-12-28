@@ -30,7 +30,7 @@ task to its last implementation step. Otherwise it restarts the step that reads 
 A task whose own pull request merged is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
 A request for changes on a linked pull request sends an implementing task back unless the task's own pull request has merged. In that case, Legion leaves the task unchanged and tells its reviewer once that the work was not sent back. A task with no implementation step fails its inputs, not itself. If every input that the review fails has merged, Legion does not apply the request for changes.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
-A test or review failure that names only merged work is refused. The worker passes its step instead. If a pull request review requests changes only to merged work, Legion does not apply that review and tells the reviewer that no work was sent back.
+A test or review failure that names only merged work sends nothing back: Legion records a defect of the issue for each task named, which the issue's next change carries, and the step goes on as after a pass. A pull request review that requests changes only to merged work sends nothing back either: Legion tells the reviewer that no work was sent back and to complete its step.
 A read answers for the inputs it compared; when the inputs a task needs change, its head is read again.
 
 ## A worker has declared a wait
@@ -110,7 +110,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME> is on and names no on_variant: …` (or `projects.<KEY>.experiments.<NAME>.on_variant names "…", which is no variant of the experiment (…)`, or `projects.<KEY>.experiments.<NAME>.on_variant at line <n> names no variant of the experiment (…)`) | `mode: on` gives every new unit one arm, so name that arm in `on_variant`, and name one this experiment lists. An `on_variant` of no key's shape is named by its line alone. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.weight must be a whole number above zero (got <n>): …` (or, for a weight the message does not print, `projects.<KEY>.experiments.<NAME>.variants.<ARM>.weight must be a whole number above zero: …`) | A weight is the arm's share of a random draw against its siblings'. An arm of no weight is never drawn, so take it out of the list instead. The message omits `(got <n>)` if the formatted weight contains 8 or more decimal digits in a row. This suffices because decimal digits also count as hex digits in the token rule. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM> names config_files, and worker_backends.<role> is claude, which reads no PI_CONFIG_FILES: …` | An arm that names overlays hands them to every role its experiment reaches (`roles`, every issue role where it names none) of a unit drawn into it, whatever the mode is, and Claude Code reads no `PI_CONFIG_FILES`: put each role the experiment reaches on Oh My Pi, leave the role out of the experiment's `roles`, or take the overlays out of the arm. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces every live issue pod of the deployment, so add it when no role of an affected issue is mid-turn. |
+| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces no running issue pod: a role in a pod that lacks the file runs without it until the issue's next pod. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files …` or `projects.<KEY>.experiments.<NAME>.variants.<ARM>.instructions …` (another refusal) | The message names the entry: an empty list, a relative or unclean path, a path holding `:`, which separates the overlays `PI_CONFIG_FILES` names, a path named twice, or, under tmux, an overlay no role drawn into the arm could read. |
 | `instructions file <path> of experiment <experiment> variant <variant> could not be read: …` or `instructions file <path> of experiment <experiment> variant <variant> is empty` (or, for a path the message does not print, `instructions of experiment <experiment> variant <variant> names a file that could not be read: …` or `instructions of experiment <experiment> variant <variant> names a file that is empty`) | Boot reads every declared arm's `instructions` from the daemon's own disk and puts its text in the prompt of every role of a unit drawn into that arm, so give it a readable file with text in it, or take the key out, which appends nothing. Boot reads it whatever the experiment's mode is, since a unit already drawn into the arm is given it. The path is printed as a memory block's is, and an experiment's or an arm's name that holds a token's run as `[a name that holds a token's run]`. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner or default (got "…")` | An arm's `plan` says how the issues drawn into it are done, `owner` or `default`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. Legion takes from its owner only a version that changes nothing but the text of its running task `default`. Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`. |
@@ -1141,9 +1141,9 @@ What brings a root's architect back depends on where its tree stands:
   On a root whose work merged, the pair starts one next change of it instead.
 
   ```sh
-  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
   legion issue status <KEY> backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
-  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
   legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
 
@@ -1161,6 +1161,8 @@ The daemon's own controller is its keeper's to retry.
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
 claim, which is queued rather than failed, so name that one with `--claim`.
+If it prints nothing while `legion claims list` shows a claim `failed`, this `legion` and the daemon are
+of different releases: run the daemon's own release, or name each claim with `--claim`.
 
 `legion claims compact --claim <token>` is the first recovery for a claim whose session a
 provider keeps refusing: the daemon has Oh My Pi write a handoff document of that session, with
@@ -1724,8 +1726,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   credentials in reach (`docs/kubernetes/a-shell-on-an-issues-disk.md` in the repository, "A shell on an issue's disk").
 
   On a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), a failure of an init
-  container can come from the volume itself. So the issue's next launch gives the issue a new,
-  empty volume, except in these cases, which keep the volume:
+  container can come from the volume itself. So the issue's next launch that can reset the
+  volume gives the issue a new, empty one, except in these cases, which keep the volume:
 
   - The container exited with code 2 or 3.
   - The container ended as `OOMKilled`, or as `ContainerStatusUnknown`, which the kubelet writes
@@ -1734,19 +1736,26 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   - The kubelet ended the pod itself, for example in an eviction for node pressure or for a
     storage limit, or in a graceful node shutdown.
 
+  On an ordinary kept volume, a Codex launch that needs its saved session home there fails
+  instead of resetting the volume, and a later launch can reset it; the reset deletes that session
+  home with the rest of the volume. An issue admitted under `codex_issues` is never reset this way:
+  it keeps its volume after any failed init container.
   The full rule is in `docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository ("A kept volume on a microVM pod",
   "The reset").
 - **An issue's work is gone after its pod was replaced.** That is the shape of the runtime, not a
   failure: an issue's disk is its pod's own and is deleted with the pod, so a stop, a close, a
   node loss or a launch that replaces the pod takes the workspace with it. What survives is what
-  was pushed to `legion/<issue>` and each role's conversation, which lives in the session
-  database; the next pod provisions the workspace from that branch, and the agent is told its
-  workspace is newer than its conversation before its next turn.
+  was pushed to `legion/<issue>` and each Oh My Pi or Claude Code role's conversation, which the
+  session database holds; the next pod provisions the workspace from that branch, and the agent
+  is told its workspace is newer than its conversation before its next turn. A Codex role's
+  session home is on the issue's volume, so it survives only where that volume does.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume` is the exception: its
   volume stays through a node loss and a replacement of the pod, and the next pod finds the
-  workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
-  disk's shape changes, or when the daemon resets it after a failed init container
-  (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  workspace as the last pod left it. That volume goes when the issue leaves the workflow, or when a
+  launch replaces its Sandbox after its disk's shape changes or resets it after a failed init
+  container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  An issue admitted under `codex_issues` keeps its volume whether or not `keep_volume` is enabled.
+  No launch deletes that volume. A changed storage class or size stops the launch.
 - **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
   working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
   Nothing to do.
@@ -2215,15 +2224,28 @@ These arrive as comments on the Dispatch issue:
   from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
   approval of the head itself, which ends the round once the record reaches that head and GitHub
   reports that head one the issue may advance on.
+- **A review round whose pull request has already merged.** The reviewer submits its review of the
+  task's own pull request with `submit_review` as for an open one, and the daemon posts it at the
+  merged head its record holds. An approval an earlier round submitted does not decide this one, so
+  the reviewer submits its approval again, which ends the round. After a `request_changes`, Legion
+  sends nothing back and tells the reviewer to complete its step; that completion is taken even
+  where the reviewer had completed before, and records a defect of the issue for its next change.
+  Send no `failed_tasks` with it unless the step reads another task's work and that work failed.
+  Where the reviewer's review assignment names a head the pull request left before it merged, a
+  review submitted with no `head` is refused with `REVIEW_HEAD_MOVED`: the reviewer reads the merged
+  head and names it.
 - **A later review round reads the whole change, or from an older commit.** The reviewer's task of
   a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
   commit to the head. A review moves that commit only when it is the reviewer's own (the daemon
   recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
   row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
-  entry when it was submitted, is the entry on that row. A review recorded at another entry, such
-  as a review of a round before a new generation or a carried hand-over's promotion entered the
-  reviewer again, decides its round as any other and leaves the commit where it stands; so does a
-  person's review. The next round then reads from an older commit, or the whole change where none
+  entry when it was submitted, is the entry on that row. A review recorded at another entry whose
+  submission reached the daemon after the standing entry was first raised, such as one a carried reviewer
+  submits before its claim serves the new entry, decides its round as any other and leaves the commit
+  where it stands; so does a person's review. One whose submission reached the daemon before the standing
+  entry was first raised decides nothing, whatever entry it names, even if the daemon posted it after, such as a
+  submission still in flight when its task entered
+  reviewing again. The next round then reads from an older commit, or the whole change where none
   stands, and a new generation clears the commit, so its first round reads the whole change. The
   `submittedReviews` that `read_record` lists show the entry and head of each review of the
   reviewer's.
@@ -2434,9 +2456,11 @@ Every role in the pod is asked to push its work and to answer the update round, 
 pod replacement.
 The issue's branch and its pull request are on the repository the issue left, and the
 replacement makes no rescue: work a role has not pushed by the round's bound goes with the pod,
-except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), where it stays in the
-old repository's workspace on the volume, beside the workspace the next pod makes of the new
-repository, until a reset or the issue's close deletes the volume.
+except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`, or the volume of an issue
+admitted under `codex_issues`), where it stays in the old repository's workspace on the volume,
+beside the workspace the next pod makes of the new repository.
+Closing the issue or resetting it by hand deletes the volume.
+The daemon can also delete a volume kept solely by `keep_volume` during a reset or replacement.
 A deployment on `runtime: tmux` reaches none of that: a pane is in no pod, so nothing is replaced
 and no update round is opened, and each pane works the repository the issue left until its next
 launch, which provisions it a workspace of the new repository on the daemon's host.
@@ -2875,7 +2899,8 @@ tells nothing: that completion decides the issue.
   `legion-go-<project>-dispatch-server`, and waits `bound` for each answer. When the
   `NATS refused the daemon a permission` line names the same `subject`, the daemon's NATS user
   lacks the grant for that delete, and the consumer stays on the stream; with no such line, NATS
-  was only slow, and may still delete it. The daemon starts either way. Give the user that delete
+  was only slow, and may still delete it. The daemon starts either way. Give the user that delete,
+  with the denies that a hub does not add to such a user
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
   deletes the consumer. A daemon that connects with a service token through the NATS auth service
   gets the auth service's daemon grant (`natsgrant.Daemon()`) whole, which holds no consumer
@@ -3236,14 +3261,15 @@ tells nothing: that completion decides the issue.
     a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
     and that connection was not admitted. The connection presents the daemon's own credential and
     takes the daemon's whole grant, as the daemon's own connection does, which reaches every
-    consumer of `ENVOY_NOTIFICATIONS`. Nothing was deleted, and the next boot settles the step it left.
+    consumer of `ENVOY_NOTIFICATIONS` except the protected consumers that a daemon does not own.
+    Nothing was deleted, and the next boot settles the step it left.
   - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
     `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
     fixed name did not land, so the replace is still open and the stream still holds the fixed
     consumer. The daemon reads the fixed name on its own connection and closes the replace once the
-    stream no longer holds it, but its grant has no consumer delete. The operator deletes it with
-    the operator's credential (`nats consumer rm ENVOY_NOTIFICATIONS legion-go-<project>-<kind>`),
-    and the next boot closes the replace.
+    stream no longer holds it, but its grant has no consumer delete. The operator's credential is
+    denied the fixed name's delete too. No grant authorizes deleting a daemon's fixed name, so
+    fixed-name recovery cannot close this replace until an authorized recovery grant is available.
 
   A name the daemon retired after a create nobody answered stays on the server, since the daemon's
   grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes

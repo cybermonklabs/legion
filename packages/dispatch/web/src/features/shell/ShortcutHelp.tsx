@@ -29,7 +29,6 @@ export const SCOPE_LABELS: Record<KeymapScope, string> = {
   architecture: "Architecture",
   ask: "Ask card",
   board: "Board",
-  delivery: "Delivery",
   dialog: "Dialog",
   document: "Document",
   global: "Global",
@@ -50,7 +49,6 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "agents",
   "agent-live",
   "answers",
-  "delivery",
   "dialog",
 ];
 
