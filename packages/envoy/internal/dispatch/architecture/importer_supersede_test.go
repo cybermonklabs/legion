@@ -53,8 +53,8 @@ func beginReSave(t *testing.T, process *Importer) pgx.Tx {
 
 // reSave and reSaveArgs are the settings PUT's upsert of CORE's source on its unchanged branch.
 const reSave = `
-	insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-	values ($1, $2, $3, true, $4, $5)
+	insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by, read_owed_at, read_marks)
+	values ($1, $2, $3, true, $4, $5, now(), 1)
 	on conflict (project_key, repo) do update set
 		branch = excluded.branch,
 		enabled = true,
@@ -68,7 +68,12 @@ const reSave = `
 		failed_tree_sha = null,
 		failed_tree_kind = null,
 		failed_tree_build = null,
-		failed_tree_at = null
+		failed_tree_at = null,
+		read_owed_at = coalesce(architecture_sources.read_owed_at, now()),
+		read_marks = architecture_sources.read_marks + 1,
+		read_claim = null,
+		read_claim_until = null,
+		read_retry_at = null
 `
 
 var reSaveArgs = []any{"CORE", archRepo, "main", int64(11), `{"kind":"user","id":"alice"}`}

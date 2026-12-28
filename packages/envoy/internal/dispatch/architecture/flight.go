@@ -109,6 +109,7 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 		if claim, err = i.claimForPerson(syncCtx, project, repo); err != nil {
 			return flight, err
 		}
+		defer i.Wake()
 	}
 	try, held := githubreads.Hold(syncCtx)
 	source, err := i.syncOnce(try, base, project, repo, flight, claim)

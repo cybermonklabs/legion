@@ -36,6 +36,7 @@ const (
 	staleMarkedMessage   = "dispatch architecture: marked each source no answer of GitHub reached for a day"
 	staleMarkFailed      = "dispatch architecture: the mark of the sources no answer reached for a day failed; the next mark tries again"
 	fencedMessage        = "dispatch architecture: another read took the source during this read; this read stored nothing"
+	readStoppedMessage   = "dispatch architecture: the process stopped during a read; the source stays owed to the next claim"
 )
 
 const retryAfter = `now() + least(interval '1 hour', interval '1 minute' * power(2, least(read_failures, 6)))`
@@ -94,12 +95,13 @@ func (i *Importer) Wake() {
 	}
 	i.draining += start
 	i.drainMu.Unlock()
-	for range start {
+	for started := range start {
 		if !i.running.Go(i.drain) {
 			i.drainMu.Lock()
-			i.draining--
+			i.draining -= start - started
 			i.drainMu.Unlock()
 			slog.Warn(wakeRefusedMessage)
+			return
 		}
 	}
 }
@@ -246,6 +248,8 @@ func (i *Importer) readClaimed(claim *readClaim) {
 		log.Info(readMessage, append(fields, "commit", commit)...)
 	case errors.Is(err, errFenced):
 		log.Info(fencedMessage, fields...)
+	case i.owner.Err() != nil:
+		log.Info(readStoppedMessage, append(fields, "error", err)...)
 	default:
 		log.Warn(readMessage, append(fields, "error", err)...)
 	}
