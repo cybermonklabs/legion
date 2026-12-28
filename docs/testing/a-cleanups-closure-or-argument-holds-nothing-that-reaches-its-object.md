@@ -33,6 +33,8 @@ The same `env` reaches the package's plain Bazel test targets:
 - `docs_norace_large_holder_copy_test` and `docs_norace_history_copy_test` run the tests of the block texts' copy whose large or many holders make `refs.HoldTexts` build suffix arrays, which take most of the test's time under the race detector.
   The other tests of the copy run in `docs_test`.
 
+- `docs_norace_table_sizes_test` measures the bytes per item of the block texts' and the document updates' tables, each over a fixture of production's shape that takes most of the test's time to write.
+
 - `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
 
 - `docs_norace_placement_test` and `docs_norace_conditional_placement_test` check insert placement past the decode cap.

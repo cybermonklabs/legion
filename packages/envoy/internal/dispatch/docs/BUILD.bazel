@@ -205,6 +205,12 @@ _HISTORY_COPIES = [
 ]
 
 # keep
+_TABLE_SIZES = [
+    "TestTheBlockTextRuleHoldsTheStatedBytesPerItem",
+    "TestTheDocUpdatesFixtureIsShapedLikeProductions",
+]
+
+# keep
 _DECODE_CAP_REBUILDS = [
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
@@ -581,7 +587,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _BLOCK_INDEX_BUDGETS + _LARGE_HOLDER_COPIES + _HISTORY_COPIES + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _BLOCK_INDEX_BUDGETS + _LARGE_HOLDER_COPIES + _HISTORY_COPIES + _TABLE_SIZES + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
@@ -763,6 +769,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_HISTORY_COPIES),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_table_sizes_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_TABLE_SIZES),
         "-test.v",
     ],
     deadline = 60,
