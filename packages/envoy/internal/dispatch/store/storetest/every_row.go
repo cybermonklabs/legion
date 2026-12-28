@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 // cannot repeat them.
 type Write struct {
 	from, to       time.Time
-	xidFrom, xidTo int64
+	xidFrom, xidTo uint64
 }
 
 // Bracket runs write, which writes to database, between two reads of database's clock
@@ -27,14 +28,19 @@ type Write struct {
 func Bracket(t testing.TB, database *store.Store, write func()) Write {
 	t.Helper()
 	var w Write
-	read := `select clock_timestamp(), pg_snapshot_xmax(pg_current_snapshot())::text::bigint`
-	if err := database.Pool.QueryRow(t.Context(), read).Scan(&w.from, &w.xidFrom); err != nil {
-		t.Fatalf("storetest: read the clock and the next transaction id before the write: %v", err)
+	read := func(when string, at *time.Time, xid *uint64) {
+		var text string
+		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp(), pg_snapshot_xmax(pg_current_snapshot())::text`).Scan(at, &text); err != nil {
+			t.Fatalf("storetest: read the clock and the next transaction id %s the write: %v", when, err)
+		}
+		var err error
+		if *xid, err = strconv.ParseUint(text, 10, 64); err != nil {
+			t.Fatalf("storetest: the next transaction id %s the write, %q: %v", when, text, err)
+		}
 	}
+	read("before", &w.from, &w.xidFrom)
 	write()
-	if err := database.Pool.QueryRow(t.Context(), read).Scan(&w.to, &w.xidTo); err != nil {
-		t.Fatalf("storetest: read the clock and the next transaction id after the write: %v", err)
-	}
+	read("after", &w.to, &w.xidTo)
 	if !w.from.Before(w.to) || w.xidFrom>>32 != w.xidTo>>32 {
 		t.Fatalf("storetest: the write ran from %s to %s and from transaction id %d to %d: want a later clock after it, and no wraparound", w.from, w.to, w.xidFrom, w.xidTo)
 	}
@@ -58,7 +64,8 @@ func Bracket(t testing.TB, database *store.Store, write func()) Write {
 //   - Every table, a partition and an empty one included, reads as its count of rows, so a table
 //     one database holds and the other lacks differs though it holds no row; each row names the
 //     table or partition that holds it.
-//   - Every sequence reads as its last value, so a write that took a value it left unused differs.
+//   - Every sequence reads as its last value and whether nextval took it, so a write that took a
+//     value it left unused, or set the sequence elsewhere, differs.
 //   - search_coverage_issues.inputs, a fingerprint, reads with its issue's created_at and its
 //     embedding's id and xmin named, since EveryRow reads those where their rows are. Every
 //     fingerprint of an issue must start with them: one that does not fails t, so a wrong
@@ -91,9 +98,9 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 	// A transaction id is read as its low 32 bits, as xmin and xid hold it; Bracket refused a
 	// span that wrapped round, so within it the low bits keep the ids' order. An xid8 is within
 	// write by its whole value (wide), and then read by its low bits like the others.
-	low := func(column string) string { return "(" + column + "::text::bigint % 4294967296)" }
+	low := func(column string) string { return "((" + column + "::text::numeric % 4294967296)::bigint)" }
 	wide := func(column string) string { return "(" + column + "::text::numeric)" }
-	inWrite := fmt.Sprintf("between %d and %d", write.xidFrom%(1<<32), write.xidTo%(1<<32)-1)
+	inWrite := fmt.Sprintf("between %d and %d", int64(write.xidFrom%(1<<32)), int64(write.xidTo%(1<<32))-1)
 	inWriteWide := fmt.Sprintf("between %d and %d", write.xidFrom, write.xidTo-1)
 	var stamped, assigned []string
 	for _, each := range tables {
@@ -129,7 +136,7 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 	}
 	var lines []string
 	for _, each := range tables {
-		readAs := []string{`'relation', r.tableoid::regclass::text`, `'xmin', ` + xact("r.xmin", low("r.xmin")+" "+inWrite)}
+		readAs := []string{`'xmin', ` + xact("r.xmin", low("r.xmin")+" "+inWrite)}
 		for _, stamp := range each.stamps {
 			name := pgx.Identifier{stamp}.Sanitize()
 			readAs = append(readAs, fmt.Sprintf(`%s, coalesce(to_jsonb('written ' || array_position(w.stamps, r.%s::timestamptz)), to_jsonb(r.*) -> %s)`,
@@ -162,7 +169,7 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 				'issue created_at', true, 'embedding id and xmin', true, 'then', substr(r.inputs, length(fingerprint.prefix) + 1)) else to_jsonb(r.inputs) end`)
 		}
 		rows, err := database.Pool.Query(ctx, fmt.Sprintf(`
-			select $1::text || ' ' || (to_jsonb(r.*) || jsonb_build_object(%s))::text
+			select $1::text || ' ' || r.tableoid::regclass::text || ' ' || (to_jsonb(r.*) || jsonb_build_object(%s))::text
 			from %s cross join (values ($2::timestamptz[], $3::bigint[])) as w(stamps, xacts) order by 1`,
 			strings.Join(readAs, ", "), source), each.name, written, xacts)
 		if err != nil {
@@ -196,16 +203,31 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 		t.Fatalf("storetest: count the rows of every table and partition: %v", err)
 	}
 	lines = append(lines, counts...)
-	rows, err = database.Pool.Query(ctx, `select format('sequence %s %s', sequencename, coalesce(last_value::text, 'unused'))
-		from pg_sequences where schemaname = 'public' order by 1`)
+	rows, err = database.Pool.Query(ctx, `select sequencename from pg_sequences where schemaname = 'public' order by 1`)
 	if err != nil {
-		t.Fatalf("storetest: read the sequences: %v", err)
+		t.Fatalf("storetest: list the sequences: %v", err)
 	}
-	sequences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("storetest: read the sequences: %v", err)
+		t.Fatalf("storetest: list the sequences: %v", err)
 	}
-	lines = append(lines, sequences...)
+	if len(names) > 0 {
+		// A sequence read as a relation answers its last value and whether nextval has taken it,
+		// and does not move it on.
+		states := make([]string, len(names))
+		for i, name := range names {
+			states[i] = fmt.Sprintf(`select format('sequence %%s %%s %%s', %s, last_value, is_called) from public.%s`, quoted(name), pgx.Identifier{name}.Sanitize())
+		}
+		rows, err = database.Pool.Query(ctx, strings.Join(states, " union all ")+" order by 1")
+		if err != nil {
+			t.Fatalf("storetest: read the sequences: %v", err)
+		}
+		sequences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("storetest: read the sequences: %v", err)
+		}
+		lines = append(lines, sequences...)
+	}
 	rows, err = database.Pool.Query(ctx, `select format('trigger %s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`)
 	if err != nil {
 		t.Fatalf("storetest: read the triggers: %v", err)
