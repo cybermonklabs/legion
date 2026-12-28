@@ -202,7 +202,6 @@ def live_proofs():
         data = [":composed_previous"],
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
         cli = True,
-        tags = ["manual"],
     )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
@@ -246,13 +245,11 @@ def live_proofs():
         name = "owner_source_archive",
         archive = "@dispatch_owner_source//:source.tar",
         recipe = owner_recipe,
-        tags = ["manual"],
     )
     dispatch_release_archive(
         name = "owner_node_modules_archive",
         archive = "@dispatch_owner_source//:node_modules.tar",
         recipe = owner_recipe,
-        tags = ["manual"],
     )
     owner_archive = ":owner_source_archive"
     owner_install = ":owner_node_modules_archive"
@@ -276,5 +273,4 @@ def live_proofs():
             "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
         },
         cli = True,
-        tags = ["manual"],
     )
