@@ -252,6 +252,12 @@ func TestPrivateWakeGenerationKeepsTheHeldLaneContract(t *testing.T) {
 			t.Errorf("generation %d lost preceding subject %q", streamConfigGeneration, subject)
 		}
 	}
+	added := slices.DeleteFunc(slices.Clone(streamCfg.Subjects), func(subject string) bool {
+		return slices.Contains(prePrivateWakeStream.subjects, subject)
+	})
+	if !slices.Equal(added, []string{wakeFamily}) {
+		t.Errorf("generation %d adds %q to generation %d's subjects, want only the private wake family %q", streamConfigGeneration, added, prePrivateWakeGeneration, wakeFamily)
+	}
 	for _, overlap := range append(slices.Clone(held), "private.>", "private.*.notifications.legion.>") {
 		if err := check(append(slices.Clone(streamCfg.Subjects), overlap)); err == nil {
 			t.Errorf("control accepted conflicting subject %q", overlap)
