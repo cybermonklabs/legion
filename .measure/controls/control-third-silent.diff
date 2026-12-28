@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/socket_delivery_privacy.go	2026-12-28 15:30:19.051587019 +0000
++++ b/packages/envoy/internal/dispatch/api/socket_delivery_privacy.go	2026-12-28 15:30:19.088586989 +0000
+@@ -233,7 +233,7 @@
+ 		frame.hub.resendSnapshot(socket, frame.sub)
+ 		return true
+ 	}
+-	if (!freshness || frame.viewer == "") && !epochEnded(frame.epoch) && (!discarding || frame.snapshot) {
++	if freshness && frame.viewer == "" && !epochEnded(frame.epoch) && (!discarding || frame.snapshot) {
+ 		delete(socket.deliveryDiscard, frame.sub)
+ 		return socket.writeFrame(ctx, frame.wire)
+ 	}
