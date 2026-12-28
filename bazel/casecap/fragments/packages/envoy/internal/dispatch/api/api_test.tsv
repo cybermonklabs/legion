@@ -1079,8 +1079,6 @@
 ["TestARestoreIsAnsweredWhileTheDocumentsOwnerLockIsHeld"]	300
 ["TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGivenBeforeIt"]	300
 ["TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator"]	300
-["TestARestoredDecidedWordingMovesTheAsksPartRevision"]	300
-["TestARestoredDecidedWordingMovesTheCommentListsValidator"]	300
 ["TestARestoredPlanVersionCarriesThePlanReviewsOwnKind"]	300
 ["TestARestoredRequestsReasonNamesNoHiddenIssue"]	300
 ["TestARestoredTextAroundADecisionBlockTheAgentRewordedLeavesTheApprovalStale"]	300

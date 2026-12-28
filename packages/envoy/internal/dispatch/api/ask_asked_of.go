@@ -1,11 +1,10 @@
 package api
 
 import (
+	"context"
 	"net/http"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -55,83 +54,18 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		return model.Ask{}, false
 	}
 
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	defer tx.Rollback(r.Context())
-	unlockedAsk, err := s.loadAsk(r.Context(), tx, askID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if err := s.requireOpenOwner(r.Context(), tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	ask, _, scope, err := s.readAskForTransition(r.Context(), tx, askID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be handed to another person")
-		return model.Ask{}, false
-	}
-	var waitedOn string
-	var assignee *string
-	if err := tx.QueryRow(r.Context(), `
-		select `+inboxsql.AskedOfPersonExpression+`, i.assignee
-		from asks a`+inboxsql.AskedOfPersonJoins+`
-		where a.id = $1
-	`, ask.ID).Scan(&waitedOn, &assignee); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	stored := &askedOf
-	if assignee != nil && *assignee == askedOf {
-		stored = nil
-	}
-	handedOnBy := model.CanonicalLogin(actor.ID)
-	var handedOnAt time.Time
-	if err := tx.QueryRow(r.Context(), `
-		update asks
-		set asked_of = $2, asked_of_by = $3, asked_of_at = now()
-		where id = $1
-		returning asked_of_at
-	`, ask.ID, stored, handedOnBy).Scan(&handedOnAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	ask.AskedOf = stored
-	ask.AskedOfBy = &handedOnBy
-	ask.AskedOfAt = &handedOnAt
-
-	payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, scope)
-	payload.ThreadLogins = movedLogins(nil, waitedOn, askedOf)
-	event, err := s.appendEvent(r.Context(), tx, ownerOf(ask.IssueKey, ask.ArtifactID).event(
-		"ask.asked_of", actor, payload,
-	))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
 	var answer model.Ask
 	if readBack == nil {
-		answer, err = s.loadAsk(r.Context(), tx, ask.ID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+		readBack = func(ctx context.Context, q queryer, id string) (err error) {
+			answer, err = s.loadAsk(ctx, q, id)
+			return err
 		}
-	} else if err := readBack.read(r.Context(), tx, ask.ID); err != nil {
+	}
+	written, err := s.askUses().HandTo(r.Context(), askID, askedOf, actor, readBack.inUse())
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), written.Events...)
 	return answer, true
 }

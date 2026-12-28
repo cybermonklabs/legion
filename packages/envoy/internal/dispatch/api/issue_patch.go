@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 const IssuePatchApplicationName = "dispatch-issue-patch"
@@ -681,20 +682,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	linksMoved := needsChange != nil && needsChange.moved()
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
-	var closingAsks withdrawal
-	var restore restoration
-	var restoredEvents []*model.Event
+	var closingAsks *asking.Withdrawal
+	var restored asking.Restoration
 	switch {
 	case closing:
-		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
+		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, ledger, key, actor)
 	case reopening:
-		if restore, err = s.prepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
-		}
+		restored, err = s.restoreAsks(documentCtx, tx, ledger, key, actor)
 	}
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.deps.ParentStatusRule.On() {
 		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain); err != nil {
@@ -711,8 +710,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: scopedAskIDs(closingAsks.asks),
-		opened:   scopedAskIDs(restore.restored),
+		excluded: closingAsks.AskIDs(),
+		opened:   restored.Restored,
 	})
 	if input.ExternalLinks != nil {
 		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
@@ -850,7 +849,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	var withdrawn []model.Ask
 	appended := append([]*model.Event{}, restoredEvents...)
 	if closing {
-		if withdrawn, appended, err = s.recordWithdrawnAsksTx(ledger, key, closingAsks, actor); err != nil {
+		if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -888,9 +887,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	var logins *events.Logins
 	if statusChanged || movedAssignees != nil {
 		if statusChanged && slices.Contains(changedFields, "closed_at") {
-			logins = events.IssueLoginsOf(key, movedLogins(nil, movedAssignees...)...)
+			logins = events.IssueLoginsOf(key, events.MovedLogins(nil, movedAssignees...)...)
 		} else {
-			payload.ThreadLogins = movedLogins(nil, movedAssignees...)
+			payload.ThreadLogins = events.MovedLogins(nil, movedAssignees...)
 		}
 	}
 	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a

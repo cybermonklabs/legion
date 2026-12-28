@@ -230,8 +230,8 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		if requestAPIVersion(r) == apiV2 && errors.Is(refusal, pgx.ErrNoRows) {
 			refusal = errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key"))
 		}
-		var ownerRefusal *apiError
-		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.statusFor(r) < http.StatusInternalServerError {
+		var ownerRefusal *apicode.Refused
+		if keyed && errors.As(refusal, &ownerRefusal) && refusedStatus(ownerRefusal, r) < http.StatusInternalServerError {
 			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
 			if failed {
 				return
@@ -304,7 +304,7 @@ func documentTextRefusal[T string | []byte](content T, file bool) error {
 	return nil
 }
 
-func unstorableDocumentText[T string | []byte](field string, content T) *apiError {
+func unstorableDocumentText[T string | []byte](field string, content T) *apicode.Refused {
 	if raw, isBytes := any(content).([]byte); isBytes && text.StorableBytes(raw) {
 		return nil
 	}
@@ -897,13 +897,13 @@ func (s *server) storeArtifact(
 	var diff *string
 	if !created && kind == "doc" {
 		if err := docs.MoveApprovalAsk(
-			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, actor, false, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, actor, false,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -2314,8 +2314,8 @@ func resolveDocumentReferenceMatch[T any](
 }
 
 func isArtifactNotFound(err error) bool {
-	var apiErr *apiError
-	return errors.As(err, &apiErr) && apiErr.code == apicode.ArtifactNotFound
+	var apiErr *apicode.Refused
+	return errors.As(err, &apiErr) && apiErr.Code == apicode.ArtifactNotFound
 }
 
 const (

@@ -130,12 +130,12 @@ func missingAskAnswer(route apiRoute) http.HandlerFunc {
 			if r.PathValue("kind") == "thread" {
 				code = apicode.ThreadNotFound
 			}
-			writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
+			writeError(w, r, code, askNotFoundV2(r.PathValue("id")).Message)
 		}
 	}
 	code := route.IDs.NotFound
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
+		writeError(w, r, code, askNotFoundV2(r.PathValue("id")).Message)
 	}
 }
 

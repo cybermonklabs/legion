@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "rows",
+    srcs = [
+        "rewriting.go",
+        "waiting.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/asks/rows",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

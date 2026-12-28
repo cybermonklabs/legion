@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  35 of the module's own code rules under `internal/lint` are gone, with the hand-written lists
+  that only they read, so a correct change to the Dispatch server no longer has to edit one of
+  those lists. The server behaves as before, and the 15 rules that `cmd/code-rules` still runs and
+  the sleep rule of the tests refuse what they refused. `AGENTS.md` lists the faults that no check
+  sees now and that a reviewer looks for.
+time: 2026-12-27T22:50:12Z
+custom:
+  Issue: INFRA-7178

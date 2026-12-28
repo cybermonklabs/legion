@@ -9,39 +9,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 )
-
-// AskRowColumns are docs.AskColumns plus the documents a block ask, a quoted anchor or an
-// approval request names; every ask read carries whichever document applies. Queries selecting
-// them read from AskRowFrom.
-const AskRowColumns = docs.AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
-	aa.project_key, aa.slug, aa.name, aa.is_primary,
-	pa.project_key, pa.slug, pa.name, pa.is_primary`
-
-// AskRowFrom is a var, not a const, because its anchor join is built from store.CastableUUID: a
-// stored anchor resolves to the document its artifact_id casts to, whatever the spelling, and one
-// whose artifact_id casts to no uuid resolves to no document instead of failing the read with
-// SQLSTATE 22P02.
-var AskRowFrom = `from asks a
-	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
-	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
-
-// NewestReply selects the newest comment in the thread of the ask aliased a: the one that
-// committed last, since a comment's created_at is when its insert ran (migration 0065) and every
-// comment insert first takes the owner's lock. LastReplyJoin reads it for every ask read, and a
-// hand-back records its id, so both agree on which reply is newest.
-const NewestReply = `select c.id, c.author, c.created_at, c.turn from comments c
-			where c.ask_id = a.id
-			order by c.created_at desc, c.id desc
-			limit 1`
 
 // LastReplyJoin attaches the newest comment in the ask's thread as lr; the ask must be
 // aliased a. AskReadFrom and listOpenAsks both read the reply through it.
 const LastReplyJoin = `
-		left join lateral (` + NewestReply + `) lr on true`
+		left join lateral (` + askrows.NewestReply + `) lr on true`
 
 // ApprovalMoved says the ask aliased a is an approval request a version moved past the version its
 // agent last handed to the human. A request that names two documents is moved when either of them
@@ -77,40 +51,15 @@ const WaitingOnExpression = `case
 	else coalesce(lr.turn, 'human')
 end`
 
-// AskedOfPersonExpression is the one rule for which person a question reaches, resolved as the
-// question is read, in three steps: its explicit recipient, the assignee of its issue when no
-// recipient is named, and the default assignee of the question's project when the issue holds
-// nobody or there is no issue, as for a question on a project document. Every
-// project names a default and the column refuses nothing
-// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
-// reaches a person.
-//
-// The expression requires the ask as a, its issue as i and its project as p. Build those joins
-// from AskedOfPersonJoins: an issue-owned ask has no document row and a document-owned ask has no
-// issue row, so the project must be reached through coalesce(i.project_key, ar.project_key).
-// A missing join fails only at run time.
-//
-// It compares with = rather than wrapping either column in lower(btrim(...)): asks.asked_of,
-// issues.assignee and projects.default_assignee all hold what model.CanonicalLogin returns, so
-// the sides match as they are stored. The expression spans three tables, so no index on
-// issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
-const AskedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assignee)`
-
-// OwnerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
-// its document as ar. Both AskedOfPersonJoins and projectOfComment (api/project_scope.go) append
-// it so the join has one spelling across the module.
-const OwnerProjectJoin = `
-	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
-
 // AskOwnerProject is the project of the ask's joined issue i or its artifact ar: OwnerProjectJoin's
 // key, cut from the join rather than spelled again, so the join keeps its one spelling.
 var AskOwnerProject = ownerProjectKey()
 
 func ownerProjectKey() string {
 	const joined = "left join projects p on p.key = "
-	projectKey, found := strings.CutPrefix(strings.TrimSpace(OwnerProjectJoin), joined)
+	projectKey, found := strings.CutPrefix(strings.TrimSpace(askrows.OwnerProjectJoin), joined)
 	if !found {
-		panic(fmt.Sprintf("inboxsql: OwnerProjectJoin %q no longer starts %q", OwnerProjectJoin, joined))
+		panic(fmt.Sprintf("inboxsql: askrows.OwnerProjectJoin %q no longer starts %q", askrows.OwnerProjectJoin, joined))
 	}
 	return projectKey
 }
@@ -118,29 +67,19 @@ func ownerProjectKey() string {
 var askOwnerProjectByLookup = replacedOnce(AskOwnerProject, "ar.project_key",
 	"(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
 
-// AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
-//
-// Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
-// issue row. The asks_one_owner constraint guarantees exactly one owner, so coalesce reaches the
-// project either way. The leading newline lets callers append the fragment to `from <table> a`.
-const AskedOfPersonJoins = `
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id` + OwnerProjectJoin
-
 // AskedOfPersonLookup is AskedOfPersonExpression for a read that joins the ask's issue as i and
 // neither its document nor its project: the same three steps, where the project's default, reached
 // through OwnerProjectJoin's key with the document's project looked up rather than joined, is read
 // only for an ask whose recipient and issue name nobody, since coalesce stops at the first person
 // it reaches. projects.key and artifacts.id are keys, so each lookup reads one row or none, as
 // AskedOfPersonJoins' outer joins do. It is written from AskedOfPersonExpression and
-// OwnerProjectJoin, not spelled again, so the rule keeps its one spelling
-// (TestOneExpressionDecidesWhoWaitsInOneSpelling). The Inbox number's count of waiting asks
-// (package inbox) reads it, so the asks that name their person spend no join on a document or a
-// project.
+// OwnerProjectJoin, not spelled again, so the rule keeps its one spelling. The Inbox number's count
+// of waiting asks (package inbox) reads it, so the asks that name their person spend no join on a
+// document or a project.
 var AskedOfPersonLookup = askedOfPersonLookup()
 
 func askedOfPersonLookup() string {
-	return replacedOnce(AskedOfPersonExpression, "p.default_assignee",
+	return replacedOnce(askrows.AskedOfPersonExpression, "p.default_assignee",
 		"(select p.default_assignee from projects p where p.key = "+askOwnerProjectByLookup+")")
 }
 
@@ -163,7 +102,7 @@ const AskItemRefExpression = `case
 	else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?ask=' || a.id::text
 end`
 
-// AskReadColumns are AskRowColumns plus the newest comment in the ask's thread. WaitingOn derives
+// AskReadColumns are asks.RowColumns plus the newest comment in the ask's thread. WaitingOn derives
 // from that reply with the moved and newly handed-back approval-request overrides in
 // WaitingOnExpression, aliased waiting_on so a query ordering by it (the Inbox) names the column
 // rather than evaluating the rule a second time; LastReply still names the newest comment.
@@ -172,12 +111,12 @@ end`
 // only for a question whose project row the read could not reach. node_answer is the ask's
 // answer state as its node holds it (asks.NodeAnswerColumn), which scanAskRead lays over the row's:
 // every read of an answer reads the node (R3). Queries selecting them read from AskReadFrom.
-// Event payloads are built from AskRowColumns instead: they carry none of the three. So is the
-// read a transition decides on under its owner's lock (readAskForTransition), whose state is the
+// Event payloads are built from asks.RowColumns instead: they carry none of the three. So is the
+// read a transition decides on under its owner's lock (asks.Read), whose state is the
 // row's, as the one writer of an answer state checks the state it moves from against the row
 // (asks.Settle, Change.From).
-var AskReadColumns = AskRowColumns + `, lr.author, lr.created_at, ` + WaitingOnExpression +
-	` as waiting_on, ` + AskedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
+var AskReadColumns = asks.RowColumns + `, lr.author, lr.created_at, ` + WaitingOnExpression +
+	` as waiting_on, ` + askrows.AskedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
 
 // AskOpenOf checks both the row and node state. The row predicate (AskRowOpenOf) uses the
 // asks_open partial index to select candidates; the node state decides whether the ask is open.
@@ -195,11 +134,11 @@ func AskRowOpenOf(ask string) string {
 	return ask + `.state = '` + asks.StateOpen + `'`
 }
 
-// AskReadFrom is AskRowFrom with the three joins AskedOfPersonExpression reads beside the ask
+// AskReadFrom is asks.RowFrom with the three joins AskedOfPersonExpression reads beside the ask
 // (AskedOfPersonJoins) and the ask's newest reply. A query over it that wants the issue's or
 // the document's own columns reads them from those joins rather than joining either table
 // again, as the Inbox read does.
-var AskReadFrom = AskRowFrom + AskedOfPersonJoins + LastReplyJoin
+var AskReadFrom = asks.RowFrom + askrows.AskedOfPersonJoins + LastReplyJoin
 
 // InboxIssueOpen is the issue test of the Inbox's filter: the ask aliased a has no issue i, or an
 // open one. A close withdraws its issue's open asks, so an open ask on a closed issue is one an

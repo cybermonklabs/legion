@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,8 +29,8 @@ func askWaitingOn(ctx context.Context, q queryer, askID string) (string, error) 
 
 func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *string) (string, error) {
 	var person string
-	if err := q.QueryRow(ctx, `select `+inboxsql.AskedOfPersonExpression+`
-		from (select $1::text as asked_of, $2::text as issue_key, $3::uuid as artifact_id) a`+inboxsql.AskedOfPersonJoins,
+	if err := q.QueryRow(ctx, `select `+askrows.AskedOfPersonExpression+`
+		from (select $1::text as asked_of, $2::text as issue_key, $3::uuid as artifact_id) a`+askrows.AskedOfPersonJoins,
 		askedOf, owner.IssueKey, owner.ArtifactID).Scan(&person); err != nil {
 		return "", fmt.Errorf("read ask waiting_on_person: %w", err)
 	}
@@ -83,42 +83,6 @@ func (ref nullableAskArtifactRef) artifact() *model.AskAnchorArtifact {
 	return &model.AskAnchorArtifact{
 		Project: *ref.project, Slug: *ref.slug, Name: *ref.name, Primary: *ref.primary,
 	}
-}
-
-func scanAskRow(row pgx.Row, extra ...any) (model.Ask, error) {
-	var blockArtifactID, blockArtifactSlug *string
-	var blockArtifactPrimary *bool
-	var anchor, approval nullableAskArtifactRef
-	ask, err := docs.ScanAsk(
-		row,
-		append(
-			[]any{
-				&blockArtifactID,
-				&blockArtifactSlug,
-				&blockArtifactPrimary,
-				&anchor.project,
-				&anchor.slug,
-				&anchor.name,
-				&anchor.primary,
-				&approval.project,
-				&approval.slug,
-				&approval.name,
-				&approval.primary,
-			},
-			extra...,
-		)...,
-	)
-	if err != nil {
-		return model.Ask{}, err
-	}
-	if blockArtifactID != nil {
-		ask.BlockArtifact = &model.AskBlockArtifact{
-			ID: *blockArtifactID, Slug: *blockArtifactSlug, Primary: *blockArtifactPrimary,
-		}
-	}
-	ask.AnchorArtifact = anchor.artifact()
-	ask.ApprovalArtifact = approval.artifact()
-	return ask, nil
 }
 
 func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
@@ -241,35 +205,19 @@ func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks [
 	return nil
 }
 
-func (s *server) loadAskAnchorArtifact(
-	ctx context.Context,
-	q queryer,
-	artifactID string,
-) (*model.AskAnchorArtifact, error) {
-	var artifact model.AskAnchorArtifact
-	if err := q.QueryRow(ctx, `
-		select coalesce(project_key, ''), slug, name, is_primary
-		from artifacts
-		where id = $1
-	`, artifactID).Scan(&artifact.Project, &artifact.Slug, &artifact.Name, &artifact.Primary); err != nil {
-		return nil, err
-	}
-	return &artifact, nil
-}
-
 func scanAskRead(row pgx.Row, extra ...any) (model.Ask, *model.AskLastReply, error) {
 	var replyAuthor []byte
 	var repliedAt *time.Time
 	var turn string
 	var waitingOnPerson *string
 	var nodeAnswer []byte
-	ask, err := scanAskRow(row, append([]any{&replyAuthor, &repliedAt, &turn, &waitingOnPerson, &nodeAnswer}, extra...)...)
+	ask, err := asks.ScanRow(row, append([]any{&replyAuthor, &repliedAt, &turn, &waitingOnPerson, &nodeAnswer}, extra...)...)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
 	node, err := asks.ReadNodeAnswer(nodeAnswer)
 	if err != nil {
-		return model.Ask{}, nil, &docs.UndecodableAskError{AskID: ask.ID, Value: "node's answer", Err: err}
+		return model.Ask{}, nil, &asks.UndecodableError{AskID: ask.ID, Value: "node's answer", Err: err}
 	}
 	node.ApplyTo(&ask)
 	if ask.State == "open" {
@@ -283,7 +231,7 @@ func scanAskRead(row pgx.Row, extra ...any) (model.Ask, *model.AskLastReply, err
 	}
 	var reply model.AskLastReply
 	if err := json.Unmarshal(replyAuthor, &reply.Author); err != nil {
-		return model.Ask{}, nil, &docs.UndecodableAskError{AskID: ask.ID, Value: "newest reply's author", Err: err}
+		return model.Ask{}, nil, &asks.UndecodableError{AskID: ask.ID, Value: "newest reply's author", Err: err}
 	}
 	reply.CreatedAt = timestampValue(*repliedAt)
 	return ask, &reply, nil
