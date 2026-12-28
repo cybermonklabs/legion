@@ -1,0 +1,16 @@
+# nats-native-session-without-its-heartbeat: a native session cannot send its heartbeat.
+# package: ./natsgrant/
+# must fail: TestNoClientsGrantPublishesACatchupSession
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+--- a/packages/envoy/natsgrant/native_session.go
++++ b/packages/envoy/natsgrant/native_session.go
+@@ -23,7 +23,8 @@
+ 		return Permissions{}, err
+ 	}
+ 	live := liveView(sessionID, bus.SessionReplies(sessionID))
+-	grant.Publish = append(append(grant.Publish, heartbeat), live.Publish...)
++	_ = heartbeat
++	grant.Publish = append(grant.Publish, live.Publish...)
+ 	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), live.Subscribe...)
+ 	return built(grant), nil
+ }

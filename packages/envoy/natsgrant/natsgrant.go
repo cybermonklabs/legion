@@ -634,14 +634,17 @@ func Dispatch(machineID string) Permissions {
 	})
 }
 
+func liveView(sessionID, replies string) Permissions {
+	return Permissions{
+		Publish:   []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Subscribe: []string{contracts.AgentStreamControlSubject(sessionID)},
+	}
+}
+
 func session(sessionID, replies string) Permissions {
-	return built(Permissions{
-		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
-		Subscribe: []string{
-			bus.DeliverSubject(sessionID),
-			contracts.AgentStreamControlSubject(sessionID),
-		},
-	})
+	grant := liveView(sessionID, replies)
+	grant.Subscribe = append([]string{bus.DeliverSubject(sessionID)}, grant.Subscribe...)
+	return built(grant)
 }
 
 func SessionPattern() Permissions {

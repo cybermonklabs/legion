@@ -2,7 +2,6 @@ package natsgrant
 
 import (
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -23,7 +22,8 @@ func NativeSession(sessionID, contextID string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
-	grant.Publish = append(grant.Publish, heartbeat, bus.SessionReplies(sessionID), contracts.AgentStreamFramesSubject(sessionID))
-	grant.Subscribe = append(grant.Subscribe, answers+".>", contracts.AgentStreamControlSubject(sessionID))
+	live := liveView(sessionID, bus.SessionReplies(sessionID))
+	grant.Publish = append(append(grant.Publish, heartbeat), live.Publish...)
+	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), live.Subscribe...)
 	return built(grant), nil
 }
