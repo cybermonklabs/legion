@@ -1158,8 +1158,25 @@ func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pa
 	return purgeLegacyRoleMessages(js)
 }
 
+// stackTokens is how many tokens of a subject a comparison holds on its stack. More than that are
+// compared all the same, from the heap.
+const stackTokens = 16
+
 func subjectsOverlap(a, b string) bool {
-	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
+	var aArray, bArray [stackTokens]string
+	return tokensOverlap(appendTokens(aArray[:0], a), appendTokens(bArray[:0], b))
+}
+
+// appendTokens appends to tokens what strings.Split(subject, ".") returns.
+func appendTokens(tokens []string, subject string) []string {
+	for {
+		token, rest, more := strings.Cut(subject, ".")
+		tokens = append(tokens, token)
+		if !more {
+			return tokens
+		}
+		subject = rest
+	}
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
@@ -1173,7 +1190,8 @@ func SubjectsOverlap(a, b string) bool {
 // first). Where they overlap, each token of the meeting is the more particular of the two: a
 // literal over *, and at a terminal > of one, the rest of the other.
 func SubjectsMeet(a, b string) (string, bool) {
-	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
+	var aArray, bArray [stackTokens]string
+	aTokens, bTokens := appendTokens(aArray[:0], a), appendTokens(bArray[:0], b)
 	if !tokensOverlap(aTokens, bTokens) {
 		return "", false
 	}
