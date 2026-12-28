@@ -9,11 +9,19 @@ export interface Project {
   readonly name: string;
 }
 
+/** An issue's one document: its spec, at version 1, whose text is plain paragraphs. */
+export interface IssueDocument {
+  readonly id: string;
+  readonly text: string;
+}
+
+/** An issue of the world. `document` is null where no row reads the issue's spec. */
 export interface Issue {
   readonly key: string;
   readonly title: string;
   readonly pinned: boolean;
   readonly assignee: string | null;
+  readonly document: IssueDocument | null;
 }
 
 export interface ThreadReply {
@@ -23,6 +31,8 @@ export interface ThreadReply {
   readonly at: string;
 }
 
+/** An ask and its thread. An approval asks the reader to approve its issue's spec, so it needs the
+ *  issue's `document`. */
 export interface AskThread {
   readonly id: string;
   readonly issue: Issue & { readonly project: string };
@@ -30,6 +40,7 @@ export interface AskThread {
   readonly at: string;
   readonly question: string;
   readonly options: readonly string[];
+  readonly approval: { readonly summary: string } | null;
   readonly answer: { readonly by: string; readonly selected: readonly string[] } | null;
   readonly replies: readonly ThreadReply[];
   readonly readThrough: string | null;
@@ -98,7 +109,7 @@ export function project(given: Partial<Project> & { key: string }): Project {
 }
 
 export function issue(given: Partial<Issue> & { key: string }): Issue {
-  return { assignee: null, pinned: false, title: given.key, ...given };
+  return { assignee: null, document: null, pinned: false, title: given.key, ...given };
 }
 
 export function world(given: WorldInput = {}): World {
@@ -121,6 +132,14 @@ export function world(given: WorldInput = {}): World {
 /** The asks still waiting on the reader: each ask thread of the world with no answer. */
 export function openAsks(given: World): readonly AskThread[] {
   return given.threads.filter((thread) => thread.answer === null);
+}
+
+/** Each issue a thread of the world is on, once. */
+export function issuesOf(given: World): readonly (Issue & { readonly project: string })[] {
+  const byKey = new Map<string, Issue & { readonly project: string }>();
+  for (const thread of [...given.threads, ...given.posts])
+    byKey.set(thread.issue.key, thread.issue);
+  return [...byKey.values()];
 }
 
 export interface AgentSessionInput {
@@ -157,8 +176,9 @@ export interface AskThreadInput {
   readonly issue: Issue & { readonly project: string };
   readonly author: Actor;
   readonly at: string;
-  readonly question: string;
+  readonly question?: string;
   readonly options?: readonly string[];
+  readonly approval?: { readonly summary: string };
   readonly answer?: AskThread["answer"];
   readonly replies: readonly string[];
   readonly replyIds: readonly string[];
@@ -166,8 +186,17 @@ export interface AskThreadInput {
 }
 
 /** An ask and its thread of replies, one second apart and each by the ask's author, read through
- *  the `readThrough`th reply (0 for none). */
+ *  the `readThrough`th reply (0 for none). An approval states its summary, and its question is the
+ *  sentence the server writes around it. */
 export function askThread(given: AskThreadInput): AskThread {
+  if (given.approval !== undefined && given.issue.document === null) {
+    throw new Error(`ask ${given.id} is an approval, so its issue needs a document`);
+  }
+  const question =
+    given.approval === undefined
+      ? given.question
+      : `Approve spec.md (version 1)? ${given.approval.summary}`;
+  if (question === undefined) throw new Error(`ask ${given.id} states no question`);
   const start = Date.parse(given.at);
   const replies = given.replies.map((body, at) => ({
     at: new Date(start + (at + 1) * 1000).toISOString(),
@@ -177,12 +206,13 @@ export function askThread(given: AskThreadInput): AskThread {
   }));
   return {
     answer: given.answer ?? null,
+    approval: given.approval ?? null,
     at: given.at,
     author: given.author,
     id: given.id,
     issue: given.issue,
     options: given.options ?? [],
-    question: given.question,
+    question,
     readThrough: given.readThrough === 0 ? null : (replies[given.readThrough - 1]?.at ?? null),
     replies,
   };

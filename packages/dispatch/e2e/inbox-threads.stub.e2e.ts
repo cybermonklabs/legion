@@ -2,13 +2,12 @@
  *  The Inbox's thread rows: the Reply and Agent rows that stand in the one list
  *  beside the reader's open asks and approvals, and what the Type filter makes of them.
  *
- *  Each row reads what the page draws over one fixed list. The deleted-root row states the one
- *  thread it reads, answered by the fixtures' endpoints; the other two still run against a
- *  recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Two rows of this family
- *  stayed in `inbox-threads.e2e.ts`, each with its reason written there.
+ *  Each row reads what the page draws over one fixed list, stated as a world that the fixtures'
+ *  endpoints answer (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Two rows of this
+ *  family stayed in `inbox-threads.e2e.ts`, each with its reason written there.
  *
- *  Three worlds, because the first row counts a whole Inbox of its own and the last reads one
- *  thread whose root its author deleted.
+ *  Three worlds, because the first row counts a whole Inbox of its own, the second reads every
+ *  kind of row the Type filter sorts, and the last reads one thread whose root its author deleted.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project.
@@ -24,7 +23,6 @@ import {
   expectSidebarInboxCount,
   holdReadMarks,
   replyRowId,
-  seedThirteen,
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
@@ -32,6 +30,7 @@ import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
 import { agentEndpoints } from "./stub/fixtures/endpoints/agents";
 import { credentialEndpoints } from "./stub/fixtures/endpoints/credentials";
+import { issueEndpoints } from "./stub/fixtures/endpoints/issues";
 import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
 import { threadEndpoints } from "./stub/fixtures/endpoints/threads";
 import { fixtured } from "./stub/fixtures/fixtured";
@@ -43,22 +42,6 @@ import {
   postThread,
   project,
 } from "./stub/fixtures/world";
-import { knownMisses } from "./stub/known-misses";
-import { stubbed } from "./stub/stub-test";
-
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/ace5dd03-b109-43bf-88a9-b417f68ba733",
-    row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/agents/019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01/state body:d564a907f832d1ba12cc25b6492df5eb06a73160d4b21fcb044ae3cbaf254004",
-    row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
-  }
-);
 
 const COMMENT_ROOT = "019a2c03-0000-7000-8000-000000000001";
 const MESSAGE_ROOT = "019a2c03-0000-7000-8000-000000000002";
@@ -177,78 +160,192 @@ repliesList(
   }
 );
 
-const test = stubbed(seedThirteen);
+const ASK_THREAD = "019a2c04-0000-7000-8000-000000000009";
+const NEWEST_AGENT = "019a2c04-0000-7000-8000-000000000054";
+const session = sessionActor();
+const listed = 13;
 
-test.use({ abortsUnanswered });
+function at(seconds: number): string {
+  return new Date(Date.parse("2026-01-01T00:00:00.000Z") + seconds * 1000).toISOString();
+}
 
-test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages", async ({
-  page,
-  scene,
-}) => {
-  await page.goto("/");
-  const rows = page.locator("[data-inbox-row]");
-  await expect(rows).toHaveCount(scene.listed);
-
-  const unread = page.locator("[data-inbox-row] [aria-label='Unread']");
-  await expect(unread).toHaveCount(8);
-  const threadTitle = page
-    .locator(`[data-inbox-row="${replyRowId(scene.askThread)}"] a[data-inbox-owner]`)
-    .first();
-  await expect(threadTitle).toHaveClass(/font-semibold/);
-
-  await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(1);
-
-  const options = await openField(page, "type");
-  await expect(options.getByRole("option")).toHaveCount(4);
-  const counted = async (name: string): Promise<number> => {
-    const label = await options
-      .getByRole("option", { name: new RegExp(`^${name}, `) })
-      .getAttribute("aria-label");
-    return Number((label ?? "").replace(`${name}, `, "").replace(" rows", ""));
+function document(number: number, title: string) {
+  return {
+    ...core(number, title),
+    document: { id: `019a2c04-0000-7000-8000-0000000000d${number}`, text: `How ${title} works.` },
   };
-  expect((await counted("Question")) + (await counted("Decision"))).toBe(4);
-  expect(await counted("Approval")).toBe(2);
-  expect(await counted("Threads")).toBe(7);
+}
 
-  const search = page.getByRole("combobox", { name: "Search type" });
-  await search.fill("thre");
-  await expect(options.getByRole("option")).toHaveCount(1);
-  await expect(options.getByRole("option").first()).toHaveAttribute(
-    "aria-label",
-    "Threads, 7 rows"
-  );
-  await search.fill("");
-
-  for (const [name, count, kinds] of [
-    ["Approval", 2, [["approval", 2]]],
-    [
-      "Threads",
-      7,
+const typeFilter = fixtured(
+  [...shellEndpoints, ...threadEndpoints, ...agentEndpoints, ...issueEndpoints],
+  {
+    agentSessions: [agentSession(THREAD_SESSION)],
+    agentThreads: (
       [
-        ["comment", 2],
-        ["message", 1],
-        ["agent", 4],
-      ],
+        ["What is the rollout status?", "Green."],
+        ["Stand by for the rollout.", "Standing by."],
+        ["Hold the mirror.", "Holding."],
+        ["Take the next shard.", "Took it."],
+      ] as const
+    ).map(([body, reply], place) =>
+      agentThread({
+        at: at(50 + place * 10),
+        body,
+        id: `019a2c04-0000-7000-8000-00000000005${place + 1}`,
+        readThrough: 0,
+        replies: [{ body: reply, id: `019a2c04-0000-7000-8000-0000000005${place + 1}1` }],
+        session: session.id,
+      })
+    ),
+    posts: (
+      [
+        {
+          body: "Please fix the flaky clock test.",
+          kind: "comment",
+          number: 6,
+          reply: "Done: the clock test is green.",
+          title: "Audit clock",
+        },
+        {
+          body: "The lease renews twice an hour.",
+          kind: "comment",
+          number: 7,
+          reply: "It renews once an hour now.",
+          title: "Lease renewal",
+        },
+        {
+          body: "Where is the nightly build?",
+          kind: "message",
+          number: 8,
+          reply: "On the mirror.",
+          title: "Build status",
+        },
+      ] as const
+    ).map(({ body, kind, number, reply, title }) =>
+      postThread({
+        at: at(number * 10 - 50),
+        author: alice,
+        body,
+        id: `019a2c04-0000-7000-8000-00000000000${number}`,
+        issue: core(number, title),
+        kind,
+        readThrough: 0,
+        replies: [
+          { author: session, body: reply, id: `019a2c04-0000-7000-8000-0000000000${number}1` },
+        ],
+      })
+    ),
+    projects: [project({ key: "CORE", name: "Core" })],
+    threads: [
+      ...["Lease handover", "Retry budget", "Rollout order"].map((title, place) =>
+        askThread({
+          at: at(place + 1),
+          author: session,
+          id: `019a2c04-0000-7000-8000-00000000000${place + 1}`,
+          issue: core(place + 1, title),
+          question: `${title}: what is the rule?`,
+          readThrough: 0,
+          replies: [],
+          replyIds: [],
+        })
+      ),
+      ...["Mirror runbook", "Clock drift"].map((title, place) =>
+        askThread({
+          approval: { summary: `The ${title} draft.` },
+          at: at(place + 4),
+          author: session,
+          id: `019a2c04-0000-7000-8000-00000000000${place + 4}`,
+          issue: document(place + 4, title),
+          readThrough: 0,
+          replies: [],
+          replyIds: [],
+        })
+      ),
+      askThread({
+        answer: { by: "alice", selected: ["Ship"] },
+        at: at(40),
+        author: session,
+        id: ASK_THREAD,
+        issue: { ...core(9, "Window size"), assignee: "bob" },
+        options: ["Ship", "Hold"],
+        question: "Which window does the mirror replay?",
+        readThrough: 0,
+        replies: ["Replaying the last hour now."],
+        replyIds: ["019a2c04-0000-7000-8000-000000000091"],
+      }),
     ],
-  ] as const) {
-    await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
-    await expect(rows).toHaveCount(count);
-    for (const [kind, kindCount] of kinds) {
-      await expect(rows.locator(`[data-inbox-kind="${kind}"]`)).toHaveCount(kindCount);
-    }
-    await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
-    await expect(rows).toHaveCount(scene.listed);
   }
+);
 
-  await options.getByRole("option", { name: /^Approval, / }).click();
-  await options.getByRole("option", { name: /^Threads, / }).click();
-  await expect(rows).toHaveCount(9);
-  await expect(page).toHaveURL(/type=approval%2Creply/);
-  await page.reload();
-  await expect(rows).toHaveCount(9);
-  await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Remove Type: Threads filter" })).toHaveCount(1);
-});
+typeFilter(
+  "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
+  async ({ page }) => {
+    await holdReadMarks(page);
+    await page.goto("/");
+    const rows = page.locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(listed);
+
+    const unread = page.locator("[data-inbox-row] [aria-label='Unread']");
+    await expect(unread).toHaveCount(8);
+    const threadTitle = page
+      .locator(`[data-inbox-row="${replyRowId(ASK_THREAD)}"] a[data-inbox-owner]`)
+      .first();
+    await expect(threadTitle).toHaveClass(/font-semibold/);
+
+    await expect(page.locator(`[data-inbox-row="${agentRowId(NEWEST_AGENT)}"]`)).toHaveCount(1);
+
+    const options = await openField(page, "type");
+    await expect(options.getByRole("option")).toHaveCount(4);
+    const counted = async (name: string): Promise<number> => {
+      const label = await options
+        .getByRole("option", { name: new RegExp(`^${name}, `) })
+        .getAttribute("aria-label");
+      return Number((label ?? "").replace(`${name}, `, "").replace(" rows", ""));
+    };
+    expect((await counted("Question")) + (await counted("Decision"))).toBe(4);
+    expect(await counted("Approval")).toBe(2);
+    expect(await counted("Threads")).toBe(7);
+
+    const search = page.getByRole("combobox", { name: "Search type" });
+    await search.fill("thre");
+    await expect(options.getByRole("option")).toHaveCount(1);
+    await expect(options.getByRole("option").first()).toHaveAttribute(
+      "aria-label",
+      "Threads, 7 rows"
+    );
+    await search.fill("");
+
+    for (const [name, count, kinds] of [
+      ["Approval", 2, [["approval", 2]]],
+      [
+        "Threads",
+        7,
+        [
+          ["comment", 2],
+          ["message", 1],
+          ["agent", 4],
+        ],
+      ],
+    ] as const) {
+      await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
+      await expect(rows).toHaveCount(count);
+      for (const [kind, kindCount] of kinds) {
+        await expect(rows.locator(`[data-inbox-kind="${kind}"]`)).toHaveCount(kindCount);
+      }
+      await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
+      await expect(rows).toHaveCount(listed);
+    }
+
+    await options.getByRole("option", { name: /^Approval, / }).click();
+    await options.getByRole("option", { name: /^Threads, / }).click();
+    await expect(rows).toHaveCount(9);
+    await expect(page).toHaveURL(/type=approval%2Creply/);
+    await page.reload();
+    await expect(rows).toHaveCount(9);
+    await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Remove Type: Threads filter" })).toHaveCount(1);
+  }
+);
 
 const LONG_LOGIN = "maximiliana-featherstonehaugh-cholmondeley-worthington-smythe";
 
