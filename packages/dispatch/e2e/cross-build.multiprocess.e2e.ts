@@ -2280,7 +2280,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     const rolledBack = await context.newPage();
     const rollbackScopes = documentAdmissions(rolledBack, document.id);
     const rollbackOpened = (await socketsProxied()).length;
-    await auditedLoad(rolledBack, "b", "b", () => rolledBack.goto(document.path));
+    await auditedLoad(rolledBack, "a", "b", () => rolledBack.goto(document.path));
     await expectServedBy(rolledBack, "b", "b", rollbackOpened, "B serving the rollback alone");
     await expect(documentEditor(rolledBack)).toContainText(stored.trim());
     await expect
