@@ -77,32 +77,33 @@ const (
 const DefaultSettle = 2 * time.Second
 
 type Deps struct {
-	Store                  *store.Store
-	Persistence            VersionedStore
-	Events                 *events.Broker
-	Identity               identity.Identity
-	Origins                text.Origins
-	Settle                 time.Duration
-	MarkWait               time.Duration
-	UnrecordedMarkTTL      time.Duration
-	MaxLiveRooms           int
-	MaxDocConnections      int
-	DeferBlockIndexBlocks  int
-	TestHooks              bool
-	SafeDeleteHooks        *safedeletehooks.Switches
-	EditNoticeQuiet        time.Duration
-	ShutdownDrainDeadline  clock.Deadline
-	PeerWriteDeadline      clock.Deadline
-	CloseFrameDeadline     clock.Deadline
-	StoreDeliveryLimit     time.Duration
-	PeerWriteQueueBytes    int64
-	RoomQueryDeadline      clock.Deadline
-	Clock                  clock.Clock
-	BuildCommit            string
-	RoomIdleTimeout        time.Duration
-	CloseMargin            time.Duration
-	Logger                 *slog.Logger
-	SettlementResumePeriod time.Duration
+	Store                         *store.Store
+	Persistence                   VersionedStore
+	Events                        *events.Broker
+	Identity                      identity.Identity
+	Origins                       text.Origins
+	Settle                        time.Duration
+	MarkWait                      time.Duration
+	UnrecordedMarkTTL             time.Duration
+	MaxLiveRooms                  int
+	MaxDocConnections             int
+	DeferBlockIndexBlocks         int
+	TestHooks                     bool
+	SafeDeleteHooks               *safedeletehooks.Switches
+	EditNoticeQuiet               time.Duration
+	ShutdownDrainDeadline         clock.Deadline
+	ShutdownLeavesOwedSettlements bool
+	PeerWriteDeadline             clock.Deadline
+	CloseFrameDeadline            clock.Deadline
+	StoreDeliveryLimit            time.Duration
+	PeerWriteQueueBytes           int64
+	RoomQueryDeadline             clock.Deadline
+	Clock                         clock.Clock
+	BuildCommit                   string
+	RoomIdleTimeout               time.Duration
+	CloseMargin                   time.Duration
+	Logger                        *slog.Logger
+	SettlementResumePeriod        time.Duration
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
 }
@@ -141,6 +142,7 @@ type Service struct {
 	unrecordedMarkTTL           time.Duration
 	editNoticeQuiet             time.Duration
 	shutdownDrain               clock.Deadline
+	leaveOwedOnStop             bool
 	clock                       clock.Clock
 	excerptClock                clock.Clock
 	buildCommit                 string
@@ -620,6 +622,7 @@ func New(deps Deps) *Service {
 		clock:             serviceClock,
 		excerptClock:      deps.Clock,
 		shutdownDrain:     deps.ShutdownDrainDeadline,
+		leaveOwedOnStop:   deps.ShutdownLeavesOwedSettlements,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
@@ -856,35 +859,39 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
-	rooms := make([]string, 0, len(loaded))
-	for _, room := range loaded {
-		rooms = append(rooms, room.name)
+	var rooms []string
+	if !s.leaveOwedOnStop {
+		rooms = make([]string, 0, len(loaded))
+		for _, room := range loaded {
+			rooms = append(rooms, room.name)
+		}
 	}
+	owed := make(map[string]bool, len(rooms))
 	var (
 		mu       sync.Mutex
-		owed     = make(map[string]bool, len(loaded))
 		drainErr error
 		workers  duty.Work
 	)
 	for _, room := range loaded {
 		workers.Go(func() {
-			settles := false
 			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
 				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
 				mu.Lock()
 				drainErr = err
 				mu.Unlock()
-			} else if owes, err := settlementPending(drainCtx, s.store.Pool, room.name); err != nil {
-				s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
-				settles = true
-			} else {
-				mu.Lock()
-				owed[room.name] = owes
-				mu.Unlock()
-				settles = owes
-			}
-			if settles {
-				s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
+			} else if !s.leaveOwedOnStop {
+				owes, err := settlementPending(drainCtx, s.store.Pool, room.name)
+				if err != nil {
+					s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
+					owes = true
+				} else {
+					mu.Lock()
+					owed[room.name] = owes
+					mu.Unlock()
+				}
+				if owes {
+					s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
+				}
 			}
 			if room.connected {
 				if err := s.srv.closeRoom(ctx, room.name, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {

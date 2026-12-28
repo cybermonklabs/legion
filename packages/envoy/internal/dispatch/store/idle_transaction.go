@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -107,14 +108,18 @@ func reportingIdleSessionEnds(pool string, next pgconn.PgErrorHandler, ended fun
 	}
 }
 
-const storePackage = "github.com/sjawhar/envoy/internal/dispatch/store"
+var belowCallers = []string{
+	"github.com/sjawhar/envoy/internal/dispatch/store",
+	"github.com/sjawhar/envoy/internal/dispatch/asof.",
+	"github.com/jackc/",
+}
 
 func placeOutsideStore() string {
 	var calls [64]uintptr
 	frames := runtime.CallersFrames(calls[:runtime.Callers(2, calls[:])])
 	for {
 		frame, more := frames.Next()
-		if !strings.HasPrefix(frame.Function, storePackage) && !strings.HasPrefix(frame.Function, "github.com/jackc/") {
+		if !slices.ContainsFunc(belowCallers, func(prefix string) bool { return strings.HasPrefix(frame.Function, prefix) }) {
 			return fmt.Sprintf("%s (%s:%d)", path.Base(frame.Function), filepath.Base(frame.File), frame.Line)
 		}
 		if !more {

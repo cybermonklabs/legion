@@ -463,8 +463,9 @@
 // issue-records writes it out, so they have 5 minutes too. Neither they nor a compaction's read hold
 // a lock that a write waits for.
 // Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues
-// (130 seconds, a setting), a write under a lease's fence and the two passes over the text of versions
-// (10 seconds each) and the task progress worker (half a second).
+// (130 seconds, a setting), a batch of the search items worker (30 seconds), a write under a lease's
+// fence and the two passes over the text of versions (10 seconds each) and the task progress worker
+// (half a second).
 //
 // So a frozen process or a cut link still holds up a write for about 15 seconds for each of its
 // sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze
