@@ -1,0 +1,5 @@
+At c3bfefb3: the same label, run once for each of three files that import github.com/synadia-io/orbit.go/jetstreamext, each removed afterwards. Each run failed (bazel exit 3), and TestOnlyTheBusImportsOrbit named the file:
+- packages/envoy/internal/dispatch/outbox/zz_tester_import_control.go (the outbox package)
+- packages/envoy/internal/dispatch/zz-tester/zz_tester_import_control.go (a directory with no BUILD file)
+- packages/envoy/internal/bus/zzsub/zz_tester_import_control.go (a package under the bus's directory)
+Archive: that of the observation.

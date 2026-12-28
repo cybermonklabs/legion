@@ -1,0 +1,23 @@
+For the head fe67e31a538acfb212082227387bedb1b8dfe476 (tree af9784b8). Every run below was at its ancestor c3bfefb3; the head differs from it in three documents alone (a changelog fragment, infra/docs/gcp-dispatch-inputs.md and infra/docs/gcp-dispatch-operations.md), which no case or control of this check reads. An independent reader (VerdictC3bf) challenged that.
+Tester's own run at c3bfefb3d8a4f2c78c11fdea9db286d9fa247882 (tree 207eec60), 2026-12-28, on the deployment's remote route, against Verification v50. Run whole, since main changed the stream writer.
+
+Generations: the head's streamConfigGeneration is 10; main's is 9 at the last merge of main (956c17e6db) and 9 on main at a1f4ae03.
+
+@LISTENER@ With the real listener binaries, issue pod: main 956c17e6's listener made the stream (generation 9, limits retention), allow_batched was set on, and the setting stayed on after the head's listener took over (generation 10), after its restart and after a restart of natsd.
+
+In process, on a real NATS (nats-server 2.15.4), go test -race by name in internal/bus, each PASS, none skipped:
+- TestAKeeperOfALowerGenerationLeavesTheStreamAlone
+- TestAReconnectsEnsureKeepsAllowBatched
+- TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt
+- TestAStreamOfTheGenerationBeforeKeepsAllowBatched
+- TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait
+- TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds
+- TestAnUpdateOfTheStreamKeepsAllowBatched
+- TestTheKeeperKeepsAllowBatched
+- TestTheListenerSetsNoAllowBatchedOfItsOwn
+- TestTheSwitchOfRetentionKeepsAllowBatched
+They cover: the setting kept after the head listener's start, after its update, after its keeper's pass and after a reconnect; kept through the switch of retention; a stream of generation 9 on limits and on interest retention; a keeper of a lower generation leaves the stream alone; no allow_batched of the listener's own; a server below 2.14 leaves the stream as found and the listener running.
+Archive: gs://theorem-build-io/out/legion/20261228T015657Z-c3bfefb3d8a4-6f8a/artifacts.tar.gz, sha256 a3883d7994965258132834ec5a85f54d4f6b9a342bcd3b18fff17b87c065bf34
+
+On nats-server 2.10.29, through its Bazel label with --config=ci (the route of decision 30b5198d): //packages/envoy/internal/bus/legacycap:legacycap_test PASSED, TestTheListenerServesTheStreamOnA210ServerAsAtTheBase PASS.
+Archive: gs://theorem-build-io/out/legion/20261228T020348Z-c3bfefb3d8a4-44ea/artifacts.tar.gz, sha256 472aad076fa3e3227fcbd473a31da2236b366ac36d0ebca0b97b709b6e34b87d.

@@ -1,0 +1,1 @@
+At c3bfefb3, the lane's window set to 1 as a Go overlay: the test fails on both limits, as v50 says: T(200) = 4.19 s, T(200)-T(50) = 3.14 s. gs://theorem-build-io/out/legion/20261228T020104Z-c3bfefb3d8a4-e0e4/artifacts.tar.gz.

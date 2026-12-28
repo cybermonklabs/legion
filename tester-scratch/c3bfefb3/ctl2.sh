@@ -1,0 +1,1 @@
+N=$(cat /legion/scratch/tmp/infra9586-tester-current); git -C $N/clone checkout -q --detach d70323d1d8a690eece7460c08789d42a3743d6cc || exit 9; [ -z "$(git -C $N/clone status --short)" ] || exit 8; bash $N/newctl.sh c24 c29 x07

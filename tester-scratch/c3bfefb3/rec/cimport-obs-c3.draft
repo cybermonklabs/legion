@@ -1,0 +1,3 @@
+Tester's own run at c3bfefb3d8a4f2c78c11fdea9db286d9fa247882 (tree 207eec60), 2026-12-28, on the deployment's remote route, against Verification v50.
+bazel test --config=ci of //packages/envoy/internal/textcheck:textcheck_orbit_imports_test in a full checkout of the head: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+Archive: gs://theorem-build-io/out/legion/20261228T020348Z-c3bfefb3d8a4-44ea/artifacts.tar.gz, sha256 472aad076fa3e3227fcbd473a31da2236b366ac36d0ebca0b97b709b6e34b87d.

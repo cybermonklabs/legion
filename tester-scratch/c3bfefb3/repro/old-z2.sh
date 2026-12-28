@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# old-z2.sh: the control of the fairer slow run: four of the six fixed tests in their form at 0f3a777d, with the same 3 s before each release.
+N=$(cat /legion/scratch/tmp/infra9586-tester-current); cd $N/oldwt/packages/envoy; export GOWORK=off GOMEMLIMIT=3GiB DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS="-p=2 -overlay=$N/repro/old-z2.json"
+for r in "./internal/dispatch/outbox/ ^(TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane|TestABatchAnsweredAfterATakeOverMarksNothing|TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing)$" "./internal/bus/ ^TestAFastBatchBesideAnotherOpenOneDoesNotStall$"; do go test -count=1 -v -timeout 120s -run "${r#* }" "${r%% *}" 2>&1 | grep -E '^(ok|FAIL|--- |panic)|_test\.go:[0-9]+|\.go:[0-9]+:[0-9]+' | grep -v 'cloned from' | cut -c1-300; done
