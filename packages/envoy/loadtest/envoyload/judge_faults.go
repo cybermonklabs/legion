@@ -216,9 +216,6 @@ func (v *judgeView) countReads(ctx context.Context, in *JudgeInput, p *jvPhase, 
 func (in *JudgeInput) countRecordIssues(ctx context.Context, v *judgeView, r jvFault) []string {
 	const fault = "count_at_send"
 	p := v.faultPhase(fault, r)
-	if p == nil {
-		return []string{"it names no phase that plants it"}
-	}
 	cut, err := v.faultCut(p)
 	if err != nil {
 		return []string{err.Error()}
@@ -575,10 +572,6 @@ func (v *judgeView) followedAt(session string, at time.Time) []string {
 func (v *judgeView) unreadIssues(act StoreFaultAct) issueList {
 	var issues issueList
 	read := act.Unread
-	if read == nil {
-		issues.addf("it did not count the unread messages of the former holder")
-		return issues
-	}
 	consumer, _ := bus.SessionConsumerName(act.Target)
 	unread, first := 0, uint64(0)
 	for _, m := range act.Stored {
