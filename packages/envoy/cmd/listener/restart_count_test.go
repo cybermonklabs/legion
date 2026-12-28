@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -441,6 +442,23 @@ func (r *restartRig) sweeps(t *testing.T, sweep *sessionConsumerSweep) {
 	loop.intervals(t, 1)
 }
 
+func (r *restartRig) filtersOn(t *testing.T, filters []string) {
+	t.Helper()
+	before := r.info(t)
+	config := before.Config
+	config.FilterSubjects = filters
+	js, err := jetstream.New(r.admin, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.UpdateConsumer(testwait.Context(t), bus.Stream, config); err != nil {
+		t.Fatalf("give the consumer the filter %v: %v", filters, err)
+	}
+	if after := r.info(t); slices.Equal(after.Config.FilterSubjects, before.Config.FilterSubjects) || !after.Created.Equal(before.Created) || after.NumAckPending != 0 {
+		t.Fatalf("the plant did not take: the consumer = %+v, want the same one with another filter and nothing awaiting", after)
+	}
+}
+
 func restartRows() []restartRow {
 	const redeliver, lost, repair, other = consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair, metrics.Other
 	return []restartRow{
@@ -450,6 +468,17 @@ func restartRows() []restartRow {
 			r.takesOver()
 			r.holdsMessage(t)
 			r.starts(t)
+		}},
+		{name: "the relay's first start on the gain's list gives the consumer the filter of a new release", play: func(t *testing.T, r *restartRig) {
+			listed := r.info(t)
+			filters := listed.Config.FilterSubjects
+			r.takesOver()
+			r.filtersOn(t, contracts.TopicForms(r.agent))
+			r.lists(r.info(t))
+			r.starts(t)
+			if got := r.info(t); !got.Created.Equal(listed.Created) || !slices.Equal(got.Config.FilterSubjects, filters) {
+				t.Errorf("the relay's start left the consumer created at %s on %v, want the one created at %s on %v", got.Created, got.Config.FilterSubjects, listed.Created, filters)
+			}
 		}},
 		{name: "a registration makes the consumer that vanished", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) { r.vanishes(t); r.registers(t) }},
 		{name: "the relay finds none, and a registration makes one", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) { r.vanishes(t); r.findsNone(t); r.registers(t) }},

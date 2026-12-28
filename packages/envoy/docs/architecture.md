@@ -940,7 +940,7 @@ A whole token stays unseen until the client's own first answer to it, or until i
 A first answer that opens a new entry, and a whole copy published after such a settlement, make the message owed again (`owedNow`).
 An open client entry keeps a message owed even where no publish of it returned: an answer before a publish's result proves the copy reached the session.
 `envoy_session_delivery_awaiting_receipt` counts the owed messages with no receipt counted, and a removal from the stream counts `stream_removed` only for an owed message the relay has not acknowledged.
-A message that leaves the stream after the relay's `Ack()`, by its age, a `DeleteMsg` or a purge, counts no `stream_removed`, and its owed gauges still read until its record drops (`removedLocked`).
+A message that leaves the stream after the relay's `Ack()` counts no `stream_removed`, and its owed gauges still read until its record drops (`removedLocked`).
 A removal of a message no copy of which counts as sent drops it from the record and counts nothing.
 
 ### What the record holds
