@@ -480,6 +480,50 @@ func TestAgentStateWriteAnnouncesItselfToTheViewersOtherDevices(t *testing.T) {
 	}
 }
 
+func backdate(t *testing.T, database *store.Store, rootID string, by time.Duration) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		with recursive thread as (
+			select id from messages where id = $1::uuid
+			union all
+			select m.id from messages m join thread on m.in_reply_to = thread.id
+		)
+		update messages set created_at = created_at - $2::interval where id in (select id from thread)
+	`, rootID, by.String()); err != nil {
+		t.Fatalf("backdate %s: %v", rootID, err)
+	}
+}
+
+func seedAnsweredConversations(t *testing.T, database *store.Store, count int, issueKey *string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into messages (issue_key, author, body, target, in_reply_to)
+		select $2, '{"kind":"user","id":"alice"}'::jsonb, 'Busier question ' || n, 'session:s1', null
+		from generate_series(1, $1) as n
+	`, count, issueKey); err != nil {
+		t.Fatalf("seed roots: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into messages (issue_key, author, body, target, in_reply_to)
+		select issue_key, '{"kind":"session","id":"s1"}'::jsonb, 'Busier answer', target, id
+		from messages
+		where in_reply_to is null and body like 'Busier question %'
+	`); err != nil {
+		t.Fatalf("seed replies: %v", err)
+	}
+}
+
+func windowHolds(t *testing.T, handler http.Handler, rootID string) (bool, int) {
+	t.Helper()
+	window := decodeBody[[]agentConversationRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	for _, read := range window {
+		if read.Message.ID == rootID {
+			return true, len(window)
+		}
+	}
+	return false, len(window)
+}
+
 func seedConversations(t *testing.T, database *store.Store, count int, issueKey *string, login, tag string) {
 	t.Helper()
 	author := fmt.Sprintf(`{"kind":"user","id":%q}`, login)
