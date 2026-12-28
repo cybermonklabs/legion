@@ -162,8 +162,8 @@ func (a Authorization) layoutText(l natslayout.Layout) string {
 		writeEntries(&b, "imports", imports)
 		b.WriteString("  }\n")
 	}
-	block, tail := a.calloutParts()
-	b.WriteString("}\nauthorization {\n" + block + "}\n")
+	block, tail, timeout := a.calloutParts()
+	b.WriteString("}\nauthorization {\n" + block + timeout + "}\n")
 	a.writeFallback(&b)
 	b.WriteString(tail)
 	return b.String()
