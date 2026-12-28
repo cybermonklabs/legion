@@ -618,3 +618,63 @@ func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 		})
 	}
 }
+
+// Cause 1: the give-up's read (wakeIssueReconcile, reconcileIssues, reconcileTaskAdmission) took
+// nothing from a listing that is not todo (task_admission.go, the !AdmissionBound branch), so a
+// status a lost event set stayed unapplied.
+func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		changed string
+		by      dispatch.Actor
+		change  func(*dispatch.IssueSummary)
+		check   func(t *testing.T, want backlogStopView)
+		actor   string
+	}{
+		{name: "a person's backlog", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"), actor: "user:a-person",
+			check: func(t *testing.T, want backlogStopView) {
+				if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
+					t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
+				}
+			}},
+		{name: "a session's backlog", changed: "status", by: backlogStopSession, change: backlogStopTo("backlog"), actor: "session:ses_worker",
+			check: func(t *testing.T, want backlogStopView) {
+				if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
+					t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
+				}
+			}},
+		{name: "a person's icebox", changed: "status", by: backlogStopPerson, change: backlogStopTo("icebox"), actor: "user:a-person",
+			check: func(t *testing.T, want backlogStopView) {
+				if want.DispatchStatus != "icebox" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
+					t.Fatalf("the delivered icebox leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
+				}
+			}},
+		{name: "a person's done", changed: "status", by: backlogStopPerson, change: backlogStopTo(record.DoneStatus),
+			check: func(t *testing.T, want backlogStopView) {
+				if want.Phase != phase.Done || want.Status != record.DoneStatus || want.DispatchStatus != record.DoneStatus {
+					t.Fatalf("the delivered done leaves %s at %+v, want it done: the control cannot fail", backlogStopRoot, want)
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want, wantActor := backlogStopPath(t, "the control, the event delivered", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+				rig.receive(t, rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change))
+				rig.pass(t)
+			})
+			tc.check(t, want)
+			got, actor := backlogStopPath(t, "the give-up's read", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
+				rig.giveUp(t, backlogStopRoot)
+				rig.client.noWrites(t)
+			})
+			if got != want {
+				t.Fatalf("%s after the give-up's read = %+v, want it as the delivered event leaves it, %+v", backlogStopRoot, got, want)
+			}
+			if actor != tc.actor || wantActor != tc.actor {
+				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q", actor, wantActor, tc.actor)
+			}
+		})
+	}
+}

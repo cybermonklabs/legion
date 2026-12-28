@@ -49,7 +49,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	}
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
-	var retained, standing []intake.DispatchIssue
+	var retained, standing, unseen []intake.DispatchIssue
 	keys := make(map[string]struct{})
 	for key, issue := range records {
 		_, slotted := holders[key]
@@ -74,8 +74,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			continue
 		}
 		if !fact.AdmissionBound() {
-			if records[fact.Key] != nil {
+			if recorded := records[fact.Key]; recorded != nil {
 				standing = append(standing, fact)
+				if !boot && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+					unseen = append(unseen, fact)
+				}
 			}
 			continue
 		}
@@ -139,6 +142,18 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		candidates = append(candidates, prepared)
 	}
+	// A read past a status no delivered event applied takes it from the current facts (R53), before
+	// admission decides on the listing.
+	for _, fact := range unseen {
+		if err := w.applyUnseenListedStatus(ctx, fact); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			w.log.Warn("workflow: could not take a status the listing shows and no delivered event applied; the issue is read again",
+				"issue", fact.Key, "sequence", fact.Seq, "status", fact.Status, "error", err)
+			w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+		}
+	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	ctx, err = w.readTaskGrantChecks(ctx)
 	if err != nil {
@@ -176,6 +191,44 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		return nil
 	})
 }
+
+// applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no
+// delivered event applied, as the delivered event would have: a backlog, icebox, triage or a removed
+// label stops the issue and its open descendants (taskIssueQueue.recoverTaskStop), and a done closes
+// it. A workflow that has moved past the read is read again by the task queue at its own revision.
+func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact intake.DispatchIssue) error {
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, fact.Key)
+	if err != nil {
+		return err
+	}
+	if snapshot.Issue != fact.Key || snapshot.Project != w.dispatchProject {
+		return fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, fact.Key)
+	}
+	if snapshot.Revision != fact.Seq || snapshot.Status != fact.Status {
+		w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: snapshot.Revision, Reload: true})
+		return nil
+	}
+	if taskSnapshotStops(snapshot) {
+		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
+		return err
+	}
+	if snapshot.Open || fact.Status != record.DoneStatus {
+		return nil
+	}
+	fact.Type = "issue.closed"
+	handlers := w.taskIssues.lifecycleHandlers
+	if len(handlers) == 0 {
+		handlers = w.handlers
+	}
+	if err := w.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, w.pool, taskStatusReadSource, fmt.Sprintf("status:%s:%d", fact.Key, fact.Seq), fact, handlers...)
+	return err
+}
+
+// taskStatusReadSource is the source of a close the daemon took from a read of Dispatch's current facts.
+const taskStatusReadSource = "dispatch-status-read"
 
 type priorityReads struct {
 	mu   sync.Mutex
