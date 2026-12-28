@@ -103,6 +103,8 @@ Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy intern
 `checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
 CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
+`go run ./internal/headadds -test.v` compares what the head's four programs ask of NATS with the base commit's, by hand before a merge; it fails a run that lasts 75 minutes unless `-test.timeout` sets another bound, and its package doc gives its other flags and its pass rules.
+
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
