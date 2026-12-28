@@ -50,7 +50,12 @@ func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string
 
 func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...string) {
 	t.Helper()
-	kv, err := rig.harness.client.JS().KeyValue(bucket)
+	rewriteStoredWithout(t, rig.harness.client.JS(), bucket, key, drop...)
+}
+
+func rewriteStoredWithout(t *testing.T, js natsgo.JetStreamContext, bucket, key string, drop ...string) {
+	t.Helper()
+	kv, err := js.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bucket, err)
 	}
@@ -65,7 +70,13 @@ func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...s
 	for _, name := range drop {
 		delete(fields, name)
 	}
-	rawPut(t, rig, bucket, key, fields)
+	value, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(key, value); err != nil {
+		t.Fatalf("write %s in %s: %v", key, bucket, err)
+	}
 }
 
 func registerScoped(t *testing.T, known *session.KnownSessions, principal string, projects []string, sessionIDs ...string) {

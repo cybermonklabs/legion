@@ -78,9 +78,7 @@ type TakeoverRecord struct {
 	FloorMissed  bool   `json:"floor_missed,omitempty"`
 	Finished     bool   `json:"finished,omitempty"`
 	HolderSeenAt int64  `json:"holder_seen_at,omitempty"`
-	// NotShown marks the handover record of a claim that names a session its caller may not see. Its
-	// passes copy nothing, whatever the sessions register as later.
-	NotShown bool `json:"not_shown,omitempty"`
+	NotShown     bool   `json:"not_shown,omitempty"`
 }
 
 type StoredTakeoverRecord struct {
@@ -129,55 +127,20 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 }
 
 func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
-	_, err := c.writeFirstHandoverRecord(ctx, subject, record)
-	return err
-}
-
-const standingRecordAttempts = 3
-
-// WriteStandingHandoverRecord writes the record of a claim whose handover stands. A record that the
-// subject already holds stays, as in WriteHandoverRecord, but for one marked NotShown, which this
-// replaces. A pass can write the marked record again in between: a replacement that loses to one each
-// time answers ErrTakeoverRecordMoved.
-func (c *Client) WriteStandingHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
-	held, err := c.writeFirstHandoverRecord(ctx, subject, record)
-	if err != nil || !held {
-		return err
-	}
-	for attempt := 1; ; attempt++ {
-		stored, err := c.LastStoredMessage(ctx, subject)
-		if err != nil {
-			return fmt.Errorf("bus: read the handover record %s: %w", subject, err)
-		}
-		var marked TakeoverRecord
-		if err := json.Unmarshal(stored.Data, &marked); err != nil || !marked.NotShown {
-			return nil
-		}
-		_, err = c.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject, Sequence: stored.Sequence}, record)
-		if attempt == standingRecordAttempts || !errors.Is(err, ErrTakeoverRecordMoved) {
-			return err
-		}
-	}
-}
-
-func (c *Client) writeFirstHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) (held bool, err error) {
 	data, err := takeoverBody(subject, record)
 	if err != nil {
-		return false, err
+		return err
 	}
 	_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
-	if err == nil {
-		return false, nil
-	}
-	if IsCASConflict(err) {
-		return true, nil
+	if err == nil || IsCASConflict(err) {
+		return nil
 	}
 	if errors.Is(err, ErrUnacknowledged) {
 		if _, readErr := c.LastStoredMessage(ctx, subject); readErr == nil {
-			return true, nil
+			return nil
 		}
 	}
-	return false, fmt.Errorf("bus: write the handover record %s: %w", subject, err)
+	return fmt.Errorf("bus: write the handover record %s: %w", subject, err)
 }
 
 func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeoverRecord, record TakeoverRecord) (uint64, error) {

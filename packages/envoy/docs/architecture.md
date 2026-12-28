@@ -2368,15 +2368,15 @@ a known-session record of the replaced session names the claimant's principal, a
 passes copy under the rules above; a record that comes back naming another principal
 refuses the handover while it does (`handoverStands`). Where the private rule hides the replaced
 session from the claim's caller or cannot judge it, a claim that would be refused for what that
-session's record says, or whose session the listener holds an entry of and no record, is answered as
-one for a session with no record, and its handover record carries a mark
-(`bus.TakeoverRecord.NotShown`, `passNotShown`). Its passes send the pending message, copy
-nothing whatever the two sessions register as later, and neither log nor count a held handover. A
-later claim whose handover stands reads the record that its subject already holds and replaces a
-marked one (`bus.Client.WriteStandingHandoverRecord`); where that read fails, or passes write the
-record again each time, it is answered `503` as for a record that did not store. A listener of an
-earlier build reads no mark, drops it when its pass writes the record again, and copies nothing while
-the principals differ. A pending pass sends the claimant one
+session's record says is answered as one for a session with no record, and the handover record of
+either carries a mark (`bus.TakeoverRecord.NotShown`, `passNotShown`). The mark chooses only what the
+claimant is told, never whether messages are copied. While the two sessions' records do not name one
+principal, a pass over a marked record sends the pending message, also while the replaced session is
+live or holds the role. It logs and counts a held handover only where the replaced session has no
+record, is not live and does not hold the role. Once both records name one principal, it copies or
+waits as a pass over any other record does. A listener of an earlier build reads no mark and drops it
+when its pass writes the record again: it copies by the same principals, and sends no pending message
+where they differ. A pending pass sends the claimant one
 message from Envoy on its own agent subject under one dedupe key for each pair of sessions, so the
 stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying the handover is
 pending, that the messages wait until both records name one principal, and when the handover

@@ -59,11 +59,7 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), NotShown: verdict == passNotShown}
-	write := cfg.client.WriteHandoverRecord
-	if verdict == passCopies {
-		write = cfg.client.WriteStandingHandoverRecord
-	}
-	if err := write(writeCtx, bus.HandoverSubject(role, previous, successor), record); err != nil {
+	if err := cfg.client.WriteHandoverRecord(writeCtx, bus.HandoverSubject(role, previous, successor), record); err != nil {
 		return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 	}
 	return nil
@@ -129,10 +125,10 @@ const handoverReadBound = roleHolderReadTimeout
 // so that reply rule is held to this one too.
 //
 // Where the private rule hides replaced from the caller, or cannot judge it (unseen), a refusal for
-// what replaced's record says would tell that replaced exists. The answer is passNotShown instead:
-// the claim is answered as for a session with no record, and its handover record never copies. So it is
-// for one with no record whose entry the listener holds (held): a pass that finds it live would wait.
-func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen, held bool) (string, passVerdict, error) {
+// what replaced's record says would tell that replaced exists. The answer is passNotShown instead, for a
+// session with no record too: the claim is answered as pending, and its handover record is marked
+// (bus.TakeoverRecord.NotShown). The mark chooses what a pass tells the claimant, never whether it copies.
+func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen bool) (string, passVerdict, error) {
 	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
 	if err != nil {
 		return "", passRefused, fmt.Errorf("%w: %w", errHandoverUnjudged, err)
@@ -154,10 +150,10 @@ func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, k
 	switch {
 	case principal != own:
 		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", claimant), passRefused, nil
-	case state == principalAbsent && !(unseen && held):
-		return "", passPending, nil
 	case unseen && (state != principalRecorded || principal != previous):
 		return "", passNotShown, nil
+	case state == principalAbsent:
+		return "", passPending, nil
 	case principal != previous:
 		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", replaced), passRefused, nil
 	}
@@ -217,8 +213,7 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	hidden, hideErr := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, replaced)
 	unseen := hidden || hideErr != nil
 	took = took && !unseen
-	entry, _ := d.sessions.Lookup(replaced)
-	why, verdict, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant, unseen, entry.MachineID != "")
+	why, verdict, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant, unseen)
 	switch {
 	case err != nil:
 		return "", err
@@ -235,23 +230,28 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	}
 	line := "listener role claim wrote a pending handover of the session it replaces: no known-session record says which principal that session registered as, so the record's passes copy nothing until one shows both sessions register as one principal"
 	if verdict == passNotShown {
-		line = "listener role claim names a session of a private project that its token does not name as the one it replaces: the claim is answered as for a session with no record, and its handover record never copies"
+		line = "listener role claim names as the one it replaces a session that the private rule hides from its token, or that no store of this listener knows: the claim is answered as for a session with no record, and its handover record's passes copy nothing until both sessions register as one principal"
 	}
-	logger.Info(line,
+	attrs := []slog.Attr{
 		slog.String("role", role),
 		slog.String("previous_session_id", replaced),
-		slog.String("session_id", claimant))
+		slog.String("session_id", claimant),
+	}
+	if hideErr != nil {
+		attrs = append(attrs, slog.String("unjudged", hideErr.Error()))
+	}
+	logger.Info(line, attrs...)
 	return handoverPendingWarning(role, replaced, took), nil
 }
 
-func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, previous, successor string, notShown bool) (string, passVerdict, error) {
+func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, previous, successor string) (string, passVerdict, error) {
 	principal, state, err := recordedPrincipal(ctx, clk, known, previous)
 	switch {
 	case err != nil:
 		return "", passRefused, err
 	case state == principalUnavailable:
 		return "", passRefused, fmt.Errorf("read the principal %s last registered as: %w", previous, session.ErrKnownSessionsUnavailable)
-	case state == principalAbsent || notShown:
+	case state == principalAbsent:
 		return "", passPending, nil
 	case state != principalRecorded:
 		return "", passRefused, nil
@@ -270,6 +270,7 @@ type handoverFence struct {
 	cfg       listenerDeliveryHandlerConfig
 	previous  string
 	successor string
+	holds     bool
 	notShown  bool
 	principal string
 	judged    bool
@@ -280,15 +281,20 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 	if err != nil {
 		return passCopies, fmt.Errorf("read %s's registration: %w", f.previous, err)
 	}
+	live = live || f.holds
 	if live && !f.notShown {
 		return passWaits, nil
 	}
-	principal, verdict, err := handoverStands(ctx, f.cfg.clk(), f.cfg.known, f.previous, f.successor, f.notShown)
+	principal, verdict, err := handoverStands(ctx, f.cfg.clk(), f.cfg.known, f.previous, f.successor)
 	switch {
 	case err != nil:
 		return passCopies, err
+	case f.notShown && (verdict == passRefused || live && verdict == passPending):
+		return passNotShown, nil
 	case verdict != passCopies:
 		return verdict, nil
+	case live:
+		return passWaits, nil
 	case f.judged && principal != f.principal:
 		return passRefused, nil
 	}
@@ -296,13 +302,13 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 	return passCopies, nil
 }
 
-func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at, endsAt time.Time) error {
+func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, verdict passVerdict, at, endsAt time.Time) error {
 	notice, msgID := handoverPendingNotice(record.Previous, successor, at, endsAt)
 	var told error
 	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
 		told = fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, record.Previous, err)
 	}
-	if record.NotShown {
+	if verdict == passNotShown {
 		return told
 	}
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
