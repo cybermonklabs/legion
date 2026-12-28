@@ -218,7 +218,7 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 		t.Fatalf("a put whose answer was lost: %v after %s", err, time.Since(began))
 	}
 	withheld.Release()
-	if err := through.Put(t.Context(), subject, nil, []byte("x")); err != nil {
+	if err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrThere) {
 		t.Fatalf("the same put again: %v", err)
 	}
 	if last := streamState(t, jetStream(t, direct), stream).LastSeq; last != 1 {

@@ -1167,9 +1167,9 @@ To go back to a release from before the role service, go in this order:
 1. The callers, so that none sends to the role service.
 2. The role service.
 3. The listeners.
-4. `BROKER_NATS_SERVICES`: take the `role-service` entry out.
+4. `BROKER_NATS_SERVICES`: take the `role-service` and the `role-storage` entry out.
 5. The auth service.
-   An earlier release does not know the kind `role-service`, and refuses to start on it.
+   An earlier release knows neither kind, and refuses to start on either.
 
 ## Release and stream compatibility
 

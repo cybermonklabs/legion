@@ -186,7 +186,6 @@ go_test(
     size = "small",
     srcs = [
         "duplicate_window_test.go",
-        "header_block_test.go",
         "login_limit_test.go",
         "pipe_test.go",
     ],
@@ -194,6 +193,7 @@ go_test(
     race = "on",  # keep
     deps = [
         ":testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

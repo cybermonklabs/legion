@@ -213,6 +213,9 @@ func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	if got := a.triesToAsk(); got.Result != native.LeaseResultUnavailable {
 		t.Errorf("the question who holds it hears %+v", got)
 	}
+	if got := r.chainOf(a.by.identity); len(got) > 0 {
+		t.Errorf("the chain of a session that took nobody's place names %q", got)
+	}
 	a.epoch = 1
 	if got := a.triesToRead(0); got.Result != native.RoleCatchupResultUnavailable {
 		t.Errorf("a page of its mail hears %+v", got)

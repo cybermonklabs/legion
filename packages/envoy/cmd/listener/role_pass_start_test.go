@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -77,15 +78,20 @@ func TestAListenerTakesNoHandOverThatAnAuthServiceDoesNotGuard(t *testing.T) {
 		name        string
 		environment func(string) (string, bool)
 		projects    []string
+		consumers   *sessionDelivery
 		says        string
 	}{
 		{name: "no credential of its own", environment: testnats.SeedOnly(""), says: "no service credential of its own"},
 		{name: "a static user's seed", environment: testnats.SeedOnly("a-seed"), says: "no service credential of its own"},
 		{name: "an edge listener", environment: servicePresented(bus.ServiceTokenFileEnvVar), projects: []string{"INFRA"}, says: "edge listener"},
+		{name: "a listener beside Dispatch", environment: servicePresented(bus.ServiceTokenFileEnvVar), consumers: &sessionDelivery{noConsumerGrant: true}, says: bus.NoSessionConsumerGrantEnvVar},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newEdgeRigServing(t, row.projects)
+			if row.consumers != nil {
+				listener.deps.consumers = row.consumers
+			}
 			logs, met := &logtest.Buffer{}, metrics.New()
 			pass := startRolePass(listener.deps, row.environment, newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
 			if lines := logLines(logs.String(), "role pass"); pass != nil || len(lines) != 1 || !strings.Contains(lines[0], row.says) {
@@ -106,7 +112,7 @@ func TestAListenerTakesNoHandOverThatAnAuthServiceDoesNotGuard(t *testing.T) {
 				encodedPass(t, passOf(t, passSession(passSender, "INFRA"), item))); !errors.Is(err, natsgo.ErrNoResponders) {
 				t.Fatalf("a hand-over ended with %v, want no listener to take it", err)
 			}
-			if row.projects != nil {
+			if row.projects != nil || row.consumers != nil {
 				return
 			}
 			holder := startSessionStandIn(t, listener.url, passHolder, answerDone)
@@ -167,6 +173,11 @@ func passAccount(service string) string {
 
 func startPassHub(t *testing.T, services ...string) *passHub {
 	t.Helper()
+	return startPassHubDeciding(t, natscallout.Decide, services...)
+}
+
+func startPassHubDeciding(t *testing.T, decide natscallout.DecideFunc, services ...string) *passHub {
+	t.Helper()
 	var listed []string
 	for _, service := range services {
 		listed = append(listed, service+"="+passAccount(service))
@@ -196,7 +207,7 @@ func startPassHub(t *testing.T, services ...string) *passHub {
 		}
 		return account, false, time.Unix(claims.Iat, 0), expiry, err
 	}
-	hub.Hub = testnatscallout.Start(t, strings.Join(listed, " "), verify)
+	hub.Hub = testnatscallout.StartDeciding(t, strings.Join(listed, " "), verify, decide)
 	return hub
 }
 
@@ -373,5 +384,33 @@ func TestAListenerProcessTakesHandOversWithWebhooksAndWithout(t *testing.T) {
 		if err != nil || info.State.Subjects[bus.KeptRoleSubject(role)] != 1 {
 			t.Fatalf("the stream holds %v (%v) for %s, want one message", info, err, contracts.RoleTopicPrefix+role)
 		}
+	}
+}
+
+func TestAListenerProcessWithoutTheHandOversGrantServesItsOtherRoutes(t *testing.T) {
+	t.Parallel()
+	const machine, role = "pass-refused", "legion-infra-infra-23-reviewer"
+	hub := startPassHubDeciding(t, testnatscallout.WithoutSubscription(native.RolePassSubject), "listener/"+machine+"/*", passRoleService)
+	if err := bustest.Provision(hub.Admin(t), 1); err != nil {
+		t.Fatalf("provision the hub's buckets: %v", err)
+	}
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), hub.URL(), machine,
+		bus.ServiceTokenFileEnvVar+"="+hub.credential(t, "listener/"+machine+"/*"), bus.AllowRemoteEnvVar+"=1")
+	listener.waitHealthy(t)
+	listener.WaitForOutput(t, `"msg":"role pass refused`)
+	if _, err := hub.roleService(t).ask(testwait.Context(t), []byte(`{}`)); !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("a hand-over ended with %v, want no listener to take it", err)
+	}
+	testwait.Eventually(t, "the listener to be ready", func() bool {
+		status, _ := callListener(t, listener.port, http.MethodGet, "/readyz", "")
+		return status == http.StatusOK
+	})
+	holder := claimRoleThrough(t, listener, role)
+	item := passEnvelope(role, "agent", passSender, "refused-"+id.New(), "past a refused listener")
+	if status, body := callListener(t, listener.port, http.MethodPost, publishRoute, routedBody(t, item, nil)); status != http.StatusOK || !strings.Contains(body, holder) {
+		t.Fatalf("the publish route answered %d %s, want 200 naming the holder %s", status, body, holder)
+	}
+	if status, text := callListener(t, listener.port, http.MethodGet, "/metrics", ""); status != http.StatusOK || !strings.Contains(text, passNotSubscribed+"\n") {
+		t.Fatalf("/metrics answered %d without %q:\n%s", status, passNotSubscribed, text)
 	}
 }

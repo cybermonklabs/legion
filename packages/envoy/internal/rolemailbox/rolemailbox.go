@@ -27,6 +27,8 @@ var (
 	ErrFull = errors.New("role mailbox: the store is full")
 	// ErrGone says that no copy with this id is stored.
 	ErrGone = errors.New("role mailbox: the copy is gone")
+	// ErrThere is the answer of a Store to a put on a subject that holds a message already. Nothing was stored.
+	ErrThere = errors.New("role mailbox: a message with this id is there already")
 	// ErrTooLarge says that a copy can never be stored, or never be handed out, at its size.
 	ErrTooLarge = errors.New("role mailbox: the copy is too large")
 	// ErrUnreadable says that a copy is stored and that the store cannot read it. Only a repair
@@ -150,7 +152,7 @@ type Ender interface {
 // three seconds makes a call late and does nothing twice. rolemailboxtest holds the cases that each Store passes.
 //
 // Identity is a random value that names the mailbox's part since it was made or restored. Put stores a message
-// if its subject holds none. One that is there stays as it is, and that is a success if it can be read. Subjects
+// if its subject holds none, and is ErrThere if it holds one, which stays as it is. Subjects
 // lists the copies of a mailbox, and Parts all copies, each list in the order of the text. End deletes the
 // message of one subject, unless the message there now has a higher sequence. It is ErrGone if there was nothing
 // to delete. A subject that Parse refuses is ErrInvalid, and so is an End with a sequence of 0: that request
@@ -205,7 +207,8 @@ func (b *Box) Identity(ctx context.Context, of Name) (string, error) {
 	return b.Store.Identity(ctx, of)
 }
 
-// Put stores a copy once. A copy with the same id that is still there stays as it is.
+// Put stores a copy once. A copy with the same id that is still there stays as it is, and that is a success if it can
+// be read. It is ErrTryAgain while a message that is no copy stands there, until Waiting has deleted it.
 func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, body []byte) error {
 	subject, err := subjectOf(to, id)
 	if err != nil {
@@ -214,17 +217,32 @@ func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, b
 	if size := b.Fits(Copy{Ref: Ref{ID: id}, Meta: meta, Body: body}); size > b.PageBytes {
 		return fmt.Errorf("%w: it takes %d bytes of a page of %d", ErrTooLarge, size, b.PageBytes)
 	}
-	return b.Store.Put(ctx, subject, meta, body)
+	if err := b.Store.Put(ctx, subject, meta, body); !errors.Is(err, ErrThere) {
+		return err
+	}
+	if _, err := b.Find(ctx, to, id); errors.Is(err, ErrGone) {
+		return fmt.Errorf("%w: the copy on %s ended during the put", ErrTryAgain, subject)
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 // Find reads the copy with this id. A caller asks before it refuses a message that may have been
-// stored already.
+// stored already. It is ErrTryAgain while a message that is no copy stands there, as Put is.
 func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 	subject, err := subjectOf(of, id)
 	if err != nil {
 		return Copy{}, err
 	}
-	return b.Store.Read(ctx, subject)
+	c, err := b.Store.Read(ctx, subject)
+	if err != nil {
+		return Copy{}, err
+	}
+	if _, err := b.Note(c); errors.Is(err, ErrForeign) {
+		return Copy{}, fmt.Errorf("%w: %w", ErrTryAgain, err)
+	}
+	return c, nil
 }
 
 // Page reads the copies after a sequence, in stored order. It looks at no more than 100 and hands

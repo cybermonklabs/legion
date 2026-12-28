@@ -52,7 +52,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The listener decides everything else about a send that it is handed as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
   Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
-  It is ready once NATS has its subscriptions, with or without a listener or its stores, since each can start in any order.
+  It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
@@ -415,8 +415,13 @@ The four share one module, which pins their dependency versions, and one image; 
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes whose roles include `worker` write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
+- A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
+  Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
+  The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
+  No program reads this object yet, and the role service of `cmd/role-service` needs no such step.
+
 - A hand-over from the role service speaks for another caller, so a listener believes one only where the auth callout guards its subject: where the listener connects with a service credential of its own, to a hub that asks each client for one.
-  On any other hub each client could forge a hand-over in another's name, so the listener takes none there, and an edge listener, which holds narrower rights, takes none anywhere.
+  On any other hub each client could forge a hand-over in another's name, so the listener takes none there, and an edge listener and the listener beside Dispatch, which hold narrower rights, take none anywhere.
   The grants are not enough alone, because a consumer of a stream can deliver a stored message onto a subject that its owner may not publish: the listener also ignores a hand-over whose reply address is not in the role service's own inbox.
   A hand-over that names no complete caller, or a kind of caller that the listener does not know, is refused, and never read as a caller with no limits.
 
@@ -483,6 +488,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.
   So a new connection gets a new engine, which reads everything again, and it takes the requests before the hub ends the old one.
 
+- A hand-over of Dispatch does not overtake an older message that is kept for the same role without a keep time of its own.
+  The listener asks the kept lane itself before each forward, because the end of a drain does not say that nothing waits: a drain also ends where the holder has gone, and waits where another listener walks the lane.
+  Where NATS lists a kept message, or the lane's cursor, and cannot read it, the hand-over goes on all the same, where every other caller treats the read as unfinished.
+  The message can be another role's, because the search for the lane's next one reads the kept messages of all roles in turn.
+  A drain needs the same reads, so nothing kept can reach the holder meanwhile, and one damaged message would stop Dispatch's messages to every such role until the stream drops it.
+
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
   A late write does harm in three of Dispatch's loops: the merge window reconcile, the check states settler and the Legion state intake.
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and every write of these loops, save a wake (`pg_notify`), the GitHub client's rate ledger and the intake's age-based read prune, goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
@@ -490,6 +501,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The check compares generations, never how fresh the fact is, since a guard on freshness needs its own rule for each kind of write and misses some of them.
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
+  The Legion daemon and the auth service each compile the table of the daemon's consumers (`natsgrant.DaemonConsumers`) and deploy apart, so a release of the auth service with a new row comes before the daemon that opens it.
 
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
   The inventory is built from the stack's project list and listener machine ids; the auth service starts only with both lists, and a hub requires them beside a static user that it builds from `natsgrant` with a grant that names protected consumers by wildcard.

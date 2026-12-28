@@ -89,7 +89,6 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		{name: "Dispatch as the source", source: "dispatch", status: http.StatusBadRequest},
 		{name: "a mode that the holder does not take", payload: `{"delivery":{"mode":"steer"}}`,
 			arrange: func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, passRole, "INFRA") }, status: http.StatusForbidden, says: `"reason":"capability"`},
-		{name: "an empty message", message: " ", status: http.StatusBadRequest},
 		{name: "a reserved key", key: roleForwardDedupePrefix + "own-", status: http.StatusBadRequest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -162,7 +161,53 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			if row.stored == 2 && !reflect.DeepEqual(withoutOwnID(t, copies[0]), withoutOwnID(t, copies[1])) {
 				t.Fatalf("the hand-over stored %+v, want the route's %+v", copies[1], copies[0])
 			}
+			if row.status == http.StatusAccepted {
+				rig.requireKeptWakes(t, row.role, 2)
+			}
 		})
+	}
+}
+
+func TestAMessageThatNoReaderTakesIsRefusedOverTheRouteAndTheHandOver(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	nanoseconds := time.Now().Add(time.Hour).UnixNano()
+	for _, row := range []struct {
+		name          string
+		change        func(item *contracts.Envelope)
+		fields        map[string]any // of the route's request, beside what it takes from the envelope
+		route, handed string         // what each refusal names
+	}{
+		{"a blank text", func(item *contracts.Envelope) { item.PayloadSummary = " " }, nil, "message", "payload_summary is blank"},
+		{"a time in nanoseconds", func(item *contracts.Envelope) { item.ExpiresAt = &nanoseconds },
+			map[string]any{"expires_at": nanoseconds}, "expires_at", "expires_at must be a whole number"},
+	} {
+		sound := passEnvelope(passRole, "agent", passSender, "no-reader-"+id.New(), "both ways")
+		item := sound
+		row.change(&item)
+		var handed map[string]any
+		if err := json.Unmarshal(encodedPass(t, passOf(t, passSession(passSender, "INFRA"), sound)), &handed); err != nil {
+			t.Fatal(err)
+		}
+		handed["envelope"] = string(marshalListenerEnvelope(t, item))
+		body, err := json.Marshal(handed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, way := range []struct {
+			name, says string
+			answer     passedAs
+		}{
+			{"the publish route", row.route, rig.route(t, rig.token, item, row.fields)},
+			{"the hand-over", row.handed, rig.askRaw(t, body)},
+		} {
+			if way.answer.status != http.StatusBadRequest || !strings.Contains(way.answer.body, way.says) {
+				t.Errorf("%s answered %s with %d %s, want 400 and %q", way.name, row.name, way.answer.status, way.answer.body, way.says)
+			}
+		}
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
+		t.Errorf("the lane holds %+v, want nothing", copies)
 	}
 }
 
@@ -321,11 +366,17 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		rig := newPassRig(t)
 		rig.claimed(t, passHolder, passRole, "INFRA")
 		item := passEnvelope(passRole, "agent", "", "unsigned-"+id.New(), "the first sender's words")
+		item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
 		first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the send", http.StatusOK)
 		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireOwnRepeat(t, "the same send again", first.taken.EventID)
 		for name, change := range map[string]func(item *contracts.Envelope){
 			"other words":                          func(item *contracts.Envelope) { item.PayloadSummary = "other words" },
 			"another payload":                      func(item *contracts.Envelope) { item.Payload = `{"other":true}` },
+			"an answer to another message":         func(item *contracts.Envelope) { item.InReplyTo = "another-event" },
+			"no answer to any message":             func(item *contracts.Envelope) { item.InReplyTo = "" },
+			"another message replaced":             func(item *contracts.Envelope) { item.Supersedes = "another-event" },
+			"another urgency":                      func(item *contracts.Envelope) { item.Urgency = "low" },
+			"no reply expected":                    func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyUnset },
 			"the same words from a session's name": func(item *contracts.Envelope) { item.SourceSession = passOther },
 		} {
 			next := item
@@ -452,27 +503,28 @@ func TestAHandOverWithoutACompleteVerifiedCallerIsRefusedBeforeTheRouteRuns(t *t
 	for _, row := range []struct {
 		name   string
 		caller any
+		says   string
 	}{
-		{"no caller", nil},
-		{"a null caller", json.RawMessage("null")},
-		{"no kind", caller(map[string]any{"kind": ""})},
-		{"an unknown kind", caller(map[string]any{"kind": "robot", "session": ""})},
-		{"a listener", caller(map[string]any{"kind": "listener", "session": ""})},
-		{"an operator", caller(map[string]any{"kind": "operator", "identity": "example-operator", "session": "", "scope": scope(map[string]any{"scope": "all", "projects": []string{}})})},
-		{"no identity", caller(map[string]any{"identity": ""})},
-		{"a session that is not the identity", caller(map[string]any{"session": passOther})},
-		{"no scope", caller(map[string]any{"scope": nil})},
-		{"an empty scope", caller(map[string]any{"scope": scope(map[string]any{"scope": ""})})},
-		{"a scope that sends nothing", caller(map[string]any{"scope": scope(map[string]any{"scope": "none"})})},
-		{"a read-only scope", caller(map[string]any{"scope": scope(map[string]any{"read_only": true})})},
-		{"an approve-only scope", caller(map[string]any{"scope": scope(map[string]any{"approve_only": true})})},
-		{"a session of every project", caller(map[string]any{"scope": scope(map[string]any{"scope": "all", "projects": []string{}})})},
-		{"Dispatch of one project", caller(map[string]any{"kind": "dispatch", "identity": "example-dispatch", "session": ""})},
-		{"a daemon of two projects", caller(map[string]any{"kind": "daemon", "identity": "example-daemon", "session": "", "scope": scope(map[string]any{"projects": []string{"INFRA", "PRIV"}})})},
-		{"a daemon of every project", caller(map[string]any{"kind": "daemon", "identity": "example-daemon", "session": "", "scope": scope(map[string]any{"scope": "all", "projects": []string{}})})},
+		{name: "no caller"},
+		{name: "a null caller", caller: json.RawMessage("null")},
+		{name: "no kind", caller: caller(map[string]any{"kind": ""})},
+		{name: "an unknown kind", caller: caller(map[string]any{"kind": "robot", "session": ""})},
+		{name: "a listener", caller: caller(map[string]any{"kind": "listener", "session": ""})},
+		{name: "an operator", caller: caller(map[string]any{"kind": "operator", "identity": "example-operator", "session": "", "scope": scope(map[string]any{"scope": "all", "projects": []string{}})})},
+		{name: "no identity", caller: caller(map[string]any{"identity": ""})},
+		{name: "a session that is not the identity", caller: caller(map[string]any{"session": passOther})},
+		{name: "no scope", caller: caller(map[string]any{"scope": nil})},
+		{name: "an empty scope", caller: caller(map[string]any{"scope": scope(map[string]any{"scope": ""})})},
+		{name: "a scope that sends nothing", caller: caller(map[string]any{"scope": scope(map[string]any{"scope": "none"})})},
+		{name: "a read-only scope", caller: caller(map[string]any{"scope": scope(map[string]any{"read_only": true})})},
+		{name: "an approve-only scope", caller: caller(map[string]any{"scope": scope(map[string]any{"approve_only": true})})},
+		{name: "a session of every project", caller: caller(map[string]any{"scope": scope(map[string]any{"scope": "all", "projects": []string{}})}), says: "holds a service's scope"},
+		{name: "Dispatch of one project", caller: caller(map[string]any{"kind": "dispatch", "identity": "example-dispatch", "session": ""}), says: "Dispatch sends to every project"},
+		{name: "a daemon of two projects", caller: caller(map[string]any{"kind": "daemon", "identity": "example-daemon", "session": "", "scope": scope(map[string]any{"projects": []string{"INFRA", "PRIV"}})})},
+		{name: "a daemon of every project", caller: caller(map[string]any{"kind": "daemon", "identity": "example-daemon", "session": "", "scope": scope(map[string]any{"scope": "all", "projects": []string{}})})},
 	} {
-		if answer := hand(t, row.caller); answer.status != http.StatusBadRequest && answer.status != http.StatusForbidden {
-			t.Errorf("a hand-over with %s answered %d %s, want 400 or 403", row.name, answer.status, answer.body)
+		if answer := hand(t, row.caller); answer.status != http.StatusBadRequest && answer.status != http.StatusForbidden || !strings.Contains(answer.body, row.says) {
+			t.Errorf("a hand-over with %s answered %d %s, want 400 or 403, saying %q", row.name, answer.status, answer.body, row.says)
 		}
 	}
 	if copies := rig.keptCopies(t, privateRole); len(copies) != 0 {
@@ -486,6 +538,19 @@ var passTakenFields = []string{"Source", "SourceSession", "Topic", "DedupeKey", 
 var passWrittenFields = []string{
 	"IgnoredFormat", "Format", "EventID", "SourceEventID", "SourceDedupeKey", "IssuedAt", "KeptAt", "HolderEpoch", "MentionDedupeKeys", "Role",
 	"PayloadRef", "TraceID", "Sender", "GithubEvent", "GithubBody", "GithubBodyOmitted",
+}
+
+func membersOf(t *testing.T, value any) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]any
+	if err := json.Unmarshal(data, &members); err != nil {
+		t.Fatal(err)
+	}
+	return members
 }
 
 func TestEachEnvelopeFieldOfASessionsHandOverIsTakenOrWrittenNew(t *testing.T) {
@@ -529,6 +594,16 @@ func TestEachEnvelopeFieldOfASessionsHandOverIsTakenOrWrittenNew(t *testing.T) {
 		}
 		if carried := !reflect.DeepEqual(request, plain); carried != taken {
 			t.Errorf("envelope field %s reaches the publish %t, want %t", field.Name, carried, taken)
+		}
+		if taken {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			stated := membersOf(t, changed)[name]
+			if name == "payload_summary" {
+				name = "message"
+			}
+			if got := membersOf(t, request)[name]; !reflect.DeepEqual(got, stated) {
+				t.Errorf("envelope field %s reaches the publish as %s %v, want %v", field.Name, name, got, stated)
+			}
 		}
 	}
 }
@@ -585,6 +660,28 @@ func TestASendWhoseForwardWaitsHoldsNoOtherHandOver(t *testing.T) {
 	receivePassed(t, "the first send", first).require(t, "the first send", http.StatusOK)
 }
 
+func TestSixtyFourHandOversRunAtOnce(t *testing.T) {
+	t.Parallel()
+	const atOnce = 64
+	rig := newPassRig(t)
+	rig.deps.senderLimit = nil
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	_, release := rig.holdForwards(t, func(contracts.Envelope) bool { return true })
+	var running []<-chan passedResult
+	for i := range atOnce {
+		envelope := passEnvelope(passRole, "agent", passSender, fmt.Sprintf("at-once-%d-%s", i, id.New()), "one of many")
+		running = append(running, rig.start(t, passOf(t, passSession(passSender, "INFRA"), envelope)))
+	}
+	testwait.Eventually(t, "each hand-over to run, or one to be answered", func() bool {
+		return len(rig.pass.slots) == atOnce || slices.ContainsFunc(running, func(one <-chan passedResult) bool { return len(one) > 0 })
+	})
+	release()
+	for i, one := range running {
+		what := fmt.Sprintf("hand-over %d of %d", i+1, atOnce)
+		receivePassed(t, what, one).require(t, what, http.StatusOK)
+	}
+}
+
 func TestAHandOverPastTheBoundIsAnsweredBusyAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPassRigOf(t, 1)
@@ -615,27 +712,28 @@ func TestAStopTakesNoNewHandOverAndAnswersEachThatRuns(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
 	rig.claimed(t, passHolder, passRole, "INFRA")
-	held, release := rig.holdForwards(t, func(contracts.Envelope) bool { return true })
+	held, release := rig.holdForwards(t, func(item contracts.Envelope) bool { return item.PayloadSummary == "runs at the stop" })
 	caller := passSession(passSender, "INFRA")
 	running := rig.start(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "running-"+id.New(), "runs at the stop")))
 	testwait.Receive(t, "the send to run", held)
 
-	rig.pass.drain()
-	if err := rig.deps.client.Connection().Flush(); err != nil {
-		t.Fatalf("flush the drain: %v", err)
-	}
-	late := encodedPass(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "late-"+id.New(), "after the stop")))
-	if answer, err := rig.ask(testwait.Context(t), late); !errors.Is(err, natsgo.ErrNoResponders) {
-		t.Fatalf("a send after the stop was answered %+v (%v), want no listener to take it", answer, err)
-	}
-	stopped := make(chan bool, 1)
-	go func() { stopped <- rig.pass.await(testwait.Context(t)) }()
-	testwait.Quiet(t, "the stop's end", stopped, 50*time.Millisecond, "a send still runs")
+	parts := listenerParts{server: &http.Server{}, client: rig.harness.client, rolePass: rig.pass,
+		lane: roleLane{forwards: newRoleForwarder(*rig.deps.delivery), stopWatch: func() {}}}
+	past, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
+	go func() {
+		stopListener(rig.harness.config.logger, parts, listenerLoops{beforeKVLoopsWait: func() { past <- struct{}{} }})
+		stopped <- struct{}{}
+	}()
+	testwait.Eventually(t, "a new send to find no listener", func() bool {
+		late := encodedPass(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "late-"+id.New(), "after the stop")))
+		_, err := rig.ask(testwait.Context(t), late)
+		return errors.Is(err, natsgo.ErrNoResponders)
+	})
+	testwait.Quiet(t, "the stop to go past its hand-overs", past, 200*time.Millisecond, "a send still runs")
 	release()
 	receivePassed(t, "the send that ran at the stop", running).require(t, "the send that ran at the stop", http.StatusOK)
-	if !testwait.Receive(t, "the stop to end", stopped) {
-		t.Fatal("the stop ended before its last send")
-	}
+	testwait.Receive(t, "the stop to go past its hand-overs", past)
+	testwait.Receive(t, "the stop to end", stopped)
 }
 
 func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing.T) {
@@ -940,6 +1038,30 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		if held := rig.one(t, contracts.LegacyAgentSubject(next)); held.PayloadSummary != "the second sender's words" {
 			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", next, held.PayloadSummary)
 		}
+	})
+	t.Run("a forward of Dispatch's event, which then waits behind a kept one until the holder is silent", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		older, event := passEvent(passRole), passEvent(passRole)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+		rig.holdSendClock()
+		stored, release := rig.loseAForwardsAck(t)
+		request := passOf(t, passDispatch(), event)
+		answered := rig.start(t, request)
+		testwait.Receive(t, "the forward that is stored", stored)
+		rig.holdDrains(t)
+		if _, err := keepRoleMessage(*rig.deps.delivery, passRole, older, bus.Keep{}); err != nil {
+			t.Fatalf("keep the older event: %v", err)
+		}
+		release()
+		rig.awaitDrains(t, "the send to have started the lane's drain", 1)
+		rig.goesSilent()
+		testwait.Quiet(t, "the send's answer", answered, 3*publishRetryPause, "the holder may have the event, so nothing takes its place")
+		rig.sends.Advance(publishDeliveryWindow)
+		rig.requireMaybeStored(t, "the send", request, receivePassed(t, "the send", answered), outcomeBusUnavailable, sendDeliveryFailed)
+		requireInOrder(t, "the holder", rig.forwards(t, passHolder), event)
+		requireInOrder(t, "the lane", rig.keptCopies(t, passRole), older)
 	})
 	t.Run("a forward that the stream holds already and nobody can read", func(t *testing.T) {
 		t.Parallel()

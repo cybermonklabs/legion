@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -64,19 +66,21 @@ func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contra
 		}
 	case native.RoleCallerDaemon:
 		return func(held contracts.Envelope) bool {
-			return contracts.IsLegionDaemonKey(item.DedupeKey) && sameTextOfNoSession(item, held)
+			return contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessageOfNoSession(item, held)
 		}
 	case native.RoleCallerSession:
 		return func(held contracts.Envelope) bool {
-			return item.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameTextOfNoSession(item, held)
+			return item.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessageOfNoSession(item, held)
 		}
 	}
 	return nil
 }
 
-func sameTextOfNoSession(item, held contracts.Envelope) bool {
+func sameMessageOfNoSession(item, held contracts.Envelope) bool {
 	return held.Source == item.Source && held.SourceSession == "" &&
-		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload
+		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload &&
+		held.InReplyTo == item.InReplyTo && held.Supersedes == item.Supersedes &&
+		held.Urgency == item.Urgency && held.ExpectsReply == item.ExpectsReply
 }
 
 func namesMention(item contracts.Envelope, key string) bool {
@@ -176,6 +180,91 @@ func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 		return keptRoleCopy{}, err
 	}
 	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), retention)
+}
+
+type olderKept struct {
+	stored bus.StoredMessage
+	err    error
+}
+
+func (s *roleSend) behindKept(ctx context.Context) bool {
+	if s.vouched == nil {
+		return false
+	}
+	older, err := s.readOlderKept(ctx)
+	switch {
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		s.passUnreadKept(err)
+		return false
+	case err != nil:
+		if s.older == nil {
+			s.older = &olderKept{err: err}
+		}
+		return true
+	case older == nil:
+		s.older = nil
+		return false
+	}
+	s.older = older
+	if !s.handingOver {
+		s.handingOver = startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
+	}
+	return true
+}
+
+func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
+	cfg, lane := *s.d.delivery, keptLane{role: s.role}
+	head, err := readKeptLaneHead(ctx, cfg.client, lane)
+	if err != nil || !head.left {
+		return nil, err
+	}
+	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
+	s.searched = searched
+	if err != nil {
+		return nil, err
+	}
+	if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
+		return nil, nil
+	}
+	return &olderKept{stored: stored}, nil
+}
+
+func (s *roleSend) passUnreadKept(err error) {
+	s.older = nil
+	if s.warnedUnread {
+		return
+	}
+	s.warnedUnread = true
+	s.d.delivery.logger.LogEvent(slog.LevelWarn, "listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it",
+		slog.String("role", s.role), slog.String("event_id", s.item.EventID), slog.String("error", err.Error()))
+}
+
+func (s *roleSend) settleKeptCopy() bool {
+	if _, err := s.readOlderKept(s.ctx); errors.Is(err, bus.ErrUnreadableSubject) {
+		s.passUnreadKept(err)
+		startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
+		return true
+	}
+	return handOverKeptCopy(*s.d.delivery, s.role)
+}
+
+func (s *roleSend) reportOlderKept() {
+	if s.older == nil {
+		return
+	}
+	logger := s.d.delivery.logger
+	attrs := []slog.Attr{slog.String("role", s.role), slog.String("event_id", s.item.EventID)}
+	if s.older.err != nil {
+		logger.LogEvent(slog.LevelWarn, "listener role send ended because it could not read its role's kept messages",
+			append(attrs, slog.String("error", s.older.err.Error()))...)
+		return
+	}
+	if frame, err := roleframe.Read(s.older.stored.Data); err == nil {
+		attrs = append(attrs, slog.String("older_event_id", frame.Envelope().EventID))
+	}
+	logger.LogEvent(slog.LevelWarn, "listener role send ended behind an older message that is kept for its role",
+		append(attrs, slog.Uint64("older_sequence", s.older.stored.Sequence),
+			slog.Duration("older_age", s.d.delivery.now().Sub(keptCopyStart(s.older.stored))))...)
 }
 
 func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {

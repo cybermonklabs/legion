@@ -577,6 +577,27 @@ func TestNobodyWaitsForAPassAfterAConnectionWasLost(t *testing.T) {
 	}
 }
 
+func TestANextShiftWhoseStoresCloseAtOnceEndsNothing(t *testing.T) {
+	t.Parallel()
+	opened := make(chan struct{}, 64)
+	s := startChangedService(t, Values{}, leaves(8*time.Second), func(_ *service, shifts *Shifts) {
+		open, opens := shifts.Open, 0
+		shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+			stores, end, err := open(ctx, conn, calls, seen, owners, signals, logger)
+			if opens++; opens == 2 {
+				conn.Close()
+			}
+			opened <- struct{}{}
+			return stores, end, err
+		}
+	})
+	epoch := s.holds(t, "ses_holder")
+	for _, shift := range []string{"first", "second", "third"} {
+		testwait.Receive(t, "the stores of the "+shift+" shift", opened)
+	}
+	require.Equal(t, epoch, s.holds(t, "ses_holder"), s.logs.String())
+}
+
 func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {
 	t.Parallel()
 	var first *nats.Conn

@@ -253,7 +253,7 @@ func (on *shift) firstPass(ctx context.Context, last *shift) error {
 		}
 		done()
 	}()
-	return on.engine().Pass(ctx)
+	return on.stores.Load().engine.Pass(ctx)
 }
 
 func (on *shift) pass() {
