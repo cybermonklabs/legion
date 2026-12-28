@@ -5,11 +5,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -177,17 +179,39 @@ func TestADaemonsCleanStopRemovesOnlyARegistrationOfItsProjectOrOfNone(t *testin
 		t.Run(listed.name, func(t *testing.T) {
 			rig := listed.rig(t)
 			rig.broker.Says(daemon, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+			// register writes target's registration through the listener's own route: on the shared bearer
+			// when broker is false, else on a broker token of target that names projects.
+			register := func(t *testing.T, target string, broker bool, projects ...string) session.SessionEntry {
+				t.Helper()
+				if broker {
+					token := "access-token-of-" + target + "-for-" + strings.Join(projects, "-")
+					answer := sessionAnswer(target, "ada@example.com", rig.caller.JKT())
+					answer.Projects = projects
+					rig.broker.Says(token, answer)
+					requireStatus(t, rig.subscribe(t, token, target), http.StatusOK, "the registration of "+target+" on a broker token")
+				} else {
+					requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(target, "epoch-1")),
+						http.StatusOK, "the registration of "+target+" on the shared bearer")
+				}
+				entry := leaderEntry(t, rig, target)
+				if !entry.CredentialRecorded() || entry.BrokerToken != broker || !slices.Equal(entry.Projects, projects) {
+					t.Fatalf("control: %s's registration reads projects %v, broker token %t, recorded %t; want %v, %t, recorded",
+						target, entry.Projects, entry.BrokerToken, entry.CredentialRecorded(), projects, broker)
+				}
+				return entry
+			}
 			for name, projects := range map[string][]string{
-				"a private project's":                     {"PRIV"},
-				"a public project's":                      {"PUB"},
-				"the daemon's project's beside another's": {"INFRA", "PUB"},
+				"a private project's registration":                    {"PRIV"},
+				"a public project's registration":                     {"PUB"},
+				"a registration of the daemon's project and another":  {"INFRA", "PUB"},
+				"a registration of no project made on a broker token": nil,
 			} {
-				t.Run("the stop of "+name+" registration is refused and the registration stays", func(t *testing.T) {
+				t.Run("the stop of "+name+" is refused and the registration stays", func(t *testing.T) {
 					target := "ses_daemon_target_" + id.New()
-					rig.placeElsewhere(t, target, projects...)
-					refused(t, rig, target, "the INFRA daemon's clean stop of "+name+" registration")
+					register(t, target, true, projects...)
+					refused(t, rig, target, "the INFRA daemon's clean stop of "+name)
 					if !stands(t, rig, target) {
-						t.Fatalf("the INFRA daemon's refused clean stop removed %s registration %s", name, target)
+						t.Fatalf("the INFRA daemon's refused clean stop removed %s %s", name, target)
 					}
 				})
 			}
@@ -210,47 +234,129 @@ func TestADaemonsCleanStopRemovesOnlyARegistrationOfItsProjectOrOfNone(t *testin
 					t.Fatalf("the INFRA daemon's refused clean stop removed the narrowed registration %s", target)
 				}
 			})
+			t.Run("the stop of a bare record a role claim wrote over no registration is refused and the record stays", func(t *testing.T) {
+				target := "ses_daemon_bare_" + id.New()
+				if _, _, _, err := rig.deps.sessions.PutClearingGap(t.Context(), target, "shared-listener", true); err != nil {
+					t.Fatalf("write %s's bare record: %v", target, err)
+				}
+				entry, found, err := rig.deps.sessions.StoredByWriter(t.Context(), target)
+				if err != nil || !found || len(entry.Projects) != 0 || entry.BrokerToken || entry.CredentialRecorded() {
+					t.Fatalf("control: %s's record reads projects %v, broker token %t, recorded %t (found %t, %v); want none, false, unrecorded",
+						target, entry.Projects, entry.BrokerToken, entry.CredentialRecorded(), found, err)
+				}
+				refused(t, rig, target, "the INFRA daemon's clean stop of a bare record a role claim wrote")
+				if !stands(t, rig, target) {
+					t.Fatalf("the INFRA daemon's refused clean stop removed the bare record %s", target)
+				}
+			})
 			t.Run("the stop of a session with no registration is refused", func(t *testing.T) {
 				refused(t, rig, "ses_daemon_unregistered_"+id.New(), "the INFRA daemon's clean stop of a session with no registration")
 			})
-			t.Run("the stop of a registration whose projects change before the delete is refused and the registration stays", func(t *testing.T) {
-				target := "ses_daemon_moved_" + id.New()
-				rig.placeElsewhere(t, target, "PRIV")
-				restore := rig.deps.sessions.SetStoredByWriterSeamForTest(target,
-					session.SessionEntry{SessionID: target, MachineID: "shared-listener", Projects: []string{"INFRA"}}, true, nil)
-				refused(t, rig, target, "the INFRA daemon's clean stop of a registration read as INFRA's and deleted as PRIV's")
-				restore()
-				if !stands(t, rig, target) {
-					t.Fatalf("the INFRA daemon's refused clean stop removed PRIV's registration %s", target)
+			// rewrite registers target as first, deletes that registration, and registers it again as then,
+			// a second later; it answers both registrations as the leader read them.
+			type scope struct {
+				broker   bool
+				projects []string
+			}
+			rewrite := func(t *testing.T, target string, first, then scope) (session.SessionEntry, session.SessionEntry) {
+				t.Helper()
+				read := register(t, target, first.broker, first.projects...)
+				if err := rig.deps.sessions.Delete(t.Context(), target); err != nil {
+					t.Fatalf("delete %s's first registration: %v", target, err)
 				}
-			})
-			t.Run("the stop of a registration another project's later one replaces before the delete is refused and the registration stays", func(t *testing.T) {
-				target := "ses_daemon_replaced_" + id.New()
-				rig.placeElsewhere(t, target, "PRIV")
-				restore := rig.deps.sessions.SetStoredByWriterSeamForTest(target,
-					session.SessionEntry{SessionID: target, MachineID: "shared-listener", Projects: []string{"INFRA"}}, true, nil)
-				answer := rig.call(t, http.MethodDelete, daemon, "/v1/sessions/"+target+"?if_not_registered_after=1", "")
-				restore()
-				what := "the INFRA daemon's clean stop, dated before PRIV's registration, of a registration read as INFRA's"
-				requireStatus(t, answer, http.StatusForbidden, what)
-				if want := "this access token acts as session legion-daemon:INFRA, so it may not act as " + target; !strings.Contains(answer.Body.String(), want) {
-					t.Errorf("%s: body %s, want the binding refusal %q", what, answer.Body.String(), want)
+				if first.broker != then.broker {
+					// The operator's reset of the known-session record: the record keeps the principal that
+					// first registered the session, and refuses a registration on another credential.
+					known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+					if err != nil {
+						t.Fatalf("open %s: %v", bus.KnownSessionBucket, err)
+					}
+					if err := known.Delete(target); err != nil {
+						t.Fatalf("reset %s's known-session record: %v", target, err)
+					}
 				}
-				if !stands(t, rig, target) {
-					t.Fatalf("the INFRA daemon's refused clean stop removed PRIV's registration %s", target)
+				rig.harness.sessionClock.Advance(time.Second)
+				later := register(t, target, then.broker, then.projects...)
+				if later.UpdatedAt <= read.UpdatedAt {
+					t.Fatalf("control: the later registration was written at %d, not after the first at %d", later.UpdatedAt, read.UpdatedAt)
 				}
-			})
-			for name, projects := range map[string][]string{
-				"the daemon's project's alone": {"INFRA"},
-				"no project's":                 {},
+				return read, later
+			}
+			for _, row := range []struct {
+				name        string
+				first, then scope
+			}{
+				{"the daemon's project's, then another project's", scope{true, []string{"INFRA"}}, scope{true, []string{"PRIV"}}},
+				{"the daemon's project's, then no project's on the shared bearer", scope{true, []string{"INFRA"}}, scope{false, nil}},
+				{"no project's on the shared bearer, then the daemon's project's", scope{false, nil}, scope{true, []string{"INFRA"}}},
+				{"no project's on the shared bearer, then no project's on a broker token", scope{false, nil}, scope{true, nil}},
 			} {
-				t.Run("the stop of "+name+" registration removes it", func(t *testing.T) {
+				for _, dated := range []struct {
+					name  string
+					after bool
+				}{{"dated after the later registration", true}, {"dated before the later registration", false}} {
+					t.Run("the stop of a registration read as "+row.name+", "+dated.name+", is refused and the later registration stays", func(t *testing.T) {
+						target := "ses_daemon_changed_" + id.New()
+						first, later := rewrite(t, target, row.first, row.then)
+						moment := later.UpdatedAt - 1
+						if dated.after {
+							moment = later.UpdatedAt + 1
+						}
+						restore := rig.deps.sessions.SetStoredByWriterSeamForTest(target, first, true, nil)
+						answer := rig.call(t, http.MethodDelete, daemon, "/v1/sessions/"+target+"?if_not_registered_after="+strconv.FormatInt(moment, 10), "")
+						restore()
+						what := "the INFRA daemon's clean stop of a registration read as " + row.name + ", " + dated.name
+						requireStatus(t, answer, http.StatusForbidden, what)
+						if want := "this access token acts as session legion-daemon:INFRA, so it may not act as " + target; !strings.Contains(answer.Body.String(), want) {
+							t.Errorf("%s: body %s, want the binding refusal %q", what, answer.Body.String(), want)
+						}
+						if after := leaderEntry(t, rig, target); after.UpdatedAt != later.UpdatedAt || after.BrokerToken != later.BrokerToken || !slices.Equal(after.Projects, later.Projects) {
+							t.Fatalf("%s: the leader holds projects %v (broker token %t) written at %d, want the later registration's %v (%t) written at %d",
+								what, after.Projects, after.BrokerToken, after.UpdatedAt, later.Projects, later.BrokerToken, later.UpdatedAt)
+						}
+					})
+				}
+			}
+			t.Run("the stop of a registration of the daemon's project written again with the same scope before the delete goes by its moment", func(t *testing.T) {
+				own := scope{true, []string{"INFRA"}}
+				target := "ses_daemon_rewritten_" + id.New()
+				first, later := rewrite(t, target, own, own)
+				restore := rig.deps.sessions.SetStoredByWriterSeamForTest(target, first, true, nil)
+				answer := rig.call(t, http.MethodDelete, daemon, "/v1/sessions/"+target+"?if_not_registered_after="+strconv.FormatInt(later.UpdatedAt-1, 10), "")
+				restore()
+				requireStatus(t, answer, http.StatusOK, "the INFRA daemon's clean stop, dated before the later registration of the same scope")
+				if body := strings.TrimSpace(answer.Body.String()); body != `{"deleted":false,"reason":"the registration was written after the moment the delete belongs to"}` {
+					t.Errorf("the INFRA daemon's clean stop dated before the later registration of the same scope answered %s, want it kept for its time", body)
+				}
+				if !stands(t, rig, target) {
+					t.Fatalf("the INFRA daemon's clean stop dated before the later registration removed %s", target)
+				}
+				restore = rig.deps.sessions.SetStoredByWriterSeamForTest(target, first, true, nil)
+				answer = rig.call(t, http.MethodDelete, daemon, "/v1/sessions/"+target+"?if_not_registered_after="+strconv.FormatInt(later.UpdatedAt+1, 10), "")
+				restore()
+				requireStatus(t, answer, http.StatusOK, "the INFRA daemon's clean stop, dated after the later registration of the same scope")
+				if body := strings.TrimSpace(answer.Body.String()); body != `{"deleted":true}` {
+					t.Errorf("the INFRA daemon's clean stop dated after the later registration of the same scope answered %s, want deleted true", body)
+				}
+				if stands(t, rig, target) {
+					t.Fatalf("the INFRA daemon's clean stop of %s answered deleted, and the registration is still there", target)
+				}
+			})
+			for _, row := range []struct {
+				name     string
+				broker   bool
+				projects []string
+			}{
+				{"a registration of the daemon's project alone made on a broker token", true, []string{"INFRA"}},
+				{"a registration of no project made on the shared bearer", false, nil},
+			} {
+				t.Run("the stop of "+row.name+" removes it", func(t *testing.T) {
 					target := "ses_daemon_own_" + id.New()
-					rig.placeElsewhere(t, target, projects...)
+					register(t, target, row.broker, row.projects...)
 					answer := rig.call(t, http.MethodDelete, daemon, cleanStopPath(target), "")
-					requireStatus(t, answer, http.StatusOK, "the INFRA daemon's clean stop of "+name+" registration")
-					if !strings.Contains(answer.Body.String(), `"deleted":true`) {
-						t.Errorf("the INFRA daemon's clean stop of %s registration answered %s, want deleted true", name, answer.Body.String())
+					requireStatus(t, answer, http.StatusOK, "the INFRA daemon's clean stop of "+row.name)
+					if strings.TrimSpace(answer.Body.String()) != `{"deleted":true}` {
+						t.Errorf("the INFRA daemon's clean stop of %s answered %s, want deleted true", row.name, answer.Body.String())
 					}
 					if stands(t, rig, target) {
 						t.Fatalf("the INFRA daemon's clean stop of %s answered deleted, and the registration is still there", target)

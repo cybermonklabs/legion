@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -230,5 +231,38 @@ func TestAStopOfALiveRegistrationWhoseRecordNamesAnotherDeletesIt(t *testing.T) 
 	record, _, err := s.known.Read(ctx, stopScopeSession)
 	if err != nil || record.Scope == nil || record.Scope.Registration() != "admission-b" {
 		t.Errorf("the stopped session's record names registration %q (%v), want B's admission-b", record.Scope.Registration(), err)
+	}
+}
+
+func TestAnAdmittedStopJudgesTheRevisionItReadsAgainAfterALostDelete(t *testing.T) {
+	t.Parallel()
+	s := newStopScopeRig(t)
+	ctx := testwait.Context(t)
+	write := func(ctx context.Context, project string) error {
+		_, _, err := s.r.PutWithin(ctx, stopScopeSession, SessionEntry{MachineID: "edge-a", Projects: []string{project}, BrokerToken: true}, nil)
+		return err
+	}
+	if err := write(ctx, "INFRA"); err != nil {
+		t.Fatalf("write the INFRA registration: %v", err)
+	}
+	admitsInfra := func(entry SessionEntry) bool { return slices.Equal(entry.Projects, []string{"INFRA"}) }
+	replaced := false
+	replace := func(ctx context.Context, _ Stopping) error {
+		if replaced {
+			return nil
+		}
+		replaced = true
+		return write(ctx, "PRIV")
+	}
+	outcome, err := s.r.StopWithinAdmitted(ctx, stopScopeSession, DeleteConditions{}, admitsInfra, replace)
+	if !replaced {
+		t.Fatal("control: the stop deleted before its callback ran, so no registration replaced the one it read")
+	}
+	if !errors.Is(err, ErrStopNotAdmitted) {
+		t.Errorf("the stop of an INFRA registration that a PRIV one replaced before the delete answered %s, %v; want ErrStopNotAdmitted", outcome, err)
+	}
+	entry, found, err := s.r.StoredByWriter(ctx, stopScopeSession)
+	if err != nil || !found || !slices.Equal(entry.Projects, []string{"PRIV"}) {
+		t.Fatalf("after the refused stop the leader holds projects %v (found %t, %v), want the PRIV registration", entry.Projects, found, err)
 	}
 }

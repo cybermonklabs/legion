@@ -900,14 +900,20 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 }
 
 // daemonStopsWithin answers whether a Legion daemon's clean stop may remove entry: a registration
-// whose projects are exactly the daemon's one project, or one recorded as naming no project (a
-// session registered without a broker token). An entry that names no project and whose scope nothing
-// recorded, as a refused registration's narrowing leaves one (NarrowCredentialWithin), is held as a
-// private project's everywhere else (entryScope), so the stop is refused for it too.
+// whose projects are exactly the daemon's one project, or one made without a broker token and
+// recorded as naming no project. An entry that names no project because its broker token named none,
+// or because nothing recorded its scope (a refused registration's narrowing leaves one,
+// NarrowCredentialWithin), is refused.
 func daemonStopsWithin(r *http.Request, entry session.SessionEntry) bool {
 	caller, _ := brokerCaller(r)
 	scope := entryScope(entry)
-	return scope.known && (len(scope.projects) == 0 || slices.Equal(scope.projects, caller.Projects))
+	return scope.known && ((len(scope.projects) == 0 && !entry.BrokerToken) || slices.Equal(scope.projects, caller.Projects))
+}
+
+// sameStopScope answers whether two revisions of a registration have the scope a daemon's clean stop
+// judges: the same projects, the same broker-token mark, and the scope recorded in both or in neither.
+func sameStopScope(a, b session.SessionEntry) bool {
+	return a.BrokerToken == b.BrokerToken && entryScope(a).same(entryScope(b))
 }
 
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -941,6 +947,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
+		var first session.SessionEntry
 		if daemonStop {
 			stored, found, err := d.sessions.StoredByWriter(ctx, sessionID)
 			if err != nil {
@@ -951,6 +958,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 				writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
 				return
 			}
+			first = stored
 		}
 		_, entryErr := d.sessions.Get(sessionID)
 		held := entryErr == nil
@@ -973,7 +981,8 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		var admits func(session.SessionEntry) bool
 		if daemonStop {
-			admits = func(entry session.SessionEntry) bool { return daemonStopsWithin(r, entry) }
+			// first passed daemonStopsWithin, so a revision of its scope passes it too.
+			admits = func(entry session.SessionEntry) bool { return sameStopScope(first, entry) }
 		}
 		outcome, err := d.sessions.StopWithinAdmitted(ctx, sessionID, conditions, admits, copyScope)
 		if errors.Is(err, session.ErrStopNotAdmitted) {
