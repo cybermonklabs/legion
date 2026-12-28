@@ -3,11 +3,21 @@ import type { RoleMailCopy, RoleRefuseRequest } from "@legion/contracts/envoy-na
 
 export type RefusalReason = RoleRefuseRequest["reason"];
 
-export type RoleItem =
-  | { readonly kind: "copy"; readonly mail: RoleMailCopy; readonly envelope: Envelope }
-  | { readonly kind: "gap"; readonly at: number };
+interface CopyItem {
+  readonly kind: "copy";
+  readonly mail: RoleMailCopy;
+  readonly envelope: Envelope;
+}
 
-export type RoleWord = "handled" | "handled-before" | "not-now" | { readonly never: RefusalReason };
+interface GapItem {
+  readonly kind: "gap";
+  readonly at: number;
+}
+
+export type RoleItem = CopyItem | GapItem;
+
+export type GapWord = "handled" | "handled-before" | "not-now";
+export type RoleWord = GapWord | { readonly never: RefusalReason };
 
 export type HoldNotice =
   | { readonly kind: "held"; readonly epoch: bigint }
@@ -26,11 +36,10 @@ export interface RoleName {
   readonly project: string;
 }
 
-export interface RoleGiven {
-  readonly role: RoleName;
-  readonly item: RoleItem;
-  readonly answer: (word: RoleWord) => void;
-}
+export type RoleGiven = { readonly role: RoleName } & (
+  | (CopyItem & { readonly answer: (word: RoleWord) => void })
+  | (GapItem & { readonly answer: (word: GapWord) => void })
+);
 
 export type SessionNotice =
   | { readonly kind: "presence-silent"; readonly since: number }

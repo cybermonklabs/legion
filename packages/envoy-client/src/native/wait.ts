@@ -28,6 +28,10 @@ export function recall(wait: Wait, now: number): Wait {
   return call === undefined ? wait : { ...rest, tries: 0, until: now };
 }
 
+export function startAgain(wait: Wait, now: number): Wait {
+  return { ...wait, since: now };
+}
+
 export function isDue(wait: Wait, now: number): boolean {
   return now >= wait.until;
 }

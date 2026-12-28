@@ -11,6 +11,7 @@ import { RoleMail, type RoleMailOptions, type RoleWire } from "./role-mail";
 
 const AGAIN_FIRST_MS = 1_000;
 const AGAIN_MAX_MS = 30_000;
+const STOOD_MS = 10_000;
 
 export interface SignedIn {
   readonly connection: NatsConnection;
@@ -31,10 +32,14 @@ export interface RoleLinksOptions {
 interface Current {
   readonly link: RoleLink;
   readonly context: string;
+  readonly since: number;
   readonly unfollow: () => void;
 }
 
-type Mail = Pick<RoleMail, "up" | "down" | "rights" | "noRights" | "push">;
+type Mail = Pick<
+  RoleMail,
+  "up" | "heartbeatUp" | "down" | "rightsEnd" | "rights" | "noRights" | "push"
+>;
 
 export class RoleLinks implements RoleWire {
   readonly #options: RoleLinksOptions;
@@ -44,6 +49,7 @@ export class RoleLinks implements RoleWire {
   #current: Current | undefined;
   #connecting = false;
   #changed = false;
+  #rightsEnded = false;
   #tries = 0;
   #isOver = false;
   #cancelAgain: (() => void) | undefined;
@@ -81,15 +87,17 @@ export class RoleLinks implements RoleWire {
     this.#options.log("warn", `${what}: ${String(error)}`);
   }
 
-  async #connect(): Promise<void> {
+  async #connect(isLost = false): Promise<void> {
     this.#changed = true;
     if (this.#connecting) return;
     this.#connecting = true;
+    const { since = Number.NEGATIVE_INFINITY } = this.#current ?? {};
+    if (this.#clock.now() - since >= STOOD_MS) this.#tries = 0;
+    else if (isLost) await this.#pause();
     while (this.#changed && !this.#isOver) {
       this.#changed = false;
       try {
         this.#take(await this.#options.signIn());
-        this.#tries = 0;
       } catch (error) {
         this.#warn("the session has no connection for its roles, and dials again", error);
         this.#changed = true;
@@ -114,6 +122,7 @@ export class RoleLinks implements RoleWire {
 
   #take(signedIn: SignedIn): void {
     const { connection, rights, follow } = signedIn;
+    this.#rightsEnded = false;
     if (this.#isOver || rights === undefined) {
       connection.close().catch((error: unknown) => this.#warn("a connection did not close", error));
       if (this.#isOver) return;
@@ -131,7 +140,9 @@ export class RoleLinks implements RoleWire {
       process,
       presence: this.#presence,
       up: () => {
-        if (isCurrent()) this.#mail?.up();
+        if (!isCurrent()) return;
+        if (this.#rightsEnded) this.#mail?.heartbeatUp();
+        else this.#mail?.up();
       },
       down: () => {
         if (isCurrent()) this.#mail?.down();
@@ -144,11 +155,18 @@ export class RoleLinks implements RoleWire {
     void connection.closed().then(() => {
       if (!isCurrent()) return;
       this.#mail?.down();
-      void this.#connect();
+      void this.#connect(true);
     });
     const before = this.#current;
     const context = tokenAnswerContextId(rights, session);
-    this.#current = { link, context, unfollow: follow(() => void this.#connect()) };
+    const changed = () => {
+      if (isCurrent()) {
+        this.#rightsEnded = true;
+        this.#mail?.rightsEnd();
+      }
+      void this.#connect();
+    };
+    this.#current = { link, context, since: this.#clock.now(), unfollow: follow(changed) };
     if (before === undefined || before.context === context) {
       if (before !== undefined) this.#mail?.down();
       this.#mail?.up();

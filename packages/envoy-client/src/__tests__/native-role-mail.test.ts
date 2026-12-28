@@ -37,7 +37,7 @@ class Rig {
   constructor() {
     const host: RoleHost = {
       give: (given) => {
-        const name = given.item.kind === "gap" ? "gap" : given.item.mail.copy;
+        const name = given.kind === "gap" ? "gap" : given.mail.copy;
         this.seen.push(`give ${name}`);
         this.given.push(given);
         return this.onGive(given);
@@ -182,7 +182,7 @@ describe("a host", () => {
     const rig = new Rig();
     rig.onGive = ({ answer }) => answer("not-now");
     rig.holds(1, 2);
-    expect(rig.given.map(({ item }) => item.kind === "copy" && item.mail.copy)).toEqual(["m1"]);
+    expect(rig.given.map((given) => given.kind === "copy" && given.mail.copy)).toEqual(["m1"]);
   });
 
   test("whose give throws has not got the item, and gets it again", async () => {

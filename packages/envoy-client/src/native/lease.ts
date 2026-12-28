@@ -9,7 +9,7 @@ import type {
 import type { HoldNotice } from "./host";
 import { claimPause } from "./wait";
 
-const CLAIM_CAN_ARRIVE_MS = 11 * 60_000;
+const CLAIM_CAN_ARRIVE_MS = 12 * 60_000;
 const QUIET_MS = 60_000;
 const HOLDER_BY_MS = 5_000;
 

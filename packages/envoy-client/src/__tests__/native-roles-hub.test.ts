@@ -132,9 +132,9 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       session: SESSION,
       process: PRESENCE.client_instance_id,
       host: {
-        give: ({ item, answer }) => {
+        give: (item) => {
           given.push(item.kind === "copy" ? item.envelope.payload_summary : "gap");
-          setTimeout(() => answer("handled"), 1);
+          setTimeout(() => item.answer("handled"), 1);
         },
         tell: ({ role }, { kind }) => told.push(`${role} ${kind}`),
         tellSession: ({ kind }) => told.push(kind),

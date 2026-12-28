@@ -341,7 +341,7 @@ The end of the session's presence always keeps a share, since a start that comes
 A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
 After the word `lost`, the library claims the role only when the host asks for it again.
 
-The library calls `RoleHost.give` with one item of a role: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
+The library calls `RoleHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
 The calls of a role start in stored order, and at most 16 of them are open.
 The host answers each one through `answer`, once:
 
@@ -353,6 +353,9 @@ The host answers each one through `answer`, once:
 | `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
 
 A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role.
+
+A gap cannot be refused, so the type of its `answer` has no `never`.
+One that comes all the same counts as `not-now`: the gap comes again until the host has saved it, the role's later items wait behind it, and one error in the log says so.
 
 Two rules are the host's:
 
@@ -368,9 +371,10 @@ Two rules are the host's:
 | --- | --- |
 | `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it |
 | `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
-| `silent`, `answers` | The role has had no definite answer for two minutes, and has one again |
+| `silent`, `answers` | A call for the role has had no definite answer for two minutes, whatever the other calls have, and no call waits so long any more |
 
 `tellSession` does the same for the heartbeat: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
+Where the service refuses the end of the presence, the close goes on, and one line in the log says that the session can look alive for 300 seconds.
 `presence-unfit` names a field of the presence that the service cannot take, such as a directory that is too long, and the session is not present until the host gives one that fits.
 A title that does not fit is changed and a tmux place that does not fit is left out, each with a line in the log.
 None of these ends a role.

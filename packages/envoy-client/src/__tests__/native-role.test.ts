@@ -298,16 +298,34 @@ describe("a call without an answer", () => {
     expect(rig.answer("receipt", DONE).wait(MINUTE).since()).toEqual([]);
   });
 
-  test("C3: a receipt alone without an answer is no silence while the role has other answers", () => {
+  test("P5: a receipt alone without an answer is told, though the role has other answers", () => {
     const rig = new Rig().holds(1).word("m1", "handled");
     for (let i = 0; i < 8; i += 1) {
       rig.wait(MINUTE).on({ kind: "beat" });
       rig.answer("claim", HELD, 0);
       if (rig.timesOf("read").at(-1) === rig.now) rig.answer("read", mine(7n));
     }
-    expect(
-      rig.since().filter((what) => what.startsWith("told") || what.startsWith("line"))
-    ).toEqual([]);
+    const words = () =>
+      rig.since().filter((what) => what.startsWith("told") || what.startsWith("line"));
+    expect(words()).toEqual(["told silent", "line answer"]);
+    rig.answer("receipt", DONE);
+    expect(words()).toEqual(["told answers", "line answer moves"]);
+  });
+
+  test("a role that comes back after a loss is not silent for a pause from before it", () => {
+    const rig = new Rig().holds(1).word("m1", "handled");
+    rig.on({ kind: "push", epoch: 7n });
+    for (const verb of ["receipt", "catchup"] as const) {
+      rig.answer(verb, { result: "unavailable", retry_after_ms: 20 * MINUTE });
+    }
+    rig.wait(SECOND).on({ kind: "up" }).answer("claim", refused("s2"));
+    expect(rig.since()).toContain("told lost");
+    rig
+      .wait(10 * MINUTE)
+      .on({ kind: "want" })
+      .answer("claim", { ...HELD, holder_epoch: 9n });
+    expect(rig.since().filter((what) => what.startsWith("told"))).toEqual(["told held"]);
+    expect(rig.wait(2 * MINUTE).since()).toEqual(["told silent", "line pause"]);
   });
 
   test("A2: hours of unavailable cost no role, and the host hears it once", () => {

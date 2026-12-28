@@ -1,3 +1,4 @@
+import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts";
 import type { RoleLeaseRead, RoleReleaseMode } from "@legion/contracts/envoy-native";
 import { type NativeClock, systemClock } from "./clock";
 import {
@@ -90,9 +91,17 @@ export class RoleMail {
     this.#connected("up");
   }
 
+  heartbeatUp(): void {
+    this.#beat({ kind: "up" });
+  }
+
   down(): void {
-    this.#up = false;
     this.#beat({ kind: "down" });
+    this.rightsEnd();
+  }
+
+  rightsEnd(): void {
+    this.#up = false;
     for (const actor of this.#actors.values()) actor.on({ kind: "down" });
   }
 
@@ -208,6 +217,14 @@ export class RoleMail {
     else this.#options.log(LEVEL_OF[what], `${title} waits for ${waited} since ${from}`);
   }
 
+  #endRefused(code: string): void {
+    const live = SESSION_LIVE_WINDOW_MS / 1_000;
+    this.#options.log(
+      "warn",
+      `the service refused the end of the session's presence (${code}), so the session can look alive for ${live} seconds`
+    );
+  }
+
   #look(): void {
     for (const watcher of this.#watchers) watcher();
   }
@@ -254,9 +271,10 @@ export class RoleMail {
     if (send !== undefined) {
       const { beat } = send;
       try {
-        this.#dropBeat = this.#options.wire.beat(send.end, (answer) =>
-          this.#beatRoles({ kind: "answer", beat, answer })
-        );
+        this.#dropBeat = this.#options.wire.beat(send.end, (answer) => {
+          if (send.end && answer.result === "refused") this.#endRefused(answer.code);
+          this.#beatRoles({ kind: "answer", beat, answer });
+        });
       } catch (error) {
         this.#options.log("error", `the session's heartbeat failed: ${String(error)}`);
       }
@@ -269,10 +287,16 @@ export class RoleMail {
 
 const WAITS_FOR = {
   host: "its host",
+  "refused-gap": "its host to save a gap, which it answered with never",
   answer: "an answer of the service",
   pause: "the end of a pause that the service named",
 } as const;
-const LEVEL_OF = { host: "info", answer: "error", pause: "warn" } as const;
+const LEVEL_OF = {
+  host: "info",
+  "refused-gap": "error",
+  answer: "error",
+  pause: "warn",
+} as const;
 
 function titleOf({ role, project }: RoleName): string {
   return `role ${role} of ${project}`;

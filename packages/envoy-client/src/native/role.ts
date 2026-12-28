@@ -25,6 +25,7 @@ import {
   newHandOver,
   pushed,
   readWanted,
+  refusedGapSince,
   repeatRead,
   startRead,
   takeAnswer,
@@ -54,7 +55,7 @@ import {
   take,
   want,
 } from "./lease";
-import { ask, isDue, pause, recall, type Wait } from "./wait";
+import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
 export const LET_GO_MS = 4_000;
 const HOLDER_MS = 5_000;
@@ -106,7 +107,7 @@ export type RoleAct =
     };
 
 interface Standstill {
-  readonly what: "host" | "answer" | "pause";
+  readonly what: "host" | "refused-gap" | "answer" | "pause";
   readonly since: number;
 }
 
@@ -138,7 +139,6 @@ export interface Role {
   readonly endWaits: ReadonlyMap<string, Wait>;
   readonly letGoBy: number;
   readonly questions: readonly Question[];
-  readonly answeredAt: number;
   readonly silent: Standstill | undefined;
   readonly stuckHost: Standstill | undefined;
 }
@@ -165,7 +165,6 @@ export function newRole(inputs: RoleInputs): Role {
     endWaits: new Map(),
     letGoBy: 0,
     questions: [],
-    answeredAt: Number.NEGATIVE_INFINITY,
     silent: undefined,
     stuckHost: undefined,
   };
@@ -283,12 +282,22 @@ class Step {
     });
   }
 
+  #startWaitsAgain(): void {
+    const { readWait, endWaits } = this.#role;
+    const now = this.#now;
+    this.#set({
+      readWait: readWait && startAgain(readWait, now),
+      endWaits: new Map([...endWaits].map(([copy, wait]) => [copy, startAgain(wait, now)])),
+    });
+  }
+
   #changeLease(change: LeaseChange): void {
     this.#set({ lease: change.lease });
     for (const notice of change.tell) this.#tell(notice);
     if (change.mail === "hold") {
       this.#stopReading();
       this.#recallEndings();
+      if (!this.#role.mail.held) this.#startWaitsAgain();
       this.#set({ mail: hold(this.#role.mail), letGoBy: this.#now + LET_GO_MS });
     } else if (change.mail === "lose") {
       this.#stopReading();
@@ -323,10 +332,6 @@ class Step {
     if (isOfEpoch && answer.result === "superseded") this.#epochEnded("superseded");
   }
 
-  #definite(): void {
-    this.#set({ answeredAt: this.#now });
-  }
-
   #leaseAnswered(wait: Wait, answer: RoleAnswer): void {
     const now = this.#now;
     const { lease, inputs } = this.#role;
@@ -334,7 +339,6 @@ class Step {
       this.#set({ leaseWait: pause(answer.retry_after_ms, now, inputs.random, wait) });
       return;
     }
-    this.#definite();
     this.#set({ leaseWait: undefined });
     switch (lease.open?.verb) {
       case "claim":
@@ -370,7 +374,6 @@ class Step {
       this.#set({ readWait: pause(answer.retry_after_ms, now, inputs.random, wait) });
       return;
     }
-    this.#definite();
     this.#set({ readWait: undefined });
     if (answer.result === "page") {
       const { state, newer } = takePage(mail, after, answer, inputs.read);
@@ -393,7 +396,6 @@ class Step {
       this.#set({ endWaits });
       return;
     }
-    this.#definite();
     endWaits.delete(copy);
     this.#set({ endWaits });
     if (answer.result === "done") {
@@ -512,7 +514,7 @@ class Step {
     if (epoch === undefined || !this.#goesOn()) return;
     if (!mail.reading && readWanted(mail) === undefined) return;
     if (!this.#canGo(readWait)) return;
-    if (mail.reading) this.#set({ mail: repeatRead(mail) });
+    if (mail.reading) this.#set({ mail: repeatRead(mail, this.#role.after) });
     else {
       const { state, after } = startRead(mail);
       this.#set({ mail: state, after });
@@ -555,7 +557,7 @@ class Step {
   }
 
   #watch(): void {
-    const { silent, stuckHost, mail, lease } = this.#role;
+    const { silent, stuckHost } = this.#role;
     const nowSilent = this.#standstill(this.#serviceWait(), silent);
     if (nowSilent !== silent) {
       if (nowSilent === undefined) this.#tell({ kind: "answers" });
@@ -563,11 +565,7 @@ class Step {
       this.#line(nowSilent, silent);
       this.#set({ silent: nowSilent });
     }
-    const since = lease.epoch === undefined ? undefined : hostSince(mail);
-    const nowStuck = this.#standstill(
-      since === undefined ? undefined : { what: "host", since },
-      stuckHost
-    );
+    const nowStuck = this.#standstill(this.#hostWait(), stuckHost);
     if (nowStuck !== stuckHost) {
       this.#line(nowStuck, stuckHost);
       this.#set({ stuckHost: nowStuck });
@@ -582,14 +580,26 @@ class Step {
 
   #standstill(wait: Standstill | undefined, told: Standstill | undefined): Standstill | undefined {
     if (wait === undefined) return undefined;
-    const by = wait.since + SILENT_MS;
-    if (this.#now >= by) return told ?? wait;
-    this.#due.push(by);
-    return undefined;
+    const isRefusal = wait.what === "refused-gap";
+    const by = isRefusal ? wait.since : wait.since + SILENT_MS;
+    if (this.#now < by) {
+      this.#due.push(by);
+      return undefined;
+    }
+    return told !== undefined && (told.what === "refused-gap") === isRefusal ? told : wait;
+  }
+
+  #hostWait(): Standstill | undefined {
+    const { lease, mail } = this.#role;
+    if (lease.epoch === undefined) return undefined;
+    const refused = refusedGapSince(mail);
+    if (refused !== undefined) return { what: "refused-gap", since: refused };
+    const since = hostSince(mail);
+    return since === undefined ? undefined : { what: "host", since };
   }
 
   #serviceWait(): Standstill | undefined {
-    const { barred, leaseWait, readWait, endWaits, answeredAt, mail } = this.#role;
+    const { barred, leaseWait, readWait, endWaits, mail } = this.#role;
     if (barred) return undefined;
     let oldest: Wait | undefined;
     const ends = mail.endings.map(({ copy }) => endWaits.get(copy));
@@ -597,9 +607,6 @@ class Step {
       if (wait !== undefined && (oldest === undefined || wait.since < oldest.since)) oldest = wait;
     }
     if (oldest === undefined) return undefined;
-    return {
-      what: oldest.named ? "pause" : "answer",
-      since: Math.max(oldest.since, answeredAt),
-    };
+    return { what: oldest.named ? "pause" : "answer", since: oldest.since };
   }
 }

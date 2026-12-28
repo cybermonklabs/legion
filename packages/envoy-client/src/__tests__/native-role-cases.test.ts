@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  type CanonicalScope,
   type EnvoyPresence,
   encodeRoleCatchupAnswer,
   encodeRoleLeaseRead,
@@ -27,6 +28,7 @@ import {
 } from "../../test/native/role-bench";
 import { StandInBroker } from "../../test/native/stand-in-broker";
 import { brokerSignIn } from "../native/broker-sign-in";
+import type { SignedIn } from "../native/role-links";
 
 const again = (list: readonly string[]) => list.map((name) => `${name}, maybe again`);
 const NEVER = { never: { kind: "host_refused" } } as const;
@@ -401,6 +403,44 @@ describe("gaps", () => {
     await cutOff.run(1);
     expect(cutOff.hears()).toContain("gap 100");
   });
+
+  test("G4", async () => {
+    const bench = await held();
+    bench.host = (what) =>
+      what.startsWith("gap") ? { never: { kind: "host_refused" } } : "handled";
+    const role = bench.service.role("reviewer");
+    role.gapAt = 100;
+    bench.service.push("reviewer");
+    await bench.run(1);
+    bench.service.store("m1");
+    await bench.run(10 * MINUTE);
+    expect(bench.hears()).toEqual(Array.from({ length: 121 }, () => "gap 100"));
+    expect(bench.logged).toEqual([
+      expect.stringMatching(/^error: role reviewer of ACME .*to save a gap.*never/),
+    ]);
+    bench.record.clear();
+    bench.host = () => "handled";
+    await bench.run(20);
+    expect(bench.hears()).toEqual(["gap 100", "m1"]);
+    expect(bench.logged.slice(1)).toEqual([expect.stringContaining("moves again")]);
+    bench.service.push("reviewer");
+    await bench.run(10);
+    expect(bench.hears()).toEqual([]);
+  });
+
+  test("G4: a gap answered with never after a long wait has a line of its own", async () => {
+    const bench = await held();
+    bench.host = () => "open";
+    bench.service.role("reviewer").gapAt = 100;
+    bench.service.push("reviewer");
+    await bench.run(3 * MINUTE);
+    expect(bench.logged).toEqual([expect.stringContaining("waits for its host")]);
+    bench.answer("gap 100", { never: { kind: "host_refused" } });
+    await bench.run(1);
+    expect(bench.logged.slice(1)).toEqual([
+      expect.stringMatching(/^error: .*to save a gap.*never/),
+    ]);
+  });
 });
 
 describe("receipts", () => {
@@ -435,7 +475,8 @@ describe("receipts", () => {
     await bench.run(10 * MINUTE);
     bench.service.isSilentTo = () => false;
     await bench.run(7 * MINUTE);
-    expect([bench.service.waiting(), ...bench.hears()]).toEqual([0]);
+    expect(bench.service.waiting()).toBe(0);
+    expect(bench.hears()).toEqual(["reviewer silent", "reviewer answers"]);
   });
 
   test("C4", async () => {
@@ -738,6 +779,36 @@ describe("claims", () => {
     await again.run(5 * MINUTE);
     expect(isFree(again)).toBe(false);
     expect(again.hears()).toEqual(["reviewer held", "reviewer held"]);
+
+    for (const [lateBy, breaksEvery] of [
+      [599, undefined],
+      [300, 80],
+      [599, 80],
+    ] as const) {
+      for (const start of [1, 20, 40, 60, 80]) {
+        const late = newBench();
+        const { mail, ...program } = late.start({ roles: [] });
+        await late.run(start);
+        late.service.plan("claim", { request: { lateBy: lateBy * 1_000 } });
+        mail.want(REVIEWER);
+        await late.run(6);
+        void mail.release(REVIEWER, "release");
+        const until = late.now + 15 * MINUTE;
+        while (late.now < until) {
+          await late.run(breaksEvery ?? MINUTE);
+          if (breaksEvery === undefined) continue;
+          program.break();
+          await late.run(1);
+          program.comeBack();
+        }
+        expect([lateBy, breaksEvery, start, isFree(late)]).toEqual([
+          lateBy,
+          breaksEvery,
+          start,
+          true,
+        ]);
+      }
+    }
   });
 
   test("K10", async () => {
@@ -953,9 +1024,9 @@ describe("rights", () => {
     for (const [verb, during, after] of [
       ["claim", ["reviewer silent"], ["reviewer answers", "m2, maybe again"]],
       ["read", ["m2", "reviewer silent"], ["reviewer answers"]],
-      ["catchup", [], ["m2"]],
-      ["receipt", ["m2"], []],
-      [undefined, ["reviewer silent"], ["reviewer answers", "m2"]],
+      ["catchup", ["reviewer silent"], ["m2", "reviewer answers"]],
+      ["receipt", ["m2", "reviewer silent"], ["reviewer answers"]],
+      [undefined, ["reviewer silent"], ["m2", "reviewer answers"]],
     ] as const) {
       const bench = await heldWithOpen("m1");
       bench.host = () => "handled";
@@ -984,8 +1055,8 @@ describe("rights", () => {
     expect(bench.hears()).toEqual(["m17"]);
     await bench.run(1);
     bench.forgetAsked().program.signInAgain(MORE);
-    await bench.run(0.005);
     bench.answer("m2", "handled");
+    await bench.run(0.005);
     expect(bench.hears()).toEqual([]);
     await bench.run(1);
     expect(bench.asked("claim")).toEqual(["claim reviewer soft"]);
@@ -996,6 +1067,45 @@ describe("rights", () => {
     await bench.run(1);
     expect(bench.hears()).toEqual(["m19"]);
     expect([epochOf(bench), bench.service.waiting()]).toEqual([epoch, 0]);
+  });
+
+  test("A3: only the heartbeat uses the old connection while the sign-in for new rights waits", async () => {
+    for (const isBroken of [false, true]) {
+      const bench = newBench();
+      const old = bench.hub.connect();
+      let changed = () => {};
+      const signedIn = (connection: SignedIn["connection"], rights: CanonicalScope): SignedIn => ({
+        connection,
+        rights,
+        follow: (tell) => {
+          changed = tell;
+          return () => {};
+        },
+      });
+      const next = Promise.withResolvers<SignedIn>();
+      const signIns = [Promise.resolve(signedIn(old, rightsTo("ACME"))), next.promise];
+      bench.start({
+        signIn: () => signIns.shift() ?? Promise.reject(new Error("a third sign-in")),
+      });
+      await bench.run(1);
+      bench.hears();
+      changed();
+      if (isBroken) {
+        old.break();
+        await bench.run(1);
+        old.comeBack();
+        await bench.run(1);
+      }
+      bench.forgetAsked().service.store("m1");
+      bench.service.push("reviewer");
+      await bench.run(100);
+      expect(bench.asked("claim", "read", "catchup", "receipt")).toEqual([]);
+      expect(bench.asked("heartbeat").length).toBeGreaterThan(0);
+      expect(bench.hears()).toEqual([]);
+      next.resolve(signedIn(bench.hub.connect(), MORE));
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["m1"]);
+    }
   });
 
   test("A4", async () => {
@@ -1057,6 +1167,21 @@ describe("rights", () => {
     bench.service.store("m1");
     await bench.run(2 * MINUTE);
     expect(bench.hears()).toEqual(["m1"]);
+
+    for (const start of [1, 30, 60, 80]) {
+      const later = await held();
+      await later.run(start);
+      later.service.plan("claim", { request: { lateBy: 10 * MINUTE * 1_000 } });
+      later.program.signInAgain(MORE);
+      await later.run(1);
+      later.program.signInAgain(OTHERS);
+      await later.run(10 * MINUTE);
+      expect(later.service.role("reviewer").holder?.context).toBe(stale);
+      await later.run(3 * MINUTE);
+      later.service.store("m1");
+      await later.run(2 * MINUTE);
+      expect(later.hears()).toEqual(["m1"]);
+    }
 
     const back = await held();
     void back.program.mail.release(REVIEWER, "hand_back");
@@ -1187,6 +1312,38 @@ describe("the connection", () => {
       bench.forgetAsked().service.push("reviewer");
       await bench.run(MINUTE);
       expect(waits(bench.askedAt("catchup"))).toEqual([5 + random * 1.25]);
+    }
+    for (const verb of ["catchup", "receipt"]) {
+      const one = await heldWithOpen("m1");
+      one.service.isSilentTo = (text) => text.startsWith(verb);
+      one.answer("m1", "handled");
+      one.service.push("reviewer");
+      const from = new Date(one.clock.now()).toISOString().slice(0, 19);
+      await one.run(119);
+      expect([one.hears(), one.logged]).toEqual([[], []]);
+      await one.run(HOUR / 2);
+      expect(one.hears()).toEqual(["reviewer silent"]);
+      expect(one.logged).toEqual([
+        expect.stringMatching(new RegExp(`^error: .*an answer.*since ${from}`)),
+      ]);
+      one.service.isSilentTo = () => false;
+      await one.run(7 * MINUTE);
+      expect([one.hears(), one.service.waiting()]).toEqual([["reviewer answers"], 0]);
+    }
+    for (const changes of [false, true]) {
+      const named = await held();
+      const raw = encodeRoleCatchupAnswer({ result: "unavailable", retry_after_ms: 600_000 });
+      named.service.plan("catchup", { answer: { raw } });
+      named.service.store("m1");
+      await named.run(10);
+      if (changes) named.program.signInAgain(rightsTo("ACME", "OPS"));
+      await named.run(109);
+      expect([named.hears(), named.logged]).toEqual([[], []]);
+      await named.run(8 * MINUTE);
+      expect(named.hears()).toEqual(["reviewer silent"]);
+      expect(named.logged).toEqual([expect.stringMatching(/^warn: .*a pause that the service/)]);
+      await named.run(2 * MINUTE);
+      expect(named.hears()).toEqual(["m1", "reviewer answers"]);
     }
     const late = newBench();
     late.service.plan("claim", { answer: { lateBy: 3_000 } });
@@ -1370,6 +1527,60 @@ describe("the connection", () => {
     }
   });
 
+  test("P14: a server that takes each connection and ends it", async () => {
+    const bench = newBench();
+    let last: ReturnType<typeof bench.hub.connect> | undefined;
+    const dials: number[] = [];
+    bench.start({
+      signIn: async () => {
+        dials.push(bench.now);
+        const connection = bench.hub.connect();
+        last = connection;
+        if (bench.now < 10 * MINUTE) bench.clock.setTimer(5, () => void connection.close());
+        return { connection, rights: rightsTo("ACME"), follow: () => () => {} };
+      },
+      random: randomFrom(14),
+    });
+    await bench.run(119);
+    expect(bench.hears()).toEqual([]);
+    await bench.run(8 * MINUTE);
+    expect(bench.hears().sort()).toEqual(["presence-silent", "reviewer silent"]);
+    expect(bench.logged.filter((line) => line.startsWith("error: "))).toHaveLength(1);
+    await bench.run(MINUTE + 5);
+    expect(bench.hears().sort()).toEqual(["presence-answers", "reviewer answers", "reviewer held"]);
+    const pauses = waits(dials);
+    expect(Math.min(...pauses)).toBeGreaterThan(0.4);
+    expect(Math.max(...pauses)).toBeLessThanOrEqual(30.1);
+    expect(pauses.filter((pause) => pause > 15).length).toBeGreaterThan(15);
+
+    await bench.run(MINUTE);
+    const endsAt = bench.now;
+    void last?.close();
+    await bench.run(1);
+    expect(dials.at(-1)).toBeCloseTo(endsAt, 1);
+  });
+
+  test("P16", async () => {
+    const bench = await held();
+    bench.service.pageSize = 1;
+    for (let n = 0; n < 100; n += 1) bench.service.store("hidden", { about: "OPS", push: false });
+    bench.service.store("m1", { push: false });
+    for (let n = 0; n < 300; n += 1) {
+      bench.service.plan("catchup", { answer: { lateBy: 2_000 } });
+    }
+    bench.forgetAsked().service.push("reviewer");
+    for (let minute = 0; minute < 3; minute += 1) {
+      await bench.run(MINUTE);
+      bench.service.push("reviewer");
+    }
+    expect(bench.hears()).toEqual([]);
+    await bench.run(MINUTE);
+    expect(bench.hears()).toEqual(["m1"]);
+    await bench.run(10 * MINUTE);
+    const reads = bench.asked("catchup").filter((text) => text.endsWith(" after 0"));
+    expect(reads).toHaveLength(2);
+  });
+
   test("P15", async () => {
     const PLACE = {
       socket: "default",
@@ -1495,5 +1706,17 @@ describe("the end", () => {
     await stuck.run(3);
     expect(isFree(stuck)).toBe(true);
     expect(await taken).toBe("taken");
+  });
+
+  test("E4", async () => {
+    const bench = await held();
+    bench.service.plan("end", { answer: { refusal: { code: "bad_request" } } });
+    const start = bench.now;
+    const closed = bench.program.mail.close();
+    await bench.run(1);
+    await closed;
+    expect(bench.askedAt("end")).toEqual([expect.closeTo(start, 1)]);
+    expect(bench.logged).toEqual([expect.stringMatching(/^warn: .*bad_request.*300 seconds$/)]);
+    expect(bench.hub.connected).toBe(1);
   });
 });

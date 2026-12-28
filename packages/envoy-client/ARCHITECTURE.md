@@ -66,6 +66,9 @@ A lint rule in `biome.json` holds that.
 - A wait cannot be made without the time that ends it.
   A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
 
+- Each call to the service counts its own time without an answer.
+  An answer to another call is no progress for it: the heartbeat's `read` is answered every 90 seconds also while no mail comes and no receipt is taken.
+
 - The host's calls outlive a hold of the role, since a host can take minutes for one.
   They count among the 16 of the next hold, and a receipt for one names the epoch that is held when it goes.
 
@@ -79,9 +82,9 @@ A lint rule in `biome.json` holds that.
   So whatever the host is given after its "not now" was started with that answer known.
   The Go library, whose host answers from another thread, gives a number for this; here a host has nothing to compare.
 
-- A claim can reach the service up to 11 minutes after it was sent, since a connection of the service lives 10 minutes at most.
-  So for that long the session looks at each heartbeat for a lease that it does not know of, and keeps or releases it.
-  After a change of rights it claims again at each heartbeat for that long, since a late claim of the old rights would send the pushes to a name on which nobody listens.
+- A claim can reach the service a little more than 10 minutes after it was sent, since a connection of the service lives that long at most.
+  Heartbeats are 90 seconds apart, so the session looks for 12 minutes, at each heartbeat, for a lease that it does not know of, and keeps or releases it.
+  After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
 
 - Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
   Else the service gives the message to the next holder again.
@@ -103,6 +106,10 @@ A lint rule in `biome.json` holds that.
 - A connection and the rights that its calls state come from one token, so no call states the rights of another.
   A renewed token with the same rights keeps the connection, which comes back with it.
   One with other rights gets a connection of its own, since the subjects of a session name its rights, and the old connection ends only after the new one stands.
+  Until then only the heartbeat uses the old one: the roles stop as after a lost connection, so that the host gets nothing more that was read under rights that have ended.
+
+- A connection that ended for good within 10 seconds counts as an attempt that failed.
+  Else a server that takes each connection and ends it would be dialled without a pause.
 
 - A role call names the address of its answer, which the role service checks.
   A call to the read service names none: that service works the address out from the call's subject and its `request_id`, since a hub that splits the accounts hides from it where a given address leads.

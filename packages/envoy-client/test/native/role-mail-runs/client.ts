@@ -52,8 +52,9 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     },
   };
   const host: RoleHost = {
-    give: ({ role, item, answer }) => {
-      const l = letterOf(role);
+    give: (item) => {
+      const l = letterOf(item.role);
+      const answer = item.answer as (word: RoleWord) => void;
       const say = (word: Answer) => {
         if (word === "not now") putOffs[l] += 1;
         answer(WORDS[word]);

@@ -240,14 +240,17 @@ export class StandInRoleService {
     if (fault?.request === "lost") return;
     const respond = this.#answersAt(message, named);
     const serve = () => {
-      const raw = this.#serve(message, verb);
       const answer = fault?.answer;
+      const planned = typeof answer === "object" ? answer : undefined;
+      let notDone = this.instead?.(verb);
+      if (planned !== undefined && "raw" in planned) notDone = planned.raw;
+      if (planned !== undefined && "refusal" in planned) {
+        notDone = refusalOf(message, planned.refusal);
+      }
+      const said = notDone ?? this.#serve(message, verb);
       if (answer === "lost") return;
-      let said = this.instead?.(verb) ?? raw;
-      if (answer !== undefined && "raw" in answer) said = answer.raw;
-      if (answer !== undefined && "refusal" in answer) said = refusalOf(message, answer.refusal);
-      if (answer !== undefined && "lateBy" in answer) {
-        this.#clock.setTimer(answer.lateBy, () => respond(said));
+      if (planned !== undefined && "lateBy" in planned) {
+        this.#clock.setTimer(planned.lateBy, () => respond(said));
       } else respond(said);
     };
     if (fault?.request === undefined) serve();

@@ -30,6 +30,7 @@ interface Entry {
   readonly item: RoleItem;
   readonly place: Place;
   readonly since?: number;
+  readonly refused?: boolean;
 }
 
 export interface HandOver {
@@ -115,14 +116,11 @@ export function readWanted(state: HandOver): bigint | undefined {
 export function startRead(state: HandOver): { readonly state: HandOver; readonly after: bigint } {
   const after = readWanted(state);
   if (after === undefined) throw new Error("no read of the role's mail is due");
-  return {
-    after,
-    state: { ...state, reading: true, endedInRead: NONE, asked: false },
-  };
+  return { after, state: repeatRead({ ...state, reading: true }, after) };
 }
 
-export function repeatRead(state: HandOver): HandOver {
-  return { ...state, endedInRead: NONE, asked: false };
+export function repeatRead(state: HandOver, after: bigint): HandOver {
+  return { ...state, endedInRead: NONE, asked: state.asked && after !== 0n };
 }
 
 export function takePage(
@@ -261,8 +259,9 @@ export function takeAnswer(
   if (entry?.place.kind !== "open") return { state };
   const { item } = entry;
   const answered = { ...state, answeredAt: now };
-  if (word === "not-now") {
-    const row = replaced(state.row, index, { ...entry, place: PUT_OFF });
+  const refused = item.kind === "gap" && typeof word !== "string";
+  if (word === "not-now" || refused) {
+    const row = replaced(state.row, index, { ...entry, place: PUT_OFF, refused });
     const putOff = { ...answered, paused: true };
     const kept =
       item.kind === "gap" ||
@@ -293,6 +292,10 @@ export function ended(state: HandOver, copy: string): HandOver {
 export function hostSince(state: HandOver): number | undefined {
   const times = state.row.flatMap(({ since }) => (since === undefined ? [] : [since]));
   return times.length === 0 ? undefined : Math.min(...times);
+}
+
+export function refusedGapSince(state: HandOver): number | undefined {
+  return state.row.find(({ refused }) => refused)?.since;
 }
 
 export function hostIsDone(state: HandOver): boolean {

@@ -170,14 +170,15 @@ export class Bench {
 
   #host(): RoleHost {
     return {
-      give: ({ role, item, answer }) => {
-        const isGap = item.kind === "gap";
-        const what = isGap ? `gap ${item.at}` : item.envelope.payload_summary;
-        this.said.push(!isGap && item.mail.repeat ? `${what}, maybe again` : what);
+      give: (given) => {
+        const isGap = given.kind === "gap";
+        const what = isGap ? `gap ${given.at}` : given.envelope.payload_summary;
+        const answer = given.answer as (word: RoleWord) => void;
+        this.said.push(!isGap && given.mail.repeat ? `${what}, maybe again` : what);
         const known = this.record.get(what);
         const word =
           known === undefined ? this.host(what) : known === "handled" ? "handled-before" : known;
-        if (word === "throws") throw new Error(`the host fails at ${what} of ${role.role}`);
+        if (word === "throws") throw new Error(`the host fails at ${what} of ${given.role.role}`);
         if (word === "open") {
           this.open.set(what, answer);
           return;

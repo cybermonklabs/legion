@@ -279,12 +279,12 @@ describe("a claim", () => {
     expect(desk.told).toEqual(["lost s2", "held"]);
   });
 
-  test("rule 11: 11 minutes after the last claim no heartbeat asks for a role that is not held", () => {
+  test("rule 11: 12 minutes after the last claim no heartbeat asks for a role that is not held", () => {
     const desk = new Desk().someone("s2").start();
     desk.since();
     expect(
       desk
-        .wait(11 * MINUTE - 1)
+        .wait(12 * MINUTE - 1)
         .beat()
         .since()
     ).toEqual(["read"]);
@@ -549,13 +549,13 @@ describe("rights", () => {
     expect(desk.run().told).toEqual(["not-allowed", "held"]);
   });
 
-  test("A7: for 11 minutes after new rights each heartbeat claims a held role, and then it reads", () => {
+  test("A7: for 12 minutes after new rights each heartbeat claims a held role, and then it reads", () => {
     const desk = new Desk().start();
     desk.lease = rightsChanged(desk.lease, desk.now);
     desk.run().since();
     expect(
       desk
-        .wait(11 * MINUTE - 1)
+        .wait(12 * MINUTE - 1)
         .beat()
         .since()
     ).toEqual(["claim soft"]);

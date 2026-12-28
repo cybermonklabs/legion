@@ -172,9 +172,9 @@ authorization { users: [
       };
     };
     const host: RoleHost = {
-      give: ({ item, answer }) => {
+      give: (item) => {
         said.push(item.kind === "copy" ? item.envelope.payload_summary : "gap");
-        answer("handled");
+        item.answer("handled");
       },
       tell: (role, { kind }) => said.push(`${role.role} ${kind}`),
       tellSession: ({ kind }) => said.push(kind),

@@ -1,5 +1,5 @@
 import type { NativeClock } from "./clock";
-import type { RoleGiven, RoleHost } from "./host";
+import type { RoleHost, RoleWord } from "./host";
 import {
   newRole,
   openCalls,
@@ -107,13 +107,13 @@ export class RoleActor {
         break;
       case "give": {
         const { call, item } = act;
-        const answer: RoleGiven["answer"] = (word) => this.on({ kind: "word", call, word });
+        const answer = (word: RoleWord) => this.on({ kind: "word", call, word });
         const failed = (error: unknown) => {
           this.#options.failed("give", error);
           answer("not-now");
         };
         try {
-          host.give({ role: name, item, answer })?.catch(failed);
+          host.give({ role: name, ...item, answer })?.catch(failed);
         } catch (error) {
           failed(error);
         }
