@@ -390,3 +390,33 @@ test("a failed spawn starts no subagent, and an undated start is incomplete with
     { id: "undated-agent", state: "incomplete", title: "undated" },
   ])
 })
+
+function resumeLine(time: string): string {
+  return edited(only(multiAgent, '"id":"wait_1"'), time, (entry) => {
+    const item = collabItem(entry)
+    item["id"] = "resume_1"
+    item["tool"] = "resume_agent"
+    item["agents_states"] = { [RUSSELL]: "pending_init" }
+    entry.payload["started_at_ms"] = at(time) - 50
+    entry.payload["completed_at_ms"] = at(time)
+  })
+}
+
+test("resume_agent runs a multi-agent subagent again, and brings it back once its row has left", () => {
+  const same = watching(BEFORE_LINES)
+  same.feed(through(multiAgent, '"id":"wait_1"'))
+  expect(same.last().subagents[0]?.state).toBe("completed")
+  same.line(resumeLine("21:28:18.930"))
+  expect(same.last().subagents).toEqual([
+    { id: RUSSELL, startedAt: 1_798_493_298_602, state: "running", title: "Russell" },
+  ])
+
+  const later = watching(BEFORE_LINES)
+  later.feed(multiAgent)
+  later.line(edited(only(multiAgent, '"task_started"'), "21:30:00.000", () => {}))
+  expect(later.last().subagents).toEqual([])
+  later.line(resumeLine("21:30:00.200"))
+  expect(later.last().subagents).toEqual([
+    { id: RUSSELL, startedAt: at("21:30:00.150"), state: "running", title: "Russell" },
+  ])
+})

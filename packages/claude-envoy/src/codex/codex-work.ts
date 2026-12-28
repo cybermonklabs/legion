@@ -3,6 +3,7 @@ import {
   fields,
   firstLine,
   planFinished,
+  type SubagentStart,
   Subagents,
   text,
   WORK_ROWS_MAX,
@@ -81,6 +82,7 @@ export class CodexWork {
   readonly #deps: WorkDeps
   readonly #subagents: Subagents
   readonly #paths = new Map<string, string>()
+  readonly #spawned = new Map<string, Omit<SubagentStart, "at">>()
   #plan: readonly AgentStreamPlanEntry[] = []
   #changed = false
 
@@ -132,6 +134,7 @@ export class CodexWork {
 
   reset(): void {
     this.#paths.clear()
+    this.#spawned.clear()
     this.#plan = []
     this.#subagents.clear()
     this.#changed = false
@@ -164,10 +167,17 @@ export class CodexWork {
     if (item.tool === "spawn_agent" && !item.failed) {
       for (const agent of item.receivers) {
         const title = text(agent.nickname) ?? firstLine(item.prompt) ?? agent.id
-        this.#mark(this.#subagents.start(agent.id, { agent: text(agent.role), at: started, title }))
+        const launch = { agent: text(agent.role), title }
+        rememberBoundedEntry(this.#spawned, agent.id, launch, WORK_ROWS_MAX)
+        this.#mark(this.#subagents.start(agent.id, { ...launch, at: started }))
       }
     }
-    for (const { id, status } of item.states) this.#report(id, status, ended)
+    for (const { id, status } of item.states) {
+      const launch = this.#subagents.has(id) ? undefined : this.#spawned.get(id)
+      if (launch !== undefined && REPORTED[status] === "running") {
+        this.#mark(this.#subagents.start(id, { ...launch, at: started }))
+      } else this.#report(id, status, ended)
+    }
   }
 
   #activity(
