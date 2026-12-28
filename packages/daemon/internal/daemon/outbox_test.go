@@ -127,6 +127,7 @@ func TestOutboxFinishesMessageAlreadyPostedBeforeCrash(t *testing.T) {
 type outboxDispatch struct {
 	noArtifacts
 	issue            dispatch.Issue
+	shown            map[string]*dispatch.Issue
 	statuses         []string
 	handOvers        []string
 	handOverHook     func() error
@@ -181,11 +182,18 @@ func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispat
 func (d *outboxDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
+func (d *outboxDispatch) row(key string) *dispatch.Issue {
+	if row, held := d.shown[key]; held && key != d.issue.Key {
+		return row
+	}
+	return &d.issue
+}
+
+func (d *outboxDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	if d.issueRead != nil {
 		d.issueRead()
 	}
-	return d.issue, d.getErr
+	return *d.row(key), d.getErr
 }
 
 func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
@@ -196,8 +204,9 @@ func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, st
 	d.statuses = append(d.statuses, status)
 	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
 	if d.statusApplied {
-		d.issue.Status = status
-		d.issue.LastSeq++
+		row := d.row(issue.Key)
+		row.Status = status
+		row.LastSeq++
 	}
 	return dispatch.Issue{}, d.statusErr
 }
@@ -230,6 +239,13 @@ func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, statu
 	d.handOvers = append(d.handOvers, fmt.Sprintf("%s %s %v", issue.Key, status, issue.Labels))
 	if d.handOverHook != nil {
 		return d.handOverHook()
+	}
+	if d.statusApplied && d.statusErr == nil {
+		row := d.row(issue.Key)
+		row.Status, row.LastSeq = status, row.LastSeq+1
+		if !row.HandedOver {
+			row.HandedOver, row.Labels = true, append(slices.Clone(row.Labels), dispatch.LegionLabel)
+		}
 	}
 	return d.statusErr
 }
