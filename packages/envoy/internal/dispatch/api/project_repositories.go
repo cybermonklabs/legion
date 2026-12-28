@@ -18,8 +18,6 @@ import (
 
 const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
-const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
-
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
 // ServiceSubject identifies a verified service account by subject and issuer name. The issuer
@@ -29,44 +27,59 @@ type ServiceSubject struct {
 	Issuer, Subject string
 }
 
+// serviceList names the service-account setting whose subjects a verified service-account token
+// may call a route as (servesServiceToken), as a fact of the route's caller kind
+// (callerKindFacts.services). Its zero value names none, so while any setting names a subject, such
+// a token is refused on the route.
+type serviceList int
+
+const (
+	serviceListNone serviceList = iota
+	// serviceListProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS.
+	serviceListProjectRepositoryReaders
+	// serviceListAccessAccounts is DISPATCH_ACCESS_ACCOUNTS.
+	serviceListAccessAccounts
+	// serviceListPrivacyStores is DISPATCH_PRIVACY_STORES, whose routes admit only a listed store's
+	// token even while no setting names a subject.
+	serviceListPrivacyStores
+	// serviceListSessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS.
+	serviceListSessionMoveConsumers
+	serviceListCount
+)
+
 type serviceSubjectList struct {
-	entries []ServiceSubject
-	stores  PrivacyStores
-	routes  []string
+	entries       []ServiceSubject
+	stores        PrivacyStores
+	heldWhenEmpty bool
 }
 
-var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
+type serviceSubjectLists [serviceListCount]serviceSubjectList
 
-func (s *server) serviceSubjectLists() [4]serviceSubjectList {
-	return [...]serviceSubjectList{
-		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
-		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
-		{stores: s.deps.PrivacyStores, routes: privacyStoreRoutes},
-		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
+func (s *server) serviceSubjectLists() serviceSubjectLists {
+	return serviceSubjectLists{
+		serviceListProjectRepositoryReaders: {entries: s.deps.ProjectRepositoryReaders},
+		serviceListAccessAccounts:           {entries: s.deps.AccessAccounts},
+		serviceListPrivacyStores:            {stores: s.deps.PrivacyStores, heldWhenEmpty: true},
+		serviceListSessionMoveConsumers:     {entries: s.deps.SessionMoveConsumers},
 	}
 }
 
-func listsAnySubject(lists []serviceSubjectList) bool {
-	return slices.ContainsFunc(lists, func(list serviceSubjectList) bool { return len(list.entries) > 0 || len(list.stores) > 0 })
+func (lists *serviceSubjectLists) anySubject() bool {
+	return slices.ContainsFunc(lists[:], func(list serviceSubjectList) bool { return len(list.entries) > 0 || len(list.stores) > 0 })
 }
 
-func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer, subject string) bool {
-	route := routeName(ctx)
-	if !listsAnySubject(lists) && !slices.Contains(privacyStoreRoutes, route) {
+func servesServiceToken(served serviceList, lists serviceSubjectLists, issuer, subject string) bool {
+	list := lists[served]
+	if !lists.anySubject() && !list.heldWhenEmpty {
 		return issuer == ""
 	}
 	pair := ServiceSubject{Issuer: issuer, Subject: subject}
-	for _, list := range lists {
-		if slices.Contains(list.routes, route) && (slices.Contains(list.entries, pair) || list.stores[pair] != "") {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list.entries, pair) || list.stores[pair] != ""
 }
 
-func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) decideServiceToken(served serviceList, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(privacyStoreRoutes, routeName(r.Context())) {
+		if lists := s.serviceSubjectLists(); !lists.anySubject() && !lists[served].heldWhenEmpty {
 			handler(w, r)
 			return
 		}

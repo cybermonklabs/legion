@@ -412,12 +412,16 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	row := func(method, pattern string, caller callerKind, scope writeScope, sight sightClass) apiRoute {
 		return mountRow(routeRow{Method: method, Pattern: pattern, Caller: callerRule{Kind: caller}, Scope: scope, Sight: sight, Versions: onlyV2})[0]
 	}
+	session := func(route apiRoute) apiRoute {
+		route.ProjectOf = projectPathSession
+		return route
+	}
 	reach := func(pattern string, admins bool) apiRoute {
 		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, Sight: sightPath,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
 	}
-	privacyReach := func(pattern string) apiRoute {
-		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerPrivacyStore}, Sight: sightPath,
+	privacyReach := func(pattern string, caller callerKind) apiRoute {
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: caller}, Sight: sightPath,
 			PrivacyStoresReach: true, Versions: onlyV2})[0]
 	}
 	for _, rule := range []struct {
@@ -437,16 +441,16 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightPath), "a project's write states sightUntilPrivate"},
 		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightOwn),
 			row(http.MethodGet, "/me/widgets", callerSignedIn, "", sightOwn), "its path names a project's row"},
-		{"an open-only row names no row", row(http.MethodPost, "/agents/{session_id}/artifacts", callerSignedIn, scopeSession, sightOpenOnly),
-			row(http.MethodPost, "/agents/{session_id}/artifacts", callerSignedIn, scopeSession, sightPath), "which sightOpenOnly serves"},
+		{"an open-only row names no row", session(row(http.MethodPost, "/agents/{session_id}/artifacts", callerSignedIn, scopeSession, sightOpenOnly)),
+			session(row(http.MethodPost, "/agents/{session_id}/artifacts", callerSignedIn, scopeSession, sightPath)), "which sightOpenOnly serves"},
 		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightFiltered),
 			row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightPath), "which sightFiltered serves"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
-		{"a privacy store reaches only privacy-state routes", privacyReach("/projects/{key}/issues"),
-			privacyReach(projectPrivacyStatePattern), "PrivacyStoresReach is permitted only"},
+		{"a privacy store reaches only privacy-state routes", privacyReach("/projects/{key}/issues", callerSignedIn),
+			privacyReach(projectPrivacyStatePattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
