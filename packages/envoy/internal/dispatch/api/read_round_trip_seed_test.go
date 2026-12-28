@@ -50,11 +50,14 @@ var roundTripCorpusParts = []func(t *testing.T, handler http.Handler, served *se
 		seed := newRoundTripSeed(t, handler, served, database, n)
 		seed.copyKinds(t, database, "ask reply", "backlink", "comment reply")
 		copyRoundTripRewordings(t, database, seed.askID, seed.handled, n, func(i int) string { return seed.body("wording", i) })
+		seed.analyze(t, database)
 		roundTripSeeds[n] = seed
 	},
 	func(t *testing.T, handler http.Handler, served *server, database *store.Store, n int) {
-		roundTripSeedOf(t, n).secondPart(t, handler, database)
+		seed := roundTripSeedOf(t, n)
+		seed.secondPart(t, handler, database)
 		awaitBackgroundWrites(t, served)
+		seed.analyze(t, database)
 	},
 	func(t *testing.T, handler http.Handler, _ *server, database *store.Store, n int) {
 		seed := roundTripSeedOf(t, n)
@@ -153,6 +156,16 @@ func (s *roundTripSeed) copyKinds(t *testing.T, database *store.Store, names ...
 	}
 }
 
+func (s *roundTripSeed) analyze(t *testing.T, database *store.Store) {
+	t.Helper()
+	if s.n == s.handled {
+		return
+	}
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "analyze"); err != nil {
+		t.Fatalf("analyze the corpus of %d items: %v", s.n, err)
+	}
+}
+
 func (s *roundTripSeed) secondPart(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	n, body := s.n, s.body
@@ -205,9 +218,7 @@ func (s *roundTripSeed) finish(t *testing.T, handler http.Handler, database *sto
 	c.oneKind = seedRoundTripBlockKinds(t, handler, s.heavy, body("one kind", 0), false)
 	c.bothKinds = seedRoundTripBlockKinds(t, handler, s.heavy, body("both kinds", 0), true)
 	if n > s.handled {
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "analyze"); err != nil {
-			t.Fatalf("analyze the corpus of %d items: %v", n, err)
-		}
+		s.analyze(t, database)
 		for _, kind := range s.items {
 			for at, reads := range kind.reads {
 				label := kind.name
