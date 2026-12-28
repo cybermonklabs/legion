@@ -4022,8 +4022,9 @@ async function identityPlaces(
   identities: string,
   uuids: readonly string[],
 ): Promise<[string, number | null][]> {
-  const lines = (await readFile(identities, "utf8").catch(() => "")).split("\n")
-  return lines.flatMap((line) => {
+  const text = await readFile(identities, "utf8").catch(() => "")
+  const written = text.slice(0, text.lastIndexOf("\n") + 1)
+  return written.split("\n").flatMap((line) => {
     if (line === "") return []
     const { place, uuid } = JSON.parse(line) as { place?: number; uuid: string }
     return uuids.includes(uuid) ? [[uuid, place ?? null] as [string, number | null]] : []
