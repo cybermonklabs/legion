@@ -67,6 +67,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
+	defer authTimeOf(ctx).span()()
 	rows, err := reader.q.Query(ctx, `select plan, row, effect, reversal
 		from going_plan_landings where run_id = $1::uuid and (plan, row) in
 		(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
@@ -410,6 +411,7 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 }
 
 func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) error {
+	defer authTimeOf(ctx).span()()
 	if effect.Kind == "suggestion" {
 		if effect.Artifact == "" {
 			return planTargetRefusal()

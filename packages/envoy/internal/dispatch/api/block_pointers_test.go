@@ -270,6 +270,24 @@ func testAWriteRefusesABlockPointerOutsideItsIssueOrDocument(t *testing.T) {
 	}
 }
 
+func issueTreeNeedsCreatableSince(t *testing.T) int {
+	t.Helper()
+	var shipped pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &shipped); err != nil {
+		t.Fatal(err)
+	}
+	creates := 0
+	for _, typ := range shipped.Types {
+		if needs, declared := typ.Attributes.Lookup("needs"); typ.Name == "plan_task" && declared {
+			creates = needs.IssueTreeCreatableSince
+		}
+	}
+	if creates <= pmdoc.BuiltSchemaVersion() {
+		t.Fatalf("plan_task.needs creates issue-tree needs from %d, want a version above this build's %d", creates, pmdoc.BuiltSchemaVersion())
+	}
+	return creates
+}
+
 //nolint:paralleltest // it installs the following release's block schema while writing the plans.
 func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	handler, database := blockIndexHandler(t)
@@ -349,21 +367,8 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	expectRefusal(t, "the reader introduces no qualified need", insertNeed(root, rootNeeds),
 		http.StatusBadRequest, "INVALID_OP", "cannot introduce")
 
-	var shipped pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &shipped); err != nil {
-		t.Fatal(err)
-	}
-	creates := 0
-	for _, typ := range shipped.Types {
-		if needs, declared := typ.Attributes.Lookup("needs"); typ.Name == "plan_task" && declared {
-			creates = needs.IssueTreeCreatableSince
-		}
-	}
-	if creates <= pmdoc.BuiltSchemaVersion() {
-		t.Fatalf("plan_task.needs creates issue-tree needs from %d, want a version above this build's %d", creates, pmdoc.BuiltSchemaVersion())
-	}
 	var writer pmdoc.BlockSchema
-	if err := json.Unmarshal(manifestAsOf(t, creates), &writer); err != nil {
+	if err := json.Unmarshal(manifestAsOf(t, issueTreeNeedsCreatableSince(t)), &writer); err != nil {
 		t.Fatal(err)
 	}
 	restore, err := pmdoc.SetBlockSchemaForTest(writer)

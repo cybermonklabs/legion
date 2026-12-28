@@ -129,7 +129,9 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.EnvoyUnavailable, "Dispatch cannot verify that the session is live")
 		return
 	}
+	stop := authTimeOf(ctx).span()
 	session, err := s.deps.Envoy.LiveMoveRegistration(ctx, actor.ID)
+	stop()
 	if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
 		writeError(w, r, apicode.EnvoyUnavailable, "Dispatch cannot verify that the session is live")
 		return

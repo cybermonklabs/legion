@@ -220,6 +220,7 @@ func (s *server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, err
 	if access.SeesEveryRow(viewer) {
 		return ids, nil
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id
 		from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
 		where e.issue_key is null and e.artifact_id is null or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`

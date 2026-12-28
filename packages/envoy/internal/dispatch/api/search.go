@@ -1794,6 +1794,9 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
+	if s.keepLosingKeywordRead {
+		keywordRead = context.WithoutCancel(keywordRead)
+	}
 	clock := s.clock()
 	started := clock.Now()
 	deadline := started.Add(cmp.Or(s.searchFallbackBudget, s.statementBound()))

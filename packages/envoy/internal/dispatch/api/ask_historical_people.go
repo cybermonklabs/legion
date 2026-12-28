@@ -26,6 +26,7 @@ func (s *server) leaveOutPastWaitingOn(ctx context.Context, asks []model.Ask, at
 	if len(ids) == 0 {
 		return nil
 	}
+	defer authTimeOf(ctx).span()()
 	current := asof.WithoutCut(ctx)
 	pool := s.deps.Store.Pool
 	rows, err := pool.Query(current, `

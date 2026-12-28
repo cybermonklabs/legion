@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -190,6 +191,8 @@ type callerWorld struct {
 	tour                           *routeTour
 	listener                       *httptest.Server
 	signIns                        map[string]*callerWorld
+	registry                       *metrics.Registry
+	upgradeDone                    chan struct{}
 }
 
 var callerQuiet = slog.New(slog.DiscardHandler)
@@ -217,8 +220,10 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	stream := agentstream.NewMemory()
 	stream.SetHistory(plannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
 		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, plannerSessionID)))
+	registry := metrics.New()
 	drive.rig = newBrokerTokenRigOn(t, testServerOptions{
 		store:                    raw,
+		metrics:                  registry,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
 		searchItemsWorkerRuns:    true,
@@ -274,7 +279,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	}
 	world := &callerWorld{
 		server: server, handler: drive.rig.handler, database: raw, deps: drive.rig.deps, served: drive.rig.served,
-		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive,
+		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive, registry: registry,
 	}
 	world.equip(t, service, iap)
 	return world
@@ -317,8 +322,10 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		iap:    iap.identity(database),
 		header: &onePrincipalIdentity{header: headerIdentity(database), login: tourPrincipalLogin, principal: tourPrincipal},
 	}
+	registry := metrics.New()
 	handler, traced, deps, served := newRegisteredTestServer(t, testServerOptions{
 		store:                    database,
+		metrics:                  registry,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
 		envoyURL:                 listenerURL,
@@ -365,7 +372,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	}
 	world := &callerWorld{
 		server: server, handler: handler, database: traced, deps: deps, served: served,
-		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour,
+		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour, registry: registry,
 	}
 	world.equip(t, service, iap)
 	return world
@@ -391,11 +398,12 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 		if name == "iap" {
 			deps.Identity = identities.iap
 		}
+		deps.Metrics = metrics.New()
 		mux := http.NewServeMux()
 		served := register(mux, w.served.lifetime, deps)
 		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		copy := *w
-		copy.handler, copy.served, copy.deps = mux, served, deps
+		copy.handler, copy.served, copy.deps, copy.registry = mux, served, deps, deps.Metrics
 		selected = &copy
 		w.signIns[name] = selected
 	}
@@ -493,7 +501,16 @@ func callerAppKey(t *testing.T) string {
 func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *callerIAP) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
-	w.listener = httptest.NewServer(w.handler)
+	w.upgradeDone = make(chan struct{}, 1)
+	w.listener = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		defer func() {
+			select {
+			case w.upgradeDone <- struct{}{}:
+			default:
+			}
+		}()
+		w.handler.ServeHTTP(rw, r)
+	}))
 	testcleanup.Add(t, w.listener.Close)
 	if created := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": callerOtherProject, "name": "The other project",

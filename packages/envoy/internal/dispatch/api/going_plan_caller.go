@@ -253,7 +253,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		landing.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
-	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	answer := a.s.serveGoingWrite(withoutAuthTime(ctx), caller, calls[0], mutation)
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
