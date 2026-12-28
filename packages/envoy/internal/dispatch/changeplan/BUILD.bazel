@@ -23,6 +23,7 @@ go_library(
 go_test(
     name = "changeplan_test",
     srcs = [
+        "faults_test.go",
         "planner_test.go",
         "requests_test.go",
         "turns_test.go",
