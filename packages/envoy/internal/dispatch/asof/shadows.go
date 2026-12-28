@@ -242,15 +242,14 @@ func (own postStates) stateAtCut(cut string) string {
 }
 
 func listedPostAtCut(state string) string {
-	return `select (known.state->>0)::boolean as created, newest.payload,
-			rewrite.id as rewrite_id, rewrite.created_at as rewritten_at, (known.state->>3)::bigint as rows_before
-		from (select ` + state + ` as state offset 0) known
-		left join lateral (
-			select e.payload from public.events e where e.id = (known.state->>1)::bigint limit 1
-		) newest on true
-		left join lateral (
-			select e.id, e.created_at from public.events e where e.id = (known.state->>2)::bigint limit 1
-		) rewrite on true`
+	return `select known.created, newest.payload, rewrite.id as rewrite_id, rewrite.created_at as rewritten_at, known.rows_before
+		from (
+			select (held.state->>0)::boolean as created, (held.state->>1)::bigint as newest,
+				(held.state->>2)::bigint as rewrite, (held.state->>3)::bigint as rows_before
+			from (select ` + state + ` as state offset 0) held offset 0
+		) known
+		left join lateral (select e.payload from public.events e where e.id = known.newest limit 1) newest on true
+		left join lateral (select e.id, e.created_at from public.events e where e.id = known.rewrite limit 1) rewrite on true`
 }
 
 type itemList struct {
@@ -278,6 +277,8 @@ func (l *itemList) idsIn(sql string) string {
 
 // member writes one jsonb object from the id of each listed item to its state, which stateOf reads by its key. A row
 // for each item would have to be joined, and PostgreSQL expects so few of them that it can read them all for each row.
+// What reads a state casts its parts behind an offset 0: under the policy on events, a comparison with an expression may
+// search no index.
 func (l *itemList) member(ids, cut string) string {
 	listed := `(select listed.ids from ` + l.name + `_ids listed)`
 	return l.name + `_ids as materialized (select ` + ids + ` as ids),

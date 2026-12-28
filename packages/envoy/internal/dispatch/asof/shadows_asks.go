@@ -105,11 +105,12 @@ func asksShadow(cut string) string {
 }
 
 func listedAsksShadow(cut string) string {
-	return asksShadowOf(`(select (known.state->>1)::bigint as id where known.state->>1 is not null)`,
-		`cross join lateral (select `+listedAsks.stateOf("a.id", cut)+` as state offset 0) known
-	cross join lateral (
-		select e.payload from public.events e where e.id = (known.state->>0)::bigint limit 1
-	) s`)
+	return asksShadowOf(`(select known.handed_back as id where known.handed_back is not null)`,
+		`cross join lateral (
+		select (held.state->>0)::bigint as newest, (held.state->>1)::bigint as handed_back
+		from (select `+listedAsks.stateOf("a.id", cut)+` as state offset 0) held offset 0
+	) known
+	cross join lateral (select e.payload from public.events e where e.id = known.newest limit 1) s`)
 }
 
 func asksShadowOf(handedBack, stateOfEach string) string {

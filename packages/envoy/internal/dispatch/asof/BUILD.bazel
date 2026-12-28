@@ -30,6 +30,7 @@ go_test(
         "absent_fields_test.go",
         "bind_test.go",
         "cut_test.go",
+        "event_calls_test.go",
         "events_shadow_test.go",
         "indexes_test.go",
         "issue_needs_test.go",

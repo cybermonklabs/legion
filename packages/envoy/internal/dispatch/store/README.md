@@ -210,7 +210,6 @@ A migration that locks one table or view sets `lock_timeout` to at most 3 s befo
 A migration that locks several never waits: one `lock table … nowait` takes them all before any other lock, and the runner tries again 200 ms after a refusal (`pgmigrate.LockRefusedRetryPause`).
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
-`TestAReleaseGetsItsLocksBesideItsReadersAndSavers`, built with the tag `rehearsal`, runs a release's migrations beside table locks that were sampled in production, and its comment gives the command.
 
 Content protection columns are nullable, have no default and precede every stamper that can read them.
 Before the stampers are installed, earlier builds write their original columns and existing authorization still applies.

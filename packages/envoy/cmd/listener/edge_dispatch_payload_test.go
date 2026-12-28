@@ -719,6 +719,11 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 										if !authorized && row.hideBy {
 											wantBy = model.Actor{Kind: "system", ID: "dispatch"}
 										}
+										for _, want := range []*model.Actor{&wantActor, &wantBy} {
+											if !authorized && want.Act != nil && want.Act.Session == daemon.ID {
+												want.Act = &model.ActorAct{Session: "dispatch"}
+											}
+										}
 										wantPayload := map[string]json.RawMessage{}
 										if err := json.Unmarshal([]byte(payloadJSON(t, event.Payload)), &wantPayload); err != nil {
 											t.Fatal(err)

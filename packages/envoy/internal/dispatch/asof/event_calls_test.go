@@ -106,7 +106,7 @@ func TestAReadThatListsItsItemsFindsTheirStatesInOneCall(t *testing.T) {
 			"2026-11-01T00:00:31Z": 0, "2026-11-01T01:40:27Z": 200, "2026-11-01T01:40:28Z": 200,
 			"2026-11-01T06:05:00Z": 410, "2026-11-10T00:00:00Z": 410,
 		}},
-		{askStateKeys, `select a.handed_back_reply_id::text from asks a where a.handed_back_reply_id is not null order by 1`, asked, asof.ListAsks, 410, map[string]int{
+		{askStateKeys, `select a.handed_back_reply_id::text from asks a where a.handed_back_reply_id is not null order by 1`, asked, asof.ListAsks, 10, map[string]int{
 			"2026-11-01T06:05:00Z": 0, "2026-11-10T00:00:00Z": 10,
 		}},
 		{commentStateKeys, `select to_jsonb(c)::text from comments c where ` + firstForty + ` order by c.id`, posted, asof.ListComments, 730, map[string]int{
@@ -133,6 +133,15 @@ func TestAReadThatListsItsItemsFindsTheirStatesInOneCall(t *testing.T) {
 		cut := mustCut(t, "2026-11-10T00:00:00Z")
 		if calls := callsAt(t, w, cut, read.function, all); calls != 1 {
 			t.Errorf("%s with its items listed calls %s %d times, want once", read.statement, read.function, calls)
+		}
+		bound, err := asof.Bind(all, cut)
+		if err != nil {
+			t.Fatalf("Bind(%q): %v", all, err)
+		}
+		for _, node := range explaintest.Nodes(t, planAsRequest(t, w, bound)) {
+			if node.Relation == "events" && node.Type == "Seq Scan" {
+				t.Errorf("%s with its items listed searches no index of events under the policies: %s", read.statement, node)
+			}
 		}
 		if calls := callsAt(t, w, cut, read.function, read.statement); calls < read.perItem {
 			t.Errorf("control: %s without a list calls %s %d times, want at least the %d of its items", read.statement, read.function, calls, read.perItem)
