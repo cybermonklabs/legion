@@ -1032,10 +1032,8 @@ func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision ui
 	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (struct{}, error) {
-			_, err := kv.streams.PublishMsg(sends, msg)
-			return struct{}{}, err
-		})
+		_, err := kv.streams.PublishMsg(sends, msg)
+		return struct{}{}, err
 	})
 	return kvAnswer(key, mapKVRevisionMismatch(legacyAnswer(err)))
 }
