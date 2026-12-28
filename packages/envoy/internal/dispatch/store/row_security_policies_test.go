@@ -205,7 +205,7 @@ func rowSecurityPolicyTransaction(t *testing.T) (pgx.Tx, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	readerExec(t, tx, viewerFunctionTablesSQL)
+	readerExec(t, tx, viewerFunctionTables)
 	for _, path := range []string{"migrations/20261225163000_request_roles.up.sql", "migrations/20261225163001_viewer_functions.up.sql"} {
 		ddl, err := migrationFiles.ReadFile(path)
 		if err != nil {

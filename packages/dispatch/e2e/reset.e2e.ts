@@ -162,50 +162,21 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
           returning id
       ) select id from written`
     );
-    const commentSource = `select coalesce((select to_jsonb(s) from comment_list_mark_sources s
-      where s.artifact_id = '${artifactId}' and s.comment_id = '${commentId}'), 'null'::jsonb)`;
-    const expectedCommentSource = {
-      issue_key: null,
-      artifact_id: artifactId,
-      comment_id: commentId,
-      project_key: "RSET",
-      owner: null,
-      parties: null,
-      target_project_keys: [],
-      target_owner_required: false,
-      target_parties: [],
-      reader_person: null,
-    };
-    expect(
-      JSON.parse(await sql(commentSource)),
-      "before the reset, the real comment has a retained source with its complete protection"
-    ).toEqual(expectedCommentSource);
     await sql(
       "begin",
       `update comments set body = 'Retained reset comment changed' where id = '${commentId}'`
     );
-    const queuedSource = await sql(
-      `select jsonb_build_object('kind', s.kind, 'artifact_id', s.artifact_id,
-          'item_id', s.item_id, 'project_key', q.project_key,
-          'before_project', s.source_before->>'project_key',
-          'after_project', s.source_after->>'project_key',
-          'retained_search', s.old_search <> ''::tsvector and s.old_search = q.old_search)
-        from search_term_queue_sources s join search_term_queue q using (id)
-        where s.xid = pg_current_xact_id() and s.kind = 'comment' and s.item_id = '${commentId}'`
+    const queued = await sql(
+      `select jsonb_build_object('kind', q.kind, 'item_id', q.item_id, 'project_key', q.project_key,
+          'old_words', q.old_search <> ''::tsvector)
+        from search_term_queue q where q.kind = 'comment' and q.item_id = '${commentId}'
+        order by q.id desc limit 1`
     );
     await sql("commit");
     expect(
-      JSON.parse(queuedSource),
-      "the comment edit queues its actual old search vector and source protection before a worker can drain it"
-    ).toEqual({
-      kind: "comment",
-      artifact_id: artifactId,
-      item_id: commentId,
-      project_key: "RSET",
-      before_project: "RSET",
-      after_project: "RSET",
-      retained_search: true,
-    });
+      JSON.parse(queued),
+      "the comment edit queues its old search vector with its project before a worker can drain it"
+    ).toEqual({ kind: "comment", item_id: commentId, project_key: "RSET", old_words: true });
     const commentSeq = await sql(
       `select seq from comment_list_marks where artifact_id = '${artifactId}' and comment_id = '${commentId}'`
     );
@@ -280,54 +251,17 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       "the reset removed the comment that supplied the retained mark"
     ).toBe("0");
     expect(
-      JSON.parse(await sql(commentSource)),
-      "after the reset, the deleted comment's retained source still has its complete protection"
-    ).toEqual(expectedCommentSource);
-    expect(
-      JSON.parse(
-        await sql(`select coalesce((select to_jsonb(s) from comment_list_mark_scopes s
-          where s.artifact_id = '${artifactId}'), 'null'::jsonb)`)
-      ),
-      "the reset retained the deleted document's list scope"
-    ).toEqual({
-      issue_key: null,
-      artifact_id: artifactId,
-      project_key: "RSET",
-      owner: null,
-      parties: null,
-    });
-    expect(
-      JSON.parse(
-        await sql(`select coalesce((select to_jsonb(m) - 'seq' from comment_list_marks m
-          where m.artifact_id = '${artifactId}' and m.comment_id = '${commentId}'), 'null'::jsonb)`)
-      ),
-      "the deferred deletion mark keeps the deleted comment's source and copied protection"
-    ).toEqual({
-      ...expectedCommentSource,
-      copied_project_keys: [],
-      copied_owner_required: false,
-      copied_parties: [],
-      copied_reader_people: [],
-    });
-    expect(
-      JSON.parse(
-        await sql(`select coalesce((select to_jsonb(w) - 'seq' from comment_watermarks w
-          where w.artifact_id = '${artifactId}'), 'null'::jsonb)`)
-      ),
-      "the deferred deletion watermark keeps the deleted list's protection"
-    ).toEqual({
-      issue_key: null,
-      artifact_id: artifactId,
-      project_key: "RSET",
-      owner: null,
-      parties: null,
-    });
-    expect(
       await sql(`select m.seq > ${commentSeq} and m.seq = w.seq
         from comment_list_marks m join comment_watermarks w using (artifact_id)
         where m.artifact_id = '${artifactId}' and m.comment_id = '${commentId}'`),
       "the reset's commit advanced the deleted comment's mark and watermark together"
     ).toBe("t");
+    expect(
+      await sql(`select m.project_key || ' ' || w.project_key
+        from comment_list_marks m join comment_watermarks w using (artifact_id)
+        where m.artifact_id = '${artifactId}' and m.comment_id = '${commentId}'`),
+      "the deleted comment's mark and its list's watermark keep the project of the deleted document"
+    ).toBe("RSET RSET");
     expect(
       JSON.parse(
         await sql(`select coalesce((select jsonb_build_object('artifact_id', removed.artifact_id,
@@ -345,11 +279,6 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       ),
       "the retained document, version and comment-owner revisions have the reset's actual removal as their source"
     ).toEqual({ artifact_id: artifactId, document: true, version: true, owner: true });
-    expect(
-      await sql(`select count(*) from search_term_queue_sources
-        where issue_key = '${pairsIssue}' or artifact_id = '${artifactId}'`),
-      "the reset left no queued search-source residue for the scenario's issue or document"
-    ).toBe("0");
     await expect
       .poll(() => sql(`select count(*) from pg_stat_activity where pid = ${pid}`), {
         message: `the reset ended the abandoned backend ${pid}`,

@@ -6,7 +6,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
 bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
-bazel test //bazel/go:go_name_lists_test                            # one shell harness
+bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its six parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
@@ -19,6 +19,21 @@ The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
+
+The Linux helper in `tools/ci-retire` retires completed temporary inventory and selector work without changing the trusted checkout, caches or completion records.
+It records an inventory's original raw Bazel workspace, output base and server only when that inventory invokes raw Bazel.
+When no outer raw invocation occurs, it removes the validated temporary source and scratch without starting Bazel to query or expunge an output base.
+The selector's batch output needs no live server, but its registered source and output identities still need to match before removal.
+Cleanup refuses uncertain ownership or a live owned process.
+The command exits with the first eligible failure it observes: a signal, the work's exit, a terminal setup failure or a cleanup failure.
+A stored initialization or registration refusal becomes eligible when the lifetime adopts it after work has completed.
+Settlement covers the command's own session.
+Cleanup stops the inventory's own server.
+Callers must keep detached readers and nested servers' files outside the scratch being retired.
+Server registration has a five-second acceptance and Git-command deadline.
+The registry validates one registration at a time, and waiting for another validation counts against that deadline.
+A claimed registration finishes its reads before its caller can begin cleanup; that deadline does not make synchronous filesystem reads interruptible.
+
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
@@ -61,6 +76,7 @@ Each security-definer function of schema `public` executable by `dispatch_app` t
 At process end, a listed owner-run function still fails on any whole read or execution error, defers only `found no row`, `also reads the table itself` and dynamic SQL to its catalogue proof (counted as `N proved by the function catalogue`), and an unlisted owner-run function fails by name.
 A call finds a row when an index scan fetches a live row (`idx_tup_fetch`), with index-only scans off for the calls: the entries that an index returns (`idx_tup_read`) include those of rows that an earlier proof rolled back.
 A name that stands only in a string literal counts as a reached table or function only where a reached function builds SQL.
+A body of language `sql` is parsed, so a parameter that has the name of a table is no reached table.
 A whole read that `indexExceptions` names by its table and its function, with a reason and the bound of the table's size, is no fault at process end or in the catalogue proof.
 The report names the paths it cannot observe, including triggers, policy-only calls and separate server processes.
 

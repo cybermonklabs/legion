@@ -63,6 +63,7 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		setSearchReader(t, ctx, tx, everyProjectViewer)
 		read, err := readBM25ForTest(ctx, tx, searchParameters{text: c.q, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, time.Minute)
 		_ = tx.Rollback(ctx)
 		if err != nil {
@@ -176,7 +177,7 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
 	_, names := parameters.bm25Read(path)
-	if strings.Contains(read, searchOwnerReplacement) {
+	if strings.Contains(read, searchOwnerReplacement) || strings.Contains(read, searchLabelReplacement) {
 		read = expandSearchCandidateStatements(t, ctx, tx, read)
 	}
 	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names)...)

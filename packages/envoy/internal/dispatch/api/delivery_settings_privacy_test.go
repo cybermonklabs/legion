@@ -178,6 +178,9 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 					}
 					wantStatus(t, "mounted settings reader as "+login, response, http.StatusOK)
 					raw = response.Body.Bytes()
+				} else if login == accessRestricted {
+					assertRelationshipDeliveryViewRefusal(t, f.handler, p.view, login)
+					continue
 				} else {
 					raw = readRelationshipDeliveryView(t, f.handler, p.view, login)
 				}
@@ -448,6 +451,10 @@ func TestDeliverySettingsPrivacyKeepsMissingAndInvalidHTTPAnswers(t *testing.T) 
 				livePipelineView(&at),
 			} {
 				client.send(t, deliverySubscribe(view.Kind, view))
+				if login == accessRestricted {
+					client.refusal(t, view.Kind, "RESTRICTED_MEMBER")
+					continue
+				}
 				client.refusal(t, view.Kind, "DELIVERY_NOT_CONFIGURED")
 			}
 			for _, test := range []struct {
@@ -540,6 +547,10 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	view := livePipelineView(&at)
 	var unchanged map[string]any
 	for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+		if login == accessRestricted {
+			assertRelationshipDeliveryViewRefusal(t, f.handler, view, login)
+			continue
+		}
 		response := readRelationshipDeliveryView(t, f.handler, view, login)
 		answer := decodeDeliveryPrivacyBody[map[string]any](t, response)
 		assertDeliveryPrivacyKeys(t, answer, "days", "computed_at", "pr_checks", "staging_e2e", "staging_apply", "production_apply", "merge_to_production", "opened_to_merge", "targets", "freshness")
@@ -690,6 +701,10 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	attributedAt := at.Add(time.Second)
 	attributedView := livePipelineView(&attributedAt)
 	for _, login := range []string{accessFull, accessRestricted, accessOwner, accessFull, accessRestricted} {
+		if login == accessRestricted {
+			assertRelationshipDeliveryViewRefusal(t, f.handler, attributedView, login)
+			continue
+		}
 		response := readRelationshipDeliveryView(t, f.handler, attributedView, login)
 		answer := decodeDeliveryPrivacyBody[deliveryPipelineResponse](t, response)
 		wantCount, wantURL := 49, "https://github.com/acme/widgets/actions/runs/1001"
@@ -742,6 +757,10 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	retargetedAt := at.Add(2 * time.Second)
 	retargetedView := livePipelineView(&retargetedAt)
 	for _, login := range []string{accessFull, accessRestricted, accessOwner, accessFull, accessRestricted} {
+		if login == accessRestricted {
+			assertRelationshipDeliveryViewRefusal(t, f.handler, retargetedView, login)
+			continue
+		}
 		response := readRelationshipDeliveryView(t, f.handler, retargetedView, login)
 		answer := decodeDeliveryPrivacyBody[deliveryPipelineResponse](t, response)
 		if answer.PRChecks.Run.Total.N != 50 {
@@ -799,6 +818,11 @@ func TestDeliveryTimelineAndMeasuresMatchProductionBeforeProjectingJobNames(t *t
 	measures := measuresRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "")
 	var unchangedTimeline, unchangedMeasures map[string]any
 	for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+		if login == accessRestricted {
+			assertRelationshipDeliveryViewRefusal(t, f.handler, timeline, login)
+			assertRelationshipDeliveryViewRefusal(t, f.handler, measures, login)
+			continue
+		}
 		response := readRelationshipDeliveryView(t, f.handler, timeline, login)
 		body := decodeDeliveryPrivacyBody[deliveryTimelineWithMeasures](t, response)
 		if len(body.Runs) != 2 || body.Runs[0].ID != 943 || body.Runs[1].ID != 944 {
@@ -917,6 +941,11 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 		timeline := timelineRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+query)
 		measures := measuresRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+query)
 		for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+			if login == accessRestricted {
+				assertRelationshipDeliveryViewRefusal(t, f.handler, timeline, login)
+				assertRelationshipDeliveryViewRefusal(t, f.handler, measures, login)
+				continue
+			}
 			response := readRelationshipDeliveryView(t, f.handler, timeline, login)
 			body := decodeDeliveryPrivacyBody[deliveryTimelineWithMeasures](t, response)
 			count := 1

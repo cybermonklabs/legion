@@ -497,16 +497,16 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 			}
 			_, err := tx.Exec(t.Context(), `
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-					owner, subject_parties, reader_person, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required, copied_reader_people)
+					owner, subject_parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
 				values ('attribute', 'claim/serves-person-shadow', 'attribute', 'author', 'live',
 					'{"kind":"block[]","name":"serves","store_name":"serves","position":0,"targets":["callout","person_only"]}'::jsonb,
 					now(), '{"kind":"user","id":"alice"}', 0,
-					'person:alice', '{person:alice}', 'alice', '{}', false, '{}', false, '{}');
+					'person:alice', '{person:alice}', '{}', false, '{}', false);
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted,
-					owner, parties, reader_person, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required, copied_reader_people)
+					owner, parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
 				values ('attribute', 'claim/serves-person-shadow', 'attribute_of', 'supertag', 'claim',
 					now(), '{"kind":"user","id":"alice"}', 0, null, true,
-					'person:alice', '{person:alice}', 'alice', '{}', false, '{}', false, '{}');
+					'person:alice', '{person:alice}', '{}', false, '{}', false);
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 				values ('attribute', 'claim/unfilled_attr', 'attribute', 'project', 'live', '{"kind":"block[]","name":"unfilled_attr","store_name":"unfilled_attr","position":0,"targets":["unfilled_only"]}'::jsonb, now(), '{"kind":"system","id":"block-schema-seed"}', 0);
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)

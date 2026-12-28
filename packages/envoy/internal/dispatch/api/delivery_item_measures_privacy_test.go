@@ -69,6 +69,10 @@ func TestDeliveryLiveMeasuresExcludeHiddenItemClaimsFromDerivedValues(t *testing
 					}
 					for _, view := range []DeliveryLiveView{measuresRange(from, to, ""), timelineRange(from, to, "")} {
 						t.Run(view.Kind, func(t *testing.T) {
+							if reader.login == accessRestricted {
+								assertRelationshipDeliveryViewRefusal(t, f.handler, view, reader.login)
+								return
+							}
 							raw := readRelationshipDeliveryView(t, f.handler, view, reader.login)
 							var answer deliveryMeasuresResponse
 							if view.Kind == deliveryLiveTimeline {

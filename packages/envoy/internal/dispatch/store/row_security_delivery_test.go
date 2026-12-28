@@ -1,7 +1,6 @@
 package store
 
 import (
-	"io/fs"
 	"maps"
 	"slices"
 	"testing"
@@ -33,13 +32,7 @@ func TestDeliveryRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			held, err := fs.ReadFile(Migrations(), stage.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(held) != rendered {
-				t.Fatalf("the fixed %s migration differs from the canonical renderer", stage.name)
-			}
+			matchContentMigration(t, stage.path, rendered)
 		})
 	}
 }

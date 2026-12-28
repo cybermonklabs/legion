@@ -12,147 +12,109 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func mintSessionWriter(t *testing.T, rig *privateProjectRig, person, project string) string {
-	t.Helper()
-	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
-		"name": "session-writer-" + person, "projects": []string{project}, "scopes": []string{model.ScopePerson},
-	}, person)
-	requireTaken(t, "mint the single-project session writer", minted, http.StatusCreated)
-	return decodeBody[agentTokenResponse](t, minted).Token
-}
-
-func requireStoredSessionComment(t *testing.T, rig *privateProjectRig, id, project, person string) {
-	t.Helper()
-	var held *string
-	var parties []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select project_key, parties from comments where id = $1`, id).Scan(&held, &parties); err != nil {
-		t.Fatal(err)
-	}
-	if deref(held) != project || person != "" && !slices.Contains(parties, "person:"+person) {
-		t.Fatalf("stored comment %s: project=%q parties=%v; want project=%q person=%q", id, deref(held), parties, project, person)
-	}
-}
-
 func TestALimitedMembersWordsStayInTheirProjectAfterAColleagueUsesTheSession(t *testing.T) {
-	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
-	const writerPerson = "carol@example.com"
-	seedMember(t, rig.database, rig.deps, writerPerson, "full", "")
-	file := uploadConversationFile(t, rig, writerPerson, "shared-writer.txt", "A conversation file for its participants.")
+	listener := newRoleRouteListener(t)
+	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
+	const carol = "carol@example.com"
 	requireTaken(t, "place the session in its first broker project", rig.send(t, scopedToken, http.MethodGet, "/api/v1/whoami", nil), http.StatusOK)
-	seedMember(t, rig.database, rig.deps, writerPerson, "restricted", privateTestProject)
-	carol := mintSessionWriter(t, rig, writerPerson, privateTestProject)
-	const words = "Carol's words belong only to her writing project."
-	id := createdID(t, agentRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+file.Artifact.ID+"/comments", map[string]any{
-		"body": words, "actor": model.Actor{Kind: "session", ID: brokerTestSession},
-	}, carol))
-	requireStoredSessionComment(t, rig, id, privateTestProject, "")
+	seedMember(t, rig.database, rig.deps, carol, "restricted", privateTestProject)
 	seedMember(t, rig.database, rig.deps, "dave", "full", "")
-	dave := mintPersonalToken(t, rig.handler, "dave", "colleague-session-user", nil).Token
-	createdID(t, agentRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+file.Artifact.ID+"/comments", map[string]any{
-		"body": "Dave uses the same session under a different credential.", "actor": model.Actor{Kind: "session", ID: brokerTestSession},
-	}, dave))
+	requireProject := func(id, want string) {
+		t.Helper()
+		var held *string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select project_key from messages where id = $1`, id).Scan(&held); err != nil || deref(held) != want {
+			t.Fatalf("the reply %s is stored in project %q (%v), want %q", id, deref(held), err, want)
+		}
+	}
+	reply := func(person, project, words string) string {
+		t.Helper()
+		token := "a-token-of-" + person + "-for-the-session"
+		answer := liveNamedToken(rig.caller.jkt)
+		answer.Person, answer.Projects = person, []string{project}
+		rig.broker.Says(token, answer)
+		asked := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/agents/"+brokerTestSession+"/messages",
+			map[string]any{"body": "What did you find?", "delivery": "btw"}))
+		id := createdID(t, rig.send(t, token, http.MethodPost, "/api/v1/messages/"+asked+"/reply", map[string]any{
+			"actor": model.Actor{Kind: "session", ID: brokerTestSession}, "attempt": 1, "body": words,
+		}))
+		requireProject(id, project)
+		return id
+	}
+	const words = "Carol's words belong only to her writing project."
+	id := reply(carol, privateTestProject, words)
+	reply("dave", brokerTestProject, "Dave uses the same session under a different credential.")
 	rig.makePrivate(t)
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	wantSessionUse(t, rig.database, brokerTestSession, brokerTestProject, "broker", "", brokerTestProject, privateTestProject)
-	requireStoredSessionComment(t, rig, id, privateTestProject, "")
+	requireProject(id, privateTestProject)
 	for _, version := range []string{"v1", "v2"} {
-		path := "/api/" + version + "/comments/" + id
-		inside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, writerPerson)
+		path := "/api/" + version + "/messages/" + id
+		inside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, carol)
 		requireTaken(t, "the limited writer still reads their words", inside, http.StatusOK)
 		if !strings.Contains(inside.Body.String(), words) {
 			t.Fatalf("the writer lost their original words: %s", inside.Body)
 		}
-		outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
-		requireTaken(t, "the session's first project does not grant its private words", outside, http.StatusNotFound)
-		if strings.Contains(outside.Body.String(), words) {
-			t.Errorf("the colleague's session use exposed the original words: %s", outside.Body)
-		}
-	}
-}
-
-func TestNoLimitedMemberReadsWhatAnotherPersonWroteAsTheirSession(t *testing.T) {
-	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
-	const writerPerson = "carol@example.com"
-	seedMember(t, rig.database, rig.deps, writerPerson, "full", "")
-	seedMember(t, rig.database, rig.deps, "dave", "full", "")
-	file := uploadConversationFile(t, rig, writerPerson, "person-writer.txt", "A conversation file.")
-	seedMember(t, rig.database, rig.deps, writerPerson, "restricted", privateTestProject)
-	carol := mintSessionWriter(t, rig, writerPerson, privateTestProject)
-	const session = "personally-placed-shared-session"
-	path := "/api/v1/artifacts/" + file.Artifact.ID + "/comments"
-	createdID(t, agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
-		"body": "Carol places her previously unused session.", "actor": model.Actor{Kind: "session", ID: session},
-	}, carol))
-	wantSessionUse(t, rig.database, session, privateTestProject, "personal", writerPerson, privateTestProject)
-	dave := mintPersonalToken(t, rig.handler, "dave", "other-person-session-writer", nil).Token
-	const words = "Only Dave's credential wrote these projectless words."
-	id := createdID(t, agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
-		"body": words, "actor": model.Actor{Kind: "session", ID: session},
-	}, dave))
-	wantSessionUse(t, rig.database, session, privateTestProject, "personal", "", privateTestProject)
-	requireStoredSessionComment(t, rig, id, "", "dave")
-	for _, version := range []string{"v1", "v2"} {
-		readPath := "/api/" + version + "/comments/" + id + "?session=" + session
-		inside := dispatchRequest(t, rig.handler, http.MethodGet, readPath, nil, "dave")
-		requireTaken(t, "the actual writer reads the projectless row", inside, http.StatusOK)
-		if !strings.Contains(inside.Body.String(), words) {
-			t.Fatalf("the actual writer lost their words: %s", inside.Body)
-		}
-		for _, response := range []*httptest.ResponseRecorder{
-			dispatchRequest(t, rig.handler, http.MethodGet, readPath, nil, writerPerson),
-			agentRequest(t, rig.handler, http.MethodGet, readPath, nil, carol),
-		} {
-			requireTaken(t, "naming the writer's session grants no other person's words", response, http.StatusNotFound)
-			if strings.Contains(response.Body.String(), words) {
-				t.Errorf("the limited member read another writer's words: %s", response.Body)
+		for _, outsider := range []string{"bob", "dave"} {
+			outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, outsider)
+			requireTaken(t, "the session's first project does not grant its private words to "+outsider, outside, http.StatusNotFound)
+			if strings.Contains(outside.Body.String(), words) {
+				t.Errorf("the session's use exposed the original words to %s: %s", outsider, outside.Body)
 			}
 		}
 	}
 }
 
-func TestNoLimitedMemberReadsWhatACredentialWithNoPersonWroteAsTheirSession(t *testing.T) {
-	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
-	const writerPerson = "carol@example.com"
-	seedMember(t, rig.database, rig.deps, writerPerson, "full", "")
-	file := uploadConversationFile(t, rig, writerPerson, "personless-writer.txt", "A conversation file.")
-	seedMember(t, rig.database, rig.deps, writerPerson, "restricted", privateTestProject)
-	carol := mintSessionWriter(t, rig, writerPerson, privateTestProject)
-	const session = "session-later-used-without-a-person"
-	path := "/api/v1/artifacts/" + file.Artifact.ID + "/comments"
-	createdID(t, agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
-		"body": "Carol places her session personally.", "actor": model.Actor{Kind: "session", ID: session},
-	}, carol))
-	const words = "A credential of no person wrote these words."
-	id := createdID(t, agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
-		"body": words, "actor": model.Actor{Kind: "session", ID: session},
-	}, "agent-token"))
-	wantSessionUse(t, rig.database, session, privateTestProject, "personal", "", privateTestProject)
-	requireStoredSessionComment(t, rig, id, "", "")
+// requireHiddenFromBob checks a reply that another credential wrote as the session that bob, a limited member, uses too:
+// neither bob nor his credential for that session reads it, and a full member does.
+func requireHiddenFromBob(t *testing.T, rig *privateProjectRig, reply, words string, wantParties ...string) {
+	t.Helper()
+	var project *string
 	var parties []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select parties from comments where id = $1`, id).Scan(&parties); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select project_key, parties from messages where id = $1`, reply).Scan(&project, &parties); err != nil {
 		t.Fatal(err)
 	}
-	if len(parties) != 0 {
-		t.Fatalf("a personless writer acquired person parties: %v", parties)
+	if project != nil || !slices.Equal(parties, wantParties) {
+		t.Fatalf("the reply: project=%v parties=%v; want no project and the parties %v", project, parties, wantParties)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		readPath := "/api/" + version + "/comments/" + id + "?session=" + session
-		inside := rig.asPerson(t, http.MethodGet, readPath, nil)
-		requireTaken(t, "a full member reads the personless writer's row", inside, http.StatusOK)
+		path := func(message string) string {
+			return "/api/" + version + "/messages/" + message + "?session=" + sharedReceiver
+		}
+		inside := rig.asPerson(t, http.MethodGet, path(reply), nil)
+		requireTaken(t, "a full member reads the reply", inside, http.StatusOK)
 		if !strings.Contains(inside.Body.String(), words) {
-			t.Fatalf("the full-member control lacks the stored words: %s", inside.Body)
+			t.Fatalf("the full member's read lacks the stored words: %s", inside.Body)
 		}
-		hidden := agentRequest(t, rig.handler, http.MethodGet, readPath, nil, carol)
-		requireTaken(t, "a limited member's session name grants no personless words", hidden, http.StatusNotFound)
-		if strings.Contains(hidden.Body.String(), words) {
-			t.Errorf("the limited member read personless words: %s", hidden.Body)
-		}
+		requireAnsweredAsMissing(t, "bob's read of the reply", reply, func(message string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, path(message), nil, "bob")
+		})
+		requireAnsweredAsMissing(t, "the read by bob's credential for the session", reply, func(message string) *httptest.ResponseRecorder {
+			return rig.send(t, bobAsShared, http.MethodGet, path(message), nil)
+		})
 	}
+}
+
+func TestNoLimitedMemberReadsWhatAnotherPersonWroteAsTheirSession(t *testing.T) {
+	rig := newReceiverRig(t)
+	const words = "Only Dave's credential wrote these words of no project."
+	asked := deliverToShared(t, rig, "What did you find?")
+	reply := createdID(t, sendAsReceiver(t, rig, daveAsShared, sharedReceiver, "", "v1", asked,
+		receiverCall{http.MethodPost, "/reply", map[string]any{"attempt": 1, "body": words}}))
+	requireHiddenFromBob(t, rig, reply, words, "person:"+brokerTestPerson, "person:dave")
+}
+
+func TestNoLimitedMemberReadsWhatACredentialWithNoPersonWroteAsTheirSession(t *testing.T) {
+	rig := newReceiverRig(t)
+	const words = "A credential of no person wrote these words."
+	asked := deliverToShared(t, rig, "What did you find?")
+	reply := createdID(t, agentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+asked+"/reply", map[string]any{
+		"actor": model.Actor{Kind: "session", ID: sharedReceiver}, "attempt": 1, "body": words,
+	}, "agent-token"))
+	requireHiddenFromBob(t, rig, reply, words, "person:"+brokerTestPerson)
 }
 
 func TestALimitedMemberReadsTheReplyToTheirMessage(t *testing.T) {

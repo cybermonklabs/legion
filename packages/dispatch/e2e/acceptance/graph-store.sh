@@ -49,8 +49,9 @@ mentioned_session="019a1c09-6666-7000-8000-$(printf '%012d' "$$")"
 stopped_session="019a1c09-7777-7000-8000-$(printf '%012d' "$$")"
 answering_session="019a1c09-aaaa-7000-8000-$(printf '%012d' "$$")"
 proved_session="019a1c09-9999-7000-8000-$(printf '%012d' "$$")"
+followed_session="019a1c09-8888-7000-8000-$(printf '%012d' "$$")"
 readonly loose_session holder_session second_holder_session mentioned_session stopped_session \
-  answering_session proved_session
+  answering_session proved_session followed_session
 readonly role="acceptance-$stamp"
 readonly message_role="acceptance-message-$stamp"
 broker_session="$(dirname "${BASH_SOURCE[0]}")/broker-session.ts"
@@ -215,6 +216,7 @@ fixture_saved=1
 jq -c --arg loose "$loose_session" --arg mentioned "$mentioned_session" \
   --arg stopped "$stopped_session" --arg answering "$answering_session" \
   --arg holder "$holder_session" --arg second "$second_holder_session" --arg role "$role" \
+  --arg followed "$followed_session" \
   '[.[] | {session_id, title, dir, machine_id, host, roles, capabilities}]
    + [{session_id: $loose, title: "Acceptance loose", machine_id: "acceptance", roles: [],
        capabilities: ["aside", "btw", "steer"]},
@@ -223,6 +225,8 @@ jq -c --arg loose "$loose_session" --arg mentioned "$mentioned_session" \
       {session_id: $stopped, title: "Acceptance stopped", machine_id: "acceptance", roles: [],
        capabilities: ["aside", "btw", "steer"]},
       {session_id: $answering, title: "Acceptance answering", machine_id: "acceptance", roles: [],
+       capabilities: ["aside", "btw", "steer"]},
+      {session_id: $followed, title: "Acceptance followed", machine_id: "acceptance", roles: [],
        capabilities: ["aside", "btw", "steer"]},
       {session_id: $holder, title: "Acceptance holder", machine_id: "acceptance", roles: [$role],
        capabilities: ["aside", "btw", "steer"]},
@@ -243,7 +247,7 @@ curl -sS -o "$work/answering.json" -X PATCH -H 'Content-Type: application/json' 
   fail setup "refuse every send to $answering_session" "curl: $(<"$work/curl")"
 jq -e '.send_status == 503 and .live == true' "$work/answering.json" >/dev/null ||
   fail setup "refuse every send to $answering_session" "$(head -c 300 "$work/answering.json")"
-pass setup "the listener holds $loose_session and $mentioned_session (no role), $stopped_session (no role, stopped), $answering_session (no role, every send refused), and $holder_session and $second_holder_session (role $role)"
+pass setup "the listener holds $loose_session, $mentioned_session and $followed_session (no role), $stopped_session (no role, stopped), $answering_session (no role, every send refused), and $holder_session and $second_holder_session (role $role)"
 
 send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Person and agent graph check", spec: "What the store holds of people and agents.", actor: {kind: "session", id: $s}}')"
@@ -625,9 +629,8 @@ send POST "/api/v1/issues/$key/asks" "$(jq -cn --arg s "$session" \
   '{question: "Which sessions does the store hold?", actor: {kind: "session", id: $s}}')"
 want_status 201 G11 "open an ask"
 ask="$(jq -er '.id' "$work/body")" || fail G11 "open an ask" "no ask id: $(body)"
-followed_session="019a1c09-8888-7000-8000-$(printf '%012d' "$$")"
 unseen_session="019a1c09-5555-7000-8000-$(printf '%012d' "$$")"
-readonly followed_session unseen_session
+readonly unseen_session
 for follower in "$session" "$followed_session"; do
   request "person:$person" PUT "/api/v1/asks/$ask/followers/$follower"
   [[ "$status" == 200 || "$status" == 201 || "$status" == 204 ]] ||

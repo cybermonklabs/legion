@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -338,7 +339,8 @@ func readingServer(t *testing.T, database *store.Store, persist docs.VersionedSt
 		service = wrap(documents)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:    database,
+		Store:    storetest.Request(t, database),
+		System:   database,
 		Identity: headerIdentity(database),
 		Docs:     service,
 		Events:   broker,

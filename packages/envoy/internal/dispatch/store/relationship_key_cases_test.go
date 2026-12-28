@@ -12,7 +12,7 @@ func init() {
 	registerRowSecurityKeyCases("relationships", relationshipKeyCases)
 }
 
-func relationshipKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
+func relationshipKeyCases(t *testing.T, database *Store) []rowSecurityKeyCase {
 	t.Helper()
 	for _, name := range relationshipSurfaceRelations(t) {
 		if table := RowSecurityClasses[name]; table.Activated && !table.View && table.Keyed() && !table.TargetOnly && table.Unkeyed {
@@ -45,7 +45,7 @@ func relationshipKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
 	if RowSecurityClasses["repo_projects"].Activated {
 		cases = append(cases, relationshipRepositoryMappingKeyCase())
 	}
-	return cases
+	return append(cases, issueListAndRunKeyCases(t, database)...)
 }
 
 func relationshipKeySeed(t *testing.T, database *Store) {

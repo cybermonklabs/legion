@@ -213,6 +213,12 @@ any envelope and configured CI copy. While the listener's copy of the CI records
 than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
 `github ci suite record failed` for a suite) and publishes neither an envelope nor a CI copy.
 The redelivery sweep asks for it again.
+A `workflow_run` delivery that names no pull request goes onto the same records with what it
+says of its check suite: the event that started its run, its workflow file, its run id and its
+attempt with that attempt's start. Each record it changes logs a `github recorded` line with
+`pr`, that record's pull request, `suite_id`, `workflow_event`, `attempt` and `held="true"`; a
+record past its bounds logs `github ci suite event record refused`, and while the copy cannot be
+served the delivery gets a 503 (`github ci suite event record failed`).
 A `status` delivery of the webhook of the listener's own App (`ENVOY_MERGE_WINDOW_APP_ID`: hook
 target type `integration` and that App's id) goes onto the records the listener holds of its commit
 the same way, in `success`, `failure` or `error` alone, and is logged `github ci status record
@@ -264,8 +270,8 @@ Slack's `url_verification` challenge included, and answers `401` to one that doe
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
-The two history scopes are what a thread read needs: Slack's `conversations.replies`, which the
-Legion controller calls to read the thread of a mention posted inside one, needs
+The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
+agent calls to read the thread of a mention posted inside one, needs
 `channels:history` in a public channel and `groups:history` in a private one, and answers
 `missing_scope` without them. An app made from an earlier version of the manifest, which listed
 only `app_mentions:read` and `chat:write`, does not hold them: an operator adds them to the app's
@@ -280,9 +286,7 @@ notifications.slack.<team>.<channel>.thread.<root ts>.mention  a mention inside 
 ```
 
 Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a thread) and
-`bot_id` (when a bot posted it). The controller the Legion daemon launches
-(`controller: daemon`) subscribes to `notifications.slack.*.<channel>.mention` for each channel its
-project's `slack_channels` names, for as long as it holds the controller role.
+`bot_id` (when a bot posted it).
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
@@ -339,7 +343,9 @@ The records wake no session, and a session's Envoy plugin shows them only to a L
 A session receives the records of a project it holds and no other, as it receives an issue's events.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
 An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
-A reader that needs the rest reads it from `GET /api/v1/events/log?after=<id - 1>&limit=1`, which serves every row of the log whatever owns it, with `issue_key` null and the issue in `payload.issue`.
+A reader that needs the rest uses `GET /api/v1/events/log?after=<id - 1>&limit=1` and checks that the returned `id` matches the notification.
+The global event logs and the live and resumed WebSocket feeds omit step and plan records whose issues the reader cannot see when Dispatch queries the event.
+The visible records in this family have `issue_key` null in the log and name their issue in `payload.issue`.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
 
 Each build says whether it publishes the records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
@@ -355,7 +361,9 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   inbox topic.
 - A person's reply to a comment reaches every session that wrote a comment in its thread, and
   every session that wrote the document the thread is on. A person's new comment on a document
-  reaches every session that wrote the document. Each arrives on the session's own inbox topic.
+  reaches every session that wrote the document. Each arrives on the session's own inbox topic. A
+  copy sent to a session because it follows the thread carries `follows_thread: true` beside the
+  event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
   /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
@@ -366,11 +374,11 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   claim, and a session the issue is routed to gets them while the route names it. A later comment
   of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
-  hear a thread it never wrote in. Each change appends `thread.follower_added` or
-  `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
-  made the change (`by`); a person can move any session, which then hears of it on its inbox
-  topic. An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and
-  `dispatch unfollow --ask <id>` leaves it.
+  hear a thread it never wrote in.
+  Each change appends `thread.follower_added` or `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who made the change (`by`).
+  For a reader who may not see the session, the event leaves the session out.
+  A person can move any session they can see, which then hears of it on its inbox topic.
+  An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
   that issue. A message a person sends to one session reaches only that session. Dispatch reads
@@ -381,6 +389,17 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
+It returns the same code for another session that Dispatch has never seen and for one that the caller cannot see, with one text for both.
+A caller can add a session that `GET /api/v1/agents` lists for them, or a session that has used Dispatch and that they can see.
+After an upgrade, a session that ended before Dispatch kept a record of each session has no record until the key fill makes one.
+Until the fill of those records ends, a full member can add an ID that has no record, while every project is public.
+The session that a credential proves always follows and unfollows itself.
+A session that only the request's `actor` names can follow itself, also when Dispatch has never seen it, because it is then a new agent.
+It gets the same `400 FOLLOWER_INPUT` if Dispatch holds a session with that ID and the caller cannot see it.
+While the Envoy listener does not answer, adding another session whose ID only the listener's session list could show returns `503 ENVOY_UNAVAILABLE` or `503 ENVOY_REFILLING`, and the caller can send the request again.
+Unfollowing for a session that the caller cannot see returns `404 FOLLOWER_NOT_FOUND`, and the session stays following.
+If Dispatch has not recorded a session's use, a follower list shows that session to a caller who sees every project, and to another caller only if `GET /api/v1/agents` lists it for them.
+While the Envoy listener does not answer, the list leaves such a session out for that other caller, and unfollowing it returns the same `404`.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
 

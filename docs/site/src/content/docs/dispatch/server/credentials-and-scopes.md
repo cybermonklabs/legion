@@ -74,6 +74,9 @@ The comment on [`brokerTokenActor`](https://github.com/cybermonklabs/legion/blob
 The live socket (`GET /ws/live`) and the document socket (`GET /ws/doc/{room}`) each ask, while they are open, whether the credential that opened them still resolves (`api.whileCallerResolves`), and for this credential both ask one check, the broker's introspection answer alone (`api.brokerTokenStillLive`):
 the upgrade's proof authenticated it and cannot be presented a second time.
 That check spends nothing of the source address's introspection bucket, so a stranger who empties the bucket of an address that every client behind one load balancer shares closes no socket opened from it.
+An upgrade's verification answers a prompt broker failure, its second ask included, `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when present.
+On the live socket, a check that ends a pending viewer or page-build read, and on the document socket one that ends a pending viewer or room read, answers the upgrade as that check found: a prompt broker failure the same `503`, and a check with no answer by its own deadline or within its bound `500 INTERNAL`.
+An established socket still closes for a reconnect on broker unavailability.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 The document socket (`GET /ws/doc/{room}`) takes a person's sign-in, a personal token that holds `person`, or an access token the secrets broker issued under DPoP.
@@ -206,6 +209,7 @@ Both refusals come before the route's scopes, the sign-in check, the `Idempotenc
 for a broker token, its spent DPoP proof and, wherever the process holds no memory of the tie (on its session's first request in the process, when the token names another person than the one the process last tied the session to, or when its memory of 4096 sessions dropped the session), the session's tie to the token's person ([The person a session acts for](/legion/dispatch/server/project-ownership/#the-person-a-session-acts-for)), both of which the token's verification records before the refusal; for a personal token, its last use.
 `GET /api/v1/issues/{key}/results` is a read:
 a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
+Nor does it ask for a whole read, which a writer's read in legacy serving asks for at each open pull request's current head where it lists a GitHub Actions run whose suite has no run in the listener's CI record (`pull_request_heads.ci_read_whole_sha`, `delivery.RequestCIWholeReads`, one statement for every such head of the read and no GitHub request).
 In event serving, both read each check CI proves from Dispatch's [CI record](/legion/dispatch/server/ci-intake/), without listing check runs at GitHub or writing to that record.
 In [legacy serving](/legion/dispatch/server/ci-lane/), both list the head's check runs from GitHub.
 It reads the writer's commit-pull claims and default-branch cache without changing them, then uses its own GitHub answers for the rest of the request.
@@ -489,14 +493,20 @@ A non-null `needs` takes precedence unless both members carry identical JSON byt
 Identical bytes select `blocked_by`, retaining its input and JSON-decoder refusals; equal decoded lists with different whitespace or escape bytes select `needs`.
 The `dispatch issue` command sends identical bytes under both names, so its writes keep the `blocked_by` refusals.
 A null under either name is absent: a null `needs` leaves `blocked_by` to decide, and a patch with both null or absent leaves the dependencies unchanged.
-Either null is allowed beside the status-change options of a v2 issue patch; `[]` under either name clears the list.
+Either null is allowed beside the status-change options of a v2 issue patch; `[]` under either name clears the blockers that the writer sees.
+A list in a patch replaces only the blockers that the writer sees (`visibleBlockers`).
+A hidden blocker stays, and the answer and the events that the writer reads leave it out.
+A list that moves no blocker that the writer sees appends an `issue.updated` that does not name `blocked_by` in `changed`, whether or not the issue holds a hidden one.
+The limit of 20 blockers counts what the writer sees after the write, so an issue can hold more in all, and only a write that adds a blocker is refused for it.
+A patch takes a list of more than 20 keys only where the writer sees each key among the issue's blockers.
+It reads those blockers before the check of the targets (`seenBlockersForLongLists`), and the merge counts them again under the locks.
 [`issue_relations.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_relations.go) owns the member selection and refusals.
 Answers and state events carry both members with equal arrays over current `issue_links` storage, retaining `blocked_by` in the event index and as the graph edge kind.
 This write path adds no `graph_tuples` rows or projection columns.
 `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}` also take `needs_add` and `needs_remove`, which add and remove the blocked-by links they name and keep every other link the issue holds.
 Each route's entry in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) gives how many keys each member takes, their refusals, the cycle code and the `needs_change` the answer carries.
 Only a key of `needs_add` is a target: the check before any lock and the check under the locks read those keys alone (`writeNeedsChange` under the locks).
-A key of `needs_remove` gets no check, since removing a link closes no cycle.
+A key of `needs_remove` gets no check, since removing a link closes no cycle, and removes nothing where the writer does not see it among the issue's blockers.
 The write takes the dependency locks that a replacement write takes (`lockIssueDependencyWrite`), reads the issue's links under them and merges the change into that read (`mergeNeeds`), so two such writes of one issue run one after the other and each keeps the change of the other.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The result write and its dry run, in both API versions, leave out checks from projects the caller cannot see when they resolve the body's `check`.
@@ -529,20 +539,23 @@ The gate holds every read by that token, and every write by a credential that na
 A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
 A project counts as private from the start of its change to private: while its newest row in `project_privacy_preparations` is `preparing` or `committed`, new requests are judged as they are once it is private.
 
-- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
+- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message, a check result, a handoff or a broadcast.
   For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
-  So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
+  A session whose credential proves it can still accept and answer a message that was sent to it and that it may not read.
   An ask its path names by its id, and the issue a comment's create names, are judged instead by the hidden-target check in front of the gate, the one check of that row: it hands a request for a row its caller does not see on, marked, so the route answers it exactly as it answers a missing row, the decoder's refusal included, and the gate reads no second check of it.
   A check result is also held to the project of the issue its check belongs to.
-  A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
+  A route that admits a bearer alone answers a signed-in browser as the gate answers any other caller while the path names a row that the browser does not see, and otherwise with its own refusal.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+- `sightFiltered`: the path names no row that the gate holds, and the route's statements return only what the caller sees: the lists, the Inbox, the marks, the event feeds, search and the agents' conversations among them.
+  The row security of the database holds each row to the request's viewer ([the store's README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)), and a statement whose rows that cannot decide alone binds the viewer itself.
+  Each member of a batch read runs its own route's gate.
+  An upload into an agent's conversation checks the session in front of the handler: a limited member who may not see it gets `404 NOT_FOUND`, as for a session that does not exist, before the file is read.
 
-- `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
-  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;
-  what the route's own reads hold they still hold, such as the prefix layer's document clause.
-  A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
-  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
+- `sightUntilPrivate`: the route's answer can hold something that is not yet held to the projects its caller sees, such as the priorities, the lenses, the deploys, the merge window's decisions and an agent's live stream.
+  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`.
+  What the route's own reads hold they still hold.
+  `GET /ws/live` opens to a restricted member too, and applies the rule to its `timeline`, `measures` and `pipeline` subscriptions: they answer `RESTRICTED_MEMBER` to a restricted member and end with that error if their reader becomes restricted.
+  `GET /ws/doc/{room}` opens to every reader of the room's document, and answers a document they may not see as a missing one.
   After that, the live socket's heartbeat re-checks the credential;
   the document socket's heartbeat re-checks its browser credential and whether its person still reads the room's document project (`signInStillReadsRoom`).
   An access-change notification expires the live socket's cached viewer.
@@ -550,7 +563,7 @@ A project counts as private from the start of its change to private: while its n
   a replay whose log was reset ends with `behind` rather than using the replacement log's rows.
   Scoped delivery reads and agent replay retries use the renewed viewer.
   Document admission also renews its viewer if access changes during the room check.
-  These steps do not change which rows the queries can read.
+  Each query of the feed returns only the events that the renewed viewer sees.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
@@ -565,7 +578,8 @@ A project counts as private from the start of its change to private: while its n
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
-A kept comment list or event feed is keyed by the projects its caller sees.
+An event feed that is kept is keyed by the projects its caller sees.
+A kept comment list is shared by the full members who see the same projects, and a limited member has a list of their own.
 A limited member's event feed includes a person in `thread_logins` only if that person is visible on a readable item in the event's project now.
 This also applies to older pages: adding or removing the naming evidence can change the people listed on a stored event.
 Limited feeds are not cached.

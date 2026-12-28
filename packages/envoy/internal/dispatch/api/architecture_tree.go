@@ -170,13 +170,14 @@ func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*mode
 
 type treeIssue struct {
 	model.ArchitectureTreeIssue
-	Components model.IssueComponents
+	Components      model.IssueComponents
+	priorityProject *string
 }
 
 var treeIssuesQuery = `
 		with recursive subjects as (select i.key from issues i where i.project_key = $1),
 		` + issueComponentsTerms + `,
-		` + refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved") + `
+		` + refs.IssuePriorityTerms + `
 		select i.key, i.title, i.status, i.priority, ` + refs.IssuePriorityColumns + `,
 		       (select parent.key from issues parent where parent.key = i.parent_key), i.updated_at,
 		       ` + issueRowLinksColumn + `,
@@ -191,7 +192,7 @@ var treeIssuesQuery = `
 	`
 
 func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue, error) {
-	rows, err := q.Query(ctx, issuePriorityReadAtCut(ctx, treeIssuesQuery), project)
+	rows, err := q.Query(ctx, priorityStatement(ctx, treeIssuesQuery), project)
 	if err != nil {
 		return nil, err
 	}
@@ -202,16 +203,13 @@ func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue
 		var links []byte
 		var components componentsScan
 		var protection displaymodel.SearchProtection
-		var priorityProject, componentProject *string
+		var componentProject *string
 		targets := []any{&issue.Key, &issue.Title, &issue.Status, &issue.Priority, &issue.ResolvedPriority, &issue.PriorityFrom, &issue.Parent, &issue.UpdatedAt, &links}
 		targets = append(targets, components.targets()...)
-		if err := rows.Scan(append(targets, &protection.Project, &priorityProject, &componentProject)...); err != nil {
+		if err := rows.Scan(append(targets, &protection.Project, &issue.priorityProject, &componentProject)...); err != nil {
 			return nil, err
 		}
 		collectContentProtection(ctx, protection)
-		if priorityProject != nil {
-			collectContentProtection(ctx, displaymodel.SearchProtection{Project: priorityProject})
-		}
 		if componentProject != nil {
 			collectContentProtection(ctx, displaymodel.SearchProtection{Project: componentProject})
 		}
@@ -293,6 +291,13 @@ func attachTreeIssues(ctx context.Context, q queryer, project string, issues []t
 				row.Via = new(how.via)
 			}
 			component.Issues = append(component.Issues, row)
+			// The other lists of the tree show an issue without its parent and its priority.
+			if issue.Parent != nil {
+				collectIssueKeys(ctx, *issue.Parent)
+			}
+			if issue.priorityProject != nil {
+				collectContentProtection(ctx, displaymodel.SearchProtection{Project: issue.priorityProject})
+			}
 		}
 	}
 	return nil

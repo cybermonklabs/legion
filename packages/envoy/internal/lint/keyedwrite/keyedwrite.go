@@ -21,20 +21,19 @@
 // pool or connection of PoolStatementReceivers is reported, and so is a CopyFrom or a SendBatch on
 // one, a transaction begun on one of the others, which the commit step never joins, unless it is
 // read-only, and a statement whose SQL the rule cannot read at all, since it cannot be told from a
-// write. SQL read from closed local assignments and finite helper returns is judged by the same
-// write rules as SQL package sqltext folds. A statement's unassigned SQL parameter is followed
-// through its callers. A call of WritingSQLFunctions counts as a write. Allowed names the bare
-// writes a keyed route may make, each with its reason.
+// write. A statement's SQL is read as package sqltext folds it, through the caller that names it
+// where its function takes it as a parameter it never assigns, and a statement that calls a SQL
+// function of WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route
+// may make, each with its reason.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
-// path where a pool, or a value the rule cannot place, reaches that interface. An unassigned
-// parameter captured by a literal passed or invoked directly is followed from its declaring
-// function's callers, just as a parameter used directly is. Captures of stored literals stay
-// unknown. At each reached call, a variable or field whose type has a Commit runs the statement
-// inside that transaction and leaves that path nothing to judge; an interface parameter is
-// followed further. Any other value (a pool, a struct that embeds one, a local, a call's result)
-// may be the pool, and so may a call the rule
+// path where a pool, or a value the rule cannot place, reaches that interface. Where it is sent on
+// a parameter of its function that the function never assigns, the rule follows that parameter up
+// each reached call of the function: a variable or field there whose type has a Commit, a
+// transaction, runs it inside itself and leaves that path nothing to judge; a parameter of the
+// caller of an interface that may hold a pool is followed further; any other value (a pool, a
+// struct that embeds one, a local, a call's result) may be the pool, and so may a call the rule
 // cannot follow: a function it is handed as a value runs where the parameter it is handed through
 // is called, and where the rule cannot follow that parameter to every call of it (a parameter
 // stored, a callee it cannot read), the function's statements are judged where they are sent. Its
@@ -42,10 +41,6 @@
 // on that path names, and from that caller's callers where it is such a parameter in turn. A
 // batch sent through such an interface is outside the rule: what a batch queues is often queued
 // by a function its sender is handed as a value, which the rule could judge only blind.
-//
-// Literal parameters and unchanged parameters captured from their declaring function follow the
-// same receiver and SQL paths. AsOwnerIn hands its callback the supplied Queryer's transaction
-// when it has one; its pool-backed owner statements remain bare statements judged at their calls.
 //
 // The rule is held to what it must see, so it cannot pass by seeing nothing: the functions of
 // Reached are reached, each of ReadsThroughAPool makes a bare pool statement and each of
@@ -79,7 +74,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "keyedwrite",
 	Doc:      "reports a bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, and a write or unreadable statement sent through an interface that may hold a pool on a path that hands it one, that a keyed route's handler reaches in the non-test files of the program outside the shared pool's transactions, which the commit step that marks the request's key committed never joins, and a stale entry of keyedwrite's censuses",
-	Requires: []*analysis.Analyzer{program.Analyzer, expressionAnalyzer},
+	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }
 
@@ -121,8 +116,6 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.Query"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.QueryRow"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.SendBatch"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
@@ -169,7 +162,8 @@ var WritingSQLFunctions = []string{
 	"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue",
 	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
 	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
-	"embeddings_enqueue_window", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
+	"embeddings_enqueue_window", "events_issue_last_event_delete", "events_issue_last_event_insert",
+	"events_issue_last_event_truncate", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
 	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
 	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
 	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
@@ -295,13 +289,6 @@ var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty"
 
 const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
 
-var ownerRead = program.Ref{Path: report.ModulePath + "/internal/dispatch/store", Name: "AsOwnerIn"}
-
-const (
-	ownerReadQueryer = 1
-	ownerReadWork    = 3
-)
-
 // The patterns write the space between two words as \s+, so this package's own source folds to
 // no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
 // the one space it holds.
@@ -324,7 +311,6 @@ const apiPackage = routes.APIPackage
 var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey}
 
 func run(pass *analysis.Pass) (any, error) {
-	expressions := pass.ResultOf[expressionAnalyzer].(*expressionSummary)
 	result := pass.ResultOf[program.Analyzer].(*program.Result)
 	if !result.Root || result.Routes == nil {
 		return nil, nil
@@ -335,14 +321,13 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	program.ReportUnread(pass, result.Routes, "whether the route is keyed or what serves it", unreadFields...)
 	g := &guard{
-		program:     p,
-		expressions: expressions,
-		stops:       resolve(p, Stops),
-		allowed:     resolve(p, Allowed),
-		reached:     map[*program.Func]bool{},
-		carriers:    map[*program.Func]int{},
-		pool:        map[*program.Func]int{},
-		judgments:   map[*program.Func][]int{},
+		program:   p,
+		stops:     resolve(p, Stops),
+		allowed:   resolve(p, Allowed),
+		reached:   map[*program.Func]bool{},
+		carriers:  map[*program.Func]int{},
+		pool:      map[*program.Func]int{},
+		judgments: map[*program.Func][]int{},
 	}
 	for _, route := range result.Routes.Routes() {
 		declaration := route.Declaration
@@ -375,7 +360,6 @@ func resolve(p *program.Program, entries []Exception) map[*program.Func]bool {
 
 type guard struct {
 	program        *program.Program
-	expressions    *expressionSummary
 	stops, allowed map[*program.Func]bool
 	reached        map[*program.Func]bool
 	carriers       map[*program.Func]int
@@ -460,11 +444,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 					g.carriers[fn] = statement.SQL.Param
 					continue
 				}
-				text, known := statement.SQL.Text, statement.SQL.Known
-				if !known {
-					text, known = g.expressions.argument(fn.Package, statement.At, 1)
-				}
-				judge(fn, statement.At, text, known, what)
+				judge(fn, statement.At, statement.SQL.Text, statement.SQL.Known, what)
 			}
 		}
 	}
@@ -477,7 +457,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 				case call.Call.Flags&program.ReadArgs == 0:
 					refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
 				case index < call.Call.Arity:
-					argument := g.argument(call, index)
+					argument := argumentOf(call, index)
 					judge(fn, call.Call.At, argument.Text, argument.Known, "statement for "+callee.Name)
 				}
 			}
@@ -494,19 +474,10 @@ func argumentOf(call *program.CallSite, index int) program.Arg {
 	return program.Arg{Index: index, Param: -1}
 }
 
-func (g *guard) argument(call *program.CallSite, index int) program.Arg {
-	argument := argumentOf(call, index)
-	if !argument.Known && argument.Param < 0 {
-		argument.Text, argument.Known = g.expressions.argument(call.Func.Package, call.Call.At, index)
-	}
-	return argument
-}
-
 type site struct {
 	fn     *program.Func
 	call   *program.CallSite
 	passed bool
-	owner  bool
 }
 
 func (g *guard) callSites(reached []*program.Func) map[*program.Func][]site {
@@ -519,9 +490,6 @@ func (g *guard) callSites(reached []*program.Func) map[*program.Func][]site {
 			}
 			for _, argument := range call.Arguments {
 				calls, followed := g.parameterCalls(callees, argument.Index, map[parameterOf]bool{})
-				if call.Callee == ownerRead && argument.Index == ownerReadWork {
-					calls, followed = []site{{fn: fn, call: call, owner: true}}, true
-				}
 				for _, value := range argument.Funcs {
 					if !followed {
 						sites[value] = append(sites[value], site{fn: fn, call: call, passed: true})
@@ -593,7 +561,6 @@ type judgment struct {
 func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceStatement) []judgment {
 	type sent struct {
 		judgment
-		of      *program.Func
 		carried int
 	}
 	type path struct {
@@ -601,24 +568,15 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		receiver int
 		sent
 	}
-	origin := func(fn *program.Func, index int) (*program.Func, int) {
-		for _, capture := range fn.Function.Captures {
-			if capture.Param == index && fn.Declaring != nil {
-				return fn.Declaring, capture.Source
-			}
-		}
-		return fn, index
-	}
 	named := func(s site, statement sent) sent {
-		argument := g.argument(s.call, statement.carried)
-		of, index := origin(s.fn, argument.Param)
-		return sent{judgment{s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for " + statement.of.Name}, of, index}
+		argument := argumentOf(s.call, statement.carried)
+		return sent{judgment{s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for " + statement.fn.Name}, argument.Param}
 	}
 	var judged []judgment
 	followed := map[sent]bool{}
 	var bare func(statement sent)
 	bare = func(statement sent) {
-		callers := g.sites[statement.of]
+		callers := g.sites[statement.fn]
 		if statement.carried < 0 || len(callers) == 0 {
 			judged = append(judged, statement.judgment)
 			return
@@ -628,25 +586,21 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		}
 		followed[statement] = true
 		for _, s := range callers {
-			if s.passed || s.owner || statement.carried >= s.call.Call.Arity {
+			switch {
+			case s.passed:
 				judged = append(judged, statement.judgment)
-			} else {
+			case statement.carried < s.call.Call.Arity:
 				bare(named(s, statement))
 			}
 		}
 	}
 	what := fn.Package.Strings[statement.Method]
-	of, carried := origin(fn, statement.SQL.Param)
-	start := sent{judgment{fn, statement.At, statement.SQL.Text, statement.SQL.Known, what}, of, carried}
-	if !start.known && start.carried < 0 {
-		start.text, start.known = g.expressions.argument(fn.Package, statement.At, 1)
-	}
+	start := sent{judgment{fn, statement.At, statement.SQL.Text, statement.SQL.Known, what}, statement.SQL.Param}
 	if statement.Receiver < 0 {
 		bare(start)
 		return judged
 	}
-	receiverOf, receiver := origin(fn, statement.Receiver)
-	queue := []path{{receiverOf, receiver, start}}
+	queue := []path{{fn, statement.Receiver, start}}
 	seen := map[path]bool{}
 	for len(queue) > 0 {
 		next := queue[0]
@@ -662,31 +616,21 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		}
 		for _, s := range callers {
 			if s.passed {
-				bare(next.sent)
+				judged = append(judged, next.sent.judgment)
 				continue
 			}
-			receiver := next.receiver
-			if s.owner {
-				if receiver != 0 {
-					bare(next.sent)
-					continue
-				}
-				receiver = ownerReadQueryer
-			}
-			if receiver >= s.call.Call.Arity {
-				bare(next.sent)
+			if next.receiver >= s.call.Call.Arity {
 				continue
 			}
 			statement := next.sent
-			if !s.owner && statement.of == next.fn && statement.carried >= 0 && statement.carried < s.call.Call.Arity {
+			if statement.carried >= 0 && statement.carried < s.call.Call.Arity {
 				statement = named(s, statement)
 			}
-			if slices.Contains(s.call.Call.Inside, receiver) {
+			if slices.Contains(s.call.Call.Inside, next.receiver) {
 				continue
 			}
-			if held := slices.IndexFunc(s.call.Call.Holds, func(held program.Held) bool { return held.Arg == receiver }); held >= 0 {
-				of, index := origin(s.fn, s.call.Call.Holds[held].Param)
-				queue = append(queue, path{of, index, statement})
+			if held := slices.IndexFunc(s.call.Call.Holds, func(held program.Held) bool { return held.Arg == next.receiver }); held >= 0 {
+				queue = append(queue, path{s.fn, s.call.Call.Holds[held].Param, statement})
 				continue
 			}
 			bare(statement)

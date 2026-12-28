@@ -23,6 +23,13 @@ type documentSocketPrivacy struct {
 	allPublic bool
 }
 
+// readIn is the access epoch of the last read that documentRoomReads answered from.
+func (privacy *documentSocketPrivacy) readIn() <-chan struct{} {
+	privacy.mu.Lock()
+	defer privacy.mu.Unlock()
+	return privacy.epoch
+}
+
 func (s *server) documentRoomReads(ctx context.Context, reader documentSocketReader, room string) (bool, error) {
 	privacy := reader.privacy
 	if privacy == nil || s.deps.System == nil {

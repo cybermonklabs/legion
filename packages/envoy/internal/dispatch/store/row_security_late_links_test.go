@@ -107,7 +107,7 @@ func TestALinkWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 					changeRow(t, database, link.insert, item.kind, item.id)
 				}
 				if !passes {
-					changeRow(t, database, withoutInsertStep(item.table))
+					changeRow(t, database, WithoutInsertStepForTest(item.table))
 				}
 			}
 			for _, item := range items {

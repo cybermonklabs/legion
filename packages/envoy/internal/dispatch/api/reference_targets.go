@@ -95,6 +95,18 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		return nil, err
 	}
 	unread := unreadProjectTargets(viewer, names)
+	var hiddenRequesters map[string]model.Actor
+	if viewerHidesRows(ctx) {
+		var approvalIDs []string
+		for _, target := range named {
+			if id := approvalReferenceID(target.Kind, target.ID); id != "" {
+				approvalIDs = append(approvalIDs, id)
+			}
+		}
+		if hiddenRequesters, err = hiddenApprovalReferenceRequesters(ctx, s.deps.Store.Pool, approvalIDs); err != nil {
+			return nil, err
+		}
+	}
 	var unresolved []refs.DocumentBlockAddress
 	var unresolvedAnswers []int
 	for index, target := range named {
@@ -112,6 +124,11 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+			if requester, hidden := hiddenRequesters[approvalReferenceID(target.Kind, target.ID)]; hidden &&
+				answer.Author != nil && answer.Author.SameAs(requester) {
+				projected := model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+				answer.Author = &projected
+			}
 			continue
 		}
 		if target.Kind == "block" {

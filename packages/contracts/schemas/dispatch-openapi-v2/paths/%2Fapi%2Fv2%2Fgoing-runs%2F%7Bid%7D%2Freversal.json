@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them and reports fields kept because a later writer changed them.",
+    "description": "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them and reports fields kept because a later writer changed them. Where a project is private, unavailable counts the changes that the undo neither reversed nor shows, because what they changed does not exist or is not available to the person; where that is every change, the undo is refused (409 GOING_PLAN_CHANGED).",
     "operationId": "putApiV2GoingRunsByIdReversal",
     "parameters": [
       {

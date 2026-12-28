@@ -139,8 +139,8 @@ for, else its same-project parent's assignee, else its project's default. An API
 `unassigned: true` leaves the issue unassigned. `dispatch issue` names the assignee Dispatch
 chose, and `dispatch whoami` names the person the token acts for.
 
-To select an ask's recipient at creation, send `asked_of` with the person's email to
-`POST /api/v1/issues/{key}/asks` or `POST /api/v1/artifacts/{id}/asks`. To find email addresses,
+To select an ask's recipient at creation, send `asked_of` with the email of a signed-in person who can read the project to
+`POST /api/v1/issues/{key}/asks` or `POST /api/v1/artifacts/{id}/asks` (a person who cannot read the project is refused `400 ASSIGNEE_NOT_ALLOWED`, as on handing an ask on). To find email addresses,
 use `GET /api/v1/people`. The directory returns names and emails; a name is null until a sign-in
 supplies it. A time-cut token cannot read the present-only directory.
 
@@ -429,6 +429,13 @@ every reply reaches you that way. Writing in the thread again rejoins it,
 and so does `dispatch follow --comment <id>`, which also lets you hear a thread you never wrote in.
 For an ask's thread use `--ask <id>` instead.
 
+When a `dispatch comment` or `dispatch suggest` of yours first makes you follow a thread, by
+starting it or by your first reply in it, the answer says so and gives the command that leaves it.
+A later reply in the same thread says nothing more, unless you had left it. A comment that reaches
+you because you follow its thread says so too: its card carries `why`, with that command. A
+mention's own delivery carries none, and neither does the copy you get for holding the issue's claim
+or for being its route, which leaving the thread would not stop.
+
 To see who a thread reaches, run `dispatch followers --comment <id>`, where `<id>` is any comment
 of the thread or its `dispatch://` reference. It prints one line for each session a person's later
 reply in the thread reaches in one of four ways, with how the session follows it: `explicit` for a
@@ -441,6 +448,7 @@ in it since, is not listed, whichever way it followed. One rule of delivery is n
 an issue a session claims, a person's comment does not reach a session the thread's document alone
 credits, which the list still names as `document`. The claim holder, the session the issue is
 routed to and a session a reply mentions are reached by their own rules, and are not listed.
+`dispatch followers --comment` leaves out a session that you may not see, so an empty list does not prove that the thread reaches nobody.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
 the state the Envoy listener holds for it.
 

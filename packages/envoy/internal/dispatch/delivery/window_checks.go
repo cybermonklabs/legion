@@ -138,17 +138,6 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 	return failed, passed, running, strict
 }
 
-func windowStatusContexts(s cistore.Summary) []string {
-	if len(s.Statuses) == 0 {
-		return nil
-	}
-	contexts := make([]string, len(s.Statuses))
-	for index, status := range s.Statuses {
-		contexts[index] = status.Context
-	}
-	return contexts
-}
-
 func legacyWindowCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	refs := windowAppRuns(s)
 	if len(refs) == 0 {

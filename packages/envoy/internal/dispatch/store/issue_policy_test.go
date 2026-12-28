@@ -51,7 +51,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Denied', '{"kind":"user","id":"alice"}', '00000003')`,
-		`update issues set project_key = 'PRIV' where key = 'PUB-1'`,
+		`update issues set key = 'PRIV-2', project_key = 'PRIV', number = 2 where key = 'PUB-1'`,
 	} {
 		if _, err := request.Exec(outsider, statement); !refusedByPolicy(err) {
 			t.Fatalf("WITH CHECK allowed %s: %v", statement, err)
@@ -357,10 +357,9 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = own.Rollback(ctx) }()
-	creates := WithOwnerRules(open, "POST /projects", []OwnerRule{OwnerCreatesProject})
-	if err := AsOwnerIn(creates, own, OwnerCreatesProject, func(q Queryer) error {
-		var made string
-		return q.QueryRow(creates, `insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice@example.com') returning key`).Scan(&made)
+	if err := AsOwner(open, own, OwnerCreatesProject, func(tx pgx.Tx) error {
+		_, err := tx.Exec(open, `insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice@example.com')`)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

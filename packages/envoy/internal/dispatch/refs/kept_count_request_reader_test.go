@@ -160,27 +160,19 @@ func TestKeptCountRequestReaderAppliesCredentialDeltas(t *testing.T) {
 }
 
 func TestKeptCountRequestReaderRejectsHiddenTargetsBeforeHits(t *testing.T) {
-	for _, shape := range []string{"reader", "copied reader", "stored copy", "missing"} {
+	for _, shape := range []string{"stored copy", "missing"} {
 		t.Run(shape, func(t *testing.T) {
 			f := newKeptRequestFixture(t)
 			tx := f.begin()
 			switch shape {
-			case "reader":
-				if _, err := tx.Exec(f.ctx, `update asks set reader_person = 'alice' where id = $1::uuid`, f.ask); err != nil {
-					t.Fatal(err)
-				}
-			case "copied reader":
-				if _, err := tx.Exec(f.ctx, `update asks set copied_reader_people = '{alice}' where id = $1::uuid`, f.ask); err != nil {
-					t.Fatal(err)
-				}
 			case "stored copy":
 				if _, err := tx.Exec(f.ctx, `set local session_replication_role = replica`); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := tx.Exec(f.ctx, `insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event,
-					subject_project,target_project_keys,target_owner_required,target_parties,copied_project_keys,copied_owner_required,copied_parties,reader_person)
-					values ('ask',$1,'ask','project','live','{}',now(),'{}',0,'KR','{}',false,'{}','{}',false,'{}','alice')
-					on conflict (kind,id) do update set reader_person = 'alice'`, f.ask); err != nil {
+					subject_project,target_project_keys,target_owner_required,target_parties,copied_project_keys,copied_owner_required,copied_parties)
+					values ('ask',$1,'ask','project','live','{}',now(),'{}',0,'KR','{UNSEEN}',false,'{}','{UNSEEN}',false,'{}')
+					on conflict (kind,id) do update set target_project_keys = '{UNSEEN}', copied_project_keys = '{UNSEEN}'`, f.ask); err != nil {
 					t.Fatal(err)
 				}
 			case "missing":
@@ -221,7 +213,6 @@ func TestKeptCountRequestReaderExcludesRestrictedTargetParts(t *testing.T) {
 		name, protect string
 		alice, bob    int
 	}{
-		{"reader", `reader_person = 'alice'`, 2, 1},
 		{"copied project", `target_project_keys = '{UNSEEN}', copied_project_keys = '{UNSEEN}'`, 1, 1},
 		{"copied party", `target_owner_required = true, target_parties = '{person:alice}', copied_owner_required = true, copied_parties = '{person:alice}'`, 2, 2},
 		{"author", `visibility = 'author'`, 2, 1},
@@ -336,23 +327,29 @@ func TestKeptCountRequestWriteCommitsItsMark(t *testing.T) {
 	}
 }
 
-func TestKeptCountRequestReaderInvalidatesCopiedReaderSources(t *testing.T) {
-	for _, shape := range []string{"reader", "copied reader", "copied party", "missing source"} {
+func TestKeptCountRequestReaderInvalidatesChangedSources(t *testing.T) {
+	for _, shape := range []string{"copied party", "missing source"} {
 		t.Run(shape, func(t *testing.T) {
 			f := newKeptRequestFixture(t)
+			source, statement := f.comment, `delete from comments where id = $1::uuid`
+			if shape == "copied party" {
+				source, statement = uuid.NewString(), `update messages set copied_owner_required = true, copied_parties = '{person:alice}' where id = $1::uuid`
+				for _, step := range []struct {
+					sql  string
+					args []any
+				}{
+					{`insert into messages (id, issue_key, author, body) values ($1::uuid, 'KR-1', '{"kind":"user","id":"alice"}', 'Citation')`, []any{source}},
+					{`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', $1, 'ask', $2, 'mentions')`, []any{source, f.ask}},
+				} {
+					if _, err := f.database.Pool.Exec(f.ctx, step.sql, step.args...); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.settle()
+			}
 			tx := f.begin()
 			f.viewer(tx, "alice", "KR", "true")
-			statement := `update comments set reader_person = 'alice' where id = $1::uuid`
-			if shape == "copied reader" {
-				statement = `update comments set copied_reader_people = '{alice}' where id = $1::uuid`
-			}
-			if shape == "copied party" {
-				statement = `update comments set copied_owner_required = true, copied_parties = '{person:alice}' where id = $1::uuid`
-			}
-			if shape == "missing source" {
-				statement = `delete from comments where id = $1::uuid`
-			}
-			if _, err := tx.Exec(f.ctx, statement, f.comment); err != nil {
+			if _, err := tx.Exec(f.ctx, statement, source); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := tx.Exec(f.ctx, `reset role`); err != nil {
@@ -362,7 +359,7 @@ func TestKeptCountRequestReaderInvalidatesCopiedReaderSources(t *testing.T) {
 			f.viewer(tx, "bob", "KR", "true")
 			want := 0
 			if shape == "copied party" {
-				want = 1
+				want = 2
 			}
 			if got := f.read(tx, keptBob, []string{f.ask}); got[f.ask] != want {
 				t.Fatalf("pending %s source counted %v, want live %d", shape, got, want)
@@ -388,7 +385,7 @@ func TestKeptCountRequestReaderInvalidatesCopiedReaderSources(t *testing.T) {
 	}
 }
 
-func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
+func TestKeptCountRequestReaderSurvivesLiveActivation(t *testing.T) {
 	files := store.Migrations()
 	entries, err := fs.ReadDir(files, "migrations")
 	if err != nil {
@@ -534,19 +531,18 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 					if err := database.MigrateThrough(f.ctx, 20261225225141); err != nil {
 						t.Fatal(err)
 					}
-					var invalidated, unchanged, replaced bool
+					var invalidated, unchanged bool
 					if err := database.Pool.QueryRow(f.ctx, `select
 						exists (select from backlink_pending where kind = 'everything' and key = ''),
-						c.storage = $2 and c.count = 2, `+keptCountStorage+` <> $2
+						c.storage = $2 and c.count = 2
 						from backlink_counts c where c.target_kind = 'ask' and c.target_id = $1`, ask, before).
-						Scan(&invalidated, &unchanged, &replaced); err != nil {
+						Scan(&invalidated, &unchanged); err != nil {
 						t.Fatal(err)
 					}
-					if !invalidated || !unchanged || !replaced {
-						t.Fatalf("live activation: invalidated=%t prefix row retained=%t storage changed=%t", invalidated, unchanged, replaced)
+					if !invalidated || !unchanged {
+						t.Fatalf("live activation: invalidated=%t prefix row retained=%t", invalidated, unchanged)
 					}
 					read("the activation marker before a worker", 2, 2, 0, `update backlink_counts set storage = `+keptCountStorage)
-					read("old storage without the activation marker", 2, 2, 0, `delete from backlink_marks`, `delete from backlink_pending`)
 					var sourceRestricted bool
 					if err := database.Pool.QueryRow(f.ctx, keptSourceRestrictedSQL, ask).Scan(&sourceRestricted); err != nil {
 						t.Fatal(err)
@@ -557,25 +553,24 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 					warm()
 					read("the warm live count", 99, 99, 1)
 					tx := f.begin()
-					assignment := `copied_reader_people = '{alice}'`
+					assignment := `copied_owner_required = true, copied_parties = '{person:alice}'`
 					if mode == "replica" {
 						if _, err := tx.Exec(f.ctx, `set local session_replication_role = replica`); err != nil {
 							t.Fatal(err)
 						}
-						assignment = `reader_person = 'alice'`
+						assignment += `, target_owner_required = true, target_parties = '{person:alice}'`
 					}
 					match, id, source := "id", message, "message:"+message
 					if table == "message_blocks" {
 						match, id, source = "message_id", blockMessage, "message_block:"+block
 					}
-					var person string
-					var copiedOwner bool
+					var copiedOwner, targetOwner bool
 					if err := tx.QueryRow(f.ctx, `update `+table+` set `+assignment+` where `+match+` = $1::uuid
-						returning reader_person, copied_owner_required`, id).Scan(&person, &copiedOwner); err != nil {
+						returning copied_owner_required, target_owner_required`, id).Scan(&copiedOwner, &targetOwner); err != nil {
 						t.Fatal(err)
 					}
-					if person != "alice" || copiedOwner {
-						t.Fatalf("reader-only update: reader=%q copied owner=%t, want alice and false", person, copiedOwner)
+					if !copiedOwner || !targetOwner {
+						t.Fatalf("copied-party update: copied owner=%t target owner=%t, want both", copiedOwner, targetOwner)
 					}
 					if err := tx.Commit(f.ctx); err != nil {
 						t.Fatal(err)
@@ -586,13 +581,13 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 						t.Fatal(err)
 					}
 					if !pending {
-						t.Fatal("reader-only update committed without its pending source")
+						t.Fatal("copied-party update committed without its pending source")
 					}
-					read("the changed reader before a worker", 2, 1, 0)
+					read("the copied party before a worker", 2, 2, 0)
 					if err := database.Migrate(f.ctx); err != nil {
 						t.Fatal(err)
 					}
-					read("the final migrations before a worker", 2, 1, 0)
+					read("the final migrations before a worker", 2, 2, 0)
 					if _, err := f.worker.trustedStorage(f.ctx, database.Pool); err != nil {
 						t.Fatalf("production worker cannot trust the final installed storage: %v", err)
 					}
@@ -608,7 +603,7 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 					if count != 2 || !restricted || !current || !clean {
 						t.Fatalf("production recount: count=%d source restricted=%t storage current=%t marks drained=%t, want 2, true, true, true", count, restricted, current, clean)
 					}
-					read("the changed reader after the production recount", 2, 1, 0)
+					read("the copied party after the production recount", 2, 2, 0)
 				})
 			}
 		})
@@ -617,31 +612,40 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 
 func TestKeptCountRequestReaderRunsPendingReachAsOwner(t *testing.T) {
 	f := newKeptRequestFixture(t)
-	block := "comment/" + f.comment + "#one"
-	if _, err := f.database.Pool.Exec(f.ctx, `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-		values ($1::uuid,'one',$2,1,'paragraph','s','e',1,now())`, f.comment, block); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.database.Pool.Exec(f.ctx, `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
-		values ($1::uuid,'one',$2,'ask',$3,'mentions')`, f.comment, block, f.ask); err != nil {
-		t.Fatal(err)
+	message := uuid.NewString()
+	block := "message/" + message + "#one"
+	for _, step := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into messages (id, issue_key, author, body) values ($1::uuid, 'KR-1', '{"kind":"user","id":"alice"}', 'Citation')`, []any{message}},
+		{`insert into message_blocks (message_id,block_id,node_id,position,type,text_sha256,excerpt,made_at,changed_at)
+			values ($1::uuid,'one',$2,1,'paragraph','s','e',now(),now())`, []any{message, block}},
+		{`insert into message_block_refs (message_id,block_id,from_node,to_kind,to_id,kind)
+			values ($1::uuid,'one',$2,'ask',$3,'mentions')`, []any{message, block, f.ask}},
+	} {
+		if _, err := f.database.Pool.Exec(f.ctx, step.sql, step.args...); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.settle()
 	tx := f.begin()
 	if _, err := tx.Exec(f.ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(f.ctx, `update comment_blocks set reader_person = 'alice' where node_id = $1`, block); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(f.ctx, `update comments set reader_person = 'alice' where id = $1::uuid`, f.comment); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(f.ctx, `update comment_block_refs set reader_person = 'alice' where comment_id = $1::uuid`, f.comment); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(f.ctx, `update refs set reader_person = 'alice' where from_kind = 'comment' and from_id = $1`, f.comment); err != nil {
-		t.Fatal(err)
+	const hide = `target_project_keys = '{UNSEEN}', copied_project_keys = '{UNSEEN}'`
+	for _, step := range []struct {
+		sql  string
+		args []any
+	}{
+		{`update message_blocks set ` + hide + `, copied_owner_required = true where node_id = $1`, []any{block}},
+		{`update messages set ` + hide + ` where id = $1::uuid`, []any{message}},
+		{`update message_block_refs set target_project_key = 'UNSEEN' where message_id = $1::uuid`, []any{message}},
+		{`update refs set ` + hide + ` where from_kind = 'comment' and from_id = $1`, []any{f.comment}},
+	} {
+		if _, err := tx.Exec(f.ctx, step.sql, step.args...); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.poison(tx, 99)
 	if _, err := tx.Exec(f.ctx, `delete from backlink_marks`); err != nil {
@@ -649,7 +653,7 @@ func TestKeptCountRequestReaderRunsPendingReachAsOwner(t *testing.T) {
 	}
 	f.viewer(tx, "bob", "KR", "true")
 	var hidden int
-	if err := tx.QueryRow(f.ctx, `select count(*) from comment_blocks where node_id = $1`, block).Scan(&hidden); err != nil {
+	if err := tx.QueryRow(f.ctx, `select count(*) from message_blocks where node_id = $1`, block).Scan(&hidden); err != nil {
 		t.Fatal(err)
 	}
 	if hidden != 0 {
@@ -674,32 +678,12 @@ func TestKeptCountRawTablesAndMarkingFunctionsStayPrivate(t *testing.T) {
 			f := newKeptRequestFixture(t)
 			tx := f.begin()
 			f.viewer(tx, "alice", "KR", "true")
-			var rows int
-			if err := tx.QueryRow(f.ctx, `select count(*) from public.`+table).Scan(&rows); err != nil {
-				t.Fatal(err)
-			}
-			if rows != 0 {
-				t.Fatalf("request read %d raw %s rows", rows, table)
-			}
 			if _, err := tx.Exec(f.ctx, `set local dispatch.backlink_counts_worker = on`); err != nil {
 				t.Fatal(err)
 			}
-			for _, operation := range []string{"update", "delete"} {
-				query := `delete from public.` + table
-				if operation == "update" {
-					column := "target_kind"
-					if table == "backlink_pending" {
-						column = "kind"
-					}
-					if table == "backlink_count_epochs" {
-						column = "epoch"
-					}
-					query = `update public.` + table + ` set ` + column + ` = ` + column
-				}
-				tag, err := tx.Exec(f.ctx, query)
-				if err != nil || tag.RowsAffected() != 0 {
-					t.Fatalf("raw %s %s: %v, %v", operation, table, tag, err)
-				}
+			column := map[string]string{"backlink_pending": "kind", "backlink_count_epochs": "epoch"}[table]
+			if column == "" {
+				column = "target_kind"
 			}
 			insert := map[string]string{
 				"backlink_counts":       `insert into public.backlink_counts (target_kind,target_id,definition,storage,count,keys,deltas,counted_at) values ('ask','forbidden','','',0,'{}','{}',now())`,
@@ -707,10 +691,20 @@ func TestKeptCountRawTablesAndMarkingFunctionsStayPrivate(t *testing.T) {
 				"backlink_pending":      `insert into public.backlink_pending (kind,key) values ('everything','')`,
 				"backlink_count_epochs": `insert into public.backlink_count_epochs (epoch) values (1)`,
 			}[table]
-			_, err := tx.Exec(f.ctx, insert)
-			var denied *pgconn.PgError
-			if !errors.As(err, &denied) || denied.Code != "42501" {
-				t.Fatalf("raw insert %s = %v, want row-security denial", table, err)
+			for _, query := range []string{
+				`select count(*) from public.` + table,
+				`update public.` + table + ` set ` + column + ` = ` + column,
+				`delete from public.` + table,
+				insert,
+			} {
+				err := pgx.BeginFunc(f.ctx, tx, func(savepoint pgx.Tx) error {
+					_, err := savepoint.Exec(f.ctx, query)
+					return err
+				})
+				var denied *pgconn.PgError
+				if !errors.As(err, &denied) || denied.Code != "42501" {
+					t.Fatalf("a request's %q returned %v, want it refused with SQLSTATE 42501", query, err)
+				}
 			}
 			if err := tx.Rollback(f.ctx); err != nil {
 				t.Fatal(err)
@@ -718,7 +712,7 @@ func TestKeptCountRawTablesAndMarkingFunctionsStayPrivate(t *testing.T) {
 		})
 	}
 	rows, err := f.database.Pool.Query(f.ctx, `select p.oid::regprocedure::text, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
-		and (p.proname like 'backlink_mark_%' or p.proname in ('dispatch_backlink_source_reader_changed', 'dispatch_kept_count_source_changed', 'dispatch_kept_ask_counts_v1')) order by 1`)
+		and (p.proname like 'backlink_mark_%' or p.proname in ('dispatch_kept_count_source_changed', 'dispatch_kept_ask_counts_v1')) order by 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -730,7 +724,7 @@ func TestKeptCountRawTablesAndMarkingFunctionsStayPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(signatures) < 18 {
+	if len(signatures) < 17 {
 		t.Fatalf("privilege census found only %d helpers", len(signatures))
 	}
 	for _, signature := range signatures {

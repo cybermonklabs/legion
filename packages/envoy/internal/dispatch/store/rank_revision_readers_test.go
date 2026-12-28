@@ -173,12 +173,12 @@ func TestRankRevisionReaderPreservesHistoricalShadowAndPresentProtection(t *test
 	if err := request.QueryRow(viewer, unbound, "PUB-1").Scan(&current); err != nil || current != 41 {
 		t.Fatalf("removed scalar cut binding revision=%d: %v, want present revision 41", current, err)
 	}
-	execFixture(t, t.Context(), database, "restrict historical event reader", `update events set copied_reader_people = array['bob'] where issue_key = 'PUB-1'`)
+	execFixture(t, t.Context(), database, "restrict the historical events to a hidden project", `update events set copied_project_keys = array['PRIV'] where issue_key = 'PUB-1'`)
 	var protected int64
 	if err := request.QueryRow(asof.WithCut(viewer, cut), query, "PUB-1").Scan(&protected); err != nil || protected != 0 {
-		t.Fatalf("historical event party restriction revision=%d: %v", protected, err)
+		t.Fatalf("historical event of a hidden project revision=%d: %v", protected, err)
 	}
-	execFixture(t, t.Context(), database, "restore historical event reader", `update events set copied_reader_people = '{}'::text[] where issue_key = 'PUB-1'`)
+	execFixture(t, t.Context(), database, "take the hidden project off the historical events", `update events set copied_project_keys = '{}'::text[] where issue_key = 'PUB-1'`)
 	beforeCreation := asof.CutAt(cut.Time().Add(-2 * time.Hour))
 	var absent int64
 	if err := request.QueryRow(asof.WithCut(viewer, beforeCreation), query, "PUB-1").Scan(&absent); err != nil || absent != 0 {

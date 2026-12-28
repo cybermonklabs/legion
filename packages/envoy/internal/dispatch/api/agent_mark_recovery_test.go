@@ -35,6 +35,10 @@ func newAgentMarkReplayRig(t *testing.T) agentMarkReplayRig {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedMember(t, database, deps, agentMarkReplayReader, "full", "")
+	// Whoever sees every row is sent a kept answer as it stands, so the reader is one from whom a row can be hidden.
+	seedExec(t, database, "a private project the reader is no member of", `
+		insert into projects (key, name, default_assignee, owner, visibility) values ('SEALED', 'Sealed', 'alice', 'alice', 'private')
+	`)
 	rig := agentMarkReplayRig{handler: handler, database: database, root: uuid.NewString(), middle: uuid.NewString(), reply: uuid.NewString()}
 	seedExec(t, database, "the original direct reply path", `
 		insert into messages (id, target, author, body, created_at) values
@@ -119,7 +123,7 @@ func TestAgentMarkReplayRequiresEveryOriginalDependency(t *testing.T) {
 			first := rig.send(t, "dependency-grant", body)
 			requireTaken(t, "capture the original dependencies", first, http.StatusOK)
 			id := map[string]string{"root": rig.root, "intermediate": rig.middle, "leaf": rig.reply}[dependency]
-			seedExec(t, rig.database, "restrict the original dependency", `update messages set copied_reader_people=array['another-reader'] where id=$1`, id)
+			seedExec(t, rig.database, "restrict the original dependency", `update messages set copied_project_keys=array['SEALED'] where id=$1`, id)
 			before := agentMarkStoredRecord(t, rig, "dependency-grant")
 			denied := rig.send(t, "dependency-grant", body)
 			requireTaken(t, "withdraw the whole retained answer", denied, http.StatusNotFound)
@@ -129,7 +133,7 @@ func TestAgentMarkReplayRequiresEveryOriginalDependency(t *testing.T) {
 			if after := agentMarkStoredRecord(t, rig, "dependency-grant"); after != before {
 				t.Fatal("withdrawal changed the retained key or answer")
 			}
-			seedExec(t, rig.database, "restore the original dependency", `update messages set copied_reader_people='{}' where id=$1`, id)
+			seedExec(t, rig.database, "restore the original dependency", `update messages set copied_project_keys='{}' where id=$1`, id)
 			requireAgentMarkReplay(t, first, rig.send(t, "dependency-grant", body))
 		})
 	}
@@ -141,7 +145,7 @@ func TestAgentMarkReplayRejectsSameCountReplacement(t *testing.T) {
 	body := map[string]any{"pinned": true}
 	first := rig.send(t, "same-sized-replacement", body)
 	requireTaken(t, "capture before replacement", first, http.StatusOK)
-	seedExec(t, rig.database, "replace one visible counted input", `update messages set copied_reader_people=array['another-reader'] where id=$1`, rig.reply)
+	seedExec(t, rig.database, "replace one visible counted input", `update messages set copied_project_keys=array['SEALED'] where id=$1`, rig.reply)
 	seedExec(t, rig.database, "add the same number of replacement inputs", `insert into messages (target, author, body, in_reply_to, created_at)
 		values ($1, jsonb_build_object('kind','session','id',$2::text), 'replacement', $3, '2026-01-01T10:04:00Z')`,
 		"person:"+agentMarkReplayReader, agentMarkReplaySession, rig.root)
@@ -151,7 +155,7 @@ func TestAgentMarkReplayRejectsSameCountReplacement(t *testing.T) {
 		t.Fatalf("replacement fixture counted %v, want one", got)
 	}
 	requireTaken(t, "refuse substitution of a different counted input", rig.send(t, "same-sized-replacement", body), http.StatusNotFound)
-	seedExec(t, rig.database, "restore the retained input", `update messages set copied_reader_people='{}' where id=$1`, rig.reply)
+	seedExec(t, rig.database, "restore the retained input", `update messages set copied_project_keys='{}' where id=$1`, rig.reply)
 	requireAgentMarkReplay(t, first, rig.send(t, "same-sized-replacement", body))
 }
 
@@ -506,7 +510,7 @@ func TestAgentMarkReplayCaptureAndAuthorizationUseOneGrantSnapshot(t *testing.T)
 			}
 			if change {
 				seedExec(t, rig.database, "change visibility after the snapshot's grant read", `update messages
-					set copied_reader_people=array['another-reader'] where id=$1`, rig.middle)
+					set copied_project_keys=array['SEALED'] where id=$1`, rig.middle)
 			}
 		}))
 		answer := httptest.NewRecorder()
@@ -522,7 +526,7 @@ func TestAgentMarkReplayCaptureAndAuthorizationUseOneGrantSnapshot(t *testing.T)
 		t.Fatalf("capture mixed snapshots and counted %v, want one original reply", got)
 	}
 	requireTaken(t, "a later snapshot sees the denial", run("one-snapshot", false), http.StatusNotFound)
-	seedExec(t, rig.database, "restore before replay authorization", `update messages set copied_reader_people='{}' where id=$1`, rig.middle)
+	seedExec(t, rig.database, "restore before replay authorization", `update messages set copied_project_keys='{}' where id=$1`, rig.middle)
 	requireAgentMarkReplay(t, first, run("one-snapshot", true))
 	requireTaken(t, "the next replay sees the committed denial", run("one-snapshot", false), http.StatusNotFound)
 }
@@ -615,24 +619,24 @@ func TestAgentMarkReplayRejectsMissingZeroEvidence(t *testing.T) {
 	}
 }
 
-func TestAgentMarkReplayKeepsCopiedReaderRestrictionsAfterSourceBecomesReadable(t *testing.T) {
+func TestAgentMarkReplayKeepsCopiedPartiesAfterSourceBecomesReadable(t *testing.T) {
 	t.Parallel()
 	rig := newAgentMarkReplayRig(t)
-	seedExec(t, rig.database, "retain the original copied reader", `update messages
-		set copied_reader_people=array[$2::text] where id=$1`, rig.reply, agentMarkReplayReader)
+	seedExec(t, rig.database, "retain the original copied parties", `update messages
+		set copied_owner_required=true, copied_parties=array[$2::text] where id=$1`, rig.reply, "person:"+agentMarkReplayReader)
 	body := map[string]any{"pinned": true}
-	first := rig.send(t, "copied-reader", body)
-	requireTaken(t, "capture an authorized copied-reader restriction", first, http.StatusOK)
-	seedExec(t, rig.database, "remove a live copied-reader restriction", `update messages set copied_reader_people='{}' where id=$1`, rig.reply)
+	first := rig.send(t, "copied-parties", body)
+	requireTaken(t, "capture an answer that its copied parties may read", first, http.StatusOK)
+	seedExec(t, rig.database, "remove a live copied restriction", `update messages set copied_owner_required=false, copied_parties='{}' where id=$1`, rig.reply)
 	fresh := dispatchRequest(t, rig.handler, http.MethodGet, agentMarkReplayPath, nil, agentMarkReplayReader)
 	requireTaken(t, "read the live input after removing its restriction", fresh, http.StatusOK)
 	if got := agentMarkReplayValue(t, fresh)["unread_replies"]; got != float64(1) {
 		t.Fatalf("live control no longer counts its input: %s", fresh.Body)
 	}
-	requireTaken(t, "do not silently replace captured reader protection", rig.send(t, "copied-reader", body), http.StatusNotFound)
-	seedExec(t, rig.database, "restore the original copied reader", `update messages
-		set copied_reader_people=array[$2::text] where id=$1`, rig.reply, agentMarkReplayReader)
-	requireAgentMarkReplay(t, first, rig.send(t, "copied-reader", body))
+	requireTaken(t, "do not silently replace captured protection", rig.send(t, "copied-parties", body), http.StatusNotFound)
+	seedExec(t, rig.database, "restore the original copied parties", `update messages
+		set copied_owner_required=true, copied_parties=array[$2::text] where id=$1`, rig.reply, "person:"+agentMarkReplayReader)
+	requireAgentMarkReplay(t, first, rig.send(t, "copied-parties", body))
 }
 
 func TestAgentMarkReplayRetainsLegacyDispositionAndClockFreeInput(t *testing.T) {

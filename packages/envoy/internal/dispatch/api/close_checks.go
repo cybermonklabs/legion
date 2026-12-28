@@ -236,6 +236,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if _, open, err := admittedIssueStatus(ctx, pool, key); err != nil || !open {
 		return nil, err
 	}
+	ctx = withWriteViewer(ctx)
 	inputs, err := s.readCloseCheckInputs(ctx, pool, key)
 	if err != nil {
 		return nil, err
@@ -253,7 +254,14 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
+	ctx = store.WithoutBeforeCommit(ctx)
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, nil, nil, resultsView{})
+	if reader != nil {
+		if flushErr := delivery.RequestCIWholeReads(ctx, pool, reader.wholeReads); flushErr != nil {
+			read.refusal = flushErr
+			return read, nil
+		}
+	}
 	if err != nil {
 		read.refusal = err
 		return read, nil

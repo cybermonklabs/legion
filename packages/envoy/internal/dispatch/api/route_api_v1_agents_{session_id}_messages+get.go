@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/agents/{session_id}/messages",
 	Auth:        authAny,
 	Sight:       sightFiltered,
-	Description: "A session's conversations, newest activity first. Issue messages are listed only when the caller may read the issue's project.",
+	Description: "A session's conversations, newest activity first. Issue messages are listed only when the caller may read the issue's project. " + conversationSidesScope,
 	Handler:     (*server).listAgentMessages,
 	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/messages"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},

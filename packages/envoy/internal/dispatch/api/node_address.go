@@ -62,9 +62,15 @@ func nodeOf(ctx context.Context, q store.Queryer, who model.Actor, key, kind, ad
 	var node model.GraphNode
 	var found bool
 	var err error
-	if kind == refs.BlockNodeKind {
+	switch kind {
+	case graphstore.KindInteraction:
+		target := refs.Target{Kind: kind, ID: address}
+		var nodes map[refs.Target]model.GraphNode
+		nodes, err = refs.Nodes(ctx, q, who, []refs.Target{target})
+		node, found = nodes[target]
+	case refs.BlockNodeKind:
 		node, found, _, err = documentBlockNode(ctx, q, who, key, address)
-	} else {
+	default:
 		node, found, err = refs.Node(ctx, q, who, kind, address, true)
 	}
 	if err == nil && found && nodeSeenBy(ctx, node) {

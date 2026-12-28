@@ -33,8 +33,7 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 		from asks a
 		left join issues i on i.key = a.issue_key
 		where a.state = 'open'
-			and a.author->>'kind' = 'session'
-			and a.author->>'id' = any($1::text[])
+			and a.id = any(array(select found.id from public.dispatch_session_ask_keys($1::text[]) found))
 			and (a.issue_key is null or i.key is not null and i.closed_at is null)
 		group by a.author->>'id'
 	`, sessionIDs)
@@ -59,15 +58,9 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 }
 
 const agentLastActivityQuery = `
-		select s.id, e.created_at
-		from unnest($1::text[]) s(id)
-		cross join lateral (
-			select created_at
-			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
-			order by created_at desc
-			limit 1
-		) e
+		select e.actor->>'id', e.created_at
+		from events e
+		where e.id = any(array(select found.id from public.dispatch_session_last_event_keys($1::text[]) found))
 	`
 
 func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
@@ -195,6 +188,10 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 }
 
 func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[string]string, error) {
+	return s.visibleSessionTitlesOn(ctx, s.deps.Store.Pool, ids)
+}
+
+func (s *server) visibleSessionTitlesOn(ctx context.Context, q store.Queryer, ids []string) (map[string]string, error) {
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return nil, err
@@ -203,22 +200,24 @@ func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[st
 	if viewerSeesEveryRow(viewer) && !copying {
 		return nil, nil
 	}
-	var sourceColumns, sourceJoins string
+	statement := `
+		select listed.id, stored.present, stored.title, ` + access.SessionContentClause("listed.id", "$2")
 	if copying {
-		sourceColumns = `, title_source.project_key, title_source.owner, title_source.parties,
+		statement += `, title_source.project_key, title_source.owner, title_source.parties,
 			held.project_key, held.owner, held.parties, held.target_project_keys,
 			(select entry->>'title' from public.route_roster roster,
 				jsonb_array_elements(roster.sessions) entry where entry->>'session_id' = listed.id limit 1)`
-		sourceJoins = `
+	}
+	statement += `
+		from unnest($1::text[]) listed(id)
+		left join lateral public.session_title_readable(listed.id, $2::jsonb) stored on true`
+	if copying {
+		statement += `
 			left join public.session_titles title_source on title_source.session_id = listed.id
 				and title_source.title = stored.title
 			left join public.agent_sessions held on held.id = listed.id`
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select listed.id, stored.present, stored.title, `+access.SessionContentClause("listed.id", "$2")+sourceColumns+`
-		from unnest($1::text[]) listed(id)
-		left join lateral public.session_title_readable(listed.id, $2::jsonb) stored on true`+sourceJoins,
-		ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, statement, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +244,7 @@ func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[st
 			} else {
 				titles[id] = ""
 			}
-			collectContentProtection(ctx, transcriptSource)
+			collectContentProtection(ctx, store.SourceOf("agent_sessions", id, transcriptSource))
 			continue
 		}
 		if present != nil && *present {
@@ -254,7 +253,7 @@ func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[st
 			} else {
 				titles[id] = *title
 				if copying {
-					collectContentProtection(ctx, titleSource)
+					collectContentProtection(ctx, store.SourceOf("session_titles", id, titleSource))
 				}
 			}
 		} else if !content {
@@ -265,15 +264,16 @@ func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[st
 			} else {
 				titles[id] = ""
 			}
-			collectContentProtection(ctx, transcriptSource)
+			collectContentProtection(ctx, store.SourceOf("agent_sessions", id, transcriptSource))
 		}
 	}
 	return titles, rows.Err()
 }
 
 const agentRosterScope = "A session's directory identity belongs to its first held project. " +
-	"Later credential use does not move that identity. An unplaced session is visible to full members " +
-	"and its sole person."
+	"Later credential use does not move that identity. An unplaced session is visible to full members, " +
+	"to itself where the credential proves it, and to a limited member only where Dispatch's complete " +
+	"record of its use names them alone."
 
 type rosterVisibility struct {
 	seen       map[string]bool
@@ -302,33 +302,40 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	return projectVisibleSessionsOn(ctx, s.deps.Store.Pool, ids, viewer)
+	seen, _, err := sessionRows(ctx, s.deps.Store.Pool, ids, viewer)
+	return seen, err
 }
 
-func projectVisibleSessionsOn(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	seen := make(map[string]bool, len(ids))
+// sessionRows holds ids to the rule of GET /agents: seen is each that viewer may see, and unrecorded those of them that
+// have no stored row. For a viewer who sees every row it reads nothing and names none unrecorded.
+func sessionRows(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (seen map[string]bool, unrecorded []string, err error) {
+	seen = make(map[string]bool, len(ids))
 	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
 			seen[id] = true
 		}
-		return seen, nil
+		return seen, nil, nil
 	}
 	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
-		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
+		return nil, nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan a session the caller sees: %w", err)
+		var recorded bool
+		if err := rows.Scan(&id, &recorded); err != nil {
+			return nil, nil, fmt.Errorf("scan a session the caller sees: %w", err)
 		}
 		seen[id] = true
+		if !recorded {
+			unrecorded = append(unrecorded, id)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate the sessions the caller sees: %w", err)
+		return nil, nil, fmt.Errorf("iterate the sessions the caller sees: %w", err)
 	}
-	return seen, nil
+	return seen, unrecorded, nil
 }
 
 type agentStateRow struct {

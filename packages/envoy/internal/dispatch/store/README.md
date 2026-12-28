@@ -34,8 +34,21 @@ Its key holds the two sets of migrations and no commit, so a new base with the s
 CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
+For a graph predicate whose history contains only schema attribute values with no source event, the comparison uses each value's position in that history in place of its global `seq`.
+It preserves the sequence numbers on other graph facts, including findings that use the sequence to order their presentation within a lens.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied, or, for a file that a baseline among the migrations both orders share covers, the applied text that baseline pins, since the seeded database started from that baseline.
-A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
+A failure reports the whole migration set's schema difference or the first differing row of each differing table.
+For a schema comparison, a replay whose prefixes leave different schemas applies the remaining migrations in the same order to both databases.
+The test names the pair if the resulting schema dumps match the corresponding whole-set dumps.
+This attributes the schema difference alone. When the schemas differ, the test does not compare row contents.
+A difference that depends on a third migration can remain unattributed.
+For example, a later `CREATE TABLE u (LIKE t)` can copy a different column type if the added migration changes `t` before the copy.
+For a row comparison, the shorter replay must match both digests of every differing table.
+Later changes to the contents of a differing table in both orders can leave a row difference unattributed.
+The replay tries pairs with newer merged versions first, logs each result, and stops starting new pairs after two minutes or when the test must give up to leave time for cleanup.
+Cleanup failures are reported separately from replay results.
+The replay uses the run-varying columns learned from the whole set, so a table dropped by a later migration can still show a clock difference during a replay.
+For example, `20261217064910_drop_search_items_bm25_counts.up.sql` drops `search_items_bm25_fill` before `runVaryingOf` can classify its `completed_at` column.
 The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
 Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
 Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
@@ -116,7 +129,11 @@ Correcting the connection does not move or remove objects left by an earlier par
 It refuses a null `current_schema()` but can pass on an existing non-public schema, so check the effective schema separately.
 
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
-Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
+The store creates the extension `pg_textsearch`, not a migration: each boot creates it where the server loads the library, and leaves an existing installation at its current version (`decideSearchRanking` in `search_ranking.go`).
+The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and the baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
+It also runs `20261220063613_vector_0_8_7` so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
+A database that holds the extension on a server that does not load the library is refused before any migration (`TextsearchNotLoadedError`).
+The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
 A failed catalog read logs a warning and does not stop startup.
 
 ## Migration guardrails
@@ -355,12 +372,31 @@ Each names an `OwnerRule`, whose comment gives the reason, and a rule that the r
 An instrumented read decorator implements `OwnerReadProvider`, delegating to its underlying reader while preserving its counters, bounds and error injection around the authorized reader.
 The answer of the request names nothing of a hidden row that it reached this way.
 Raw inheritance traversal is not executable by `dispatch_app`.
-Its request-readable counterpart accepts only currently readable subjects and returns permitted derived values, never the hidden ancestor rowset.
+Its request-readable counterpart, `dispatch_issue_inherited_values`, accepts only currently readable subjects and returns permitted derived values, never the hidden ancestor rowset.
+The request pool holds each statement that calls it to `OwnerReadsIssueInheritance`, and a read at a cut gives it the cut through `asof.CutArgument`.
+
+**`permission denied for table`: a request named a table that only the server's own work uses.**
+Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it.
+So a request's statement that names the table fails with SQLSTATE `42501`, where the policy alone would find no row and report nothing.
+Run the server's own work on the system pool.
+Where a request needs such a row, read or write it under an `OwnerRule` that the route declares, or through an owner-run function that answers only what the caller may know.
+`public.dispatch_priority_fills_done()` is one such owner-run function: it answers only the four Boolean completion flags for `priority_members_fill`, `priority_members_fields_fill`, `priority_members_order_fill` and `issue_resolved_fill` to `dispatch_app`, without exposing cursors or direct table privileges.
+A trigger that a request's write fires needs its owner's rights to use such a table.
+Never grant the right back: a request must not read the server's own work, and the policy would hide every row again without an error.
+A migration that makes such a table writes the policy and the revoke together.
 
 **A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.
 A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
 So a migration that makes one revokes `EXECUTE` from `PUBLIC`, grants it only where required (`dispatch_app`), and pins `search_path` to `pg_catalog, public, pg_temp`.
+
+**A request finds `events` by what they hold through an owner-run function.**
+The operators that read inside an event's `payload`, `actor` or `published_destinations` are not leakproof, so the policy keeps a request's own condition on them out of the indexes of `events`.
+`RowSecurityEventKeySQL` renders one function for each of those indexes that a request needs, such as `dispatch_ask_event_keys` (migration `20261227102204_event_keys`), which gives only the ids of the events that the caller's policy admits.
+A reader names every item of its page or batch in one call, and reads `events` by the ids.
+A function reads `public.events`, which `asof.Bind` puts no shadow before, so a read at a cut still tests the time outside the call.
+A change of such an index's predicate changes its function too.
+`RowSecurityKeyLookupSQL` does the same for the expression indexes of other tables that a request searches, such as `dispatch_embedding_window_keys` (migration `20261227140000_content_key_lookups`).
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
@@ -373,6 +409,102 @@ So PostgreSQL records their dependence on each table and column they read, and r
 A `DROP … CASCADE` of such a table or column drops each function that reads it.
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
+
+**`issue_last_event` holds the id of each issue's newest event.**
+Migration `20261203094524_issue_last_event` creates the table: one row for each issue that has an event, and no row for an issue with none.
+A row holds the issue's `key`, its primary key, which references `issues (key)` `on delete cascade`, so the row goes with its issue; the issue's `project_key`, which never changes; and `last_event_id`, the largest `events.id` of the issue's events.
+The `/api/v2` issue list's `changed_after=` reads the issues changed after a cursor in the order of that id, and each `/api/v2` issue-list item carries it as `last_event_id`, so neither reads the event log.
+The migration also creates the table's two indexes, `issue_last_event_last_event_id` on `(last_event_id, key)` and `issue_last_event_project_last_event_id` on `(project_key, last_event_id, key)`: the issues that have an event, in the order `changed_after=` reads them, across every project and within one.
+The table is new and holds no row, so each index is a plain `create index` in the migration's transaction, which reads no row.
+The foreign key takes `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so a write of an issue waits for it, under `pgmigrate.LockTimeout`'s five seconds a try.
+
+`issues` carries no `last_event_id`, so every write of `issues` stays as it was before the table.
+The event append's update of `issues` (`events.Broker.QueueAppendWithLogins`) writes only `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, which no index of `issues` covers, so Postgres can make it a heap-only (HOT) update, which adds no entry to any index of `issues`.
+An indexed `last_event_id` on `issues` made every append write into every index of `issues`, the search index among them.
+In four load runs with one seed, one request mix and a 10-minute window, that column took the heap-only share of the updates of `issues` from 72.74% and 73.08% to 38.63% and 38.66%, and the WAL records from about 7.1 million to about 10.2 million.
+`issue_last_event` takes the index writes of each append onto its own three small indexes: its primary key and its two indexes on `last_event_id`.
+The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
+
+Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for an insert, a delete and a truncate of `events`.
+No trigger covers an update of `events.issue_key`, which would move an event to another issue, and the delete trigger takes no lock of the issue, so a delete that races an append of the same issue can leave the row below the issue's newest event.
+No production statement updates `events.issue_key` or deletes an event.
+The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.
+Where the issue has no row yet, it reads the events above the inserted id too, so an insert of a lower explicit id never leaves the row below an existing event.
+An issue can have hundreds of thousands of events, and an append holds the issue's row while the trigger runs, so the trigger never reads them by the issue: it walks the primary key of `events` from the newest event down to the lowest id it needs, once for the whole statement.
+The planner does not know that lowest id and would read the whole table where its rows lie far from the order of their ids, so the function runs with `enable_seqscan` off.
+The `after delete` trigger (`referencing old table as removed`) reads again the largest remaining event id of each issue the statement deleted events of, writes it where it moved, and deletes the issue's row where no event remains, so a delete of an issue's newest event moves the row to the event before it, or removes the row.
+The `after truncate` trigger deletes every row, so a reset of the event log (`truncate events restart identity cascade`) leaves no id above the new events.
+Each project key a trigger writes is the issue's own, which it reads from `issues` by the issue's key.
+The `after delete` trigger reads an issue's largest event id grouped by `issue_key`, which turns off the planner's min/max rewrite, whose backward scan of the primary key of `events` would pass every newer event of other issues.
+They are triggers, rather than a write in the event append alone, because a process of an earlier release over this schema, a `COPY` with explicit ids and a test that seeds events with a bare insert all write events without that code.
+The event append writes the table too, in the statement that inserts the event: it upserts the issue's row under the key and project key that its `update issues` returns, so the insert trigger finds the row current after the insert and writes nothing.
+The migration's only statements are its functions and its triggers on `events`, and none of them reads a row of `events`.
+`create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which waits for every transaction that has inserted an event and holds new inserts back while it waits, under `pgmigrate.LockTimeout`'s five seconds a try.
+
+The fill of `issue_last_event` for the events stored before `20261203094525`'s triggers is `store.FillIssueLastEventIDs`, which the release pass `issue-last-event-fill` runs after the migrations, in `envoy-dispatch migrate` or before a server with the migrate step off listens (`../../../cmd/dispatch/release_passes.go`), not a migration, as the `session_titles` fill is (`20261117100016` in `../../../cmd/dispatch/README.md`, "Database migrations").
+Every new build runs the pass, so the fill first asks whether any issue with an event has no row, with one index probe of `events` for each issue without one, and ends there when none has.
+Otherwise it reads `events` once, from the newest id down, at most `store.IssueLastEventIDFillEvents` (20,000) events to a statement, so the first id it meets for an issue is the issue's largest, and it leaves out each issue that has a row.
+It locks no issue while it reads: the release before serves meanwhile, and a write of an issue waits for whoever holds the issue's row.
+It counts events rather than issues, since one issue can have tens of thousands of events, and rather than ids, which can have gaps of any width: so no statement comes near the role's 30-second `statement_timeout` on a cold disk.
+Each write is one statement and one transaction that locks up to `store.IssueLastEventIDFillBatch` (100) issues, `for no key update skip locked`, reads their project keys under that lock and upserts their rows under the triggers' guard, so a newer id that an append wrote since the read stays.
+The fill keeps the id it met for an issue that another transaction held, since an older range offers a lower one, and offers it again with each later write; an issue deleted since the read is let go.
+Once every event is read, it waits for the issues still held, from 100 ms doubling to 2 s, and it fails once none of them was let go for 5 minutes.
+A fill that stops halfway keeps the rows it wrote, and the next one starts again from the newest event.
+The fill logs its progress every 30 seconds, its wait for held issues included, and the total, and the pass records its end for this build in `release_pass_receipts`, which readiness reads.
+A failure fails the pass, and with it `migrate` (exit 1) or the step-off start (`slog.Error`, then exit 1): a process that served `changed_after=` over an unfilled table would leave out every earlier issue that has no row.
+
+Production runs two replicas under `strategy: RollingUpdate`, so the release before serves while this release's migrations and fill run, beside this release for the length of the rollout, and alone after a rollback (`../../../cmd/dispatch/README.md`, "Two builds at once").
+That release neither reads nor writes `issue_last_event`, which changes no column of `issues`, and `20261203094525`'s insert trigger keeps the table for every event either build inserts, so the table stays right while the two builds write beside each other, and `changed_after=` reads the earlier release's changes too.
+
+**Two indexes hold the `/api/v2` issue list's order.**
+Migration `20261204123440_issues_list_order` builds `issues_list_order` on `issues`, keyed by the `case` that `issueStatusOrderSQL()` writes from `model.IssueStatuses`, then `rank`, `created_at` and `key`, with `include (project_key, status, parent_key)`, so the page across every project (`GET /api/v2/issues`) reads its keys in `issueListOrder` through it and answers the reader's access, a `status` filter and the Board's `roots=true` from the index alone: `roots=true` takes a parent's project from its key, which no write changes (the `issuecolumns` rule).
+Migration `20261204123441_issues_project_list_order` builds `issues_project_list_order` on `issues`, keyed by `project_key`, then the same `case`, `rank`, `created_at` and `key`, with `include (status, parent_key)`, for the page of one project (`GET /api/v2/projects/{key}/issues`).
+`TestTheListOrderIndexesHoldTheListOrder` in `internal/dispatch/api` fails where an index's expression and the listing's `order by` differ, so a status added to `model.IssueStatuses` comes with a migration that builds both again.
+Each is built `concurrently` (`-- pgmigrate:non-transactional`), which takes `SHARE UPDATE EXCLUSIVE` on `issues`, and covers no column the event append writes, so the append's update of `issues` can stay heap-only: an earlier index covers each of their columns but `created_at`, which no update of an issue changes.
+Neither holds `title` or `claimed_by`: a btree index row holds at most 2,704 bytes, a title may hold 1,000 characters of 4 bytes each, and `claimed_by` holds the claiming session's origin as its request sent it, so either in an index could make a valid create, rename or claim fail.
+
+**The Board's `q=`, `claim=` and `unread=true` keep main's answers at less cost.**
+`q=` keeps main's text, a substring of the key or the title after `lower(… collate "und-x-icu")`, and reads it from `issue_folds`, which migration `20261224090108_issue_folds` creates and fills in one transaction with its triggers.
+The table holds one row for each issue: its `key`, its `project_key`, and its key and title folded by `issue_fold`, which folds a value whose bytes are all ASCII with `lower(… collate "C")`, the same string for ASCII, and the rest with ICU's fold.
+Row triggers on `issues`, `enable always`, keep it for an insert, a delete and an update whose key, title or project changed, and a statement trigger empties it after a truncate, so the append, which writes `last_seq` alone, and an update that leaves those columns as they were write no row of it (`TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite`).
+A `q=` read scans that narrow table under the projects it names and its reader's project clause, and the page walks the list-order index and probes the keys it matched, where it read every issue's key and title from the heap.
+The stored fold is ICU's at the time of the write, and an upgrade of the ICU library the database server links can move it, as it can move the order of an ICU-collated index.
+So where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, the maintenance that rebuilds the ICU-collated indexes also folds the rows again, in one transaction that first takes `lock table issues in share mode`: `begin; lock table issues in share mode; update issue_folds f set key_folded = issue_fold(i.key), title_folded = issue_fold(i.title) from issues i where i.key = f.key and (f.key_folded, f.title_folded) is distinct from (issue_fold(i.key), issue_fold(i.title)); commit;`.
+Without the lock, a rename that commits while the update waits on the row its trigger locked leaves the update rechecking the new `issue_folds` row against the `issues` row it read first, so it writes the old title's fold back.
+The lock holds every write of `issues`, the event append's among them, for the update's time, which a fill of 164,710 issues took about a second.
+Migration `20261224025203_issues_claimed` builds `issues_claimed` on `issues (key) where claimed_by is not null`, concurrently: `claim=unclaimed` and `claim=takeable` walk the list-order index and leave out the claimed issues the filter refuses, read through it, where they read every issue's claim from the heap.
+Its predicate reads `claimed_by`, so a claim, a release and a takeover are no longer heap-only; the append writes no column it reads.
+`unread=true` walks the list-order index and leaves out the issues its reader's marks in `user_issue_state` say are read, reading each marked issue's `last_seq` by its key, and the issues at `last_seq` 0, which main's text answers unread to no reader, marked or not.
+It reads those from `issues_never_appended`, which migration `20261224163837_issues_never_appended` creates and fills in one transaction with its triggers: one row for each issue whose `last_seq` is 0, kept by `ENABLE ALWAYS` row triggers on `issues` after an insert at 0, an update whose key changed or whose `last_seq` left or reached 0, and a delete at 0, and emptied after a truncate (`TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite`).
+The API create inserts an issue at 0 and appends its `issue.created` in the same transaction, so each create writes one row and deletes it before the commit, and a later append, whose `last_seq` goes from one value above 0 to another, runs no trigger function; seeds, fixtures and the card measurement's corpus insert issues with no event, which stay at 0.
+No index of `issues` covers `last_seq`, in a key, an include or a predicate, since every event append writes it.
+
+**A request reads only the rows of its own projects in the tables of the issue lists and the workflow runs.**
+`issue_folds` and `issue_last_event` hold their issue's project from the first write.
+Migration `20261227153000_issue_list_and_run_columns` adds it to `issues_never_appended`, `workflow_run_launches`, `workflow_run_launch_seals` and `workflow_run_reports`; a stamp sets it on each write, and `FillKeys` gives it to the rows that were stored without it.
+The trigger functions that keep the three tables of the lists run as the tables' owner, since the newest event of an issue can be one that its writer may not see.
+`TestIssueListAndRunRowsShowNoHiddenIssue` reads the six tables as `dispatch_app` beside a hidden issue.
+`search_builtin_ranking` is closed to requests: the server reads and writes it on its system pool.
+
+**One partial index finds the issues under a hidden parent.**
+Migration `20261224142603_issues_cross_parents` builds `issues_cross_parents` on `issues (parent_key) include (key, project_key) where split_part(parent_key, '-', 1) <> project_key`, concurrently: every issue whose parent is in another project, the parent's project taken from its key, which no write changes.
+The `/api/v2` list's cut of inherited `advances` starts at a reader's cut roots (`v2_cut_roots`), the issues it may read under a parent it may not, and such a parent is in a project the reader may not see, so it is in another project than the child: the cut reads this index alone, by an index-only scan, and tests each row's project and its parent's against the reader's project clause, where it probed the children of every issue of the projects the reader may not see.
+
+**The database guards the key prefix that these reads use.**
+Migration `20261225135946_issues_key_has_project_prefix` holds that rule; its header describes the trigger, the stored-row check and their locks.
+
+**`issues` carries its own autovacuum settings.**
+Migration `20261221144802_issues_autovacuum` sets `autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100` on `issues`, so autovacuum vacuums the table once 100 of its rows are dead, whatever its size.
+The list-order indexes serve a page by an index-only scan, which reads an entry's heap page wherever the visibility map does not mark that page all-visible.
+The append's heap-only updates clear each page's all-visible bit, which a vacuum sets again, while page pruning keeps the dead rows far below autovacuum's default trigger, 50 plus a fifth of the rows, so with the defaults autovacuum never runs on `issues`.
+Once 25% to 30% of the pages are not all-visible, the planner leaves both indexes for a sequential scan and a sort: the page of every project took 723 ms at 175,020 issues with 49.8% of the pages not all-visible, against 160 ms at 0%.
+The `alter table … set` takes `SHARE UPDATE EXCLUSIVE` on `issues`, which no read or write of an issue waits on, and writes the table's `pg_class` row alone.
+
+**`priority_members_recompute` reads the `advances` facts of the issues its climb reaches, and of no other.**
+Migration `20261214010117_priority_members_recompute_ancestors` replaces the function's body so that `seeds` reads the facts of each ancestor by its key, in a lateral subquery over `priority_tuples_current` with `from_id` in the index condition, and what a call reads does not grow with the facts the deployment holds.
+The bodies before it, `20261203101732`'s, `20261206010100`'s and `20261206095642`'s, named the ancestors as `t.from_id in (select ancestor_key from ancestors)`, which the planner answered, on tables without statistics, with a hash semi-join over every `advances` fact of the database, so each write whose trigger called the function paid at its commit for every fact the deployment holds.
+The rest of the body is `20261206095642`'s, byte for byte, so it writes the same rows and the same fields as the body it replaces, and a rollback to the release before leaves it in place.
+It is a `set` and a `create or replace function` of the same signature, which lock no existing table (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
@@ -443,7 +575,7 @@ A step-off boot then makes the partition of its version right after it records i
 `envoy-dispatch migrate` runs the same ensure after the same check, logging a failure without failing the step, and a step-on boot runs no ensure of its own: where the step's ensure failed, the first store at the version makes a missing partition, whenever that store comes (a store of a row-writing loop can come before a step-on process's readiness gate opens, as one of a request can after), and the fill, which a step-on process starts once its gate has opened, repairs a pending one.
 An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version.
 Otherwise it takes an advisory key, reads them again under it, and makes the table with `create table ... (like public.text_trees including all)` and attaches it, the two in one pipelined batch so that the transaction's xid window holds that batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure, and on a keyed request whose handler still runs one statement more, the request's commit step (`store.WithBeforeCommit`), which the detached store's context keeps; the attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write; it drops a standalone table of the partition's name, a cache, before it makes the partition again.
-Where only a partition whose detach is pending covers its version - a newer build's retention was interrupted detaching it, and a rollback brought back a build at that version - a store never repairs it: `store.InsertTextTrees`, which serves every store of a tree (a request's, a row-writing loop's and the fill's), returns at once with an error that names the partition and says `envoy-dispatch migrate`, a step-off boot or the fill finishes it, since FINALIZE waits for every older snapshot in the database and would hold a connection of the shared pool for as long.
+Where only a partition whose detach is pending covers its version - a newer build's retention was interrupted detaching it, and a rollback brought back a build at that version - a store never repairs it: `store.InsertTextTrees`, which serves every store of a tree (a request's, a row-writing loop's and the fill's), returns at once with an error that names the partition and says `envoy-dispatch migrate`, a step-off boot or the fill finishes it, since FINALIZE waits for every older snapshot in the database and would hold a connection of the request pool or the system pool for as long.
 The repair - FINALIZE, then an attach of the same table for its bound, with its rows - runs only where the work is already single and off the request path: a step-off boot's ensure, `envoy-dispatch migrate`'s, the fill pass's ensure before its first store, and retention.
 A repair holds the partition key at session level (`pg_try_advisory_lock`) on its one connection across the FINALIZE and the attach, so one process repairs at a time; a process that does not get the key skips the repair with `store.ErrTextTreePartitionRepairBusy`, and its caller tries again on its next try or pass (the fill logs that skip at INFO, `dispatch: display tree fill skipped its pass: …`, and every other failure of its ensure at ERROR).
 `store.EnsureTextTreePartition` is the stores' plain ensure with the repair on top: it runs the plain ensure, repairs where that answers the version's partition pending, and runs it again, at most three repairs, after which it answers the plain ensure's last error.
@@ -477,6 +609,7 @@ A later redeploy of the revert runs the three down files in that order without t
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask, with the vector of that text.
+Each stored text version belongs to an issue or a project's document, so its `project_key` protects it.
 A new version is a new row, and a row is updated in three cases alone: the fill's re-read, after a fill of a lower rules version wrote (`textversions`' `rereadBatch`), writes again a post's row whose cut body that version read from another source than this build reads first, with its body, its `body_from` and its vector; the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (below); and `envoy-dispatch keyword-versions-restore` writes a narrowed row whole again.
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
@@ -501,15 +634,15 @@ A version holds at the cut when it started at or before the cut, and no later ve
 So an item has at most one version at a time, and none before its first version started.
 The SQL writes the cut as a literal in UTC to the microsecond, from the time value and never from the text of a request.
 It names each table with the schema `public`, so a common table expression of the statement that joins it cannot replace them.
-Its columns, in this order, are a contract (`TestTheKeywordRelationAnswersTheContractColumns`): `kind`, `id`, `issue_key`, `project_key`, `event_id`, `event_seq`, `started_at`, `body`, `spec_artifact_id`, `spec_version`, `search`, `deleted_at` and `match_search`.
+Its columns, in this order, are a contract (`TestTheKeywordRelationAnswersTheContractColumns`): `kind`, `id`, `issue_key`, `project_key`, `event_id`, `event_seq`, `started_at`, `body`, `spec_artifact_id`, `spec_version`, `search` and `deleted_at`.
 `search` is each version's whole vector, which a reader ranks and rechecks a match on.
 For an issue row marked `'version'` by a mark that counts it is `ts_filter(search, '{a}') || setweight(av.search, 'C')`, the value the pass proved equal to the vector it replaced, or the stored vector where no `av.search` is found; for every other row it is the stored vector.
 The relation reads the cursor row's token once in each statement.
 `deleted_at` is the post's own delete mark as the post stands now, `comments.deleted_at` or `messages.deleted_at`, on every version of a deleted comment or message at every cut, and null on every other version, so a reader leaves out or marks every version of a deleted post.
 So a search at a cut hides a post deleted after the cut as soon as its delete commits, before the fill reads the delete.
-`match_search` is the vector the row stores, which the GIN index `search_text_versions_search` holds, so a reader that matches through the index names `match_search`.
+The GIN index `search_text_versions_search` holds the stored vector.
 A stored vector holds the same lexemes as its whole vector, so it answers a query's words alone, the query's querytree with each phrase operator made `&` (lexemes, `&` and `|`), as the whole vector does.
-So a search at a past time matches `match_search` through the index by the query's words alone (`searchAsOfQueryWords` in `../api/search_as_of.go`) and keeps and ranks the rows whose `search` matches the query, unless its querytree is T, which it tests on `search` with no index read.
+So a search at a past time matches the stored vector through the index by the query's words alone (`searchAsOfQueryWords` in `../api/search_as_of.go`), inside `dispatch_text_version_search_keys`, and keeps and ranks the rows whose `search` matches the query, unless its querytree is T, which it tests on `search` with no index read.
 The relation reads the mark and `av.search` each by a unique key in its select list, as it reads `deleted_at`, so a statement that never reads `search` reads neither.
 A change of a stored `artifact_versions.search` changes the `search` of each `'version'` row that names it, whether it is an update of the version's `markdown`, which the trigger `artifact_versions_search` follows, or a write of the vector past that trigger, and each first sweep of the pass logs at ERROR the marked rows whose spec vector is gone or changed size since it compared them.
 
@@ -600,6 +733,7 @@ Rolled back past the release that added them, the triggers stay and write marks 
 
 **The search indexes are built after the migrations, not by one.**
 The indexes a search of the present reads on `search_items` are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+A database that ranks with PostgreSQL's built-in text search needs the GIN and btree indexes alone, and builds only those.
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
@@ -675,7 +809,7 @@ The release that stops reading it ships first and keeps the index valid and main
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and each of its processes drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
 
 The drop runs in the background once the registry has admitted the process and it serves, so it never holds the boot or readiness.
-It is `DROP INDEX CONCURRENTLY IF EXISTS`, run through the migration runner's concurrent-index path (`pgmigrate.Locking.ExecIndexDrop`) on one connection of the shared pool, under the advisory key `store.IndexRetirementLockKey`, so two processes of a roll never drop one index at once.
+It is `DROP INDEX CONCURRENTLY IF EXISTS`, run through the migration runner's concurrent-index path (`pgmigrate.Locking.ExecIndexDrop`) on one connection of the system pool, under the advisory key `store.IndexRetirementLockKey`, so two processes of a roll never drop one index at once.
 It holds off no read and no write of the table.
 Each of its lock waits is bounded by `pgmigrate.IndexBuildLockTimeout` (five minutes) and watched by the runner's lock watch, so a vacuum of the table holds it up for at most that bound; the attempt is then deferred and tried again a minute later (`api.IndexRetirementRetry`).
 A drop that a stop of the process, a lock timeout in its later waits, a restart of the database or a cancel of its backend cuts short leaves the index standing, not valid, and the next attempt, of this process or the next one to boot, finishes it: a stop ends the drop's context, and pgx then sends the backend a cancel.
@@ -762,8 +896,10 @@ Single-word scores stay right, and so do the scores a search computes from text.
 An update that changes only columns no index holds (`project_key`, `issue_key`, `author`, `node_kind`, `node_id`) makes such a chain: harmless to an index that exists, it harms only the next build.
 A spill or a merge on its own never brings the defect back, and a `REINDEX` reads the same heap and does.
 
-So after `store.BuildSearchIndexes` builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
+Version 1.7.0 fixes the defect.
+So after `store.BuildSearchIndexes`, with a pg_textsearch below 1.7.0, builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
 The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+On a server that offers no `pg_repack`, rewrite the table with `VACUUM FULL` ([below](#a-server-without-pg_repack)).
 
 Before it:
 
@@ -794,6 +930,19 @@ Stopped mid-way, it leaves the table's rows and indexes as they were, but its tr
 `drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
 After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
 
+### A server without pg_repack
+
+`VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
+It holds `ACCESS EXCLUSIVE` on `search_items` from its start to its end, so every search and every write of an item waits: run it in a maintenance window, with Dispatch stopped.
+It needs free disk for a second copy of the table and its indexes, and no index on `search_items` may be `INVALID`.
+
+```
+PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
+psql "$DATABASE_URL" -c 'vacuum full public.search_items'
+```
+
+Dispatch's own login may run it, since it owns the table.
+
 ## Key fill
 
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
@@ -804,11 +953,13 @@ Its migration makes the row: paused on a database where `projects`, `issues`, `e
 No server writes the row afterwards, so a restart or a later release keeps what the operator chose.
 The job reads `paused` before each batch, so a pause takes effect at the next batch.
 While the fill is paused, the job fills no row and reads the row again every five minutes, plus up to 10%; each process that runs it logs `dispatch: the key fill is paused` once for each pause.
+A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 `store.KeyFillsDone` answers false while the fill is paused, even where every table has its `done_at`.
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
 The pause and the pace belong to the job alone: a direct call of `Store.FillKeys` reads neither.
 
 Session tuple marks are separate from that pause.
+A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
 `api.RunSessionTuples` starts independently of the finite embedding and key fills, and checks `session_tuple_marks` every second for the process's lifetime.
 It drains marks while the key fill is paused and after all fills end.
 With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step uses the key fill's duty and WAL pace.

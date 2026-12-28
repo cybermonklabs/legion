@@ -16,7 +16,8 @@ const q8 = `select coalesce(a.U&"asked_of", i.assignee) from asks a`            
 const q9 = `select coalesce(U&"\00e4".asked_of, 'fallback') from asks as U&"\00e4"`                          // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
 const q10 = `select coalesce(U&"!00e4" UESCAPE '!'.asked_of, 'fallback') from asks as U&"!00e4" UESCAPE '!'` // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
 
-const joins = `left join projects p on p.key = coalesce(i.project_key, ar.project_key)` // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the join the rule reads, the project reached through either owner, which is written once, in internal/dispatch/inbox/inboxsql/asks\.go`
+const joins = `left join projects p on p.key = coalesce(i.project_key, ar.project_key)`                                              // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the join the rule reads, the project reached through either owner, which is written once, in internal/dispatch/inbox/inboxsql/asks\.go`
+const joinsCase = `left join projects p on p.key = (case when i.project_key is not null then i.project_key else ar.project_key end)` // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the join the rule reads, the project reached through either owner, which is written once, in internal/dispatch/inbox/inboxsql/asks\.go`
 
 // The two-step spelling: coalesce(a.asked_of, i.assignee). // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
 

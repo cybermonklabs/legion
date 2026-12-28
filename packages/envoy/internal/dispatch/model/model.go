@@ -283,8 +283,7 @@ type Member struct {
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
-// HeldTo is the one project the credential is held to, and empty for a credential held to none: a
-// broker token that names one project, or a restricted member's token whose list names one.
+// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -295,9 +294,14 @@ type Viewer struct {
 	AnyPrivate      bool
 	Lists           []string
 	// HeldTo is the credential's single project scope, empty when it has none.
-	HeldTo string
-	// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
+	HeldTo              string
 	SessionTuplesMarked bool `json:"-"`
+}
+
+// SeesEveryRow reports whether no rule of who sees a project can hide a row from v: the server itself, or a full member
+// while every project is public.
+func (v Viewer) SeesEveryRow() bool {
+	return v.All || v.Open && !v.AnyPrivate
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -948,6 +952,7 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
+// To a reader who may not see the session that a route reaches, it reads RouteNoHolder.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
@@ -955,9 +960,10 @@ type IssueRouteReach struct {
 }
 
 // ClaimHolderUnknown is what an issue read says about the session holding its claim when it
-// cannot judge: the listener gave it no list. It is this read's own answer and never a state the
-// registry reports - those are the registry's own three, which a reader names through the
-// listener client (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
+// cannot judge, since the listener gave it no list, and to a reader who may not see that session.
+// It is this read's own answer and never a state the registry reports - those are the registry's
+// own three, which a reader names through the listener client (envoy.StateLive,
+// envoy.StateUnresponsive, envoy.StateGone).
 const ClaimHolderUnknown = "unknown"
 
 // IssueClaimLiveness is what an issue read says about the session holding its claim: its state,
@@ -971,7 +977,9 @@ const ClaimHolderUnknown = "unknown"
 //
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
-// holder, which no waiting frees, and for an unknown one, which the read cannot judge.
+// holder, which no waiting frees, and for an unknown one, which the read cannot judge. To a reader
+// who may not see the holder, HolderState is ClaimHolderUnknown, LastSeen is null, and TakeableAt is
+// the time of the read once the claim can be taken, and null until then.
 type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`

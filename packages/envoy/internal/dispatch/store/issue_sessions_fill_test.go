@@ -68,24 +68,35 @@ func FakeClockForTest(s *Store) *clocktest.Fake {
 	return fake
 }
 
-// FillRetryPauseForTest reads whether the fill has armed its retry pause on fake, a deadline at
-// issueSessionsFillLockRetry from the fake's moment, moves the fake to that deadline when move is
-// true, so the fill tries its batch again, and answers whether the pause was armed. The reading and
-// the move are one hold of the fake's lock (clocktest.Fake.SetWhen), so no timer is armed between
-// them, as theRunnersPause reads the runner's.
+// FillRetryPauseForTest reads whether the fill has armed its retry pause on fake (fillRetryPause),
+// and moves the fake to the pause's end when move is true, so the fill tries again.
 //
-// The fill arms that pause only once a batch's nowait lock has failed with SQLSTATE 55P03 and
-// rolled back, holding nothing (fillIssueSessionsBatch), so the armed pause is the fact that the
-// fill tried a table lock and could not get it, and reading it is how a test learns of that
-// without reading a clock.
+// The fill arms that pause only once a try has rolled back, holding nothing: a batch's nowait lock
+// failed with SQLSTATE 55P03, or an issue of the batch was locked (fillIssueSessionsBatch). So the
+// armed pause is the fact that the fill tried a lock and could not get it, and reading it is how a
+// test learns of that without reading a clock.
 func FillRetryPauseForTest(fake *clocktest.Fake, move bool) bool {
-	var armed bool
-	fake.SetWhen(func(now time.Time, deadlines []time.Time) (time.Time, bool) {
-		due := now.Add(issueSessionsFillLockRetry)
-		armed = slices.ContainsFunc(deadlines, due.Equal)
-		return due, armed && move
-	})
+	_, armed := fillRetryPause(fake, move)
 	return armed
+}
+
+// fillRetryPause answers the pause that the fill has armed on fake: a deadline as far from the
+// fake's moment as one of the pauses the fill takes, from issueSessionsFillFirstPause to
+// issueSessionsFillLongestPause. The reading and the move are one hold of the fake's lock
+// (clocktest.Fake.SetWhen), so no timer is armed between them, as theRunnersPause reads the runner's.
+func fillRetryPause(fake *clocktest.Fake, move bool) (pause time.Duration, armed bool) {
+	fake.SetWhen(func(now time.Time, deadlines []time.Time) (time.Time, bool) {
+		pause = issueSessionsFillFirstPause
+		for {
+			due := now.Add(pause)
+			armed = slices.ContainsFunc(deadlines, due.Equal)
+			if armed || pause == issueSessionsFillLongestPause {
+				return due, armed && move
+			}
+			pause = min(2*pause, issueSessionsFillLongestPause)
+		}
+	})
+	return pause, armed
 }
 
 func readIssueSessions(t *testing.T, ctx context.Context, s *Store) map[issueSessionKey]time.Time {
@@ -225,15 +236,15 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 
 	database.IssueSessionsFillRows = 3
 
-	firstRows, firstFinished, _, err := database.fillIssueSessionsBatch(ctx, database.IssueSessionsFillRows)
+	first, err := database.fillIssueSessionsBatch(ctx, database.IssueSessionsFillRows)
 	if err != nil {
 		t.Fatalf("first fill batch: %v", err)
 	}
-	if firstFinished {
+	if first.finished {
 		t.Fatal("first fill batch finished unexpectedly with more events remaining")
 	}
-	if firstRows != 2 {
-		t.Fatalf("first fill batch wrote %d rows, want 2 (ses_a and ses_b on FILL-1)", firstRows)
+	if first.rows != 2 {
+		t.Fatalf("first fill batch wrote %d rows, want 2 (ses_a and ses_b on FILL-1)", first.rows)
 	}
 	if err := database.Pool.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill`).Scan(&cursorIssue, &cursorSeq); err != nil {
 		t.Fatalf("read cursor after first batch: %v", err)
@@ -463,12 +474,12 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 			t.Fatalf("update event to 10:00: %v", err)
 		}
 
-		_, _, locked, err := db.tryFillIssueSessionsBatch(ctx, db.IssueSessionsFillRows)
+		_, outcome, err := db.tryFillIssueSessionsBatch(ctx, db.IssueSessionsFillRows)
 		if err != nil {
 			t.Fatalf("tryFillIssueSessionsBatch while updater open: %v", err)
 		}
-		if locked {
-			t.Fatal("tryFillIssueSessionsBatch acquired table lock while updater held ROW EXCLUSIVE")
+		if outcome != issueSessionsFillBlocked {
+			t.Fatalf("tryFillIssueSessionsBatch came to outcome %d while updater held ROW EXCLUSIVE, want the table lock refused (%d)", outcome, issueSessionsFillBlocked)
 		}
 
 		fake := FakeClockForTest(db)

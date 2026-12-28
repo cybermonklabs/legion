@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -22,13 +21,19 @@ func liveRowSecurityKeyFills(existing []keyFill) []keyFill {
 		{table: "messages", progress: "messages_undelivered_identities", run: fillUndeliveredIdentities},
 	}
 	for _, name := range order {
-		table := RowSecurityClasses[name]
-		if name == "outbox_role_undelivered_notes" || table.Unkeyed || table.View || table.PartitionOf != "" || table.Surface != "" && !table.Activated || !table.HasTargets() || len(table.CustomKeyColumns) != 0 {
-			continue
+		if name != "outbox_role_undelivered_notes" {
+			fills = append(fills, undeliveredCopyFill(name)...)
 		}
-		fills = append(fills, keyFill{table: name, progress: name + "_undelivered_copies", run: fillUndeliveredCopies(name)})
 	}
 	return fills
+}
+
+func undeliveredCopyFill(name string) []keyFill {
+	table := RowSecurityClasses[name]
+	if table.Unkeyed || table.View || table.PartitionOf != "" || table.Surface != "" && !table.Activated || !table.HasTargets() || len(table.CustomKeyColumns) != 0 {
+		return nil
+	}
+	return []keyFill{{table: name, progress: name + "_undelivered_copies", run: fillUndeliveredCopies(name)}}
 }
 
 const undeliveredIdentitiesOfNotes = `with changed as (
@@ -58,7 +63,7 @@ func fillUndeliveredIdentities(ctx context.Context, tx pgx.Tx, first, past strin
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
-	if err := lockCopiedItemOwners(ctx, tx, "messages", ids); err != nil {
+	if err := lockCopiedMessageOwners(ctx, tx, ids); err != nil {
 		return 0, err
 	}
 	var changed int64
@@ -80,8 +85,6 @@ func fillUndeliveredCopies(name string) func(context.Context, pgx.Tx, string, st
 		return refreshCopiedRows(ctx, tx, name, where, first, past)
 	}
 }
-
-var rowAlias = regexp.MustCompile(`\b[tp]\.`)
 
 func undeliveredLineage(name, alias string, path []string) string {
 	switch name {

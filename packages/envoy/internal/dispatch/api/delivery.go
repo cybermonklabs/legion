@@ -537,7 +537,7 @@ type deliveryIssue struct {
 var deliveryIssueFactsQuery = `
 		with recursive subjects as (select i.key from issues i where i.key = any($1)),
 		` + issueComponentsTerms + `,
-		` + refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved") + `
+		` + refs.IssuePriorityTerms + `
 		select i.key, i.project_key, i.title, ` + refs.IssuePriorityColumns + `, coalesce(comp.ids, '{}'::text[])
 		from issues i
 		` + issueComponentsJoin + `
@@ -554,7 +554,7 @@ func (s *server) deliveryIssueFactsOn(ctx context.Context, q store.Queryer, keys
 	if len(keys) == 0 {
 		return issues, nil
 	}
-	rows, err := q.Query(ctx, deliveryIssueFactsQuery, keys)
+	rows, err := q.Query(ctx, priorityStatement(ctx, deliveryIssueFactsQuery), keys)
 	if err != nil {
 		return nil, err
 	}

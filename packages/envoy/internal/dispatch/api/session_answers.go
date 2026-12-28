@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -50,7 +53,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	if _, after := query["after"]; after {
-		s.listSessionAnswerChanges(w, r, caller, session, query)
+		s.listSessionAnswerChanges(w, r, session, query)
 		return
 	}
 	now := s.clock().Now().UTC()
@@ -76,7 +79,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	var cursor string
 	if !atCut && !limited {
-		horizon, err := s.sinceHorizon(r.Context())
+		horizon, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -95,7 +98,12 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
+		read, err := s.sessionToRead(r.Context(), session)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, read, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
@@ -137,7 +145,17 @@ func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.Session
 	}
 }
 
-func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, caller model.Actor, session string, query url.Values) {
+// answersReader is the caller of an after read as the read's snapshot has them (sessionanswers.Reader).
+func answersReader(ctx context.Context, tx pgx.Tx, session string) (model.Viewer, string, error) {
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return model.Viewer{}, "", err
+	}
+	read, err := sessionReadBy(ctx, tx, viewer, session)
+	return viewer, read, err
+}
+
+func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, session string, query url.Values) {
 	values := query["after"]
 	if len(values) != 1 {
 		writeError(w, r, apicode.InvalidQuery, "after must be one cursor an answers read answered")
@@ -167,18 +185,13 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	horizon, err := s.sinceHorizon(r.Context())
+	horizon, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	since := s.clock().Now().UTC().Add(-sessionAnswersOldest)
-	viewer, err := s.viewerAt(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
+	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, answersReader, session, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		writeError(w, r, apicode.AnswersCursorStale,
 			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")

@@ -48,6 +48,10 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		`update dml_only set id = 1;
 			alter table only parent enable row level security;
 			delete from old_child; drop table old_child;`: {"dml_only", "old_child", "parent"},
+		"do $$ begin if true then execute $q$alter table only things enable row level security;$q$; end if; end $$;":              {"things"},
+		"do $$ begin execute format($q$alter table only %I enable row level security;$q$, 'things'); end $$;":                     nil,
+		"do $$ begin perform $q$drop table things$q$; end $$;":                                                                    nil,
+		"do $$ begin execute $q$create function f() returns void language sql as $fn$ update things set id = 1 $fn$;$q$; end $$;": nil,
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)
@@ -83,6 +87,7 @@ func TestFirstLockNamesRestrictsOnlyToEnablingRowLevelSecurity(t *testing.T) {
 		{`update parent set id = 1; delete from dml_only; insert into dml_only values (1);` + enable, "parent", true},
 		{enable + `DO $$ BEGIN UPDATE parent SET id = 1; DELETE FROM dml_only; END $$;`, "parent", true},
 		{`DO $$ BEGIN IF true THEN ALTER TABLE parent ADD COLUMN note text; END IF; END $$;`, "parent", false},
+		{`DO $$ BEGIN IF true THEN EXECUTE $q$ALTER TABLE ONLY parent ENABLE ROW LEVEL SECURITY;$q$; END IF; END $$;`, "parent", true},
 	} {
 		code, touches := matchedTouches(row.sql, false)
 		got, err := firstLockNames(context.Background(), nil, code, touches, nil)

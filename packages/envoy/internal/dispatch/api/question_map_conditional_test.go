@@ -2,16 +2,19 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -20,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type conditionalQuestionMapServer struct {
@@ -1311,6 +1315,77 @@ func runTwoConnsInBothOrders(
 	}
 }
 
+func runTwoConnsOnOneRow(
+	t *testing.T,
+	db *store.Store,
+	table string,
+	setup func(t *testing.T) (txA, txB func(context.Context, pgx.Tx) error, between func() string, verify func(tag string)),
+) {
+	t.Helper()
+	for _, order := range []struct {
+		name   string
+		aFirst bool
+	}{{"A then B", true}, {"B then A", false}} {
+		t.Run(order.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			writeFirst, writeSecond, between, verify := setup(t)
+			if !order.aFirst {
+				writeFirst, writeSecond = writeSecond, writeFirst
+			}
+			first, second := beginRemovalLockTx(t, ctx, db), beginRemovalLockTx(t, ctx, db)
+			if err := writeFirst(ctx, first); err != nil {
+				t.Fatalf("the first write: %v", err)
+			}
+			waiter := second.Conn().PgConn().PID()
+			writeBehindFirst := func(tx pgx.Tx) <-chan error {
+				t.Helper()
+				written := startRemovalLockBackground(t, ctx, "the second write", func(ctx context.Context) error {
+					return writeSecond(ctx, tx)
+				})
+				if err, early := storetest.WaitForQueuedBehind(t, first, waiter, written); early {
+					t.Fatalf("the second write returned %v before the first transaction ended, want it to wait on a row of %s", err, table)
+				}
+				return written
+			}
+
+			// Postgres names the row that a statement waits on only in the error that ends the wait.
+			savepoint, err := second.Begin(ctx)
+			if err != nil {
+				t.Fatalf("open the savepoint of the write to cancel: %v", err)
+			}
+			canceled := writeBehindFirst(savepoint)
+			if _, err := first.Exec(ctx, `select pg_cancel_backend($1)`, int64(waiter)); err != nil {
+				t.Fatalf("cancel the second write: %v", err)
+			}
+			var where string
+			var postgres *pgconn.PgError
+			err = testwait.Receive(t, "the canceled write to name the row it waited on", canceled)
+			if errors.As(err, &postgres) {
+				where = postgres.Where
+			}
+			if !strings.Contains(where, `in relation "`+table+`"`) {
+				t.Fatalf("the second write waited at %q (%v), want a row of %s", where, err, table)
+			}
+			if err := savepoint.Rollback(ctx); err != nil {
+				t.Fatalf("roll the canceled write back: %v", err)
+			}
+
+			written := writeBehindFirst(second)
+			if err := first.Commit(ctx); err != nil {
+				t.Fatalf("commit the first write: %v", err)
+			}
+			if err := testwait.Receive(t, "the second write to finish after the first commit", written); err != nil {
+				t.Fatalf("the second write: %v", err)
+			}
+			tag := between()
+			if err := second.Commit(ctx); err != nil {
+				t.Fatalf("commit the second write: %v", err)
+			}
+			verify(tag)
+		})
+	}
+}
+
 func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1355,13 +1430,16 @@ func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 	})
 }
 
+// TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder: both writes lock the copy's row of artifacts.
+// A rename changes ref_key, a unique key, and a retraction stamps a revision of the document, for which
+// question_document_bump holds that row FOR KEY SHARE.
 func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
 	db := srv.database
 	handler := srv.handler
 
-	runTwoConnsInBothOrders(t, db, func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
+	runTwoConnsOnOneRow(t, db, "artifacts", func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
 		issue := qmCreateIssue(t, handler, db, "RORDER", "Retract vs rename", "# Src")
 		srcAsk := uuid.NewString()
 		seedExec(t, db, "srcAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'sq1')`, srcAsk, issue.Key, issue.PrimaryArtifactID)
@@ -1709,4 +1787,157 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func qmSeedBlockAsk(t *testing.T, db *store.Store, issueKey, doc, blockID string) string {
+	t.Helper()
+	id := uuid.NewString()
+	seedExec(t, db, "the ask of "+blockID, `
+		insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, $4)
+	`, id, issueKey, doc, blockID)
+	return id
+}
+
+func qmSeedCopy(t *testing.T, handler http.Handler, db *store.Store, issueKey, sourceAsk string) string {
+	t.Helper()
+	doc := qmNewDocument(t, handler, db, issueKey, "copy")
+	qmInsertVersion(t, db, doc, "# Copy\n\n"+questionBlockText("cq1", "Q?"))
+	qmSeedBlockAndCopyTuple(t, db, doc, "cq1", "ask", qmArtifactRefKey(t, db, doc)+"#cq1", sourceAsk, true)
+	return doc
+}
+
+func qmMakePrivate(t *testing.T, db *store.Store, project string) {
+	t.Helper()
+	seedExec(t, db, "make "+project+" private", `update projects set visibility = 'private', owner = 'alice' where key = $1`, project)
+}
+
+func qmListBob(t *testing.T, db *store.Store, project string) {
+	t.Helper()
+	seedExec(t, db, "list bob on "+project, `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', 'bob', '{"kind":"user","id":"alice"}'::jsonb)
+	`, project)
+}
+
+func qmUnlistBob(t *testing.T, db *store.Store, project string) {
+	t.Helper()
+	seedExec(t, db, "take bob off "+project, `delete from project_access where project_key = $1 and principal = 'bob'`, project)
+}
+
+func TestAQuestionMapIsSealedOnlyWhereNoSourceMayBeHidden(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testServerOptions{})
+	db, handler := srv.database, srv.handler
+	issue := qmCreateIssue(t, handler, db, "QSEAL", "Maps", "# Spec")
+	qmCreateIssue(t, handler, db, "QAPART", "Unrelated", "# Unrelated")
+
+	own := qmNewDocument(t, handler, db, issue.Key, "own")
+	qmInsertVersion(t, db, own, "# Own\n\n"+questionBlockText("oq1", "Q?"))
+	copied := qmSeedCopy(t, handler, db, issue.Key, qmSeedBlockAsk(t, db, issue.Key, own, "oq1"))
+	unanswered := qmNewDocument(t, handler, db, issue.Key, "unanswered")
+	qmInsertVersion(t, db, unanswered, "# Unanswered\n\n"+questionBlockText("uq1", "Q?"))
+
+	requireTag := func(login, doc string, sealed bool, questions int, what string) string {
+		t.Helper()
+		tag, answer := requireFreshTag(t, srv, login, "artifact", doc, what)
+		if got := strings.HasPrefix(tag, `"`+questionMapETagPrefix); got != sealed {
+			t.Errorf("%s: %s's tag %s is sealed=%t, want %t", what, login, tag, got, sealed)
+		}
+		if len(answer.Questions) != questions {
+			t.Errorf("%s: %s reads %+v, want %d questions", what, login, answer, questions)
+		}
+		require304(t, srv, login, "artifact", doc, tag, what)
+		return tag
+	}
+
+	publicOwn, publicCopy := map[string]string{}, map[string]string{}
+	for _, login := range []string{"alice", "bob"} {
+		publicOwn[login] = requireTag(login, own, true, 1, "own questions, nothing private")
+		publicCopy[login] = requireTag(login, copied, true, 1, "an answered copy, nothing private")
+		requireTag(login, unanswered, true, 0, "an unanswered block, nothing private")
+	}
+	if _, statements := srv.poll(t, "bob", "artifact", own, publicOwn["bob"]); len(slices.DeleteFunc(statements, func(sent storetest.SentStatement) bool {
+		return isViewerResolve(sent.SQL)
+	})) != 1 {
+		t.Errorf("a sealed 304 sent more or less than its one revision statement")
+	}
+
+	qmMakePrivate(t, db, "QAPART")
+	require304(t, srv, "alice", "artifact", own, publicOwn["alice"], "the owner's own questions beside an unrelated private project")
+	require304(t, srv, "alice", "artifact", copied, publicCopy["alice"], "the owner's copy beside an unrelated private project")
+	requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", copied, publicCopy["bob"], "bob's sealed copy tag from before a project was private")
+	requireTag("bob", own, true, 1, "own questions beside an unrelated private project")
+	requireTag("bob", copied, false, 1, "an answered copy beside an unrelated private project")
+	requireTag("alice", unanswered, true, 0, "an unanswered block beside a private project of its reader")
+	requireTag("bob", unanswered, false, 0, "an unanswered block beside an unrelated private project")
+}
+
+func TestAReaderWhoLosesACopysSourceProjectReadsTheMapWithoutTheCopy(t *testing.T) {
+	t.Parallel()
+	for _, held := range []struct {
+		name          string
+		sealed        bool
+		prepare, lose func(*testing.T, *store.Store, string)
+	}{
+		{"by a sealed tag", true, func(*testing.T, *store.Store, string) {}, qmMakePrivate},
+		{"by a tag of the body", false, func(t *testing.T, db *store.Store, project string) {
+			qmMakePrivate(t, db, project)
+			qmListBob(t, db, project)
+		}, qmUnlistBob},
+	} {
+		t.Run(held.name, func(t *testing.T) {
+			t.Parallel()
+			srv := newConditionalQuestionMapServer(t, testServerOptions{})
+			db, handler := srv.database, srv.handler
+			source := qmCreateIssue(t, handler, db, "QFROM", "Source", "# Source")
+			qmInsertVersion(t, db, source.PrimaryArtifactID, "# Source\n\n"+questionBlockText("sq1", "Q?"))
+			sourceAsk := qmSeedBlockAsk(t, db, source.Key, source.PrimaryArtifactID, "sq1")
+			if !held.sealed {
+				qmCreateIssue(t, handler, db, "QHIDDEN", "Hidden from bob", "# Hidden")
+				qmMakePrivate(t, db, "QHIDDEN")
+			}
+			copied := qmSeedCopy(t, handler, db, qmCreateIssue(t, handler, db, "QINTO", "Copy", "# Copy").Key, sourceAsk)
+
+			held.prepare(t, db, "QFROM")
+			tag, before := requireFreshTag(t, srv, "bob", "artifact", copied, "bob while he sees the source project")
+			if got := strings.HasPrefix(tag, `"`+questionMapETagPrefix); got != held.sealed {
+				t.Fatalf("bob's tag %s is sealed=%t, want %t", tag, got, held.sealed)
+			}
+			if len(before.Questions) != 1 || before.Questions[0].Ask != sourceAsk {
+				t.Fatalf("bob while he sees the source project reads %+v, want the copy of %s", before, sourceAsk)
+			}
+
+			held.lose(t, db, "QFROM")
+			requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", copied, tag, "bob after he lost the source project")
+			res, _ := srv.poll(t, "bob", "artifact", copied)
+			if after := decodeBody[questionMapAnswer](t, res); res.Code != http.StatusOK || len(after.Questions) != 0 {
+				t.Fatalf("bob after he lost the source project reads %d %+v, want 200 without the copy", res.Code, after)
+			}
+			if _, owner := requireFreshTag(t, srv, "alice", "artifact", copied, "the source project's owner"); len(owner.Questions) != 1 {
+				t.Fatalf("the source project's owner reads %+v, want the copy", owner)
+			}
+		})
+	}
+}
+
+func TestAChangedGrantRefusesTheSealedTagOfOwnQuestions(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testServerOptions{})
+	db, handler := srv.database, srv.handler
+	issue := qmCreateIssue(t, handler, db, "QGRANT", "Own questions", "# Spec")
+	qmCreateIssue(t, handler, db, "QOTHER", "Granted", "# Granted")
+	qmInsertVersion(t, db, issue.PrimaryArtifactID, "# Spec\n\n"+questionBlockText("q1", "Q?"))
+	qmSeedBlockAsk(t, db, issue.Key, issue.PrimaryArtifactID, "q1")
+	qmMakePrivate(t, db, "QOTHER")
+
+	tag, _ := requireFreshTag(t, srv, "bob", "artifact", issue.PrimaryArtifactID, "bob before the grant")
+	if !strings.HasPrefix(tag, `"`+questionMapETagPrefix) {
+		t.Fatalf("bob's tag of a document with its own questions alone is %s, want a sealed one", tag)
+	}
+	require304(t, srv, "bob", "artifact", issue.PrimaryArtifactID, tag, "bob before the grant")
+	qmListBob(t, db, "QOTHER")
+	tag = requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", issue.PrimaryArtifactID, tag, "bob once he is granted another project")
+	qmUnlistBob(t, db, "QOTHER")
+	requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", issue.PrimaryArtifactID, tag, "bob once the grant is gone")
 }

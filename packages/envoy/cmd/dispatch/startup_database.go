@@ -70,6 +70,10 @@ func (startup *startupState) openDatabase() {
 		case <-ctx.Done():
 			startup.exitBoot()
 		}
+		if _, err := database.DecideSearchRanking(ctx); err != nil {
+			slog.Error("dispatch: decide how keyword search ranks", "error", err)
+			startup.exitBoot()
+		}
 	} else {
 		database, err = openServerStore(ctx, boot)
 		if err != nil {
@@ -80,6 +84,10 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
+	}
+	if err := settleSearchRanking(ctx, database); err != nil {
+		slog.Error("dispatch: settle how keyword search ranks", "error", err)
+		startup.exitBoot()
 	}
 	requests, err := store.OpenRequestStore(ctx, database)
 	if err != nil {
@@ -146,6 +154,7 @@ func (startup *startupState) openDatabase() {
 		}{
 			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
@@ -268,14 +277,6 @@ func explainMigrateError(err error) error {
 				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
 				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
 				"release; not something retrying the migration fixes)",
-			err,
-		)
-	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
-		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
-		return fmt.Errorf(
-			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
-				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
-				"cloudsql.enable_pg_textsearch to on - not something retrying the migration fixes)",
 			err,
 		)
 	}

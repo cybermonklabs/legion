@@ -240,7 +240,7 @@ func TestTheVisibilityArgumentsReadersEnforceTheReservedTarget(t *testing.T) {
 	}
 	held := heldRequestKey{login: brokerTestPerson, key: everyProjectKey, method: http.MethodPost, path: "/test/every-project", recovery: json.RawMessage(`{}`)}
 	statements := map[string]string{
-		"going":  `select coalesce((select ` + goingStoredSourceSeen("messages", "m", "$2") + ` from messages m where m.id = $1::uuid), false)`,
+		"going":  `select coalesce((select ` + access.StoredRowReadable("messages", "m", "$2") + ` from messages m where m.id = $1::uuid), false)`,
 		"search": `with q as (select $2::jsonb as viewer) select coalesce((select ` + searchStoredReadable("messages", "m") + ` from messages m where m.id = $1::uuid), false)`,
 	}
 	for _, row := range []struct {

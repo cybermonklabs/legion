@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A review round whose task's own pull request had already merged can end. `submit_review` takes a
+  review of that pull request at its merged head, where it refused it with
+  `REVIEW_NO_PULL_REQUEST`. The reviewer's approval ends the round. Its request for changes sends
+  nothing back: the reviewer completes its step, a second time where it had completed before the
+  request, and Legion records a defect of the issue that the next change carries. A pull request
+  closed without merging, a linked pull request that is not open and another head are refused as
+  before, and so is a review naming no head where the reviewer's assignment names a head the pull
+  request left before it merged. A submission that reached the daemon before the reviewer's round
+  began no longer decides it, even one still in flight when its task entered reviewing again. A
+  completion repeated after its request for changes was dismissed is answered as already recorded.
+  Daemon API contract entry 20261226101839.
+time: 2026-12-26T10:19:00Z
+custom:
+    Issue: INFRA-9908

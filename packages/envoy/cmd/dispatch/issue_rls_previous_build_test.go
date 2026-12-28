@@ -247,7 +247,7 @@ func issueRLSConfinement(t *testing.T, database *store.Store, project, hiddenPro
 			t.Fatalf("hidden request DML affected %d rows (%v): %s", tag.RowsAffected(), err, sql)
 		}
 	}
-	if _, err := request.Pool.Exec(ctx, `update issues set project_key = $2 where key = $1`, visible, hiddenProject); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+	if _, err := request.Pool.Exec(ctx, `update issues set key = $2 || '-999997', project_key = $2, number = 999997 where key = $1`, visible, hiddenProject); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Fatalf("request role moving a visible issue into a hidden project = %v, want row-security 42501", err)
 	}
 	closed := store.WithViewer(testwait.Context(t), store.Viewer{})

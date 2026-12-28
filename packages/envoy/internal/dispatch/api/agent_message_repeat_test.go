@@ -376,14 +376,17 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // held clock also keeps the listener client's window on the one send open however late the
 // stand-in's answer is read: the stand-in answers every call at once and nothing in the send tries
 // again, so no step of the run waits on a timer of the server's.
+//
+// The store opens a connection for every sender: a test's request pool holds no more than its
+// system pool, whose production size is too small for all the inserts to wait at once.
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
-	listener, sends := newBroadcastListener(t, agentSessions)
 	const senders = 16
-	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-		config.MaxConns = senders
+	listener, sends := newBroadcastListener(t, agentSessions)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		store:    storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = senders }),
+		envoyURL: listener.URL, clock: clocktest.Held(), relay: true,
 	})
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: listener.URL, clock: clocktest.Held(), relay: true})
 	served.requestKeyLease = pastTheRun
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)

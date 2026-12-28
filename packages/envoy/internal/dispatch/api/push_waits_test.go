@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -371,13 +372,16 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	check(askID, partyAsk)
 	seedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
-	check(partyAsk)
-	seedExec(t, database, "remove Bob's projectless party",
-		`update asks set author = '{"kind":"user","id":"alice"}' where id = $1`, partyAsk)
 	check()
-	seedExec(t, database, "give Bob the original ask's projectless party",
-		`update asks set author = '{"kind":"user","id":"bob"}' where id = $1`, askID)
-	check(askID)
+	for _, path := range []string{"/api/v1/inbox", "/api/v1/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		requirePushAnswer(t, response, http.StatusOK, "")
+		for _, id := range []string{askID, partyAsk} {
+			if strings.Contains(response.Body.String(), id) {
+				t.Errorf("GET %s gives a restricted member the ask %s of a file in no project: %s", path, id, response.Body)
+			}
+		}
+	}
 }
 
 func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
@@ -385,13 +389,13 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	database := storetest.Open(t)
 	request := storetest.Request(t, database)
 	ctx := t.Context()
-	seedPeople(t, database, "alice", "bob", "carol")
+	seedPeople(t, database, "alice", "bob")
 	pushSQL(t, database, `insert into projects (key, name, owner, visibility, default_assignee)
 		values ('PUB', 'Public', 'alice', 'public', 'alice'), ('PRIV', 'Private', 'alice', 'private', 'alice')`)
 	pushSQL(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('PUB-1', 'PUB', 1, 'Public release', '{"kind":"user","id":"alice"}', 'U'),
 		       ('PRIV-1', 'PRIV', 1, 'Private release', '{"kind":"user","id":"alice"}', 'U')`)
-	publicAsk, privateAsk, personalAsk := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	publicAsk, privateAsk, projectlessAsk := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	pushSQL(t, database, `insert into asks (id, issue_key, author, question)
 		values ($1, 'PUB-1', '{"kind":"user","id":"alice"}', 'Public?'),
 		       ($2, 'PRIV-1', '{"kind":"user","id":"alice"}', 'Private?')`, publicAsk, privateAsk)
@@ -399,16 +403,15 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	pushSQL(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, 'push-protection-session', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}')`, file)
 	pushSQL(t, database, `insert into asks (id, artifact_id, author, question)
-		values ($1, $2, '{"kind":"user","id":"alice"}', 'Personal?')`, personalAsk, file)
+		values ($1, $2, '{"kind":"user","id":"alice"}', 'Personal?')`, projectlessAsk, file)
 	pushSQL(t, database, `insert into push_waits (ask_id, login, found_at)
-		select unnest($1::text[])::uuid, 'bob', now()`, []string{publicAsk, privateAsk, personalAsk})
+		select unnest($1::text[])::uuid, 'bob', now()`, []string{publicAsk, privateAsk, projectlessAsk})
 	assertInherited := func() {
 		t.Helper()
 		var mismatched int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from push_waits w join asks a on a.id = w.ask_id
-			where w.project_key is distinct from a.project_key or w.owner is distinct from a.owner
-			   or w.parties is distinct from a.parties
+			where w.project_key is distinct from a.project_key
 		`).Scan(&mismatched); err != nil || mismatched != 0 {
 			t.Fatalf("waits whose protection differs from their ask = %d, %v; want 0", mismatched, err)
 		}
@@ -429,18 +432,15 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	visible("bob", true, []string{"PUB"}, publicAsk, true)
 	visible("bob", true, []string{"PUB"}, privateAsk, false)
 	visible("bob", false, []string{"PRIV"}, privateAsk, true)
-	visible("alice", false, nil, personalAsk, true)
-	visible("bob", false, nil, personalAsk, false)
+	visible("bob", true, []string{"PUB"}, projectlessAsk, true)
+	visible("alice", false, []string{"PUB", "PRIV"}, projectlessAsk, false)
 
 	pushSQL(t, database, `update asks set issue_key = 'PRIV-1' where id = $1`, publicAsk)
 	assertInherited()
 	visible("bob", true, []string{"PUB"}, publicAsk, false)
 	visible("bob", false, []string{"PRIV"}, publicAsk, true)
-	pushSQL(t, database, `update asks set author = '{"kind":"user","id":"carol"}' where id = $1`, personalAsk)
-	assertInherited()
-	visible("alice", false, nil, personalAsk, false)
-	visible("carol", false, nil, personalAsk, true)
-	visible("bob", false, nil, personalAsk, false)
+	// Only a question of a project has a key that the fill can give to its wait.
+	pushSQL(t, database, `delete from push_waits where ask_id = $1`, projectlessAsk)
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -450,7 +450,7 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `update push_waits set project_key = null, owner = null, parties = null where ask_id = $1`, publicAsk); err != nil {
+	if _, err := tx.Exec(ctx, `update push_waits set project_key = null where ask_id = $1`, publicAsk); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CopyKeys(ctx, tx, "asks", map[string]any{"id": publicAsk}); err != nil {
@@ -468,7 +468,7 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `update push_waits set project_key = null, owner = null, parties = null`); err != nil {
+	if _, err := tx.Exec(ctx, `update push_waits set project_key = null`); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -480,7 +480,7 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	}
 	assertInherited()
 	visible("bob", true, []string{"PUB"}, privateAsk, false)
-	visible("carol", false, nil, personalAsk, true)
+	visible("bob", false, []string{"PRIV"}, privateAsk, true)
 	var filled bool
 	if err := database.Pool.QueryRow(ctx, `select done_at is not null from key_fills where table_name = 'push_waits'`).Scan(&filled); err != nil || !filled {
 		t.Fatalf("push_waits key fill completed = %t, %v; want true", filled, err)

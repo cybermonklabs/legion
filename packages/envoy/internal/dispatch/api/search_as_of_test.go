@@ -691,7 +691,7 @@ func TestHistoricalSearchUsesAuthoritativeProjectCoverage(t *testing.T) {
 			}
 		}
 		slices.Sort(want)
-		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
 			for _, keywordOnly := range []string{"true", "false"} {
 				query := url.Values{"q": {projectAccessWord}, "kind": {"ask", "message"}, "keywords_only": {keywordOnly}}
 				got := f.search(t, withAsOf(t, path+"?"+query.Encode(), f.cut), login)

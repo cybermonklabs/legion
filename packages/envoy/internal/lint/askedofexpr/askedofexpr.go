@@ -59,7 +59,7 @@ const (
 var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
 	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
 
-var ruleJoin = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
+var ruleJoin = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+(?:coalesce\(i\.project_key,\s+ar\.project_key\)|\(case\s+when\s+i\.project_key\s+is\s+not\s+null\s+then\s+i\.project_key\s+else\s+ar\.project_key\s+end\)|` + "`" + `\s*\+\s*store\.FallbackKey\("i\.project_key",\s*"ar\.project_key"\))`)
 
 var spellings = []struct {
 	pattern *regexp.Regexp

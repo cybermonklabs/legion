@@ -8,55 +8,36 @@ import (
 )
 
 const (
-	linkHostFile   = "98000000-0000-4000-8000-000000000001"
-	linkedFile     = "98000000-0000-4000-8000-000000000002"
-	linkedAsk      = "98000000-0000-4000-8000-000000000003"
-	linkingComment = "98000000-0000-4000-8000-000000000011"
-	linkedComment  = "98000000-0000-4000-8000-000000000012"
-	linkedReply    = "98000000-0000-4000-8000-000000000013"
-	linkedAnswer   = "98000000-0000-4000-8000-000000000014"
+	citingFile     = "98000000-0000-4000-8000-000000000001"
+	citedFile      = "98000000-0000-4000-8000-000000000002"
+	firstTwinFile  = "98000000-0000-4000-8000-000000000003"
+	secondTwinFile = "98000000-0000-4000-8000-000000000004"
 )
 
-func seedLinkedItems(t *testing.T, database *Store) {
+func seedLinkedFiles(t *testing.T, database *Store) {
 	t.Helper()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
 	const author = `{"kind":"user","id":"carol","project":"ALPHA"}`
-	for _, file := range []string{linkHostFile, linkedFile} {
+	block := func(file string) string { return "agent/conversation/" + file + "#b1" }
+	for _, file := range []string{citingFile, citedFile, firstTwinFile, secondTwinFile} {
 		changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 			values ($1::uuid, 'conversation', $1::uuid::text, 'File', 'file', $2)`, file, author)
+		changeRow(t, database, `insert into artifact_versions (artifact_id, number, authors) values ($1, 1, jsonb_build_array($2::jsonb))`, file, author)
+		for kind, id := range map[string]string{"artifact": file, "block": block(file)} {
+			changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ($1::text, $2, $1::text, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`, kind, id)
+		}
 	}
-	changeRow(t, database, `insert into artifact_versions (artifact_id, number, authors) values ($1, 1, jsonb_build_array($2::jsonb))`, linkedFile, author)
-	changeRow(t, database, `insert into asks (id, artifact_id, author, question) values ($1, $2, $3, 'first')`, linkedAsk, linkHostFile, author)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body) values ($1, $3, $4, 'first'), ($2, $3, $4, 'first')`,
-		linkingComment, linkedComment, linkHostFile, author)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to) values ($1, $2, $3, 'first', $4)`, linkedReply, linkHostFile, author, linkingComment)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body, ask_id) values ($1, $2, $3, 'first', $4)`, linkedAnswer, linkHostFile, author, linkedAsk)
-
-	node := func(kind, id string) {
-		changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ($1::text, $2, $1::text, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`, kind, id)
-	}
-	node("artifact", linkedFile)
-	node("ask", linkedAsk)
-	node("ask_block", "ask/"+linkedAsk+"#b1")
-	for _, comment := range []string{linkingComment, linkedComment, linkedReply, linkedAnswer} {
-		node("comment", comment)
-		node("comment_block", "comment/"+comment+"#b1")
-	}
-	for index, link := range []struct{ from, kind, to string }{
-		{linkingComment, "comment", linkedComment},
-		{linkingComment, "artifact", linkedFile},
-		{linkedReply, "comment", linkingComment},
-		{linkedAnswer, "ask", linkedAsk},
+	for index, link := range []struct{ from, to string }{
+		{citingFile, citedFile}, {firstTwinFile, secondTwinFile}, {secondTwinFile, firstTwinFile},
 	} {
-		block := "comment/" + link.from + "#b1"
-		changeRow(t, database, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, $2, $3)`, link.from, link.kind, link.to)
-		changeRow(t, database, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', $2, $3, $4)`,
-			link.from, block, link.kind, link.to)
+		changeRow(t, database, `insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'artifact', $2)`, link.from, link.to)
+		changeRow(t, database, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ($1, 'b1', $2, 'artifact', $3, 1)`,
+			link.from, block(link.from), link.to)
 		changeRow(t, database, `insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ($1, 'comment_block', $2, 'mentions', $3, $4, now(), '{"kind":"user","id":"carol"}', 0)`, 980000001+index, block, link.kind, link.to)
+			values ($1, 'block', $2, 'mentions', 'artifact', $3, now(), '{"kind":"user","id":"carol"}', 0)`, 980000001+index, block(link.from), link.to)
 	}
 }
 
@@ -89,19 +70,20 @@ func TestTwoEditsThatShareALinkTakeItsRowsInOneOrder(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
-	seedLinkedItems(t, database)
+	seedLinkedFiles(t, database)
 	changeRow(t, database, logPropagatedRows)
 
 	const byAnother = `{"kind":"user","id":"carol","project":"BETA"}`
-	taken := func(t *testing.T, statement, id string) []string {
+	taken := func(t *testing.T, file string) []string {
 		t.Helper()
 		tx, err := database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(t.Context())
-		if tag, err := tx.Exec(t.Context(), statement, id, byAnother); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("%s wrote %d rows (%v), want 1", statement, tag.RowsAffected(), err)
+		if tag, err := tx.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, authors)
+			values ($1, 2, jsonb_build_array($2::jsonb))`, file, byAnother); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("a new version of %s wrote %d rows (%v), want 1", file, tag.RowsAffected(), err)
 		}
 		rows, err := tx.Query(t.Context(), `select held from propagation_locks group by held order by min(seq)`)
 		if err != nil {
@@ -113,21 +95,12 @@ func TestTwoEditsThatShareALinkTakeItsRowsInOneOrder(t *testing.T) {
 		}
 		return held
 	}
-	const (
-		editComment = `update comments set author = $2, body = 'edited' where id = $1`
-		editAsk     = `update asks set author = $2, question = 'edited' where id = $1`
-		newVersion  = `insert into artifact_versions (artifact_id, number, authors) values ($1, 2, jsonb_build_array($2::jsonb))`
-	)
-	for _, pair := range []struct {
-		name, first, firstID, second, secondID string
-	}{
-		{"two comments, one linked to the other", editComment, linkingComment, editComment, linkedComment},
-		{"a comment and its reply", editComment, linkingComment, editComment, linkedReply},
-		{"an ask and its answer", editAsk, linkedAsk, editComment, linkedAnswer},
-		{"a file's new version and a comment linked to it", newVersion, linkedFile, editComment, linkingComment},
+	for _, pair := range []struct{ name, first, second string }{
+		{"a file and the file that it cites", citingFile, citedFile},
+		{"two files that cite each other", firstTwinFile, secondTwinFile},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
-			first, second := taken(t, pair.first, pair.firstID), taken(t, pair.second, pair.secondID)
+			first, second := taken(t, pair.first), taken(t, pair.second)
 			shared := slices.DeleteFunc(slices.Clone(first), func(row string) bool { return !slices.Contains(second, row) })
 			if len(shared) < 3 {
 				t.Fatalf("the two edits share the rows %q, want at least the link's three\nfirst: %q\nsecond: %q", shared, first, second)

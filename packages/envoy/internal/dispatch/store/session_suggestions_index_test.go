@@ -37,7 +37,8 @@ func TestAFirstSessionUseReadsOnlyTheSuggestionsOfItsSession(t *testing.T) {
 
 	useSessionIn(t, database.Pool, "elsewhere", "BETA")
 	// The asks' ids are distinct, as most stored ids are, because a generic plan estimates its rows from their number.
-	// The session and the issue share an id, so that only the kind tells their suggestions apart.
+	// The session and the issue share an id, so that only the kind tells their suggestions apart. That session has no
+	// row until its first use, so its suggestion names an owner without a person.
 	contentExec(t, database, `insert into write_suggestions
 		(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key)
 		select 'issue', 'KEYCASE-1', 'user', 'carol', 'related', 0, offered.kind, offered.id, offered.issue
@@ -51,7 +52,7 @@ func TestAFirstSessionUseReadsOnlyTheSuggestionsOfItsSession(t *testing.T) {
 	}
 	requireSuggestions(t, database.Pool, `ask SEEDA {SEEDB} false {} x400
 issue KEYCASE-2 SEEDA {SEEDB} false {} x1
-session KEYCASE-2 SEEDA {} false {} x1
+session KEYCASE-2 SEEDA {} true {} x1
 session elsewhere SEEDA {BETA} false {} x100`)
 
 	for _, index := range []struct {

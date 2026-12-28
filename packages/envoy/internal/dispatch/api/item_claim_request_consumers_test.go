@@ -311,6 +311,10 @@ func TestDeliveryLiveReadersOmitAdditionalHiddenPullRequestClaims(t *testing.T) 
 	}{{accessFull, 1}, {accessRestricted, 1}, {accessOwner, 5}} {
 		t.Run(reader.login, func(t *testing.T) {
 			for _, view := range []DeliveryLiveView{timelineRange(f.at.Add(-24*time.Hour), f.at.Add(time.Hour), ""), measuresRange(f.at.Add(-24*time.Hour), f.at.Add(time.Hour), ""), livePipelineView(&f.at)} {
+				if reader.login == accessRestricted {
+					assertRelationshipDeliveryViewRefusal(t, f.handler, view, reader.login)
+					continue
+				}
 				raw := readRelationshipDeliveryView(t, f.handler, view, reader.login)
 				if view.Kind == deliveryLivePipeline {
 					var answer deliveryPipelineResponse

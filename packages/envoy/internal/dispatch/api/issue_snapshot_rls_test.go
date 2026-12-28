@@ -20,9 +20,7 @@ func snapshotRequestStore(t *testing.T, database *store.Store) *store.Store {
 	if err != nil {
 		t.Fatalf("open request pool: %v", err)
 	}
-	requests := *database
-	requests.Pool = pool
-	return &requests
+	return database.RequestStore(pool)
 }
 
 func assertSnapshotSettings(t *testing.T, ctx context.Context, tx pgx.Tx, sees, person, session, project string, open bool) {

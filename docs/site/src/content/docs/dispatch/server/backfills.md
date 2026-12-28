@@ -17,8 +17,10 @@ The batch also keeps its 500 ms lock wait and 5 s statement bounds.
 When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
 Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
 After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
-A one-row transaction timeout ends the pass with an error naming the table and its bound, and the leased job tries again later.
+When one row does not fit, the job logs an error that names the row by its primary key, and goes on with each table that takes no keys from that row's table, directly or through another one.
+The log line lists the tables left out, and the leased job tries them again later.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
+Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
 
 `key_fills` holds a row for each table: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
 Before the first block of a table, the job commits `started_at` and waits until each transaction that was open then has ended, in every database of the server.
@@ -220,7 +222,7 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 **The file text extractor** (`api.RunFileTextExtractor`, `store.ExtractFileTexts`) writes the file text of each uploaded file's latest version that no upload wrote (`file_text`, the [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)): each file of an issue or a project stored before migration `20261224024627`, read once after the deploy, and each version the release before this one inserts during a roll; a file an agent's conversation owns has no file text.
 It runs in every process with no lease, every second, at once again while a batch of 16 rows (`store.FileTextBatch`) comes back full.
 Each batch claims its owed rows in one statement, latest owed first (`owed_at`), so a version inserted during the backfill waits for one batch and the backfill reads the files stored before the migration newest first, by the time their latest version was created, `for update skip locked`, setting `claimed_at`, so no other batch takes them for a minute; then, holding no transaction and no connection, it reads each version's bytes from its row, or from the file store by the row's hash, and writes the result only while the row still owes that version.
-A lease would hold one connection for the whole pass while it waits on the bucket: one of the shared pool's, which every request reads through, or one more of the lease pool's in every process.
+A lease would hold one connection for the whole pass while it waits on the bucket: one of the system pool's, on which each request's caller is resolved, or one more of the lease pool's in every process.
 A row whose bytes it cannot read (no bytes in the row and no file store, an object missing or of the wrong size, a failed read, or a read of the file store past 50 seconds) stays owed, and after its nth failed read it is read again after 2^(n-1) minutes (1, 2, 4 and so on), at most a day (`file_text.failures`, which a new version resets); its first failure is logged at ERROR and each later one at WARN (`dispatch: the file text extractor could not read a file version's bytes; it stays owed and is read again after its backoff`, with `failures`).
 A batch whose claim or write fails is logged at ERROR (`dispatch: a file text extractor batch failed; its claimed rows are claimed again once their claim lapses`).
 

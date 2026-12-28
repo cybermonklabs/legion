@@ -46,12 +46,17 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 }
 
 func (s *server) writeProjectedStatusChange(w http.ResponseWriter, r *http.Request, status int, answer any) {
+	route, mounted := mountedRoute(r.Context())
+	if !mounted || !viewerHidesRows(r.Context()) {
+		WriteJSON(w, status, answer)
+		return
+	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	projected, _, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, status, encoded)
+	projected, _, err := projectKeptIssueMembers(r.Context(), s.deps.Store.Pool, route.Shape, status, encoded)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

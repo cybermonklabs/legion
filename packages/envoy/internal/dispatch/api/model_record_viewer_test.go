@@ -16,10 +16,10 @@ import (
 )
 
 const (
-	modelVisibleComment = "model-visible-comment-mallow"
-	modelHiddenComment  = "model-hidden-comment-juniper"
-	modelVisibleMessage = "model-visible-message-cedar"
-	modelHiddenMessage  = "model-hidden-message-larch"
+	modelVisibleComment       = "model-visible-comment-mallow"
+	modelVisibleMessage       = "model-visible-message-cedar"
+	modelHiddenProjectMessage = "model-hidden-project-message-juniper"
+	modelHiddenPartyMessage   = "model-hidden-party-message-larch"
 )
 
 func modelRecordRig(t *testing.T, restricted bool) (*rewriteRig, string) {
@@ -47,16 +47,14 @@ func modelRecordRig(t *testing.T, restricted bool) (*rewriteRig, string) {
 		hiddenProjects = []string{"MRSOURCE"}
 		hiddenParties = []string{"person:alice"}
 	}
-	seedExec(t, rig.database, "the writer's visible and protected comments", `insert into comments
-		(issue_key, ask_id, author, body, copied_project_keys) values
-		($1, $2, jsonb_build_object('kind', 'session', 'id', $3::text), $4, '{}'),
-		($1, $2, jsonb_build_object('kind', 'session', 'id', $3::text), $5, coalesce($6::text[], '{}'))`,
-		rig.issue, ask, askWriter, modelVisibleComment, modelHiddenComment, hiddenProjects)
+	seedExec(t, rig.database, "the writer's visible comment", `insert into comments (issue_key, ask_id, author, body) values
+		($1, $2, jsonb_build_object('kind', 'session', 'id', $3::text), $4)`, rig.issue, ask, askWriter, modelVisibleComment)
 	seedExec(t, rig.database, "the writer's visible and protected messages", `insert into messages
-		(issue_key, author, body, copied_owner_required, copied_parties) values
-		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $3, false, '{}'),
-		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $4, $5, coalesce($6::text[], '{}'))`,
-		rig.issue, askWriter, modelVisibleMessage, modelHiddenMessage, restricted, hiddenParties)
+		(issue_key, author, body, copied_project_keys, copied_owner_required, copied_parties) values
+		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $3, '{}', false, '{}'),
+		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $4, coalesce($5::text[], '{}'), false, '{}'),
+		($1, jsonb_build_object('kind', 'session', 'id', $2::text), $6, '{}', $7, coalesce($8::text[], '{}'))`,
+		rig.issue, askWriter, modelVisibleMessage, modelHiddenProjectMessage, hiddenProjects, modelHiddenPartyMessage, restricted, hiddenParties)
 	return rig, ask
 }
 
@@ -73,7 +71,7 @@ func requireModelRecordText(t *testing.T, input string, hidden bool) {
 			t.Errorf("model input omits visible control %q", visible)
 		}
 	}
-	for _, protected := range []string{modelHiddenComment, modelHiddenMessage} {
+	for _, protected := range []string{modelHiddenProjectMessage, modelHiddenPartyMessage} {
 		if got := strings.Contains(input, protected); got != hidden {
 			t.Errorf("model input contains protected text %q = %t, want %t", protected, got, hidden)
 		}
@@ -125,9 +123,9 @@ func TestModelRecordRewriteFiltersForEveryProjectReader(t *testing.T) {
 		t.Fatalf("the second person must read the ask: %v", err)
 	}
 	var hidden int
-	if err := rig.served.deps.Store.Pool.QueryRow(other, `select count(*) from comments where ask_id = $1 and body = $2`,
-		ask, modelHiddenComment).Scan(&hidden); err != nil || hidden != 0 {
-		t.Fatalf("the second person reads %d protected comments (%v), want none", hidden, err)
+	if err := rig.served.deps.Store.Pool.QueryRow(other, `select count(*) from messages where body = $1`,
+		modelHiddenProjectMessage).Scan(&hidden); err != nil || hidden != 0 {
+		t.Fatalf("the second person reads %d protected messages (%v), want none", hidden, err)
 	}
 	before := len(modelRecordRequests(rig, rewriteMarker))
 	rig.rewrite(ask)

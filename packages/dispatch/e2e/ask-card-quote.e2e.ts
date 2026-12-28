@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { AskOption } from "../web/src/api/types";
-import { setLiveSessions } from "./agents";
+import { boxSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
   createArtifactComment,
@@ -577,6 +577,7 @@ async function deferAskQuote(
   const targetPath = `/api/v1/asks/${seed.askId}`;
   const asksPath = `/api/v1/issues/${seed.issueKey}/asks`;
   const followerId = `e2e-quote-recovery-${randomUUID()}`;
+  await setLiveSessions([THREAD_SESSION, boxSession(followerId, "Quote recovery follower")]);
   let phase: "pass" | "fail" | "hold" = "pass";
   let failedReads = 0;
   let heldReads = 0;

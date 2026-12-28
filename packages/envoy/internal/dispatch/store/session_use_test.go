@@ -55,7 +55,7 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		{"a limited member's personal token", []SessionUse{carol}, []bool{true}, "ALPHA personal carol {ALPHA}"},
 		{"a limited member's broker token", []SessionUse{broker(carol)}, []bool{true}, "ALPHA broker carol {ALPHA}"},
 		{"a limited member's token of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA", "ALPHA"}}}, []bool{true}, "- - carol {ALPHA,BETA}"},
-		{"a limited member's second token", []SessionUse{{Person: "carol"}, carol}, []bool{true, true}, "ALPHA personal carol {ALPHA}"},
+		{"a limited member's second token, with an incomplete history", []SessionUse{{Person: "carol"}, carol}, []bool{true, false}, "- - carol {ALPHA}"},
 		{"a full member's token", []SessionUse{dave}, []bool{false}, "- - dave {BETA}"},
 		{"a full member's broker token", []SessionUse{broker(dave)}, []bool{false}, "- - dave {BETA}"},
 		{"a limited member after a colleague", []SessionUse{dave, carol}, []bool{false, true}, "- - - {ALPHA,BETA}"},
@@ -82,20 +82,22 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		use := dave
 		use.Session = "a member who becomes limited"
 		for _, row := range []struct {
-			kind    string
-			settled bool
-			want    string
+			name, kind, history string
+			settled             bool
+			want                string
 		}{
-			{"full", false, "- - dave {BETA}"},
-			{"restricted", true, "BETA personal dave {BETA}"},
+			{"a full member", "full", "", false, "- - dave {BETA}"},
+			{"a limited member with an incomplete history", "restricted", "", false, "- - dave {BETA}"},
+			{"a limited member with a complete history", "restricted", "-infinity", true, "BETA personal dave {BETA}"},
 		} {
+			setSessionHistory(t, database, row.history)
 			if _, err := database.Pool.Exec(ctx, `update people set member_kind = $1 where email = 'dave'`, row.kind); err != nil {
 				t.Fatalf("make dave a %s member: %v", row.kind, err)
 			}
 			var firstRevision string
 			for repeat := range 2 {
 				if settled, err := RecordSessionUse(ctx, database.Pool, use); err != nil || settled != row.settled {
-					t.Fatalf("%s member: settled=%t, %v, want settled=%t", row.kind, settled, err, row.settled)
+					t.Fatalf("%s: settled=%t, %v, want settled=%t", row.name, settled, err, row.settled)
 				}
 				var revision string
 				if err := database.Pool.QueryRow(ctx, `select xmin::text from agent_sessions where id = $1`, use.Session).Scan(&revision); err != nil {
@@ -104,11 +106,11 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 				if repeat == 0 {
 					firstRevision = revision
 				} else if revision != firstRevision {
-					t.Errorf("%s member: a repeated use rewrote the row from revision %s to %s", row.kind, firstRevision, revision)
+					t.Errorf("%s: a repeated use rewrote the row from revision %s to %s", row.name, firstRevision, revision)
 				}
 			}
 			if held := readSessionRow(t, database, use.Session); held != row.want {
-				t.Errorf("%s member: the row holds %q, want %q", row.kind, held, row.want)
+				t.Errorf("%s: the row holds %q, want %q", row.name, held, row.want)
 			}
 		}
 	})
@@ -191,6 +193,60 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	}
 	if held := readSessionRow(t, database, long.Session); held != "no row" {
 		t.Errorf("a session id of %d bytes has the row %q, want none", len(long.Session), held)
+	}
+}
+
+// TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown gives a session that names one person
+// to each kind of credential. Only a limited member's personal token rests on that person, so the history decides
+// its answer alone.
+func TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "people", map[string]any{"email": "carol", "member_kind": "restricted"})
+	plant(t, database, "people", map[string]any{"email": "dave", "member_kind": "full"})
+	const firstUse = "2026-02-01T00:00:00Z"
+	for _, history := range []struct {
+		name, completeFrom string
+		seenBefore, proven bool
+	}{
+		{name: "no history is complete"},
+		{name: "the history starts after the first recorded use", completeFrom: "2026-03-01T00:00:00Z"},
+		{name: "a use came before the row", completeFrom: "2026-01-01T00:00:00Z", seenBefore: true},
+		{name: "the history holds every use", completeFrom: "2026-01-01T00:00:00Z", proven: true},
+	} {
+		t.Run(history.name, func(t *testing.T) {
+			setSessionHistory(t, database, history.completeFrom)
+			limited := "- - carol {ALPHA}"
+			if history.proven {
+				limited = "ALPHA personal carol {ALPHA}"
+			}
+			for _, credential := range []struct {
+				name, person string
+				use          SessionUse
+				settled      bool
+				want         string
+			}{
+				{"a limited member's personal token", "carol", SessionUse{Person: "carol"}, history.proven, limited},
+				{"a limited member's broker token", "carol", SessionUse{Person: "carol", Broker: true}, true, "ALPHA broker carol {ALPHA}"},
+				{"a full member's personal token", "dave", SessionUse{Person: "dave"}, false, "- - dave {ALPHA}"},
+				{"a full member's broker token", "dave", SessionUse{Person: "dave", Broker: true}, false, "- - dave {ALPHA}"},
+				{"a full member's broker token of one project", "dave", SessionUse{Person: "dave", Project: "ALPHA", Broker: true}, true, "ALPHA broker dave {ALPHA}"},
+				{"a worker's broker token", "carol", SessionUse{Project: "ALPHA", Broker: true}, true, "ALPHA broker - {ALPHA}"},
+			} {
+				use := credential.use
+				use.Session, use.Projects = history.name+", "+credential.name, []string{"ALPHA"}
+				changeRow(t, database, `insert into agent_sessions (id, person, first_at, seen_before) values ($1, $2, $3::timestamptz, $4)`,
+					use.Session, credential.person, firstUse, history.seenBefore)
+				settled, err := RecordSessionUse(t.Context(), database.Pool, use)
+				if err != nil || settled != credential.settled {
+					t.Errorf("%s: settled=%t (%v), want %t", credential.name, settled, err, credential.settled)
+				}
+				if held := readSessionRow(t, database, use.Session); held != credential.want {
+					t.Errorf("%s: the row holds %q, want %q", credential.name, held, credential.want)
+				}
+			}
+		})
 	}
 }
 

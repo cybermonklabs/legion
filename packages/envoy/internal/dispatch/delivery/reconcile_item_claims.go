@@ -184,13 +184,8 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 			where repo = $1 and number = $2`, item, pull.Number, encoded); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select refresh_pull_request_item_claims($1, $2)`, written.repo, pull.Number); err != nil {
-			return err
-		}
-		if err := store.CopyKeys(ctx, tx, "pull_request_items", map[string]any{"repo": item, "number": pull.Number}); err != nil {
-			return err
-		}
-		return store.CopyKeys(ctx, tx, "pull_request_heads", map[string]any{"repo": written.repo, "number": pull.Number})
+		_, err = tx.Exec(ctx, `select refresh_pull_request_item_claims($1, $2)`, written.repo, pull.Number)
+		return err
 	})
 	if err != nil {
 		return err

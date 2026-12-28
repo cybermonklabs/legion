@@ -14,13 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// stampedTables leaves out comment_list_marks, comment_watermarks and search_term_queue, whose hand-written stamps
-// run on every update.
 func stampedTables() []string {
 	var names []string
 	for name, table := range RowSecurityClasses {
-		if table.installed() && len(table.CustomKeyColumns) == 0 && !table.RetainedComment && name != "search_term_queue" &&
-			(len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.HasTargets() || table.Reader) {
+		if table.installed() && len(table.CustomKeyColumns) == 0 &&
+			(len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.HasTargets()) {
 			names = append(names, name)
 		}
 	}
@@ -45,8 +43,8 @@ const (
 	unusedID = "93000000-0000-4000-8000-00000000000d"
 )
 
-// seedStampSources drops the checks and foreign keys first. They judge a whole row, so they would refuse most writes of
-// one column alone, and the proof is about the triggers, which stay.
+// seedStampSources drops the checks and foreign keys first, and stops the two guards of the comment lists. They judge a
+// whole row, so they would refuse most writes of one column alone, and the proof is about the stamps.
 func seedStampSources(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
@@ -58,11 +56,13 @@ begin
     where connamespace = 'public'::regnamespace and conrelid <> 0 and contype in ('c', 'f') and conparentid = 0 loop
     execute format('alter table %s drop constraint if exists %I cascade', held.relation, held.conname);
   end loop;
-end $$`)
+end $$;
+alter table comment_list_marks disable trigger comment_list_marks_guard;
+alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	// first_at can cross the completed-history boundary only when the fixture has a finite one, and a copied row has keys
 	// only when it names a stored source.
 	for _, statement := range []string{
-		`update session_history_complete set complete_from = '2026-01-01'`,
+		`insert into session_history_complete (complete_from) values ('2026-01-01')`,
 		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
 		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
@@ -113,9 +113,6 @@ end $$`)
 		if err := cloneStoredRow(t, database, row.table, row.patch); err != nil {
 			t.Errorf("copy a row of %s into SEEDB: %v", row.table, err)
 		}
-	}
-	for _, kind := range []string{"ask", "comment"} {
-		plant(t, database, "graph_nodes", map[string]any{"kind": kind, "id": unusedID, "visibility": "author", "made_by": map[string]any{"kind": "user", "id": "erin"}})
 	}
 	changeRow(t, database, `update graph_nodes set kind = kind where subject_project is null and owner is null;
 		update graph_tuples set kind = kind where project_key is null and owner is null`)
@@ -218,12 +215,10 @@ var stampStates = map[string][]string{
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
 		`issue_key = 'KEYCASE-2', undelivered_role = 'stamp-role', undelivered_event_ids = '{900000002}' then copied_project_keys = '{ALPHA}'`,
 	},
-	"comments": {
-		`issue_key = null, author = '{"kind":"user","id":"carol"}'`,
-		`issue_key = null, artifact_id = '` + sessionFile + `'`,
-		`reply_to = '` + movedComment + `', replies_to_quote = null, replies_to_block = null`,
-	},
-	"asks":                    {`issue_key = null, author = '{"kind":"user","id":"carol"}'`},
+	"comments":                {`issue_key = null`},
+	"comment_list_marks":      {`issue_key = null`},
+	"comment_watermarks":      {`issue_key = null`},
+	"asks":                    {`issue_key = null`},
 	"artifacts":               {fileOfASession + `, created_by = '{"kind":"user","id":"dave","project":"SEEDB"}'`, fileOfASession + ` then id = '` + movedHandoff + `'`},
 	"artifact_reviews":        {`artifact_id = '` + sessionFile + `'`},
 	"artifact_versions":       {`artifact_id = '` + sessionFile + `'`},
@@ -313,6 +308,11 @@ const copiedOnce = "the row keeps the protection that it copied when it was writ
 
 // stampUnmoved explains each column that the expected keys read and that no written value moves them through.
 var stampUnmoved = map[string]string{
+	"check_results.carried_from":            copiedOnce,
+	"check_results.check_block_id":          copiedOnce,
+	"check_results.created_at":              copiedOnce,
+	"check_results.event_seq":               copiedOnce,
+	"check_results.id":                      copiedOnce,
 	"doc_checkpoints.artifact_id":           copiedOnce,
 	"doc_snapshots.artifact_id":             copiedOnce,
 	"doc_updates.artifact_id":               copiedOnce,
@@ -325,6 +325,10 @@ var stampUnmoved = map[string]string{
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
+	"search_term_queue.artifact_id":         copiedOnce,
+	"search_term_queue.issue_key":           copiedOnce,
+	"search_term_queue.item_id":             copiedOnce,
+	"search_term_queue.kind":                copiedOnce,
 }
 
 type stampColumn struct {
@@ -680,7 +684,6 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	setSessionHistory(t, database, "-infinity")
 	seedStampSources(t, database)
 	for _, removed := range []struct{ holds, table, column string }{
 		{"parent", "handoffs", "issue_key"},

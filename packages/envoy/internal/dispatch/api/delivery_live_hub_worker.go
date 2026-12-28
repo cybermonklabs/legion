@@ -28,7 +28,7 @@ func (h *deliveryHub) work(g *hubGeneration) {
 	}()
 	for {
 		accessEpoch := h.server.socketAccess.Epoch()
-		h.refreshSocketReaders(g)
+		renewed := h.refreshSocketReaders(g, accessEpoch)
 		for h.runDue(g) {
 		}
 		now := h.clock.Now()
@@ -36,6 +36,9 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		h.judgeLocked(g, now)
 		next, ok := h.nextWakeLocked(g, now)
 		h.mu.Unlock()
+		if retry := now.Add(deliveryLiveRetry); !renewed && (!ok || retry.Before(next)) {
+			next, ok = retry, true
+		}
 		if timer != nil {
 			timer.Stop()
 			timer = nil
@@ -256,11 +259,11 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			return read, err
 		}
 	}
-	if spec.reader != nil && spec.reader.Viewer != nil {
-		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
-	}
 	now := h.clock.Now()
 	started = time.Now()
+	if ctx, err = h.readerContext(ctx, spec); err != nil {
+		return read, err
+	}
 	body, err := classes.read(h, ctx, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
@@ -395,18 +398,14 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
 	now := h.clock.Now()
-	ctx := g.readContext()
-	if spec.reader != nil && spec.reader.Viewer != nil {
-		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
-	}
-	if spec.classes().reads == viewReadsDelivery {
+	ctx, err := h.readerContext(g.readContext(), spec)
+	if err == nil && spec.classes().reads == viewReadsDelivery {
 		ctx = deliveryViewContext(ctx)
 	}
 	var times deliveryRecomputeTimes
 	computing := time.Now()
 	var body any
 	var from, at, expiry time.Time
-	var err error
 	var prs, runs int
 	if spec.kind == deliveryLivePipeline {
 		at = now
@@ -419,7 +418,9 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 		from = now.Add(-spec.days())
 		narrowed := pop.narrowedTo(settings, from)
 		var selected deliveryPopulation
-		selected, err = h.server.projectDeliverySelection(ctx, narrowed)
+		if err == nil {
+			selected, err = h.server.projectDeliverySelection(ctx, narrowed)
+		}
 		if err == nil {
 			body = deliveryLiveCompute(spec.kind, settings, selected, from, now, now)
 		}
@@ -526,10 +527,15 @@ func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, ch
 }
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
+	// A view can be shared by readers whom the access change that ended this epoch tells apart.
+	if epochEnded(sub.readerEpoch) {
+		signal(g.wakeWork)
+		return false
+	}
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
 		sub.needsVerdict = false
-		if g.known {
+		if g.known && !callerIsRestricted(sub.caller) {
 			h.sendForViewer(sub, g.freshnessFrameLocked(g.sent))
 		}
 	}

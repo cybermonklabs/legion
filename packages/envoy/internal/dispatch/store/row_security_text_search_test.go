@@ -11,22 +11,22 @@ import (
 
 type textSearchTable struct {
 	name, function, key, index, insert string
-	reserves, targets                  bool
+	owners, targets                    bool
 }
 
 var textSearchTables = []textSearchTable{
-	{name: "asks", function: "dispatch_ask_search_keys", key: "id", index: "asks_search", reserves: true,
+	{name: "asks", function: "dispatch_ask_search_keys", key: "id", index: "asks_search",
 		insert: `insert into asks (id, issue_key, author, question, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A question?', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
-	{name: "comments", function: "dispatch_comment_search_keys", key: "id", index: "comments_search", reserves: true, targets: true,
+	{name: "comments", function: "dispatch_comment_search_keys", key: "id", index: "comments_search",
 		insert: `insert into comments (id, issue_key, author, body, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A comment', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
-	{name: "document_search", function: "dispatch_document_search_keys", key: "artifact_id", index: "document_search_vector",
+	{name: "document_search", function: "dispatch_document_search_keys", key: "artifact_id", index: "document_search_vector", owners: true,
 		insert: `insert into document_search (artifact_id, number, created_at, search)
 			select md5($1::text || n)::uuid, 1, now(), to_tsvector('english', $2::text) from generate_series(1, $3::int) n`},
-	{name: "messages", function: "dispatch_message_search_keys", key: "id", index: "messages_search", targets: true,
+	{name: "messages", function: "dispatch_message_search_keys", key: "id", index: "messages_search", owners: true, targets: true,
 		insert: `insert into messages (id, issue_key, author, body, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A message', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
@@ -47,8 +47,7 @@ var textSearchProtections = []textSearchProtection{
 	{"hidden", "project_key = 'SEEDB'", []string{}, func(textSearchTable) bool { return true }},
 	{"open", "project_key = 'SEEDA'", []string{}, func(textSearchTable) bool { return true }},
 	{"owned", "project_key = null, owner = 'person:carol', parties = '{person:carol}'", []string{},
-		func(table textSearchTable) bool { return table.name != "search_text_versions" }},
-	{"reserved", "project_key = 'SEEDA', reader_person = 'carol'", []string{}, func(table textSearchTable) bool { return table.reserves }},
+		func(table textSearchTable) bool { return table.owners }},
 	{"unfilled", "project_key = null", nil, func(table textSearchTable) bool { return table.name != "search_text_versions" }},
 }
 
@@ -144,7 +143,7 @@ func TestATextSearchFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
 		{"a person who is a party of a row with no project", Viewer{Person: "carol"}, []string{"owned"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned", "reserved"}},
+		{"a limited member who is a party of one", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned"}},
 		{"a session of one project", Viewer{Sees: []string{"SEEDB"}, Session: "text-search-session"}, []string{"hidden"}},
 		{"no viewer", Viewer{}, nil},
 	} {
@@ -216,42 +215,11 @@ func TestATextSearchFunctionHeldToAProjectKeepsTheRowsWithNoKeysYet(t *testing.T
 	}
 }
 
-func TestTheIssueSearchGivesTheIssuesItsPolicyAdmits(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
-		('SEEDA-901', 'SEEDA', 901, 'Astrolabium notes', '00000000000000000901', '{"kind":"user","id":"carol"}'),
-		('SEEDB-902', 'SEEDB', 902, 'Astrolabium astrolabium', '00000000000000000902', '{"kind":"user","id":"carol"}')`)
-	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	for _, reader := range []struct {
-		name          string
-		viewer        Viewer
-		project, most string
-		want          []string
-	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, "null", "null", []string{"SEEDA-901", "SEEDB-902"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, "null", "null", []string{"SEEDA-901"}},
-		{"a limit behind a hidden match of a higher rank", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, "null", "1", []string{"SEEDA-901"}},
-		{"the hidden project by its name", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, "'SEEDB'", "null", nil},
-		{"one of two projects", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave"}, "'SEEDB'", "null", []string{"SEEDB-902"}},
-		{"no viewer", Viewer{}, "null", "null", nil},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
-			readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
-				got := readNames(t, tx, `select key from public.dispatch_issue_search_keys(plainto_tsquery('english', 'astrolabium'), `+reader.project+`, `+reader.most+`)`)
-				if !slices.Equal(got, reader.want) {
-					t.Errorf("the search gives %v, want %v", got, reader.want)
-				}
-			})
-		})
-	}
-}
-
 func TestTheCommentSearchLeavesOutAStatusCommentThatCanNameAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body)
 		values (md5('open1')::uuid, 'KEYCASE-1', '{"kind":"system","id":"parent-status-rule"}', 'Astrolabium moved')`)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
@@ -384,9 +352,8 @@ func TestTheWordCountsLeaveOutWhatTheirReaderMayNotRead(t *testing.T) {
 		want   []string
 	}{
 		{"a reader of every item", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "carol", Open: true}, kept},
-		{"a full member who is not the reader of the two reserved items", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, without(2)},
-		{"a full member who may not read the two copies either", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, without(4)},
-		{"a limited member", limited, without(4)},
+		{"a full member who may not read the copy", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, without(1)},
+		{"a limited member", limited, without(1)},
 		{"a member who may not read the project", Viewer{Sees: []string{"SEEDB"}, Person: "carol", Open: true}, nil},
 		{"no viewer", Viewer{}, nil},
 	} {
@@ -401,7 +368,7 @@ func TestTheWordCountsReadNoTableWhole(t *testing.T) {
 	database := openTextSearchStore(t)
 	seedTextSearchCounts(t, database)
 	for _, counted := range []struct{ table, index string }{
-		{"asks", "asks_reader_person"}, {"comments", "comments_beyond_project"}, {"messages", "messages_beyond_project"},
+		{"comments", "comments_generated_status"}, {"messages", "messages_beyond_project"},
 	} {
 		at := slices.IndexFunc(textSearchTables, func(table textSearchTable) bool { return table.name == counted.table })
 		textSearchTables[at].write(t, database, "other", "routine survey notes", "project_key = 'SEEDA'", []string{}, 2000)
@@ -435,12 +402,35 @@ func TestEverySearchItemIsReadableWhileNothingIsHidden(t *testing.T) {
 	require("a limited member", false)
 	changeRow(t, database, `delete from people where email = 'limited@example.com'`)
 	require("public projects again", true)
-	for _, table := range textSearchTables[:2] {
-		table.write(t, database, "reserved", "astrolabium", "project_key = 'SEEDA', reader_person = 'carol'", []string{}, 1)
-		require("a row of "+table.name+" reserved for its author", false)
-		changeRow(t, database, "alter table public."+table.name+" disable trigger user; update public."+table.name+" set reader_person = null; alter table public."+table.name+" enable trigger user")
+	changeRow(t, database, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+		values ('SEEDB', 1, 'preparing', 'alice', now())`)
+	require("a project being made private", false)
+	changeRow(t, database, `update project_privacy_preparations set state = 'cancelled'`)
+	require("a cancelled preparation", true)
+}
+
+func TestTheKeptCoverageIsGivenOnlyWhileNothingIsPrivateOrBeingMadePrivate(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	viewer := Viewer{Person: "dave", Open: true, Sees: []string{"ALPHA", "BETA", "GAMMA", "SEEDA", "SEEDB"}}
+	require := func(state string, given bool) {
+		t.Helper()
+		readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
+			var rows int
+			if err := tx.QueryRow(t.Context(), `select count(*) from public.dispatch_search_coverage('model')`).Scan(&rows); err != nil || (rows != 0) != given {
+				t.Errorf("%s: a reader of every project gets %d kept counts (%v), want some: %t", state, rows, err, given)
+			}
+		})
 	}
-	require("no row reserved any longer", true)
+	require("public projects alone", true)
+	changeRow(t, database, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+		values ('SEEDB', 1, 'preparing', 'alice', now())`)
+	require("a project being made private", false)
+	changeRow(t, database, `update project_privacy_preparations set state = 'cancelled'`)
+	require("a cancelled preparation", true)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
+	require("a private project", false)
 }
 
 func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
@@ -487,12 +477,10 @@ func TestTextSearchMigrationsMatchTheirGenerator(t *testing.T) {
 	}
 	matchContentMigration(t, "migrations/20261227044000_text_search_keys.up.sql", up)
 	matchContentMigration(t, "migrations/20261227044000_text_search_keys.down.sql", RowSecurityTextSearchDownSQL())
-	for stage, table := range map[string]string{"20261227044001": "comments", "20261227044002": "messages"} {
-		up, down, err := RowSecurityBeyondProjectIndexSQL(RowSecurityClasses, table)
-		if err != nil {
-			t.Fatal(err)
-		}
-		matchContentMigration(t, "migrations/"+stage+"_"+table+"_beyond_project.up.sql", up)
-		matchContentMigration(t, "migrations/"+stage+"_"+table+"_beyond_project.down.sql", down)
+	up, down, err := RowSecurityBeyondProjectIndexSQL(RowSecurityClasses, "messages")
+	if err != nil {
+		t.Fatal(err)
 	}
+	matchContentMigration(t, "migrations/20261227044002_messages_beyond_project.up.sql", up)
+	matchContentMigration(t, "migrations/20261227044002_messages_beyond_project.down.sql", down)
 }

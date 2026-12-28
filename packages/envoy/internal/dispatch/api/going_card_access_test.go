@@ -152,20 +152,3 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 		t.Errorf("the card of %s, which bob can still read, streamed %q, want its next words", open.item, frame)
 	}
 }
-
-func TestShortCardRefusesUnknownSourceKinds(t *testing.T) {
-	t.Parallel()
-	_, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
-	asked, err := directServer(deps).recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: "alice"}, "", "What does Dispatch hold?")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `insert into going_request_sources (request_id, kind, item_id) values ($1::uuid, 'unknown', 'not-an-item')`, asked.ID); err != nil {
-		t.Fatal(err)
-	}
-	reader := model.BrowserActor("alice")
-	request := served.requestContext(withRequestViewer(t.Context(), reader))
-	if visible, err := served.canReplayShortCard(request, asked.ID, reader); err != nil || visible {
-		t.Fatalf("unknown source kind replayable=%t (%v), want false", visible, err)
-	}
-}

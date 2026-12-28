@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -434,6 +435,8 @@ func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []mod
 	return result, nil
 }
 
+// noteSources notes each document whose terms the refusal quotes, beside the documents of its
+// request. heldTo has taken out those that the caller may not read.
 func (r *specFormRefusal) noteSources(ctx context.Context) {
 	for _, finding := range r.findings {
 		if finding.Source != "" {
@@ -647,7 +650,7 @@ func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, v
 	return stored.Text, stored.SchemaVersion, nil
 }
 
-func specFormStrings(ctx context.Context, q queryer, query string) ([]string, error) {
+func specFormStrings(ctx context.Context, q store.Queryer, query string) ([]string, error) {
 	rows, err := q.Query(ctx, query)
 	if err != nil {
 		return nil, err

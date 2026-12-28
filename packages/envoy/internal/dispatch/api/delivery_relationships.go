@@ -50,7 +50,7 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 	if err != nil {
 		return err
 	}
-	visibleSessions, err := projectVisibleSessionsOn(ctx, q, sessions, viewer)
+	visibleSessions, _, err := sessionRows(ctx, q, sessions, viewer)
 	if err != nil {
 		return err
 	}

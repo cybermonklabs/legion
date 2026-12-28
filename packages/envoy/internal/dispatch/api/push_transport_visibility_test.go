@@ -293,11 +293,14 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 		}
 	})
 
-	t.Run("restricted projectless party but not an addressed nonparty", func(t *testing.T) {
+	t.Run("a restricted member is sent the question of its project and none that stands outside every project", func(t *testing.T) {
 		f := newPushTransportFixture(t)
-		const party = "70000000-0000-4000-8000-000000000011"
-		const nonparty = "70000000-0000-4000-8000-000000000012"
+		const own = "70000000-0000-4000-8000-000000000011"
+		const addressed = "70000000-0000-4000-8000-000000000012"
+		const visible = "70000000-0000-4000-8000-000000000013"
 		pushSQL(t, f.database, `update people set member_kind = 'restricted' where email = 'bob'`)
+		pushSQL(t, f.database, `insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('PUSH', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
 		var file string
 		if err := f.database.Pool.QueryRow(f.ctx, `insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
 			values ($1, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text), 2)
@@ -306,39 +309,16 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 		}
 		pushSQL(t, f.database, `insert into asks (id, artifact_id, author, question, asked_of)
 			values ($1, $3, '{"kind":"user","id":"bob"}', 'Can I review my notes?', 'bob'),
-			       ($2, $3, '{"kind":"user","id":"alice"}', 'Private projectless question?', 'bob')`, party, nonparty, file)
+			       ($2, $3, '{"kind":"user","id":"alice"}', 'Private projectless question?', 'bob')`, own, addressed, file)
 		pushSQL(t, f.database, `insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
 			select artifact_id, row_number() over (order by id), 'ask.opened', author, to_jsonb(a), false, created_at
-			from asks a where id in ($1, $2)`, party, nonparty)
+			from asks a where id in ($1, $2)`, own, addressed)
+		pushSQL(t, f.database, `insert into asks (id, issue_key, author, question, asked_of)
+			values ($1, 'PUSH-1', '{"kind":"user","id":"alice"}', 'Can the member read this one?', 'bob')`, visible)
 		f.start(f.config())
 		f.clock.AwaitArmedAt(t, "projectless source comparison and sends finished", f.clock.Now().Add(time.Minute))
-		requirePushTransportPayload(t, f.requests(1)[0], party, "Agent: notes.png", "Can I review my notes?",
-			testServerURL+"/?item="+party, []string{party})
-	})
-
-	t.Run("copied reader protection remains independent of the public destination", func(t *testing.T) {
-		f := newPushTransportFixture(t)
-		const partySource = "70000000-0000-4000-8000-000000000021"
-		const foreignSource = "70000000-0000-4000-8000-000000000022"
-		const permittedCopy = "70000000-0000-4000-8000-000000000023"
-		const hiddenCopy = "70000000-0000-4000-8000-000000000024"
-		pushSQL(t, f.database, `insert into asks (id, issue_key, author, question, asked_of, reader_person)
-			values ($1, 'PUSH-1', '{"kind":"user","id":"bob"}', 'Can I publish my copied note?', 'alice', 'bob'),
-			       ($2, 'PUSH-1', '{"kind":"user","id":"alice"}', 'Private copied source question?', 'alice', 'alice')`, partySource, foreignSource)
-		pushSQL(t, f.database, `insert into asks (id, issue_key, author, question, asked_of, copied_reader_people)
-			select case when id = $1 then $3::uuid else $4::uuid end, issue_key,
-			       '{"kind":"user","id":"alice"}'::jsonb, question, 'bob', array[reader_person]
-			from asks where id in ($1, $2)`, partySource, foreignSource, permittedCopy, hiddenCopy)
-		var copiedReaders []string
-		if err := f.database.Pool.QueryRow(f.ctx, `select array_agg(reader_person order by id)
-			from asks where id in ($1, $2)`, permittedCopy, hiddenCopy).
-			Scan(&copiedReaders); err != nil || !slices.Equal(copiedReaders, []string{"bob", "alice"}) {
-			t.Fatalf("copied source fixture has readers %v (%v), want bob and alice", copiedReaders, err)
-		}
-		f.start(f.config())
-		f.clock.AwaitArmedAt(t, "copied source comparison and sends finished", f.clock.Now().Add(time.Minute))
-		requirePushTransportPayload(t, f.requests(1)[0], permittedCopy, "PUSH-1: Release plan", "Can I publish my copied note?",
-			testServerURL+"/issues/PUSH-1/asks/"+permittedCopy, []string{permittedCopy})
+		requirePushTransportPayload(t, f.requests(1)[0], visible, "PUSH-1: Release plan", "Can the member read this one?",
+			testServerURL+"/issues/PUSH-1/asks/"+visible, []string{visible})
 	})
 
 	for _, stage := range []string{"waiting projection", "final ask"} {

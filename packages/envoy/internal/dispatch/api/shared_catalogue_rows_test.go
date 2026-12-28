@@ -32,15 +32,12 @@ var sharedCatalogueNodeMisses = []struct{ name, stored string }{
 	{"person", `owner = 'person:bob@example.com', subject_parties = '{person:bob@example.com}'`},
 	{"session", `owner = 'session:bob-session', subject_parties = '{person:bob@example.com}'`},
 	{"author", `visibility = 'author'`},
-	{"reader", `reader_person = 'bob@example.com'`},
 	{"target-project", `target_project_keys = '{CATUNSEEN}'`},
 	{"target-owner", `target_owner_required = true`},
 	{"copied-unseen-project", `copied_project_keys = '{CATUNSEEN}'`},
 	{"copied-seen-project", `copied_project_keys = '{CATALOGUE}'`},
 	{"copied-person", `copied_owner_required = true, copied_parties = '{person:bob@example.com}'`},
 	{"copied-member", `copied_owner_required = true, copied_parties = '{person:catalogue-limited@example.com}'`},
-	{"copied-reader", `copied_reader_people = '{bob@example.com}'`},
-	{"copied-member-reader", `copied_reader_people = '{catalogue-limited@example.com}'`},
 	{"unfilled", `owner = null, subject_parties = null`},
 	{"gone", `state = 'gone'`},
 }
@@ -50,11 +47,9 @@ var sharedCatalogueNodeMisses = []struct{ name, stored string }{
 var sharedCatalogueRowMisses = []struct{ name, stored string }{
 	{"row-project", `project_key = 'CATUNSEEN'`},
 	{"row-person", `owner = 'person:bob@example.com', parties = '{person:bob@example.com}'`},
-	{"row-reader", `reader_person = 'bob@example.com'`},
 	{"row-target-project", `target_project_keys = '{CATUNSEEN}'`},
 	{"row-copied-project", `copied_project_keys = '{CATALOGUE}'`},
 	{"row-copied-member", `copied_owner_required = true, copied_parties = '{person:catalogue-limited@example.com}'`},
-	{"row-copied-reader", `copied_reader_people = '{catalogue-limited@example.com}'`},
 	{"row-unfilled", `owner = null, parties = null`},
 }
 
@@ -96,7 +91,7 @@ func (f *sharedCatalogueFixture) seedExcluded(t *testing.T) {
 	exclude("constraint", retracted, "a source whose relation is retracted")
 	hidden := f.add(t, "hidden-retraction")
 	f.restate(t, "hidden-retraction", "constrained_by", hidden, false)
-	f.restamp(t, `update graph_tuples set reader_person = 'bob@example.com' where from_kind = 'lens_kind' and from_id = $1 and not asserted`, "hidden-retraction")
+	f.restamp(t, `update graph_tuples set target_project_keys = '{CATUNSEEN}' where from_kind = 'lens_kind' and from_id = $1 and not asserted`, "hidden-retraction")
 	exclude("constraint", hidden, "a source whose relation is retracted by a record that the member may not see")
 	again := f.add(t, "named-again")
 	f.restate(t, "named-again", "constrained_by", again, false)
@@ -547,7 +542,7 @@ func sharedCatalogueOwned(entry store.RowSecurityTable) map[string]string {
 	stored := map[string]string{
 		entry.KeyColumn(): "null", "owner": "'deployment'", entry.PartiesColumn(): "'{}'",
 		"target_owner_required": "false", "target_parties": "'{}'",
-		"copied_project_keys": "'{}'", "copied_owner_required": "false", "copied_parties": "'{}'", "copied_reader_people": "'{}'",
+		"copied_project_keys": "'{}'", "copied_owner_required": "false", "copied_parties": "'{}'",
 	}
 	if entry.HasTargets() {
 		stored[entry.TargetColumn()] = "''"

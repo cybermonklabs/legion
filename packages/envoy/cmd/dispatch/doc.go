@@ -643,8 +643,8 @@
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
 //     machine-login approvals (store.LockMachineLoginApprovals).
-//   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
-//     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
+//   - In delivery: a program's deploys (lockDeployProgram), a merged head's kept CI runs
+//     (lockMergedHeadCI), the heads of the stored pull requests a pass writes
 //     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
 //     approval check ask holds to its commit (lockWindowFacts), a repository's merge-window
 //     base, which a base move's mark holds to its commit (lockWindowBase), a commit's GitHub
@@ -659,8 +659,9 @@
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
 //     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); copied
-//     rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
+//     session's first use, which waits for each open row that names the session (lockFirstUse);
+//     copied rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
 //     lockCopiedRowSources); and a GitHub GraphQL lane's slot, a session-level lock on the lane's
 //     own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
@@ -699,12 +700,15 @@
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //
-// Generated parent-key-share probes in row stamping, retained document revisions and issue-session
-// maintenance keep the enclosing statement's bound, including the migration's bound when installed.
-// Generated source-lock functions return void and take only fixed typed endpoint data.
-// Their bodies reuse RowSecurityLockBodySQL's canonical source populations and ordering.
-// Requests call them through lock-wait helpers without changing the role or viewer of later content
-// statements; lockwaits.LockFunctions names each installed wrapper.
+// Go writes the text of some triggers and functions for a migration to install
+// (internal/dispatch/store, row_security_*.go) and never sends it, so the analyzer lockwaits (below)
+// does not read those files. A lock in one waits inside the statement that calls it, and that
+// statement's own bounds end the wait. One file of that name also sends locks of its own,
+// row_security_copy_refresh.go, each through a lock-wait helper.
+//
+// The generated source-lock functions return void and take only fixed typed endpoint data. Their
+// bodies reuse RowSecurityLockBodySQL's canonical source populations and ordering. Requests call
+// them through lock-wait helpers without changing the role or viewer of later content statements.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -756,10 +760,8 @@
 //   - A plpgsql or sql lock-only body with anything beside begin, end, table locks, and bare select
 //     or perform calls of waiting advisory locks or known lock functions (such as a declare
 //     section, a trailing return;, control flow, a row lock, or an advisory lock with a from
-//     clause): the body check cannot prove that any other statement does no work. A function that
-//     returns void may also hold the forms that RowSecurityLockBodySQL writes: a perform of 1 that
-//     takes the rows of one alias for key share, and the loop that locks the sessions of a list,
-//     with its one declared text variable. What they read may call only lockwaits' readFunctions.
+//     clause): the body check admits only those statements and cannot prove that a declare or
+//     other statement does no work.
 //   - A lock-only function whose name a later migration defines again with different argument
 //     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
 //     by name alone and deletes the name on the later definition.

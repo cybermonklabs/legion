@@ -15,7 +15,7 @@ import {
   type SentencePart,
 } from "../activity/SentenceParts";
 import { capabilityLabel } from "../conversation/delivery";
-import type { AgentPart } from "../refs/AgentName";
+import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -83,7 +83,7 @@ const CHECK_CI_CASE_WORDS: Readonly<
   read_failed: "a read of CI did not answer",
   not_started: "the read of CI had not started",
   ambiguous:
-    "the CI runs of its name are of two or more workflow files, or stand in one suite where no recorded attempt tells them apart",
+    "the CI runs of its name ended and give no one outcome: runs of two or more workflow files, runs one suite's recorded attempts cannot tell apart, or two suites of one workflow file that give two outcomes",
 };
 
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
@@ -334,23 +334,17 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "child.removed":
       return `Removed child ${event.payload.child_key}`;
     case "subscription.remove_requested":
-      return [
-        "Unsubscribe requested for ",
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-      ];
+      return ["Unsubscribe requested for ", sessionPart(event.payload.session_id)];
     case "subscription.removed":
-      return ["Unsubscribed ", { sessionId: event.payload.session_id, storedTitle: undefined }];
+      return ["Unsubscribed ", sessionPart(event.payload.session_id)];
     case "ask.follower_added":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
+      return [sessionPart(event.payload.session_id), " follows an ask"];
     case "ask.follower_removed":
-      return [
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-        " unfollowed an ask",
-      ];
+      return [sessionPart(event.payload.session_id), " unfollowed an ask"];
     case "thread.follower_added":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows a thread"];
+      return [sessionPart(event.payload.session_id), " follows a thread"];
     case "thread.follower_removed":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " left a thread"];
+      return [sessionPart(event.payload.session_id), " left a thread"];
     case "block.repaired":
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":
@@ -381,6 +375,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         ? `${kept} for an hour and no session took it`
         : `${kept} and Envoy no longer held it to keep again`;
     }
+    case "workflow.report.accepted":
+      return "Run report accepted";
     case "step.recorded":
     case "plan.recorded":
       return `Event recorded: ${event.type}`;

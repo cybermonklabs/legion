@@ -256,6 +256,10 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 	return s.goingSearchForRequest(origin, project, author, caller, "")
 }
 
+var goingSourceTables = map[string]string{
+	"issue": "issues", "document": "artifacts", "comment": "comments", "ask": "asks", "message": "messages",
+}
+
 func (s *server) goingSearchForRequest(origin searchorigin.Origin, project string, author, caller model.Actor, requestID string) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
 		ctx = s.requestContext(withRequestViewer(ctx, caller))
@@ -271,7 +275,10 @@ func (s *server) goingSearchForRequest(origin searchorigin.Origin, project strin
 		if requestID != "" {
 			var protection goingCopyProtection
 			for _, result := range found.Results {
-				protection.add(result.Protection)
+				protection.add(store.SourceOf(goingSourceTables[result.Kind], result.ID, result.Protection))
+			}
+			if err := s.fillGoingSources(ctx, &protection); err != nil {
+				return nil, err
 			}
 			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 				return nil, err
@@ -319,6 +326,9 @@ func (s *server) goingBodies(requestID string, caller model.Actor) func(context.
 		ctx = s.requestContext(withRequestViewer(ctx, caller))
 		texts, protection, err := s.goingItemBodies(ctx, hits, contracts.GoingHitRuneMax)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.fillGoingSources(ctx, &protection); err != nil {
 			return nil, err
 		}
 		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
@@ -393,16 +403,9 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readAdmittedShortCardStream(ctx, request, after, actor)
 		if err != nil || ctx.Err() != nil {
 			return
-		}
-		if !state.Withdrawn && len(frames) != 0 {
-			visible, err := s.canReplayShortCard(ctx, id, actor)
-			if err != nil {
-				return
-			}
-			state.Withdrawn = !visible
 		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)

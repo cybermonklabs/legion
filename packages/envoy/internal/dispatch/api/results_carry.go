@@ -25,6 +25,7 @@ const resultCarryDescription = "Record a pass carried from an earlier commit. Se
 	"The earlier commit must have a standing pass at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
 	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
+	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
 
 type carryCheckResultInput struct {
@@ -88,6 +89,7 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
+		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
 		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
 		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
@@ -170,22 +172,8 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 	if source == nil {
 		return nil, fmt.Errorf("standing pass of %s at %s was not found in its source rows", check.BlockID, from)
 	}
-	var protection displaymodel.SearchProtection
-	if err := q.QueryRow(ctx, `
-		select s.run, s.surface, s.negative_control, coalesce(s.project_key, i.project_key),
-		       s.target_project_keys, coalesce(s.target_owner_required, false), s.target_parties
-		from check_results s
-		left join issues i on i.key = s.issue_key
-		where s.id = $1::uuid
-	`, source.ID).Scan(
-		&input.Run, &input.Surface, &input.NegativeControl, &protection.Project,
-		&protection.TargetProjectKeys, &protection.TargetOwnerRequired, &protection.TargetParties,
-	); err != nil {
-		return nil, err
-	}
-	input.carryProtection = goingCopyProtection{}
-	input.carryProtection.add(protection)
-	input.carryProtection.projects = append(input.carryProtection.projects, itemTargets...)
+	input.Run, input.Surface, input.NegativeControl = source.Run, source.Surface, source.NegativeControl
+	input.itemTargets = itemTargets
 	input.Observed = "carried from " + from + ": " + input.Reason
 	ownRepo, err := refs.IssueRepository(ctx, q, check.IssueKey)
 	if err != nil {

@@ -211,45 +211,56 @@ func TestAnInstructedRewriteBodyItCannotReadIsRefused(t *testing.T) {
 }
 
 // A person who cannot read an ask's private project is answered of it exactly as of an ask that
-// does not exist (INFRA-6168), whatever body a Rewrite request sends: a body either route refuses
-// gets one answer, status and body, for both, so the refusal tells no one the private ask is there,
-// and a body each route takes gets the 404 of an id no ask has. The project's owner then has the
-// ask rewritten, so the hidden ask is one that is there to be told apart from the missing one.
+// does not exist, whatever body a Rewrite request sends: the 404 of an id no ask has, before the
+// body is read, so the refusal tells no one the private ask is there. While every project is
+// public, a body either route refuses is refused before the ask is read. The project's owner then
+// has the ask rewritten, so the hidden ask is one that is there to be told apart from the missing
+// one.
 func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
 	hidden := rig.ask(rewriteQuestion)
 	const missing = "00000000-0000-4000-8000-000000000001"
+	over, err := json.Marshal(map[string]string{"instructions": strings.Repeat("a", 2_001)})
+	if err != nil {
+		t.Fatalf("encode instructions over their bound: %v", err)
+	}
+	rows := []struct {
+		name, route, body string
+		public            int
+	}{
+		{"a plain Rewrite with a body", "rewrites", `{"foo":1}`, http.StatusBadRequest},
+		{"an instructed Rewrite with a member it does not declare", "instructed-rewrites", `{"instruction":"x"}`, http.StatusBadRequest},
+		{"an instructed Rewrite of instructions over their bound", "instructed-rewrites", string(over), http.StatusBadRequest},
+		{"a plain Rewrite", "rewrites", "", http.StatusNotFound},
+		{"an instructed Rewrite", "instructed-rewrites", `{"instructions":"Make it shorter."}`, http.StatusNotFound},
+	}
+	versions := []string{"/api/v1", "/api/v2"}
+	answer := func(version, route, id, body string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, rawDispatchRequest(http.MethodPost, version+"/asks/"+id+"/"+route, body, "bob"))
+		return response
+	}
+	for _, version := range versions {
+		for _, row := range rows {
+			if absent := answer(version, row.route, missing, row.body); absent.Code != row.public {
+				t.Errorf("%s, %s: with every project public, an ask that does not exist answers %d %s, want %d",
+					version, row.name, absent.Code, absent.Body.String(), row.public)
+			}
+		}
+	}
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update projects set owner = 'alice', visibility = 'private' where key = (select project_key from issues where key = $1)`,
 		rig.issue); err != nil {
 		t.Fatalf("make the ask's project private: %v", err)
 	}
-	over, err := json.Marshal(map[string]string{"instructions": strings.Repeat("a", 2_001)})
-	if err != nil {
-		t.Fatalf("encode instructions over their bound: %v", err)
-	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, row := range []struct {
-			name, route, body string
-			status            int
-		}{
-			{"a plain Rewrite with a body", "rewrites", `{"foo":1}`, http.StatusBadRequest},
-			{"an instructed Rewrite with a member it does not declare", "instructed-rewrites", `{"instruction":"x"}`, http.StatusBadRequest},
-			{"an instructed Rewrite of instructions over their bound", "instructed-rewrites", string(over), http.StatusBadRequest},
-			{"a plain Rewrite", "rewrites", "", http.StatusNotFound},
-			{"an instructed Rewrite", "instructed-rewrites", `{"instructions":"Make it shorter."}`, http.StatusNotFound},
-		} {
-			answer := func(id string) *httptest.ResponseRecorder {
-				response := httptest.NewRecorder()
-				rig.handler.ServeHTTP(response, rawDispatchRequest(http.MethodPost, version+"/asks/"+id+"/"+row.route, row.body, "bob"))
-				return response
-			}
-			absent, private := answer(missing), answer(hidden)
-			if want := strings.ReplaceAll(absent.Body.String(), missing, hidden); absent.Code != row.status ||
+	for _, version := range versions {
+		for _, row := range rows {
+			absent, private := answer(version, row.route, missing, row.body), answer(version, row.route, hidden, row.body)
+			if want := strings.ReplaceAll(absent.Body.String(), missing, hidden); absent.Code != http.StatusNotFound ||
 				private.Code != absent.Code || private.Body.String() != want {
-				t.Errorf("%s, %s: an ask in a private project bob cannot read answers %d %s, and an ask that does not exist %d %s, want one answer, %d",
-					version, row.name, private.Code, private.Body.String(), absent.Code, absent.Body.String(), row.status)
+				t.Errorf("%s, %s: an ask in a private project bob cannot read answers %d %s, and an ask that does not exist %d %s, want one 404",
+					version, row.name, private.Code, private.Body.String(), absent.Code, absent.Body.String())
 			}
 		}
 	}

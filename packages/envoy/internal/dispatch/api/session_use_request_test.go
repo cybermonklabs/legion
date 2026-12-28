@@ -272,7 +272,7 @@ func TestAnUnrecordedSessionUseIsRefusedUnlessTheDeploymentIsKnownPublic(t *test
 			}); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `lock table session_owners in share mode`)
+			_, err := tx.Exec(ctx, `lock table public.session_owners in share mode`)
 			return err
 		}, 1, "alice"},
 	} {

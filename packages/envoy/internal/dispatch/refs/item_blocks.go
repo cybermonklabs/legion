@@ -36,6 +36,7 @@ const (
 // whether a block of the kind records its own maker (made_by): an ask's answer part was made by
 // whoever answered, where every block of a comment or a message was made by its author.
 type itemTables struct {
+	kind                                    ItemKind
 	items, blocks, item, state, refs, texts string
 	makers                                  bool
 }
@@ -43,11 +44,11 @@ type itemTables struct {
 func (kind ItemKind) tables() (itemTables, error) {
 	switch kind {
 	case ItemComment:
-		return itemTables{items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", refs: "comment_block_refs", texts: "comment_block_texts"}, nil
+		return itemTables{kind: ItemComment, items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", refs: "comment_block_refs", texts: "comment_block_texts"}, nil
 	case ItemMessage:
-		return itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}, nil
+		return itemTables{kind: ItemMessage, items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}, nil
 	case ItemAsk:
-		return itemTables{items: "asks", blocks: "ask_blocks", item: "ask_id", state: "ask_block_state", refs: "ask_block_refs", texts: "ask_block_texts", makers: true}, nil
+		return itemTables{kind: ItemAsk, items: "asks", blocks: "ask_blocks", item: "ask_id", state: "ask_block_state", refs: "ask_block_refs", texts: "ask_block_texts", makers: true}, nil
 	}
 	return itemTables{}, fmt.Errorf("index the blocks of a %q: not an item kind", string(kind))
 }
@@ -408,8 +409,8 @@ func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead,
 // whatever it says, and Index answers what they found only where it says a block-aware build
 // indexed the item, as ReadItemIndex reads them only then: an item never indexed holds no block
 // and no mention, so for it they are two statements of the batch that find nothing. Once the
-// caller has sent b, Index reads nothing more.
-func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+// caller has sent b on tx, Index reads nothing more.
+func QueueWholeItemIndex(ctx context.Context, tx pgx.Tx, b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
 	read, err := QueueItemIndex(b, kind, itemID)
 	if err != nil {
 		return nil, err
@@ -423,14 +424,20 @@ func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndex
 		return nil
 	})
 	query, args, refsRead := heldItemBlockLinksQuery(kind, itemID)
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		var err error
-		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
-			return err
-		}
-		read.index.refsRead = refsRead
-		return nil
+	// As the owner, since a link whose target the writer may not see would otherwise stay when the write replaces it.
+	err = store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
+		b.Queue(query, args...).Query(func(rows pgx.Rows) error {
+			var err error
+			if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+				return err
+			}
+			read.index.refsRead = refsRead
+			return nil
+		})
 	})
+	if err != nil {
+		return nil, err
+	}
 	return read, nil
 }
 
@@ -444,11 +451,6 @@ func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, 
 	}
 	index := r.index
 	index.state = r.state
-	var err error
-	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, r.kind, r.itemID)
-	if err != nil {
-		return ItemIndex{}, err
-	}
 	return index, nil
 }
 
@@ -1250,7 +1252,7 @@ type itemBlockRow struct {
 // kind whose blocks record a maker writes each written block's; a kept block keeps the maker it
 // was written with, as it keeps its text.
 func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
-	kind, tables, itemID, revision := i.kind, i.tables, i.itemID, i.revision
+	kind, tables, itemID, revision := i.tables.kind, i.tables, i.itemID, i.revision
 	if len(i.removed) > 0 {
 		b.Queue(fmt.Sprintf("remove the blocks %s %s no longer holds", kind, itemID), `
 			update `+tables.blocks+` set position = null, removed_at = $2

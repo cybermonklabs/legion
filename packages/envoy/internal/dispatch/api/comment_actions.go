@@ -290,15 +290,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, input.Body, editedAt, carried)
-	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
-		writeError(w, r, apicode.InvalidComment, carriedErr.Error())
-		return
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		if err := history(b); err != nil {
 			return err
@@ -327,6 +318,15 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
+	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
+		writeError(w, r, apicode.InvalidComment, carriedErr.Error())
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -441,17 +441,9 @@ func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comm
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil
 	}
-	var stored bool
-	var project string
-	var parties []string
-	if err := tx.QueryRow(ctx, `
-		select node_kind is not null, coalesce(project_key, ''), coalesce(parties, '{}'::text[])
-		from comments where id = $1
-	`, comment.ID).Scan(&stored, &project, &parties); err != nil {
+	stored, project, parties, err := graphstore.CommentScopeOf(ctx, tx, comment.ID, comment.IssueKey, comment.ArtifactID)
+	if err != nil || !stored {
 		return graphstore.Uncaused{}, err
-	}
-	if !stored {
-		return graphstore.Uncaused{}, nil
 	}
 	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {
 		node, _ := graphstore.CommentFacts(nil, comment.ID, comment.Author, comment.CreatedAt, graphstore.NoEvent, "", "", project, parties)

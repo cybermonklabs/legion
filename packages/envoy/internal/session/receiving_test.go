@@ -99,7 +99,7 @@ func TestReceivingReportSettlementDoesNotCancelCredentialNarrowing(t *testing.T)
 	if _, _, err := registry.PutWithin(ctx, "settlement-narrowing", entry, nil); err != nil {
 		t.Fatal(err)
 	}
-	useKV(t, registry, &raceOnFirstWrite{KeyValue: registry.watcher.KV().Legacy(), before: func() {
+	registry.callThrough(t, &raceOnFirstWrite{KeyValue: registry.watcher.KV().Legacy(), before: func() {
 		stored, found, err := other.StoredByWriter(ctx, "settlement-narrowing")
 		if err != nil || !found {
 			t.Fatalf("read the registration to settle: found=%t err=%v", found, err)

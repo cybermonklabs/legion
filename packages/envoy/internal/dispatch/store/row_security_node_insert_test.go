@@ -31,7 +31,7 @@ func TestANodeWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 					('LATE-1', 'LATE', 1, 'Hidden', 'U', '{"kind":"user","id":"dave"}')`)
 				changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'LATE-1', '`+hiddenWriter+`', 'private words')`, quoted)
 				if !passes {
-					changeRow(t, database, withoutInsertStep(item.table))
+					changeRow(t, database, WithoutInsertStepForTest(item.table))
 				}
 				changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 					values ($1::text, $2, $1::text, 'project', 'live', now(), '`+item.writer+`', -1)`, item.kind, item.id)
@@ -46,10 +46,4 @@ func TestANodeWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 			})
 		}
 	}
-}
-
-// withoutInsertStep makes the inserts of a table pass no keys on, as a control.
-func withoutInsertStep(table string) string {
-	return `create or replace trigger zz_row_security_propagate after update on public.` + table + ` for each row
-		execute function public.` + table + `_row_security_propagate()`
 }

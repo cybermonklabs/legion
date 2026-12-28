@@ -107,7 +107,12 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		values := sent(path)
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
-				values = append(values, named...)
+				for _, value := range named {
+					values = append(values, value)
+					if key, reference := strings.CutPrefix(value, "dispatch://"); reference {
+						values = append(values, key)
+					}
+				}
 			}
 		}
 		calls = append(calls, sightCall{target: path + "?" + query, sent: values})
@@ -213,6 +218,17 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		return []string{"day=" + sightDesignGateDay}
 	case strings.HasSuffix(pattern, "/workflow-changes"):
 		return []string{"day=" + sightDesignGateDay}
+	case pattern == "/api/v1/agents/known", pattern == "/api/v2/known-sessions",
+		strings.HasSuffix(pattern, "/agents/pods"), strings.HasSuffix(pattern, "/agents/states"):
+		session := "x"
+		if of.key == sightHidden {
+			session = f.hiddenSession
+		}
+		return []string{url.Values{"id": {session}}.Encode()}
+	case pattern == "/api/v1/asks/open", pattern == "/api/v1/near-copy-checks":
+		return []string{url.Values{"project": {of.key}}.Encode()}
+	case pattern == "/api/v1/references", pattern == "/api/v2/references":
+		return []string{url.Values{"to": {"dispatch://" + of.issue}}.Encode()}
 	}
 	return nil
 }
@@ -283,27 +299,10 @@ var sightBlindExempt = map[string]string{
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v1/projects/{key}/privacy-state":       "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state":       "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v1/agents":                             "the walk's server has no listener to name a session; TestAgentReadsHoldAPrivateProjectsSessionToItsViewers has one, with the control viewer's answer beside the outsider's",
-	"GET /api/v1/agents/pods":                        "the walk's server has no listener to name a session; TestAgentReadsHoldAPrivateProjectsSessionToItsViewers has one, with the control viewer's answer beside the outsider's",
-	"GET /api/v1/agents/states":                      "the walk's server has no listener to name a session; TestAgentReadsHoldAPrivateProjectsSessionToItsViewers has one, with the control viewer's answer beside the outsider's",
-	"GET /api/v2/agents":                             "the walk's server has no listener to name a session; TestAgentReadsHoldAPrivateProjectsSessionToItsViewers has one, with the control viewer's answer beside the outsider's",
-	"GET /api/v2/agents/pods":                        "the walk's server has no listener to name a session; TestAgentReadsHoldAPrivateProjectsSessionToItsViewers has one, with the control viewer's answer beside the outsider's",
-	"GET /api/v2/agents/states":                      "the walk's server has no listener to name a session; TestAgentReadsHoldAPrivateProjectsSessionToItsViewers has one, with the control viewer's answer beside the outsider's",
-	"GET /api/v1/agents/known":                       "the walk's roster titles no session; TestASessionOfAHiddenProjectIsHidden stores one, with a permitted reader's answer beside the outsider's",
-	"GET /api/v2/known-sessions":                     "the walk's roster titles no session; TestASessionOfAHiddenProjectIsHidden stores one, with a permitted reader's answer beside the outsider's",
-	"GET /api/v1/me/answers":                         "the walk's readers answered nothing in HIDDEN; TestPersonalContentReadsAndMarksUseCurrentSourceProtection gives one reader rows in a visible and in a hidden project",
-	"GET /api/v2/me/answers":                         "the walk's readers answered nothing in HIDDEN; TestPersonalContentReadsAndMarksUseCurrentSourceProtection gives one reader rows in a visible and in a hidden project",
-	"GET /api/v1/me/agreements":                      "the walk's readers answered nothing in HIDDEN; TestPersonalContentReadsAndMarksUseCurrentSourceProtection gives one reader rows in a visible and in a hidden project",
-	"GET /api/v1/me/reviews":                         "the walk's readers answered nothing in HIDDEN; TestPersonalContentReadsAndMarksUseCurrentSourceProtection gives one reader rows in a visible and in a hidden project",
-	"GET /api/v1/near-copy-checks":                   "the walk stores no near-copy check of HIDDEN; TestNearCopyReadsFilterTheRequestViewersProjects stores one, with the control viewer's answer beside the outsider's",
-	"GET /api/v1/near-copy-checks/{id}":              "the walk stores no near-copy check of HIDDEN; TestNearCopyReadsFilterTheRequestViewersProjects stores one, with the control viewer's answer beside the outsider's",
-	"GET /api/v2/near-copy-checks/{id}":              "the walk stores no near-copy check of HIDDEN; TestNearCopyReadsFilterTheRequestViewersProjects stores one, with the control viewer's answer beside the outsider's",
-	"GET /api/v1/people":                             "the directory of people, which TestProjectListsFilterRowsAndTotalsWithoutRestrictingThePeopleDirectory holds whole for every reader",
-	"GET /api/v1/users":                              "the directory of people, which TestProjectListsFilterRowsAndTotalsWithoutRestrictingThePeopleDirectory holds whole for every reader",
-	"GET /api/v2/users":                              "the directory of people, which TestProjectListsFilterRowsAndTotalsWithoutRestrictingThePeopleDirectory holds whole for every reader",
-	"GET /api/v1/agents/{session_id}/messages":       "the walk sends HIDDEN's session no message; TestAgentMessageListRespectsIssueVisibility sends two on a hidden issue, with a permitted reader's answer beside the outsider's",
+	"GET /api/v1/people":                             "the directory of people, which TestThePeopleListsAnswerNoLimitedMember holds whole for every full member and closed to a limited one",
+	"GET /api/v1/users":                              "the directory of people, which TestThePeopleListsAnswerNoLimitedMember holds whole for every full member and closed to a limited one",
+	"GET /api/v2/users":                              "the directory of people, which TestThePeopleListsAnswerNoLimitedMember holds whole for every full member and closed to a limited one",
 	"GET /api/v1/agents/{session_id}/stream/history": "the walk has no agent stream; TestSessionTransportHistoryRoutesRespectVisibility has one, with a permitted reader's answer beside the outsider's",
-	"GET /api/v2/agents/{session_id}/messages":       "the walk sends HIDDEN's session no message; TestAgentMessageListRespectsIssueVisibility sends two on a hidden issue, with a permitted reader's answer beside the outsider's",
 	"GET /api/v2/agents/{session_id}/stream/history": "the walk has no agent stream; TestSessionTransportHistoryRoutesRespectVisibility has one, with a permitted reader's answer beside the outsider's",
 }
 
@@ -456,17 +455,30 @@ func requireKnownGlobalSightPositive(t *testing.T, route apiRoute) bool {
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	var seenChild string
+	var seenChild, reportIssue string
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
 		seedHiddenReads(t, tour, f)
 		seenChild = createdIssue(t, "file SEEN's child of HIDDEN's issue", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
-		seedExec(t, f.rig.database, "store HIDDEN's session's file", `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-			select id, 1, convert_to('HIDDEN file words', 'UTF8'), 'image/png', 17, repeat('0', 64), jsonb_build_array(created_by) from artifacts where id::text = $1`, f.hiddenFile)
-		for _, suffix := range []string{"", "/versions/{number}"} {
-			f.walkValues["GET /api/v1/agents/{session_id}/artifacts/{slug}"+suffix+" {slug}"] = "hidden-png"
-		}
+		requireTaken(t, "give HIDDEN's issue the priority that its child inherits",
+			f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+f.hidden.issue, map[string]any{"priority": 1}), http.StatusOK)
+		seedLaunchPad(t, f.rig.database, sightSeen, 904)
+		requireTaken(t, "show the child in SEEN's architecture",
+			patchComponents(t, f.rig.handler, seenChild, map[string]any{"mode": "explicit", "ids": []string{"pad"}}), http.StatusOK)
+		reportIssue = createdIssue(t, "file HIDDEN's issue for the report walk", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": sightHidden, "title": "Private report for the sight walk", "force": true})).Key
 	})
+	const privateReportText = "private-report-body-for-the-sight-walk"
+	privateReport := seedStepReportRead(t, f.rig, reportIssue, sightControl, `{"summary":"`+privateReportText+`"}`)
+	reportPaths := privateReport.paths()
+	for name := range reportPaths {
+		f.walkValues[name+" {key}"] = privateReport.Issue
+		f.walkValues[name+" {run}"] = privateReport.Run
+	}
+	f.walkValues[receiptReportReadRow+" {receipt}"] = privateReport.ID
+	otherWorker := newReportReadWorker(t, f.rig, sightSeen, sightOutsider)
+	reportMarkers := []string{sightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
+	nameHiddenNearCopy(t, f)
 	f.empty = seedEmptyProject(t, f.rig)
 	f.emptyValues = relationshipDeliveryEmptyValues(f)
 	relationshipSightGraphValues(t, f, f.empty, f.emptyValues)
@@ -584,8 +596,38 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			continue
 		}
 		seen := requireKnownGlobalSightPositive(t, route)
+		reportPath, signed := reportPaths[name]
+		if signed {
+			delete(reportPaths, name)
+		}
 		emptyCalls := f.calls(route, f.empty)
 		for i, call := range f.calls(route, f.hidden) {
+			if signed {
+				if call.target != reportPath {
+					t.Fatalf("%s: the sight walk sent %s, want the seeded report at %s", name, call.target, reportPath)
+				}
+				worker := privateReport.worker
+				privateReport.requireReceipt(t, call.target, f.rig.serve(worker.Broker.presenting(t, route.Method, call.target, worker.Token, nil)))
+				seen = true
+
+				missingCall := f.missingCall(route, call)
+				if missingCall.target == call.target {
+					t.Fatalf("%s: the missing issue control still names the seeded report at %s", name, call.target)
+				}
+				send := func(path string) *httptest.ResponseRecorder {
+					return f.rig.serve(otherWorker.Broker.presenting(t, route.Method, path, otherWorker.Token, nil))
+				}
+				hidden, missing := send(call.target), send(missingCall.target)
+				if !refusedByTheGate(route, hidden) || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+					!sightSameHeaders(hidden.Header(), sightCall{}, missing.Header(), sightCall{}) {
+					t.Errorf("%s as a signed worker of %s: private report %d %v %s, missing issue %d %v %s; want identical 404 issue refusals",
+						name, sightSeen, hidden.Code, hidden.Header(), hidden.Body, missing.Code, missing.Header(), missing.Body)
+				}
+				if fields := leakedFields(hidden.Body.String(), reportMarkers, sightCall{}); len(fields) != 0 {
+					t.Errorf("%s discloses private report fields %v to a signed worker of %s: %s", name, fields, sightSeen, hidden.Body)
+				}
+				continue
+			}
 			var response *httptest.ResponseRecorder
 			if relationshipExternalRoute(route) || strings.HasSuffix(route.Pattern, "/ci-verification") {
 				var proof *relationshipExternalProof
@@ -634,6 +676,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 			}
 		}
+	}
+	if len(reportPaths) != 0 {
+		t.Errorf("the sight walk missed report routes %v", reportPaths)
 	}
 	if walked == 0 || walked+hooks != mounted {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)

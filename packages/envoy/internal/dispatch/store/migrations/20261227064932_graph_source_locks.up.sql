@@ -432,178 +432,178 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
   for key share of p;
   perform 1 from "public"."comments" p
   join (
-    select distinct "created_at", "id" from (
-select p."created_at", p."id" from (
+    select distinct "id" from (
+select p."id" from (
 select input.kind, input.id, nullif(input.project_key, '') as project_key
 from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
 ) t join "public"."comments" p on ((p.id::text = t.id)) where ((t.kind = 'comment'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.kind, input.id, nullif(input.project_key, '') as project_key
 from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
 ) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.id, '#', 1), '/', 2))) where ((t.kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.id like 'comment/%'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'comment'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))) where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = t.from_id)) where ((t.from_kind = 'comment'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2))) where ((t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.from_id like 'comment/%'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'comment'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))) where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.artifact_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(document_ids, document_to_kinds, document_to_ids)
   as input(artifact_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'comment'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.artifact_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(document_ids, document_to_kinds, document_to_ids)
   as input(artifact_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))) where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.ask_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'comment'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.ask_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))) where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.comment_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id = t.comment_id)) where (true)
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.comment_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'comment'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.comment_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))) where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.message_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(message_ids, message_to_kinds, message_to_ids)
   as input(message_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'comment'))
 union all
-select p."created_at", p."id" from (
+select p."id" from (
 select input.message_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(message_ids, message_to_kinds, message_to_ids)
   as input(message_id, to_kind, to_id)
 ) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))) where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))
     ) candidates
-  ) lock_input_keys using ("created_at", "id")
-  order by p."created_at", p."id"
+  ) lock_input_keys using ("id")
+  order by p."id"
   for key share of p;
   perform 1 from "public"."check_results" p
   join (
-    select distinct "id" from (
-select p."id" from (
+    select distinct "created_at", "id" from (
+select p."created_at", p."id" from (
 select input.kind, input.id, nullif(input.project_key, '') as project_key
 from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
 ) t join "public"."check_results" p on ((p.id::text = t.id)) where ((t.kind = 'result'))
 union all
-select p."id" from (
+select p."created_at", p."id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t join "public"."check_results" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'result'))
 union all
-select p."id" from (
+select p."created_at", p."id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t join "public"."check_results" p on ((p.id::text = t.from_id)) where ((t.from_kind = 'result'))
 union all
-select p."id" from (
+select p."created_at", p."id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t join "public"."check_results" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'result'))
 union all
-select p."id" from (
+select p."created_at", p."id" from (
 select input.artifact_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(document_ids, document_to_kinds, document_to_ids)
   as input(artifact_id, to_kind, to_id)
 ) t join "public"."check_results" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'result'))
 union all
-select p."id" from (
+select p."created_at", p."id" from (
 select input.ask_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)
 ) t join "public"."check_results" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'result'))
 union all
-select p."id" from (
+select p."created_at", p."id" from (
 select input.comment_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)
 ) t join "public"."check_results" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'result'))
 union all
-select p."id" from (
+select p."created_at", p."id" from (
 select input.message_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(message_ids, message_to_kinds, message_to_ids)
   as input(message_id, to_kind, to_id)
 ) t join "public"."check_results" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'result'))
     ) candidates
-  ) lock_input_keys using ("id")
-  order by p."id"
+  ) lock_input_keys using ("created_at", "id")
+  order by p."created_at", p."id"
   for key share of p;
   perform 1 from "public"."components" p
   join (
@@ -669,54 +669,54 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
 select p."id" from (
 select input.kind, input.id, nullif(input.project_key, '') as project_key
 from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
-) t join "public"."handoffs" p on ((p.id::text = t.id)) where ((t.kind = 'handoff'))
+) t join "public"."handoffs" p on ((p.id::text = t.id) and (p.id = (case when (t.id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.id)::uuid end))) where ((t.kind = 'handoff'))
 union all
 select p."id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
-) t join "public"."handoffs" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'handoff'))
+) t join "public"."handoffs" p on ((p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end))) where ((t.to_kind = 'handoff'))
 union all
 select p."id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
-) t join "public"."handoffs" p on ((p.id::text = t.from_id)) where ((t.from_kind = 'handoff'))
+) t join "public"."handoffs" p on ((p.id::text = t.from_id) and (p.id = (case when (t.from_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.from_id)::uuid end))) where ((t.from_kind = 'handoff'))
 union all
 select p."id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
-) t join "public"."handoffs" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'handoff'))
+) t join "public"."handoffs" p on ((p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end))) where ((t.to_kind = 'handoff'))
 union all
 select p."id" from (
 select input.artifact_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(document_ids, document_to_kinds, document_to_ids)
   as input(artifact_id, to_kind, to_id)
-) t join "public"."handoffs" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'handoff'))
+) t join "public"."handoffs" p on ((p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end))) where ((t.to_kind = 'handoff'))
 union all
 select p."id" from (
 select input.ask_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)
-) t join "public"."handoffs" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'handoff'))
+) t join "public"."handoffs" p on ((p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end))) where ((t.to_kind = 'handoff'))
 union all
 select p."id" from (
 select input.comment_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)
-) t join "public"."handoffs" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'handoff'))
+) t join "public"."handoffs" p on ((p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end))) where ((t.to_kind = 'handoff'))
 union all
 select p."id" from (
 select input.message_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(message_ids, message_to_kinds, message_to_ids)
   as input(message_id, to_kind, to_id)
-) t join "public"."handoffs" p on ((p.id::text = t.to_id)) where ((t.to_kind = 'handoff'))
+) t join "public"."handoffs" p on ((p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end))) where ((t.to_kind = 'handoff'))
     ) candidates
   ) lock_input_keys using ("id")
   order by p."id"

@@ -22,7 +22,15 @@ var _ = declareRoute(routeDecl{
 		"order=status, results sort by status, rank, creation time, then key. order=rank sorts them in the one "+
 		"board order across every project: rank in byte order, then creation time, then key in byte order; any "+
 		"other order returns 400 INVALID_QUERY. If a match or its order changes between offset pages, a reader can "+
-		"see a row twice or miss it. Read the unpaged array to get every match in one response. All filters "+
+		"see a row twice or miss it. Read the unpaged array to get every match in one response. The unpaged "+
+		"array of the present, with no route_status or with route_status=unknown, streams from one repeatable "+
+		"read, read only snapshot, %d rows in its first fetch and twice as many in each next one up to %d, "+
+		"with the bytes the whole read writes, within the server's DISPATCH_ISSUE_STREAM_BOUND (%d seconds "+
+		"unless set), except the listing of one priority's "+
+		"issues (advances=<one priority id>, open beside it alone) once the server reads that list's stored "+
+		"order, which answers whole, as a page of it does. A failure before its first write "+
+		"answers as the whole read does. A failure after it, the bound, or a client close ends the body "+
+		"early and drops the connection, so the client reads an array cut before its end. All filters "+
 		"are optional. updated_since is an inclusive RFC3339 time. It matches changes to the issue and later "+
 		"issue events. Repeat priority to match any listed value. Each value must be 0, 1, 2, 3, or none. Any "+
 		"other value returns 400 INVALID_PRIORITY. route_status accepts live, holder_unresponsive, no_holder, "+
@@ -62,7 +70,8 @@ var _ = declareRoute(routeDecl{
 		"resolved_priority to show, filter, sort, and count by priority. These include issue filtering, Inbox "+
 		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
 		"views.",
-		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit,
+		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, defaultIssueStreamBlockSize, defaultIssueStreamBlockCap,
+		wholeDurationUnits(DefaultIssueStreamBound, time.Second),
 		wholeDurationUnits(routeRosterTTL, time.Second), wholeDurationUnits(routeRosterTimeout, time.Second),
 		wholeDurationUnits(routeRosterSilenceTTL, time.Second), refs.IssueDepthCap,
 	),

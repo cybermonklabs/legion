@@ -104,6 +104,14 @@ func viewerHidesRows(ctx context.Context) bool {
 	return held && !viewerSeesEveryRow(viewer)
 }
 
+// priorityStatement is statement as the caller is sent it (refs.ReadPastHiddenParents).
+func priorityStatement(ctx context.Context, statement string) string {
+	if viewerHidesRows(ctx) {
+		return refs.ReadPastHiddenParents(statement)
+	}
+	return statement
+}
+
 func projectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
@@ -145,13 +153,17 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	return seen, nil
 }
 
+func canonicalIDs(param string) string {
+	return `any(array(select ` + store.CanonicalUUID("named.id") + ` from unnest(` + param + `::text[]) named(id)))`
+}
+
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
 		return true, nil
 	}
 	var sees bool
-	err := q.QueryRow(ctx, `select true from asks a where a.id::text = $1 and $2::jsonb is not null`,
+	err := q.QueryRow(ctx, `select true from asks a where a.id = `+store.CanonicalUUID("$1::text")+` and $2::jsonb is not null`,
 		id, access.VisibilityArgument(viewer)).Scan(&sees)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -210,7 +222,9 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 		return root, findings, list, nil
 	}
 	viewer, _ := viewerFrom(ctx)
-	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and $2::jsonb is not null`,
+	// The statement names its viewer itself: heldToAskReaders judges for the readers of a question in the transaction of
+	// the caller who writes it, whose own view the row policy applies.
+	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = `+canonicalIDs("$1")+` and `+access.ProjectClause("a.project_key", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, nil, specFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
@@ -460,16 +474,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 					return
 				}
 			}
-			if visible, removed, err := s.removedArtifactReplayVisible(r); removed {
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-				} else if visible {
-					next(w, r)
-				} else {
-					writeError(w, r, notFound, noun+" not found")
-				}
-				return
-			}
 			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
 				route.AccessAccountsReach && s.isAccessAccount(r) {
 				next(w, r)
@@ -491,8 +495,16 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				}
 			}
 			if !found || !sees {
-				writeError(w, r, notFound, noun+" not found")
-				return
+				received, admitted, err := s.admitReceiver(r, route)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if !admitted {
+					writeError(w, r, notFound, noun+" not found")
+					return
+				}
+				r = received
 			}
 			next(w, r)
 		}
@@ -546,6 +558,9 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	r = requestWithViewer(r, reader.actor)
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
+		if ended := socketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
+			return r, model.Viewer{}, false, socketCheckRefusal(ended)
+		}
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, liveSocketRead{epoch, &viewer})), viewer, true, nil

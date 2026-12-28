@@ -65,6 +65,30 @@ func TestStampSourceGuardsKeepTheirPredicate(t *testing.T) {
 	}
 }
 
+func TestAStampReadsASourceOnlyWhereItsRowNamesOne(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ on, when string }{
+		{"p.id = t.ask_id", "(t.ask_id) is not null"},
+		{"p.id = t.artifact_id and p.session_id is null", "(t.artifact_id) is not null"},
+		{"t.kind = 'comment' and p.id::text = t.item_id", "(t.kind = 'comment') and (t.item_id) is not null"},
+		{"p.key = t.recovery -> 'answer' ->> 'project'", "(t.recovery -> 'answer' ->> 'project') is not null"},
+		{"p.id = (t.payload ->> 'session_id')", "((t.payload ->> 'session_id')) is not null"},
+		{"p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')", "(coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) is not null"},
+		{"p.repo = t.repo and p.run_id = t.run_id", "(t.repo) is not null and (t.run_id) is not null"},
+		{"p.ref_key = t.item_id or p.id::text = t.item_id", "true"},
+		{"p.key = any(t.issues)", "true"},
+		{"p.number = (select max(newest.number) from artifact_versions newest where newest.artifact_id = t.id)", "true"},
+	} {
+		when, join, err := splitStampSource(test.on)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := namesSource(when, join); got != test.when {
+			t.Errorf("a source on %q is read where %s, want %s", test.on, got, test.when)
+		}
+	}
+}
+
 type stampPredicateCounts struct {
 	truth, matches, trueRows, falseRows, nullRows, absent, present int
 }

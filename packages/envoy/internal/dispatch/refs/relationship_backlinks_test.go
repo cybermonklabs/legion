@@ -115,7 +115,8 @@ func TestKeptBacklinkCountsDoNotReuseAnAllProjectsCountForANarrowerViewer(t *tes
 	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `update comments set reader_person = 'bob' where id = $1::uuid`, hiddenComment); err != nil {
+	if _, err := tx.Exec(ctx, `update refs set target_owner_required = true, target_parties = '{person:bob}',
+		copied_owner_required = true, copied_parties = '{person:bob}' where from_kind = 'comment' and from_id = $1`, hiddenComment); err != nil {
 		t.Fatal(err)
 	}
 	poison(tx)
@@ -129,12 +130,12 @@ func TestKeptBacklinkCountsDoNotReuseAnAllProjectsCountForANarrowerViewer(t *tes
 		t.Fatal(err)
 	}
 	if !restricted {
-		t.Fatal("worker did not record the source reader restriction")
+		t.Fatal("worker did not record the source's party restriction")
 	}
 	for _, person := range []struct {
 		name string
 		want int
-	}{{"alice", 1}, {"bob", 1}} {
+	}{{"alice", 2}, {"bob", 1}} {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)

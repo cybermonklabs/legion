@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-results", Auth: authAny, Versions: onlyV2,
 		Sight:       sightFiltered,
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsSearchCandidates},
 		Read:        declaredRead("GET /api/v1/search/results"),
 		Description: searchResultsV2Description,
 		Handler:     s.searchResultsV2,

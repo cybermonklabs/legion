@@ -20,9 +20,3 @@ func (p *Pool) startViewed(ctx context.Context, sql string, args []any) error {
 	}
 	return beginOn(ctx, p.pool, pgxpool.TxOptions{})
 }
-
-func BeginUntracked(ctx context.Context) error {
-	return beginOn(ctx, &pgxpool.Pool{}, pgxpool.TxOptions{})
-}
-
-func SendUntracked(ctx context.Context) error { return (&Pool{}).sendViewed(ctx, "", nil) }

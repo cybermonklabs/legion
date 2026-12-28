@@ -86,6 +86,8 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_folds",
+  "issues_never_appended",
   "projects",
   "project_rank_orders",
   "core_outage_items",
@@ -104,7 +106,6 @@ const tables = [
   "search_items",
   "search_items_queue",
   "search_term_queue",
-  "search_term_queue_sources",
   "search_coverage_issues",
   "document_search",
   "search_records",
@@ -183,8 +184,8 @@ const tables = [
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
-  "merge_window_readiness_policy_fences",
   "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
@@ -336,6 +337,8 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
   search_items_bm25_terms_fill: keptFillRecord,
+  search_builtin_ranking:
+    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -370,10 +373,6 @@ const kept: Readonly<Record<string, string>> = {
     "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
   comment_list_marks:
     "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/comment_list_rows.go)",
-  comment_list_mark_sources:
-    "retains deleted comments' protection for the deferred marks written at reset commit and the marks kept across resets",
-  comment_list_mark_scopes:
-    "retains deleted list owners' protection for the watermarks kept across resets",
   backlink_counts: keptAskCounts,
   backlink_marks: keptAskCounts,
   backlink_pending: keptAskCounts,

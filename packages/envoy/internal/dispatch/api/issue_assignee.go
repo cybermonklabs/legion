@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -22,7 +23,7 @@ func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, is
 			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
 		canonical, err := s.allowedProjectLogin(ctx, login, func() (string, error) {
-			project, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
+			project, _, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
 			return project, err
 		})
 		if err != nil {
@@ -42,6 +43,15 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 		return "", errorf(apicode.AssigneeNotAllowed, "%q has not signed in to Dispatch", strings.TrimSpace(login))
 	}
 	return canonical, nil
+}
+
+// waitingOnLogin refuses a limited member no login: the refusal would tell a login nobody has
+// from a person hidden from them.
+func (s *server) waitingOnLogin(ctx context.Context, login string) (string, error) {
+	if _, limited := restrictedPersonViewer(ctx); limited {
+		return model.CanonicalLogin(login), nil
+	}
+	return s.allowedLogin(ctx, login)
 }
 
 func (s *server) allowedProjectLogin(ctx context.Context, login string, targetProject func() (string, error)) (string, error) {
@@ -64,6 +74,24 @@ func (s *server) allowedProjectLogin(ctx context.Context, login string, targetPr
 		}
 	}
 	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
+}
+
+func (s *server) requireAskRecipientReadsProject(ctx context.Context, tx pgx.Tx, submitted, canonical, project string) error {
+	if project == "" {
+		return nil
+	}
+	recipient, err := access.Resolve(ctx, tx, model.BrowserActor(canonical))
+	if err != nil {
+		return err
+	}
+	if viewerReads(recipient, project) {
+		return nil
+	}
+	shown := strings.TrimSpace(submitted)
+	if _, restricted := restrictedPersonViewer(ctx); restricted {
+		return errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", shown)
+	}
+	return errorf(apicode.AssigneeNotAllowed, "%q cannot read this project", shown)
 }
 
 func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {

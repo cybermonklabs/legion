@@ -59,22 +59,17 @@ func TestKeywordSearchKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := store.WithViewer(ctx, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true})
-	for what, read := range map[string]struct {
-		sql  string
-		want []string
-	}{
-		"candidates": {`select id from dispatch_search_items('body', 'astrolabium', ''::tsquery, '{}'::text[], array['issue'], '', '', null, null, 'search_items_bm25_issue', 100, null, null, null)`, []string{visible}},
-		"the table":  {`select id from search_items`, []string{}},
-	} {
-		rows, err := requests.Pool.Query(reader, read.sql)
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(ids, read.want) {
-			t.Fatalf("%s under the request role: %v (%v), want %v", what, ids, err, read.want)
-		}
+	reader, _ := storetest.WithOwnRequestStatements(store.WithViewer(ctx, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true}))
+	rows, err := requests.Pool.Query(reader, `select id from dispatch_search_items('body', 'astrolabium', ''::tsquery, '{}'::text[], array['issue'], '', '', null, null, 'search_items_bm25_issue', 100, null, null, null)`)
+	if err != nil {
+		t.Fatalf("read the candidates under the request role: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(ids, []string{visible}) {
+		t.Fatalf("candidates under the request role: %v (%v), want %s alone", ids, err, visible)
+	}
+	if _, err := requests.Pool.Exec(reader, `select from search_items`); !store.ReadSQLState(err).Is("42501") {
+		t.Fatalf("a request's read of search_items returned %v, want it refused with SQLSTATE 42501", err)
 	}
 
 	tx, err := f.database.Pool.Begin(ctx)
@@ -125,13 +120,23 @@ func requireKeywordProtectionRows(t *testing.T, requests *store.Store, viewer st
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var role string
-	var direct int
-	if err := tx.QueryRow(ctx, `select current_user, (select count(*) from search_items)`).Scan(&role, &direct); err != nil ||
-		role != store.RequestRole || direct != 0 {
-		t.Fatalf("keyword reader role %q, direct table rows %d: %v; want %s and no direct rows", role, direct, err, store.RequestRole)
+	if err := tx.QueryRow(ctx, `select current_user`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("keyword reader role %q: %v, want %s", role, err, store.RequestRole)
 	}
+	requireClosedToRequest(t, ctx, tx, "search_items")
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatal(err)
+	}
+	require := func(name, statement string, args ...any) {
+		t.Helper()
+		rows, err := tx.Query(ctx, statement, args...)
+		if err != nil {
+			t.Fatalf("%s candidates: %v", name, err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s candidates %v: %v; want %v", name, got, err, want)
+		}
 	}
 	for _, scan := range []struct {
 		mode, index string
@@ -160,15 +165,10 @@ func requireKeywordProtectionRows(t *testing.T, requests *store.Store, viewer st
 				null::text[], null::jsonb) s order by s.id`
 			args = []any{keywordProtectionWord, kind}
 		}
-		rows, err := tx.Query(ctx, statement, args...)
-		if err != nil {
-			t.Fatalf("%s %s candidates: %v", scan.mode, scan.index, err)
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("%s %s candidates %v: %v; want %v", scan.mode, scan.index, got, err, want)
-		}
+		require(scan.mode+" "+scan.index, statement, args...)
 	}
+	require("built-in", `select c.id from public.dispatch_search_builtin_candidates($1, $1, ''::tsquery, '{}'::text[], array[$2]::text[],
+		'', '', null, null, null::jsonb) c order by c.id`, keywordProtectionWord, kind)
 	kinds, ok := parseSearchKinds([]string{kind})
 	if !ok {
 		t.Fatalf("invalid keyword fixture kind %q", kind)
@@ -204,6 +204,7 @@ func requireKeywordProtectionIndexes(t *testing.T, database *store.Store, viewer
 		{"body", searchBM25Index},
 		{"title", searchBM25KindNameIndex(kind)},
 		{"condition_words", searchBM25CountIndex},
+		{"condition", searchBM25CountIndex},
 	} {
 		if scan.mode == "title" && !searchBM25Named(kind) {
 			continue
@@ -212,7 +213,7 @@ func requireKeywordProtectionIndexes(t *testing.T, database *store.Store, viewer
 			t.Fatal(err)
 		}
 		index := scan.index
-		if scan.mode == "condition_words" {
+		if scan.index == searchBM25CountIndex {
 			index = ""
 			if _, err := tx.Exec(ctx, `set local enable_bitmapscan = on; set local work_mem = '16MB'`); err != nil {
 				t.Fatal(err)
@@ -276,60 +277,6 @@ func requireKeywordProtectionSearch(t *testing.T, f accessFixture, login, kind s
 			t.Errorf("%s as %s: hits %v, total %d, reachable %d, degraded %q; want %v and counts %d without degradation",
 				path, login, got, answer.Total, answer.Reachable, answer.Degraded, want, len(want))
 		}
-	}
-}
-
-func TestIndexedKeywordCandidatesKeepCanonicalPersonParties(t *testing.T) {
-	t.Parallel()
-	f := newAccessFixture(t, testServerOptions{})
-	const session, stranger = "keyword-owned-conversation", "keyword-stranger@example.com"
-	seedMember(t, f.database, f.deps, stranger, "restricted", "")
-	seedExec(t, f.database, "an unplaced conversation", `insert into agent_sessions (id) values ($1)`, session)
-	var file string
-	if err := f.database.Pool.QueryRow(t.Context(), `
-		insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'keyword-notes', 'keyword-notes.txt', 'doc', jsonb_build_object('kind', 'user', 'id', $2::text)) returning id::text`, session, accessRestricted).Scan(&file); err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, f.database, "the person's conversation file version", `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		values ($1::uuid, 1, 'A personal field notebook.', jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $2::text)))`, file, accessRestricted)
-	own, other := uuid.NewString(), uuid.NewString()
-	seedExec(t, f.database, "different credentials' matching words on one conversation file", `
-		insert into asks (id, artifact_id, author, question) values
-		($1::uuid, $3::uuid, jsonb_build_object('kind', 'user', 'id', $4::text), 'Where is the astrolabium survey kept?'),
-		($2::uuid, $3::uuid, jsonb_build_object('kind', 'session', 'id', $5::text), 'When does the astrolabium survey begin?')`, own, other, file, accessRestricted, session)
-	var project *string
-	var owner string
-	var parties []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, owner, parties from asks where id = $1::uuid`, own).Scan(&project, &owner, &parties); err != nil ||
-		project != nil || owner != "person:"+accessRestricted || !slices.Equal(parties, []string{"person:" + accessRestricted}) {
-		t.Fatalf("person's ask project %v, owner %q, parties %v: %v; want no project and the canonical person party", project, owner, parties, err)
-	}
-	drainSearchItems(t, t.Context(), f.database)
-	requests := storetest.Request(t, f.database)
-	all := []string{own, other}
-	slices.Sort(all)
-	for _, tc := range []struct {
-		name   string
-		viewer store.Viewer
-		want   []string
-	}{
-		{"person party", store.Viewer{Person: accessRestricted}, []string{own}},
-		{"unrelated person", store.Viewer{Person: stranger}, nil},
-		{"unrelated person naming the session", store.Viewer{Person: stranger, Session: session}, nil},
-		{"session name alone", store.Viewer{Session: session}, nil},
-		{"full member", store.Viewer{Person: accessFull, Open: true}, all},
-		{"no viewer", store.Viewer{}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) { requireKeywordProtectionRows(t, requests, tc.viewer, "ask", tc.want) })
-	}
-	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Person: accessRestricted}, "ask")
-	for _, tc := range []struct {
-		login string
-		want  []string
-	}{{accessRestricted, []string{own}}, {stranger, nil}, {accessFull, all}} {
-		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "ask", tc.want) })
 	}
 }
 

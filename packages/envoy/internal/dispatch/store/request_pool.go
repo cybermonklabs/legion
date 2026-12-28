@@ -28,16 +28,13 @@ func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asRequestRole, system.sizes.Request)
 }
 
-// OpenRequestStore is system with a request pool of its own (OpenRequestPool) in place of the system
-// pool.
+// OpenRequestStore is system on a request pool of its own (OpenRequestPool, RequestStore).
 func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 	pool, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		return nil, err
 	}
-	requests := *system
-	requests.Pool = pool
-	return &requests, nil
+	return system.RequestStore(pool), nil
 }
 
 // OpenRequestPoolForTest is OpenRequestPool with at most the connections that system itself may
@@ -265,9 +262,9 @@ type viewedStatement interface {
 	Exec() (pgconn.CommandTag, error)
 }
 
-type statementEnd func(failed error) error
+type viewedStatementEnd func(failed error) error
 
-func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (viewedStatement, statementEnd, error) {
+func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (viewedStatement, viewedStatementEnd, error) {
 	if queues(args) {
 		results, err := p.sendViewed(ctx, settings, []*pgx.QueuedQuery{{SQL: sql, Arguments: args}})
 		if err != nil {
@@ -365,7 +362,7 @@ func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql st
 
 type viewedRows struct {
 	pgx.Rows
-	end     statementEnd
+	end     viewedStatementEnd
 	release func()
 	ended   bool
 	err     error

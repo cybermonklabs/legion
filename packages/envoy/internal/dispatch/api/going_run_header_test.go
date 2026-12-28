@@ -137,6 +137,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("write the second comment with no run header: status=%d body=%s", remark.Code, remark.Body.String())
 	}
 	second := decodeBody[writtenRecord](t, remark).ID
+	seedStoredSessions(t, database, "run-follower")
 
 	before := map[string]runReads{alice: read(alice), bob: read(bob)}
 

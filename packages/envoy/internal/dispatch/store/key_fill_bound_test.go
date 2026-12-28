@@ -90,6 +90,32 @@ func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
 	database.locking.Clock = clock
+	changeRow(t, database, `create table unfit_block(id int); insert into unfit_block values(1)`)
+	attempts := 0
+	err := database.walkBlocks(ctx, blockWalk{
+		over: "unfit_block",
+		load: func(context.Context, pgx.Tx) (blockPlace, error) { return blockPlace{}, nil },
+		run: func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+			attempts++
+			_, err := tx.Exec(ctx, `select pg_sleep($1)`, deadlock.Seconds()*3/5)
+			return 0, err
+		},
+	})
+	if err == nil || !ReadSQLState(err).Is("25P04") || !strings.Contains(err.Error(), "one row") || !strings.Contains(err.Error(), "unfit_block") || !strings.Contains(err.Error(), "deadlock_timeout") {
+		t.Fatalf("unfit single-row batch returned %v, want a plain report naming its table and bound", err)
+	}
+	if attempts != 14 {
+		t.Fatalf("unfit fill tried %d batches, want 64,32,16,8,4,2,1 blocks, then as many rows, once each", attempts)
+	}
+}
+
+func TestAKeyFillCommitsEachRowBeforeOneThatCannotFit(t *testing.T) {
+	database := openTestStore(t)
+	deadlock := keyFillDeadlockTimeout(t, database)
+	ctx := testwait.Context(t)
+	clock := clocktest.New(time.Unix(0, 0))
+	clock.MoveAtEachArm(t)
+	database.locking.Clock = clock
 	changeRow(t, database, `create table unfit_block(id int primary key, touched boolean not null default false);
 		insert into unfit_block (id) select n from generate_series(1, 5) n`)
 	const unfit = int32(3)

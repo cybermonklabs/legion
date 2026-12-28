@@ -140,14 +140,17 @@ const projectAccessCrowd = 101
 func seedVaultWalkCrowd(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-		select 'issue', 'VAULT-' || (9000 + n), 'an issue vector of VAULT', md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], 'VAULT'
-		from generate_series(1, $3) n
-	`, embedder.Identity(), embed.Literal(angledVector(0.95, 2)), projectAccessCrowd); err != nil {
-		t.Fatalf("seed VAULT's crowd of issue vectors: %v", err)
-	}
-	seedExec(t, database, "VAULT-1's issue vector, unlabelled", `update embeddings set project_key = null where kind = 'issue' and id = 'VAULT-1'`)
+	withoutEmbeddingsStamp(t, database, "seed VAULT's crowd of issue vectors", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+			select 'issue', 'VAULT-' || (9000 + n), 'an issue vector of VAULT', md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], 'VAULT'
+			from generate_series(1, $3) n
+		`, embedder.Identity(), embed.Literal(angledVector(0.95, 2)), projectAccessCrowd); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update embeddings set project_key = null where kind = 'issue' and id = 'VAULT-1'`)
+		return err
+	})
 }
 
 func requireVaultWalkCrowd(t *testing.T, database *store.Store) {
@@ -422,10 +425,174 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	parameters.viewer = viewer
-	found, err := f.served.runKeywordSearch(withRequestViewer(f.served.requestContext(ctx), model.BrowserActor("nobody@example.com")), parameters, searchStatementBound)
+	reading := f.served.requestContext(withRequestViewer(ctx, model.BrowserActor("nobody@example.com")))
+	found, err := f.served.runKeywordSearch(reading, parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
+}
+
+func TestHiddenNumericIssueKeysChangeNoPublishedRank(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	visible := createInteractionIssue(t, handler, "ZULU", "Visible roster", "Crew notes.")
+	seedMember(t, database, deps, "bob", "full", "")
+	awaitBackgroundWrites(t, served)
+	drainSearchItems(t, t.Context(), database)
+	fixture := projectAccessFixture{handler: handler, database: database, served: served}
+	targets := []string{
+		"/api/v1/search?q=1&kind=issue&keywords_only=true",
+		"/api/v2/search-results?q=1&kind=issue&keywords_only=true",
+	}
+	before := make([]projectAccessAnswer, len(targets))
+	for index, target := range targets {
+		before[index] = fixture.search(t, target, "bob")
+		if !slices.Equal(before[index].hits, []string{"issue " + visible.Key}) ||
+			!slices.Equal(before[index].ranks, []string{"issue 1.500000000"}) ||
+			before[index].total != 1 || before[index].reachable != 1 {
+			t.Fatalf("%s before the hidden issue: %+v; want only %s at rank 1.5, total 1, reachable 1",
+				target, before[index], visible.Key)
+		}
+	}
+
+	hidden := createInteractionIssue(t, handler, "ALPHA", "Hidden roster", "Other crew notes.")
+	accessWrite(t, database, "hide the earlier numeric key", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "ALPHA", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "ALPHA", model.ProjectPrivate, by, noWaitRestriction)
+		return err
+	})
+	awaitBackgroundWrites(t, served)
+	drainSearchItems(t, t.Context(), database)
+	for index, target := range targets {
+		got := fixture.search(t, target, "bob")
+		if !slices.Equal(got.hits, before[index].hits) || !slices.Equal(got.named, before[index].named) ||
+			!slices.Equal(got.ranks, before[index].ranks) || got.total != before[index].total ||
+			got.reachable != before[index].reachable || got.degraded != before[index].degraded {
+			t.Errorf("%s changes after the hidden issue: before=%+v after=%+v", target, before[index], got)
+		}
+		owner := fixture.search(t, target, "alice")
+		if !slices.Equal(owner.hits, []string{"issue " + hidden.Key, "issue " + visible.Key}) ||
+			!slices.Equal(owner.ranks, []string{"issue 1.333333333", "issue 1.500000000"}) ||
+			owner.total != 2 || owner.reachable != 2 {
+			t.Errorf("%s as the owner: %+v; want %s then %s at ranks 1.5 and 1.333333333, total 2, reachable 2",
+				target, owner, hidden.Key, visible.Key)
+		}
+	}
+}
+
+func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "ZULU", "1 visible roster", "Crew notes.")
+	createInteractionIssue(t, handler, "BRAVO", "1 harbour roster", "Dock notes.")
+	createInteractionIssue(t, handler, "ZULU2", "1 hidden roster", "Other crew notes.")
+	seedExec(t, database, "the longer explicit key", `update projects set next_number = 21 where key = 'ZULU'`)
+	if key := createSearchIssue(t, handler, "ZULU", "Numbered roster", "Survey notes."); key != "ZULU-21" {
+		t.Fatalf("created %s, want ZULU-21", key)
+	}
+	seedMember(t, database, deps, "bob", "full", "")
+	accessWrite(t, database, "hide the first compact key", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "ZULU2", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "ZULU2", model.ProjectPrivate, by, noWaitRestriction)
+		return err
+	})
+	awaitBackgroundWrites(t, served)
+	drainSearchItems(t, t.Context(), database)
+
+	cases := []struct {
+		name  string
+		query string
+		login string
+		ids   []string
+		ranks []string
+	}{
+		{"readable project order", "q=1", "bob",
+			[]string{"BRAVO-1", "ZULU-1"}, []string{"1.500000000", "1.333333333"}},
+		{"number context keeps other projects", "q=1&number_project=ZULU", "bob",
+			[]string{"ZULU-1", "BRAVO-1"}, []string{"1.500000000", ""}},
+		{"project filter", "q=1&project=BRAVO", "bob",
+			[]string{"BRAVO-1"}, []string{"1.500000000"}},
+		{"project overrides number context", "q=1&project=BRAVO&number_project=ZULU", "bob",
+			[]string{"BRAVO-1"}, []string{"1.500000000"}},
+		{"explicit key overrides number context", "q=bravo1&number_project=ZULU", "bob",
+			[]string{"BRAVO-1"}, []string{"1.500000000"}},
+		{"hidden compact key keeps its position", "q=zulu21", "bob",
+			[]string{"ZULU-21"}, []string{"1.333333333"}},
+		{"authorized compact key order", "q=zulu21", "alice",
+			[]string{"ZULU2-1", "ZULU-21"}, []string{"1.500000000", "1.333333333"}},
+		{"project filter keeps explicit positions", "q=zulu21&project=ZULU&number_project=BRAVO", "alice",
+			[]string{"ZULU-21"}, []string{"1.333333333"}},
+	}
+	for _, route := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		for _, test := range cases {
+			t.Run(route+"/"+test.name, func(t *testing.T) {
+				target := route + "?" + test.query + "&kind=issue&keywords_only=true"
+				response := dispatchRequest(t, handler, http.MethodGet, target, nil, test.login)
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s as %s: status=%d body=%s", target, test.login, response.Code, response.Body.String())
+				}
+				var results []displaymodel.SearchResult
+				var total, reachable int
+				if route == "/api/v2/search-results" {
+					page := decodeBody[searchResultsV2](t, response)
+					results, total, reachable = page.Items, page.Total, page.Reachable
+				} else {
+					page := decodeBody[displaymodel.SearchResponse](t, response)
+					results, total, reachable = page.Results, page.Total, page.Reachable
+				}
+				if len(results) != len(test.ids) || total != len(test.ids) || reachable != len(test.ids) {
+					t.Fatalf("results=%+v total=%d reachable=%d; want %v, total %d, reachable %d",
+						results, total, reachable, test.ids, len(test.ids), len(test.ids))
+				}
+				for index, result := range results {
+					if result.Kind != "issue" || result.ID != test.ids[index] {
+						t.Errorf("result %d = %s %s, want issue %s", index, result.Kind, result.ID, test.ids[index])
+					}
+					if want := test.ranks[index]; want != "" {
+						if got := fmt.Sprintf("%.9f", result.Rank); got != want {
+							t.Errorf("%s rank = %s, want %s", result.ID, got, want)
+						}
+					} else if !(result.Rank > 0 && result.Rank < 1) {
+						t.Errorf("%s rank = %g, want an ordinary keyword rank between 0 and 1", result.ID, result.Rank)
+					}
+				}
+			})
+		}
+	}
+	t.Run("a numeric text match with no numbered issue", func(t *testing.T) {
+		comment := createThreadComment(t, handler, "ZULU-1", map[string]any{"body": "Manifest 47291 arrived."}, "alice")
+		awaitBackgroundWrites(t, served)
+		drainSearchItems(t, t.Context(), database)
+		for _, route := range []string{"/api/v1/search", "/api/v2/search-results"} {
+			target := route + "?q=47291&keywords_only=true"
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s", target, response.Code, response.Body.String())
+			}
+			var results []displaymodel.SearchResult
+			var total, reachable int
+			if route == "/api/v2/search-results" {
+				page := decodeBody[searchResultsV2](t, response)
+				results, total, reachable = page.Items, page.Total, page.Reachable
+			} else {
+				page := decodeBody[displaymodel.SearchResponse](t, response)
+				results, total, reachable = page.Results, page.Total, page.Reachable
+			}
+			if len(results) != 1 || total != 1 || reachable != 1 {
+				t.Fatalf("%s: results=%+v total=%d reachable=%d; want only comment %s, total=1, reachable=1",
+					target, results, total, reachable, comment.ID)
+			}
+			if result := results[0]; result.Kind != "comment" || result.ID != comment.ID || result.Owner.Key != "ZULU-1" {
+				t.Errorf("%s: result=%+v; want actual comment %s on ZULU-1, not a named issue", target, result, comment.ID)
+			}
+		}
+	})
 }
 
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
@@ -446,36 +613,37 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	word := url.QueryEscape(projectAccessWord)
 
 	type targetCase struct {
+		name           string
 		target         string
 		everyVaultItem bool
 		excludesVault  bool
 	}
 	present := []targetCase{
-		{target: "/api/v1/search?q=" + word, everyVaultItem: true},
-		{target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true},
-		{target: "/api/v1/search?q=" + word + "&keywords_only=true"},
-		{target: "/api/v1/search?q=" + word + "&project=VAULT"},
-		{target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},
-		{target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true},
-		{target: "/api/v1/search?q=" + word + "&status=triage"},
-		{target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
-		{target: "/api/v1/search?q=VAULT-1"},
-		{target: "/api/v1/search?q=1"},
-		{target: "/api/v1/search/results?q=" + word},
-		{target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
-		{target: "/api/v2/search-results?q=" + word, everyVaultItem: true},
-		{target: "/api/v2/search-results?q=" + word + "&keywords_only=true"},
-		{target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
-		{target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
-		{target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
-		{target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"},
+		{name: "/api/v1/search the word", target: "/api/v1/search?q=" + word, everyVaultItem: true},
+		{name: "/api/v1/search conditions alone, keywords only", target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true},
+		{name: "/api/v1/search the word, keywords only", target: "/api/v1/search?q=" + word + "&keywords_only=true"},
+		{name: "/api/v1/search within VAULT", target: "/api/v1/search?q=" + word + "&project=VAULT"},
+		{name: "/api/v1/search within VAULT, keywords only", target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},
+		{name: "/api/v1/search within OPEN", target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true},
+		{name: "/api/v1/search the word in triage", target: "/api/v1/search?q=" + word + "&status=triage"},
+		{name: "/api/v1/search asks and messages alone", target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
+		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1"},
+		{name: "/api/v1/search a bare number", target: "/api/v1/search?q=1"},
+		{name: "/api/v1/search/results the word", target: "/api/v1/search/results?q=" + word},
+		{name: "/api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
+		{name: "/api/v2/search-results the word", target: "/api/v2/search-results?q=" + word, everyVaultItem: true},
+		{name: "/api/v2/search-results the word, keywords only", target: "/api/v2/search-results?q=" + word + "&keywords_only=true"},
+		{name: "/api/v2/search-results within VAULT", target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
+		{name: "/api/v2/search-results within OPEN and VAULT", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
+		{name: "/api/v2/search-results within OPEN and VAULT, keywords only", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
+		{name: "/api/v2/search-results in a window of time", target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"},
 	}
 	past := []targetCase{
-		{target: "/api/v1/search/results?q=" + word, everyVaultItem: true},
-		{target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
-		{target: "/api/v1/search/results?q=" + word + "&project=VAULT"},
-		{target: "/api/v1/search/results?q=" + word + "&status=triage"},
-		{target: "/api/v1/search/results?q=VAULT-1"},
+		{name: "at the cut: /api/v1/search/results the word", target: "/api/v1/search/results?q=" + word, everyVaultItem: true},
+		{name: "at the cut: /api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
+		{name: "at the cut: /api/v1/search/results within VAULT", target: "/api/v1/search/results?q=" + word + "&project=VAULT"},
+		{name: "at the cut: /api/v1/search/results the word in triage", target: "/api/v1/search/results?q=" + word + "&status=triage"},
+		{name: "at the cut: /api/v1/search/results VAULT's issue key", target: "/api/v1/search/results?q=VAULT-1"},
 	}
 	type read struct {
 		targetCase
@@ -490,43 +658,46 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		target.target = withAsOf(t, target.target, held.cut)
 		reads = append(reads, read{targetCase: target, absentTarget: absentTarget})
 	}
-	for _, read := range reads {
-		t.Run(read.target, func(t *testing.T) {
-			never := absent.search(t, read.absentTarget, "bob")
-			for _, reader := range []string{"bob", "token"} {
-				got := held.search(t, read.target, reader)
-				for _, hit := range got.hits {
-					if slices.Contains(vault, hit) {
-						t.Errorf("%s reads VAULT's %s", reader, hit)
+	t.Run("reads", func(t *testing.T) {
+		for _, read := range reads {
+			t.Run(read.name, func(t *testing.T) {
+				t.Parallel()
+				never := absent.search(t, read.absentTarget, "bob")
+				for _, reader := range []string{"bob", "token"} {
+					got := held.search(t, read.target, reader)
+					for _, hit := range got.hits {
+						if slices.Contains(vault, hit) {
+							t.Errorf("%s reads VAULT's %s", reader, hit)
+						}
+					}
+					if namesVault(got.named) {
+						t.Errorf("%s reads hits that name VAULT: %v", reader, got.named)
+					}
+					if got.total != never.total || got.reachable != never.reachable || len(got.hits) != len(never.hits) || got.degraded != never.degraded {
+						t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
+							reader, len(got.hits), got.total, got.reachable, got.degraded, len(never.hits), never.total, never.reachable, never.degraded)
+					}
+					if !slices.Equal(got.ranks, never.ranks) {
+						t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
 					}
 				}
-				if namesVault(got.named) {
-					t.Errorf("%s reads hits that name VAULT: %v", reader, got.named)
+				if read.excludesVault {
+					return
 				}
-				if got.total != never.total || got.reachable != never.reachable || len(got.hits) != len(never.hits) || got.degraded != never.degraded {
-					t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
-						reader, len(got.hits), got.total, got.reachable, got.degraded, len(never.hits), never.total, never.reachable, never.degraded)
+				alice := held.search(t, read.target, "alice")
+				if alice.total <= never.total {
+					t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.total, never.total)
 				}
-				if !slices.Equal(got.ranks, never.ranks) {
-					t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
-				}
-			}
-			if read.excludesVault {
-				return
-			}
-			alice := held.search(t, read.target, "alice")
-			if alice.total <= never.total {
-				t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.total, never.total)
-			}
-			if read.everyVaultItem {
-				for _, item := range vault {
-					if !slices.Contains(alice.hits, item) {
-						t.Errorf("alice reads %v, want VAULT's %s among them", alice.hits, item)
+				if read.everyVaultItem {
+					for _, item := range vault {
+						if !slices.Contains(alice.hits, item) {
+							t.Errorf("alice reads %v, want VAULT's %s among them", alice.hits, item)
+						}
 					}
 				}
-			}
-		})
-	}
+			})
+		}
+	})
 
 	t.Run("the filtered branch no route sends", func(t *testing.T) {
 		ctx := context.Background()
@@ -689,82 +860,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 }
 
-// TestASearchReadsARowOfNoProjectByItsOwnersRule keeps projectless words readable to full
-// members and their canonical person parties, regardless of unrelated private projects.
-// The broker credential proves alice, who authored both rows; its session name grants no access.
-func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const meaningQuery = "lodestarmeaning"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{meaningQuery: queryVector()}}
-	rig := newBrokerTokenRigOn(t, testServerOptions{embedder: embedder})
-	handler, database, deps := rig.handler, rig.database, rig.deps
-	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
-	const carol = "carol@example.com"
-	seedMember(t, database, deps, carol, "restricted", "HOME")
-	seedMember(t, database, deps, "bob", "full", "")
-	by := model.Actor{Kind: "user", ID: "alice"}
-	fileComment := seedConversationFileComment(t, database)
-	var fileAsk string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (artifact_id, author, question)
-		select a.id, '{"kind":"user","id":"alice"}', 'Where is the spare key kept?' from artifacts a where a.session_id = $1
-		returning id::text
-	`, conversationSession).Scan(&fileAsk); err != nil {
-		t.Fatalf("store an ask on the conversation's file: %v", err)
-	}
-	seedExec(t, database, "the ask's window, at the query's own vector", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		values ('ask_part', 'ask/' || $1 || '#b1', 'Where is the spare key kept?', 'spare', 'spare', $2, $3::vector, now(), array['b1'])
-	`, fileAsk, embedder.Identity(), embed.Literal(queryVector()))
-	caller := newBrokerCaller(t)
-	const sessionToken = "a-token-the-broker-proved-for-the-conversations-session"
-	answer := liveNamedToken(caller.jkt)
-	answer.Person, answer.Session = "alice", conversationSession
-	rig.broker.Says(sessionToken, answer)
-	reads := func(reader, target, kind, id string) bool {
-		t.Helper()
-		response := httptest.NewRecorder()
-		if reader == "alice's broker credential" {
-			handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, sessionToken, nil))
-		} else {
-			response = dispatchRequest(t, handler, http.MethodGet, target, nil, reader)
-		}
-		if response.Code != http.StatusOK {
-			t.Fatalf("search as %s: status=%d body=%s", reader, response.Code, response.Body.String())
-		}
-		return slices.ContainsFunc(decodeBody[displaymodel.SearchResponse](t, response).Results, func(result displaymodel.SearchResult) bool {
-			return result.Kind == kind && result.ID == id
-		})
-	}
-	check := func(state string, rows []struct {
-		reader string
-		want   bool
-	}) {
-		t.Helper()
-		for _, row := range rows {
-			if got := reads(row.reader, "/api/v1/search?q=zebraquill&keywords_only=true", "comment", fileComment); got != row.want {
-				t.Errorf("%s, %s reads the comment on the conversation's file: %t, want %t", state, row.reader, got, row.want)
-			}
-			if got := reads(row.reader, "/api/v1/search?q="+meaningQuery, "ask", fileAsk); got != row.want {
-				t.Errorf("%s, %s reads the ask on the conversation's file by its meaning: %t, want %t", state, row.reader, got, row.want)
-			}
-		}
-	}
-	check("while no project is private", []struct {
-		reader string
-		want   bool
-	}{{"alice's broker credential", true}, {"bob", true}, {carol, false}})
-	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by, noWaitRestriction)
-		return err
-	})
-	check("once HOME is private", []struct {
-		reader string
-		want   bool
-	}{{"alice's broker credential", true}, {"bob", true}, {carol, false}})
-}
-
 // TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor: the related-item check's
 // cross-project leg reads its questions as the check's other statements read their rows, as a
 // credential that proves no author (refs.VisibleKind, relatedSearch), so an answered question of
@@ -888,7 +983,7 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 		settings := []string{"set local plan_cache_mode = " + mode}
 		seedExec(t, held.database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)
 		labelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
-		seedExec(t, held.database, "unlabel VAULT's crowd", `update embeddings set project_key = null where kind = 'issue' and id like 'VAULT-9%'`)
+		unlabelEmbeddings(t, held.database, `kind = 'issue' and id like 'VAULT-9%'`)
 		unlabelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
 		if !slices.Contains(labelled.items, "issue/OPEN-1") {
 			t.Fatalf("%s: bob reads %v with VAULT's crowd labelled, want issue/OPEN-1 among them, which the comparison needs", mode, labelled.items)

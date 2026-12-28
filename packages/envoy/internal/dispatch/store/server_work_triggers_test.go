@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -114,11 +113,7 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 func TestServerWorkTriggerFunctionsRunAsTheirOwnerAndTheRollbackUndoesIt(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, serverWorkTriggerOwners))
-	marks := append(everyRightOn("comment_list_mark_scopes"), everyRightOn("comment_list_mark_sources")...)
 	before := readFunctionAccess(t, database.Pool, serverWorkTriggerFunctions)
-	if got := closedRelationFaults(t, database.Pool); !slices.Equal(got, marks) {
-		t.Fatalf("before the migration the closed tables keep %q, want %q", got, marks)
-	}
 
 	if err := database.migrate(t.Context(), migrationsThrough(t, serverWorkTriggerOwners)); err != nil {
 		t.Fatal(err)
@@ -131,9 +126,6 @@ func TestServerWorkTriggerFunctionsRunAsTheirOwnerAndTheRollbackUndoesIt(t *test
 			t.Errorf("%s has the settings %s after the migration, and lost %s", function, access.Config, held)
 		}
 	}
-	if got := closedRelationFaults(t, database.Pool); len(got) != 0 {
-		t.Errorf("after the migration the closed tables keep %q, want nothing", got)
-	}
 
 	if err := runDownScript(t, database, "20261227064952_server_work_trigger_owners", psqlStops); err != nil {
 		t.Fatal(err)
@@ -143,8 +135,5 @@ func TestServerWorkTriggerFunctionsRunAsTheirOwnerAndTheRollbackUndoesIt(t *test
 		if got := after[function]; !got.restores(want) {
 			t.Errorf("%s after the rollback = %+v, want %+v", function, got, want)
 		}
-	}
-	if got := closedRelationFaults(t, database.Pool); !slices.Equal(got, marks) {
-		t.Errorf("after the rollback the closed tables keep %q, want %q", got, marks)
 	}
 }

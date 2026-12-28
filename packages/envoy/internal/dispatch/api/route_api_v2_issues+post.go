@@ -12,7 +12,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsDocumentWork, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
@@ -66,8 +66,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
-		Handler:  s.createIssueV2,
-		Resource: "issues", Kind: kindCollection, Key: "{key}",
+		Handler:               s.createIssueV2,
+		AuthorizeStoredAnswer: s.authorizeStoredIssueCreate,
+		Resource:              "issues", Kind: kindCollection, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: createIssueInput{}},
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: model.Issue{}, Advice: writeAdvice{},
@@ -81,8 +82,7 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 			},
 		},
-		Scope:                 scopeProjectInBody,
-		AuthorizeStoredAnswer: s.authorizeStoredIssueCreate,
+		Scope: scopeProjectInBody,
 		Refusals: issueFieldRefusals(markdownWriteRefusals(
 			dependencyLoopRefusal, issueRefInvalidRefusal,
 			parentStatusConflictRefusal,

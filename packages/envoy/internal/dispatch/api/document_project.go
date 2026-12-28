@@ -84,12 +84,17 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if !canonicalUUID(r.PathValue("room")) {
-			socket.ServeHTTP(w, r)
+		room := r.PathValue("room")
+		if !canonicalUUID(room) {
+			if !s.refusedBySocketCheck(w, r) {
+				socket.ServeHTTP(w, r)
+			}
 			return
 		}
 		if !s.roomReadBy(r, reader.actor) {
-			socket.RefuseHiddenDocument(w)
+			if !s.refusedBySocketCheck(w, r) {
+				socket.RefuseHiddenDocument(w)
+			}
 			return
 		}
 		ctx := r.Context()
@@ -99,6 +104,9 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			if read.epoch != s.socketAccess.Epoch() {
 				viewer, err := s.resolveSocketViewer(ctx, actor)
 				if err != nil {
+					if s.refusedBySocketCheck(w, r) {
+						return
+					}
 					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
 					return
@@ -109,7 +117,10 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		} else {
 			ctx = withSocketRequestReader(ctx, actor)
 		}
-		allowed, err := s.documentRoomReads(ctx, reader, r.PathValue("room"))
+		allowed, err := s.documentRoomReads(ctx, reader, room)
+		if s.refusedBySocketCheck(w, r) {
+			return
+		}
 		if err != nil || !allowed {
 			if err != nil {
 				s.log().Error("dispatch: verify the document socket's protected row before admission", "error", err)
@@ -117,21 +128,28 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
-		if record, held := ctx.Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
-			record.admitted = admissionOf(pageCaller{caller: reader.actor})
-			close(record.recorded)
-		}
+		reader.handOff.at, reader.handOff.epoch = s.clock().Now(), reader.privacy.readIn()
+		close(reader.handOff.done)
 		socket.ServeHTTP(&documentPrivacyWriter{
-			ResponseWriter: w, server: s, reader: reader, room: r.PathValue("room"), ctx: ctx,
+			ResponseWriter: w, server: s, reader: reader, room: room, ctx: ctx,
 		}, r.WithContext(ctx))
 	}
 }
 
+func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
+	ended := socketCheckEndOf(r)
+	if ended == nil {
+		return false
+	}
+	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+	return true
+}
+
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	project, _, found, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
+	if err == nil && (!found || project == "") {
+		return found
 	}
 	if err == nil {
 		var reads bool
@@ -157,9 +175,9 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
-	if err != nil || project == "" {
-		return err == nil, err
+	project, _, found, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
+	if err != nil || !found {
+		return false, err
 	}
 	return s.callerReads(ctx, caller, project)
 }
@@ -214,6 +232,10 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return nil, err
 	}
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)

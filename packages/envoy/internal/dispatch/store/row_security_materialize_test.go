@@ -19,11 +19,6 @@ import (
 var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
 var groupServerRowSecurityOutput = flag.String("group-server-row-security-output", "", "Write the server-only session-group conversion SQL beside canonical stage generation")
 
-const viewerFunctionTablesSQL = `
-	create table public.projects (key text primary key, visibility text not null);
-	create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
-`
-
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {
@@ -110,34 +105,27 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
 		}
 	}
-	matchRetainedSearchMigrations(t)
+	matchCoverageStamps(t)
+	matchIssueListStamps(t)
 	searchPolicies, err := RowSecuritySearchPoliciesSQL()
 	if err != nil {
 		t.Fatal(err)
 	}
 	const searchPath = "migrations/20261225192310_search_records_row_security.up.sql"
-	var search []byte
-	if *updateContentRowSecurity {
-		search, err = os.ReadFile(searchPath)
-	} else {
-		search, err = migrationFiles.ReadFile(searchPath)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := strings.Index(string(search), "alter table public.search_records enable row level security;")
+	search := heldMigration(t, searchPath)
+	start := strings.Index(search, "alter table public.search_records enable row level security;")
 	if start == -1 {
-		start = strings.Index(string(search), `alter table "public"."search_records" enable row level security;`)
+		start = strings.Index(search, `alter table "public"."search_records" enable row level security;`)
 	}
 	if start == -1 {
 		t.Fatal("specialized search migration has no policy boundary")
 	}
-	wanted := string(search[:start]) + searchPolicies
+	wanted := search[:start] + searchPolicies
 	if *updateContentRowSecurity {
 		if err := os.WriteFile(searchPath, []byte(wanted), 0o644); err != nil {
 			t.Fatal(err)
 		}
-	} else if string(search) != wanted {
+	} else if search != wanted {
 		t.Fatal("fixed search-record policies differ from the canonical renderer; render them with -update-content-row-security")
 	}
 }
@@ -160,100 +148,59 @@ func matchContentMigration(t *testing.T, path, rendered string) {
 	}
 }
 
-func matchRetainedSearchMigrations(t *testing.T) {
+func heldMigration(t *testing.T, path string) string {
 	t.Helper()
-	readMigration := func(path string) string {
-		t.Helper()
-		var held []byte
-		var err error
-		if *updateContentRowSecurity {
-			held, err = os.ReadFile(path)
-		} else {
-			held, err = migrationFiles.ReadFile(path)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(held)
+	read := migrationFiles.ReadFile
+	if *updateContentRowSecurity {
+		read = os.ReadFile
 	}
-	marksPath := "migrations/20261226000501_retained_comment_marks.up.sql"
-	marksSQL := readMigration(marksPath)
-	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
-		marksSQL = removeGenericUnfilledTrigger(marksSQL, name)
-	}
-	const marksBoundary = "revoke all on function public.comment_list_mark(text, uuid, uuid) from public;"
-	marksEnd := strings.Index(marksSQL, marksBoundary)
-	if marksEnd < 0 {
-		t.Fatalf("%s has no comment_list_mark boundary", marksPath)
-	}
-	marksSwap, err := RowSecurityRetainedCommentMarksSwapSQL()
+	held, err := read(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	marksSQL = marksSQL[:marksEnd+len(marksBoundary)] + "\n" + marksSwap
-	matchContentMigration(t, marksPath, marksSQL)
+	return string(held)
+}
 
-	marksDownSQL, err := RowSecurityRetainedCommentMarksDownSQL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchContentMigration(t, "migrations/20261226000501_retained_comment_marks.down.sql", marksDownSQL)
-
-	for _, direction := range []string{"up", "down"} {
+func matchCoverageStamps(t *testing.T) {
+	t.Helper()
+	for direction, classes := range map[string]RowSecurityList{"up": RowSecurityClasses, "down": contentSQLRegistry()} {
 		path := "migrations/20261226000503_retained_search_maintenance." + direction + ".sql"
-		sql := readMigration(path)
-		classes := contentRetainedSearchRegistry()
-		var swap string
-		if direction == "up" {
-			sql = removeGenericUnfilledTrigger(sql, "search_term_queue")
-			swap, err = RowSecurityRetainedSearchSwapSQL()
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		if direction == "down" {
-			classes = cloneRowSecurityClasses(liveMigrationRegistry)
-			stamp, err := classes.stampSQL("search_term_queue")
-			if err != nil {
-				t.Fatal(err)
-			}
-			sql = replaceContentMigrationBlock(t, sql, "create or replace function public.search_term_queue_row_security_stamp()", "alter table public.search_term_queue enable trigger zz_row_security_stamp;", stamp)
-			swap, err = RowSecurityRetainedSearchDownSwapSQL()
-			if err != nil {
-				t.Fatal(err)
-			}
+		written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.search_coverage_issues_row_security_stamp()")
+		if !found {
+			t.Fatalf("%s has no coverage stamper", path)
 		}
 		stamp, err := classes.stampSQL("search_coverage_issues")
 		if err != nil {
 			t.Fatal(err)
 		}
-		start := strings.Index(sql, "create or replace function public.search_coverage_issues_row_security_stamp()")
-		if start < 0 {
-			t.Fatalf("%s has no coverage stamper", path)
-		}
-		sql = sql[:start] + stamp + swap
-		matchContentMigration(t, path, sql)
+		matchContentMigration(t, path, written+stamp)
 	}
 }
 
-func replaceContentMigrationBlock(t *testing.T, sql, first, last, replacement string) string {
+// matchIssueListStamps holds the migration that gives the tables of the issue lists and of workflow runs their stamps. It
+// makes every function before the first trigger, so that it locks no table while it still has a function to make.
+func matchIssueListStamps(t *testing.T) {
 	t.Helper()
-	start := strings.Index(sql, first)
-	if start < 0 {
-		t.Fatalf("migration has no %s", first)
+	const path = "migrations/20261227153100_issue_list_and_run_security.up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.issues_never_appended_row_security_stamp()")
+	if !found {
+		t.Fatalf("%s has no stamp of issues_never_appended", path)
 	}
-	end := strings.Index(sql[start:], last)
-	if end < 0 {
-		t.Fatalf("migration has no %s after %s", last, first)
+	var functions, triggers strings.Builder
+	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
+		stamp, err := RowSecurityClasses.stampSQL(table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const trigger = "create or replace trigger "
+		function, installed, found := strings.Cut(stamp, trigger)
+		if !found {
+			t.Fatalf("the stamp of %s installs no trigger", table)
+		}
+		functions.WriteString(function)
+		triggers.WriteString(trigger + installed)
 	}
-	return sql[:start] + replacement + sql[start+end:]
-}
-
-func removeGenericUnfilledTrigger(sql, name string) string {
-	drop := "drop trigger if exists zz_row_security_stamp_unfilled on public." + name + ";\n"
-	removed := strings.ReplaceAll(sql, drop, "")
-	boundary := "create or replace trigger zz_row_security_stamp before insert or update on public." + name
-	return strings.Replace(removed, boundary, drop+boundary, 1)
+	matchContentMigration(t, path, written+functions.String()+triggers.String())
 }
 
 func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
@@ -357,11 +304,17 @@ func TestGraphKeyMigrationMatchesRegistry(t *testing.T) {
 	}
 }
 
+// viewerFunctionTables are the tables that the migration of the viewer functions reads, for a database that holds no
+// other migration.
+const viewerFunctionTables = `create table public.projects (key text primary key, visibility text not null default 'public');
+	create table public.project_privacy_preparations (project_key text, revision integer, state text);
+	`
+
 func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
 	ctx := t.Context()
-	changeRow(t, database, viewerFunctionTablesSQL+`create table public.retention_parent (id text);
+	changeRow(t, database, `create table public.retention_parent (id text);
 		create table public.required_content (id text)`)
 	classes := RowSecurityList{
 		"retention_parent": {Class: RowSecurityServer},
@@ -384,6 +337,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
 		}
 	}
+	changeRow(t, database, viewerFunctionTables)
 	for _, name := range []string{"20261225163000_request_roles.up.sql", "20261225163001_viewer_functions.up.sql"} {
 		body, err := migrationFiles.ReadFile("migrations/" + name)
 		if err != nil {
@@ -416,6 +370,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 func TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads(t *testing.T) {
 	database := openMigratedTestStore(t, 20261225192310)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	changeRow(t, database, `insert into messages (id, issue_key, author, body)
 		values ('e7000000-0000-4000-8000-000000000001', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'original text')`)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body)
@@ -477,7 +432,7 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 	migrations := shippedMigrations(t)
 	ladder := newDownFileLadder(t, migrations)
 	for index, migration := range migrations {
-		if migration.Version < 20261226000501 || migration.Version > 20261226000504 || migration.DownName == "" {
+		if migration.Version < 20261226000502 || migration.Version > 20261226000504 || migration.DownName == "" {
 			continue
 		}
 		t.Run(fmt.Sprint(migration.Version), func(t *testing.T) {
@@ -514,8 +469,8 @@ func TestContentTableMigrationsDoNotQueueBehindAReader(t *testing.T) {
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			database := openEmptyTestStore(t)
-			seed := fstest.MapFS{"migrations/0001_comments.up.sql": {Data: []byte(
-				viewerFunctionTablesSQL + "create table public.comments (id text primary key); insert into comments values ('kept');")}}
+			seed := fstest.MapFS{"migrations/0001_comments.up.sql": {Data: []byte(viewerFunctionTables +
+				"create table public.comments (id text primary key); insert into comments values ('kept');")}}
 			for _, name := range []string{"20261225163000_request_roles.up.sql", "20261225163001_viewer_functions.up.sql"} {
 				body, err := migrationFiles.ReadFile("migrations/" + name)
 				if err != nil {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,7 +66,7 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	case "me":
 		return "login", model.CanonicalLogin(caller.ID), nil
 	default:
-		login, err := s.allowedLogin(ctx, value)
+		login, err := s.waitingOnLogin(ctx, value)
 		if err != nil {
 			return "", "", err
 		}
@@ -93,9 +94,13 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(withHeldViewer(r.Context(), read.viewer), read.asks, s.askRouteReachReader(r.Context()), reader)
+	asks, err := s.shapeInboxAsks(r.Context(), read.viewer, read.asks, s.askRouteReachReader(r.Context()), reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	reader.resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
+	if err := s.inboxAtTheCut(r.Context(), asks, trees, read.known); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -115,23 +120,31 @@ type inboxAskRead struct {
 	thread askThreadParts
 }
 
-func shapeInboxAsks(ctx context.Context, reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
-	asks := make([]inboxAsk, len(reads))
-	for index := range reads {
-		asks[index] = reads[index].ask
-		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
-		projectApprovalThread(ctx, reads[index].ask.Ask, &asks[index].Thread)
-		resolveRoute(&asks[index].Thread.askReach)
-	}
-	for index := range asks {
-		asks[index].shape(ctx, reader)
-	}
-	return asks
-}
-
+// inboxRead is one snapshot's answer: the asks, the viewer they were read for, and of a read at a
+// cut the waiting people that viewer may know.
 type inboxRead struct {
 	asks   []inboxAskRead
 	viewer model.Viewer
+	known  knownPastWaits
+}
+
+func (s *server) shapeInboxAsks(ctx context.Context, viewer model.Viewer, reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) ([]inboxAsk, error) {
+	asks := make([]inboxAsk, len(reads))
+	threaded, threads := make([]model.Ask, len(reads)), make([]*askThread, len(reads))
+	for index := range reads {
+		asks[index] = reads[index].ask
+		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
+		resolveRoute(&asks[index].Thread.askReach)
+		threaded[index], threads[index] = reads[index].ask.Ask, &asks[index].Thread
+	}
+	if err := s.projectAskThreads(ctx, viewer, threaded, threads); err != nil {
+		return nil, err
+	}
+	projection := withHeldViewer(ctx, viewer)
+	for index := range asks {
+		asks[index].shape(projection, reader)
+	}
+	return asks, nil
 }
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) (inboxRead, error) {
@@ -156,14 +169,14 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		return inboxRead{}, err
 	}
 	args[3] = access.VisibilityArgument(viewer)
-	rows, err := tx.Query(ctx, `
+	rows, err := tx.Query(ctx, priorityStatement(ctx, `
 		with recursive ask_visibility as materialized (select $4::jsonb as arg), subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			where `+listed+`
-		), `+refs.IssuePriorityReadTerms(ctx, "subjects", "priority_resolved")+`
+		), `+refs.IssuePriorityTerms+`
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
@@ -175,7 +188,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
 		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
+	`), args...)
 	if err != nil {
 		return inboxRead{}, err
 	}
@@ -195,6 +208,20 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	}
 	if err := rows.Err(); err != nil {
 		return inboxRead{}, err
+	}
+	var known knownPastWaits
+	if atCut {
+		waits := make([]pastWait, len(asks))
+		for index := range asks {
+			waits[index] = pastWait{asks[index].ID, asks[index].WaitingOnPerson}
+		}
+		if known, err = readKnownPastWaits(ctx, tx, viewer, waits); err != nil {
+			return inboxRead{}, err
+		}
+		// An ask listed with its person left out would confirm the person the filter names.
+		if assigneeMode == "login" && assigneeLogin != viewer.Person {
+			asks = slices.DeleteFunc(asks, func(ask inboxAsk) bool { return !known.has(ask.ID) })
+		}
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
@@ -234,7 +261,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		}
 		reads[index] = inboxAskRead{ask: asks[index], thread: parts[asks[index].ID]}
 	}
-	return inboxRead{asks: reads, viewer: viewer}, nil
+	return inboxRead{asks: reads, viewer: viewer, known: known}, nil
 }
 
 func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {

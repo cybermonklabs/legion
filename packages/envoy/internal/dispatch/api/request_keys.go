@@ -60,10 +60,12 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay                keyedReplay
-	resumes               bool
-	refuse                func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread                keyedReread
+	replay  keyedReplay
+	resumes bool
+	refuse  func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread  keyedReread
+	// authorizeStoredAnswer reports whether a repeat may be given the kept answer of this status and
+	// body. Where it reports false, it has answered the repeat itself.
 	authorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
 }
 
@@ -259,10 +261,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		key, present, err := requestKeyHeader(r)
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
-			return
-		}
-		if removed, replay := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay {
-			s.answerRemovedArtifactReplay(w, r, removed)
 			return
 		}
 		route := base
@@ -937,6 +935,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	filterKeyedHeaders(held.headers)
+	delete(held.headers, tokenExpiresHeader)
 	return held, true, nil
 }
 
@@ -1100,6 +1099,9 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route keyedRoute, login, key string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
+	// net/http ends the request's context when a read of its body fails, as it does at the drain's
+	// deadline, and what follows still has to read who the caller is and what it may see.
+	r = r.WithContext(ctx)
 	held, found, err := s.readHeldRequestKey(ctx, login, key)
 	if err != nil {
 		s.refuseKeyed(w, r, route, err, nil)
@@ -1125,7 +1127,13 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 }
 
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
-	if held.status != nil && *held.status >= 200 && *held.status <= 299 {
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	hidesRows := resolved && !viewerSeesEveryRow(viewer)
+	if hidesRows && held.status != nil && *held.status >= 200 && *held.status <= 299 {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		if s.replayGoingRunState(w, r, held) {
 			return
@@ -1137,7 +1145,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 			fresh := &keyedAnswer{w: w, request: r}
 			route.reread(s, fresh, r, id, *held.status, held.response)
-			if fresh.finalStatus() < http.StatusBadRequest && !fresh.passed {
+			if !fresh.passed && (!hidesRows || fresh.finalStatus() < http.StatusBadRequest) {
 				recordStoredSuccessorValues(r, held.linkValues)
 				headers := held.headers.Clone()
 				headers.Del("Content-Length")
@@ -1164,11 +1172,12 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		if route.authorizeStoredAnswer != nil && !route.authorizeStoredAnswer(w, r, *held.status, held.response) {
 			return
 		}
-		readable, err := s.readsRefusalItems(r.Context(), held.refusalItems)
+		readable, err := s.readsKeptRefusal(r.Context(), held)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1191,7 +1200,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers = headers.Clone()
 			headers.Del("Content-Length")
 		}
-		if projected && *held.status < http.StatusBadRequest {
+		if projected {
 			headers.Del("Location")
 			headers.Del("Link")
 			headers.Del("ETag")
@@ -1361,10 +1370,9 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
-	// among them.
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
+	delete(headers, tokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
 	if response != nil {
 		if answer.recipients != nil {
@@ -1460,7 +1468,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | agentMarkRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery | agentMarkRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((

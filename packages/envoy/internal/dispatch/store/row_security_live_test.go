@@ -50,8 +50,8 @@ func seedLiveNote(t *testing.T, database *Store) int64 {
 	}
 	plant(t, database, "issues", map[string]any{"key": "HOME-1", "project_key": "HOME"})
 	var event int64
-	if err := database.Pool.QueryRow(context.Background(), `insert into events (issue_key, type, actor, payload, notify, seq, copied_project_keys, copied_reader_people)
-		values ('HOME-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 1, '{SOURCE}', '{carol}') returning id`).Scan(&event); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `insert into events (issue_key, type, actor, payload, notify, seq, copied_project_keys, copied_owner_required, copied_parties)
+		values ('HOME-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 1, '{SOURCE}', true, '{person:carol}') returning id`).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
@@ -59,7 +59,7 @@ func seedLiveNote(t *testing.T, database *Store) int64 {
 	return event
 }
 
-func TestLiveUndeliveredCopiesRequireEverySourceAndReader(t *testing.T) {
+func TestLiveUndeliveredCopiesRequireEverySourceAndParty(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "VAULT", "visibility": "private"})
@@ -70,17 +70,20 @@ func TestLiveUndeliveredCopiesRequireEverySourceAndReader(t *testing.T) {
 	changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'recipient', 'sent')`, message)
 	for _, row := range []struct {
 		person, projects string
+		open             bool
 		want             int
 	}{
-		{"carol", "HOME,SOURCE", 1},
-		{"carol", "HOME", 0},
-		{"dave", "HOME,SOURCE", 0},
+		{"carol", "HOME,SOURCE", false, 1},
+		{"carol", "HOME", false, 0},
+		{"dave", "HOME,SOURCE", false, 0},
+		{"dave", "HOME,SOURCE", true, 1},
+		{"carol", "HOME", true, 0},
 	} {
 		err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(context.Background(), `set local role dispatch_app`); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(context.Background(), `select set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_sees', $2, true)`, row.person, row.projects); err != nil {
+			if _, err := tx.Exec(context.Background(), `select set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_sees', $2, true)`, row.person, row.projects, fmt.Sprint(row.open)); err != nil {
 				return err
 			}
 			for _, statement := range []string{
@@ -93,7 +96,7 @@ func TestLiveUndeliveredCopiesRequireEverySourceAndReader(t *testing.T) {
 					return err
 				}
 				if count != row.want {
-					t.Errorf("%s sees=%s: %s returned %d, want %d", row.person, row.projects, statement, count, row.want)
+					t.Errorf("%s sees=%s open=%t: %s returned %d, want %d", row.person, row.projects, row.open, statement, count, row.want)
 				}
 			}
 			return nil
@@ -137,10 +140,9 @@ func TestLiveRoleUndeliveredEventProtectsSourceBeforeNoteExists(t *testing.T) {
 	changeRow(t, database, `delete from outbox_role_undelivered_notes where event_id = $1`, event)
 	changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
 		values ('HOME-1', 'role.undelivered', '{"kind":"system","id":"dispatch"}', jsonb_build_object('event_id', $1::bigint, 'role', 'reviewer'), false, 2)`, event)
-	var projects []string
-	var reader *string
-	if err := database.Pool.QueryRow(context.Background(), `select target_project_keys, reader_person from events where type = 'role.undelivered'`).Scan(&projects, &reader); err != nil || !slices.Equal(projects, []string{"HOME", "SOURCE"}) || reader == nil || *reader != "carol" {
-		t.Fatalf("source copy projects=%v reader=%v (%v), want [HOME SOURCE] carol", projects, reader, err)
+	var projects, parties []string
+	if err := database.Pool.QueryRow(context.Background(), `select target_project_keys, case when target_owner_required then target_parties end from events where type = 'role.undelivered'`).Scan(&projects, &parties); err != nil || !slices.Equal(projects, []string{"HOME", "SOURCE"}) || !slices.Equal(parties, []string{"person:carol"}) {
+		t.Fatalf("source copy projects=%v parties=%v (%v), want [HOME SOURCE] [person:carol]", projects, parties, err)
 	}
 }
 
@@ -243,7 +245,7 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openMigratedTestStore(t, 20261225210000)
-	for _, project := range []string{"PREFIXA", "PREFIXB", "PREFIXC", "COPY"} {
+	for _, project := range []string{"PREFIXA", "PREFIXB"} {
 		changeRow(t, database, `insert into projects (key, name, default_assignee) values ($1, $1, 'carol')`, project)
 	}
 	const document = "93000000-0000-4000-8000-000000000001"
@@ -258,8 +260,8 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		values ($1, 1, now(), to_tsvector('simple', 'prefix document'))`, document)
 	changeRow(t, database, `insert into asks (id, issue_key, author, question)
 		values ($1, 'PREFIXA-1', '{"kind":"user","id":"carol"}', 'Prefix question?')`, ask)
-	changeRow(t, database, `insert into comments (id, issue_key, author, body, copied_project_keys)
-		values ($1, 'PREFIXA-1', '{"kind":"user","id":"carol"}', 'Prefix comment', '{COPY}')`, comment)
+	changeRow(t, database, `insert into comments (id, issue_key, author, body)
+		values ($1, 'PREFIXA-1', '{"kind":"user","id":"carol"}', 'Prefix comment')`, comment)
 	changeRow(t, database, `insert into messages (id, issue_key, author, body)
 		values ($1, 'PREFIXA-1', '{"kind":"user","id":"carol"}', 'Prefix message')`, message)
 	queueRows := func(t *testing.T, after int64) []int64 {
@@ -276,20 +278,16 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		return ids
 	}
 	legacy := queueRows(t, 0)
-	queueIdentity := func(t *testing.T, ids []int64, protection bool) string {
+	queueIdentity := func(t *testing.T, ids []int64) string {
 		t.Helper()
-		expression := `jsonb_build_array(id, xid::text, kind, issue_key, artifact_id, item_id, old_search::text)`
-		if protection {
-			expression = "to_jsonb(q)"
-		}
 		var held string
-		if err := database.Pool.QueryRow(ctx, `select jsonb_agg(`+expression+` order by id)::text
-			from search_term_queue q where id = any($1::bigint[])`, ids).Scan(&held); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select jsonb_agg(jsonb_build_array(id, xid::text, kind, issue_key, artifact_id, item_id,
+				old_search::text, project_key, owner, parties) order by id)::text
+			from search_term_queue where id = any($1::bigint[])`, ids).Scan(&held); err != nil {
 			t.Fatal(err)
 		}
 		return held
 	}
-	legacyIdentity := queueIdentity(t, legacy, false)
 	markSequence := func(t *testing.T) int64 {
 		t.Helper()
 		var sequence int64
@@ -298,43 +296,17 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		}
 		return sequence
 	}
-	sequence := markSequence(t)
-	checkQueue := func(t *testing.T, ids []int64, documentProject, reader string, retained bool) {
+	checkReads := func(t *testing.T, ids []int64) {
 		t.Helper()
-		var rows, placed int
-		var gotReader *string
-		if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (
-			where project_key = case when kind = 'document' then $2 else 'PREFIXA' end)
-			from search_term_queue where id = any($1::bigint[])`, ids, documentProject).Scan(&rows, &placed); err != nil {
-			t.Fatal(err)
-		}
-		if rows != 5 || placed != 5 {
-			t.Errorf("queued rows=%d correctly placed=%d, want 5/5 with issue PREFIXA and document %s", rows, placed, documentProject)
-		}
-		if err := database.Pool.QueryRow(ctx, `select reader_person from search_term_queue
-			where id = any($1::bigint[]) and kind = 'comment'`, ids).Scan(&gotReader); err != nil {
-			t.Fatal(err)
-		}
-		if gotReader == nil || *gotReader != reader {
-			t.Errorf("queued comment reader=%v, want %s", gotReader, reader)
-		}
-		if retained {
-			var targets []string
-			if err := database.Pool.QueryRow(ctx, `select target_project_keys from search_term_queue
-				where id = any($1::bigint[]) and kind = 'comment'`, ids).Scan(&targets); err != nil || !slices.Equal(targets, []string{"COPY"}) {
-				t.Errorf("retained queued targets=%v (%v), want [COPY]", targets, err)
-			}
-		}
 		for _, viewer := range []struct {
 			person, projects string
 			open             bool
-			want             int
+			rows, marks      int
 		}{
-			{reader, "PREFIXA," + documentProject + ",COPY", false, 5},
-			{reader, "COPY", false, 0},
-			{"nobody", "PREFIXA," + documentProject + ",COPY", true, 4},
-			{"", "", false, 0},
-			{reader, "PREFIXA,PREFIXB,PREFIXC,COPY", true, 5},
+			{"carol", "PREFIXA", false, 5, 1},
+			{"carol", "PREFIXB", false, 0, 0},
+			{"nobody", "PREFIXA,PREFIXB", true, 5, 1},
+			{"", "", false, 0, 0},
 		} {
 			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
@@ -346,12 +318,14 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 					viewer.person, viewer.projects, fmt.Sprint(viewer.open)); err != nil {
 					return err
 				}
-				var count int
-				if err := tx.QueryRow(ctx, `select count(*) from search_term_queue where id = any($1::bigint[])`, ids).Scan(&count); err != nil {
+				var rows, marks int
+				if err := tx.QueryRow(ctx, `select (select count(*) from search_term_queue where id = any($1::bigint[])),
+					(select count(*) from comment_list_marks where comment_id = $2)`, ids, comment).Scan(&rows, &marks); err != nil {
 					return err
 				}
-				if count != viewer.want {
-					t.Errorf("queue viewer=%q projects=%q open=%t read %d, want %d", viewer.person, viewer.projects, viewer.open, count, viewer.want)
+				if rows != viewer.rows || marks != viewer.marks {
+					t.Errorf("viewer=%q projects=%q open=%t reads %d queued rows and %d marks, want %d and %d",
+						viewer.person, viewer.projects, viewer.open, rows, marks, viewer.rows, viewer.marks)
 				}
 				return nil
 			})
@@ -360,24 +334,29 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 			}
 		}
 	}
-	checkMark := func(t *testing.T, reader string) {
+	check := func(t *testing.T, ids []int64, captured string, sequence int64) {
 		t.Helper()
-		retainedMarkWant(t, database, comment, "PREFIXA-1", "PREFIXA", []string{"COPY"}, reader)
-		retainedMarkRead(t, database, comment, "PREFIXA,COPY", reader, false, 1)
-		retainedMarkRead(t, database, comment, "PREFIXA", reader, false, 0)
-		retainedMarkRead(t, database, comment, "COPY", reader, false, 0)
-		retainedMarkRead(t, database, comment, "PREFIXA,COPY", "nobody", true, 0)
-		if got := markSequence(t); got != sequence {
-			t.Errorf("protection-only maintenance changed mark sequence %d -> %d", sequence, got)
+		var placed int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from search_term_queue
+			where id = any($1::bigint[]) and project_key = 'PREFIXA' and owner is null and parties is null`, ids).Scan(&placed); err != nil || placed != 5 {
+			t.Errorf("%d of 5 queued rows keep the project of their item when they were queued (%v)", placed, err)
 		}
+		if got := queueIdentity(t, ids); got != captured {
+			t.Errorf("a stage or a moved document changed queued rows\nbefore: %s\nafter: %s", captured, got)
+		}
+		contentWant(t, database, `select project_key from comment_list_marks where comment_id = '`+comment+`'`, "PREFIXA")
+		if got := markSequence(t); got != sequence {
+			t.Errorf("a stage or a moved document changed the mark's sequence %d -> %d", sequence, got)
+		}
+		checkReads(t, ids)
 	}
-	changeSources := func(t *testing.T, project, reader string) {
+	moveDocument := func(t *testing.T, project string) {
 		t.Helper()
 		changeRow(t, database, `update artifacts set project_key = $1 where id = $2`, project, document)
-		changeRow(t, database, `update comments set reader_person = $1 where id = $2`, reader, comment)
 	}
+	captured, sequence := queueIdentity(t, legacy), markSequence(t)
 	previous := 20261225210000
-	for index, version := range []int{20261225210000, 20261225225141, 20261226000501, 20261226000502} {
+	for index, version := range []int{20261225210000, 20261225225141, 20261226000502, 20261226000503} {
 		if !t.Run(fmt.Sprint(version), func(t *testing.T) {
 			files, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
 			if err != nil || len(files) != 1 {
@@ -398,88 +377,24 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			project, reader := "PREFIXB", "carol"
-			if index%2 != 0 {
-				project, reader = "PREFIXA", "dave"
-			}
-			changeSources(t, project, reader)
-			checkQueue(t, legacy, project, reader, false)
-			checkMark(t, reader)
-			if got := queueIdentity(t, legacy, false); got != legacyIdentity {
-				t.Errorf("protection-only maintenance changed queued identities or vectors\nbefore: %s\nafter: %s", legacyIdentity, got)
-			}
+			moveDocument(t, []string{"PREFIXB", "PREFIXA"}[index%2])
+			check(t, legacy, captured, sequence)
 		}) {
 			return
 		}
 		previous = version
 	}
-	migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
-		return candidate > previous && candidate <= 20261226000503
-	})
-	var changed int64
-	if err := database.Pool.QueryRow(ctx, searchTermQueueFillStatementSQL(), "(0,0)", "(4294967295,0)").Scan(&changed); err != nil || changed != 0 {
-		t.Fatalf("changed-xmin legacy fill changed=%d (%v), want 0", changed, err)
-	}
-	checkLegacy := func(t *testing.T) {
-		t.Helper()
-		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "search_term_queue")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var sources, complete int
-		if err := database.Pool.QueryRow(ctx, `select
-			(select count(*) from search_term_queue_sources where id = any($1::bigint[])),
-			(select count(*) from search_term_queue t where id = any($1::bigint[]) and (`+metadata.Complete+`) is true)`,
-			legacy).Scan(&sources, &complete); err != nil {
-			t.Fatal(err)
-		}
-		if sources != 0 || complete != 0 {
-			t.Errorf("unknown legacy rows have sources=%d complete=%d, want 0/0", sources, complete)
-		}
-	}
-	checkLegacy(t)
-	changeRow(t, database, `update comments set reader_person = 'carol' where id = $1`, comment)
 	changeRow(t, database, `update issues set title = title || ' retained' where key = 'PREFIXA-1'`)
 	changeRow(t, database, `update asks set question = question || ' retained' where id = $1`, ask)
 	changeRow(t, database, `update comments set body = body || ' retained' where id = $1`, comment)
 	changeRow(t, database, `update messages set body = body || ' retained' where id = $1`, message)
 	changeRow(t, database, `update document_search set search = to_tsvector('simple', 'retained document') where artifact_id = $1`, document)
-	retained := queueRows(t, legacy[len(legacy)-1])
-	sequence = markSequence(t)
-	captured := queueIdentity(t, retained, true)
-	var sources int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_term_queue_sources where id = any($1::bigint[])`, retained).Scan(&sources); err != nil || sources != 5 {
-		t.Fatalf("real retained writers captured %d queue sources (%v), want 5", sources, err)
+	later := queueRows(t, legacy[len(legacy)-1])
+	risen := markSequence(t)
+	if risen <= sequence {
+		t.Errorf("an edit of the comment left its mark at %d, want it above %d", risen, sequence)
 	}
-	for _, stage := range []struct {
-		version         int
-		project, reader string
-	}{
-		{20261226000503, "PREFIXB", "dave"},
-	} {
-		if !t.Run(fmt.Sprint(stage.version), func(t *testing.T) {
-			files, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", stage.version))
-			if err != nil || len(files) != 1 {
-				t.Fatalf("required committed stage %d has files=%v (%v)", stage.version, files, err)
-			}
-			if stage.version > 20261226000503 {
-				migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
-					return candidate > 20261226000503 && candidate <= stage.version
-				})
-			}
-			changeSources(t, stage.project, stage.reader)
-			checkQueue(t, retained, "PREFIXA", "carol", true)
-			checkMark(t, stage.reader)
-			checkLegacy(t)
-			if got := queueIdentity(t, retained, true); got != captured {
-				t.Errorf("later protection changes replaced a retained queue capture\nbefore: %s\nafter: %s", captured, got)
-			}
-			if _, err := database.Pool.Exec(ctx, `update search_term_queue set old_search = to_tsvector('simple', 'forged')
-				where id = $1`, retained[0]); !ReadSQLState(err).Is("23514") {
-				t.Errorf("retained identity update returned %v, want SQLSTATE 23514", err)
-			}
-		}) {
-			return
-		}
-	}
+	laterCaptured := queueIdentity(t, later)
+	moveDocument(t, "PREFIXB")
+	check(t, later, laterCaptured, risen)
 }

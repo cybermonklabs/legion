@@ -186,7 +186,9 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 	}
 	rig.makePrivate(t)
 
-	direct := rig.served.decideBrokerToken(rig.served.changeIssueStatus)
+	route := tableRoute(t, http.MethodPost+" /api/v1/issues/{key}/status-change")
+	direct := rig.served.decideBrokerToken(rig.served.routeContext(rig.served.withRouteOwnerRules(route,
+		rig.served.viewRequest(rig.served.holdToSight(route, rig.served.changeIssueStatus)))))
 	sendDirect := func(token, key string, body map[string]any) *httptest.ResponseRecorder {
 		request := rig.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+key+"/status-change", token, body)
 		request = request.WithContext(viewers[token])

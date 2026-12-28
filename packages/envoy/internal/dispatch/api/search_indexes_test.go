@@ -208,8 +208,7 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx = withRequestViewer(w.served.requestContext(ctx), model.BrowserActor("alice"))
-	answer, err := w.served.runKeywordSearch(ctx, searchParameters{
+	answer, err := w.served.runKeywordSearch(w.served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice"))), searchParameters{
 		text: w.issue + " -calibration", project: "RIDXC", ownKeys: []string{w.issue},
 		limit: 20, viewer: everyProjectViewer, missingIndexes: missing,
 	}, searchStatementBound)

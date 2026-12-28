@@ -183,6 +183,21 @@ func ViewerProjects(viewerParam string) string {
 		store.EveryProjectTarget, ViewerFlag(viewerParam, "every_project"), viewerParam)
 }
 
+// StoredRowReadable is the rule of the row policy of table, as the row aliased alias holds its keys, for the viewer that
+// viewerParam binds and not for the viewer of the connection. It does not pass the server's own viewer (all), and it can
+// be null, so it stands only where a null keeps the row out.
+func StoredRowReadable(table, alias, viewerParam string) string {
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
+		Projects: ViewerProjects(viewerParam),
+		Open:     ViewerFlag(viewerParam, "open"),
+		Parties:  "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return predicate
+}
+
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
 // a comparison with it is null and passes no row, and sees and lists are never null.
 type visibilityArgument struct {
@@ -275,8 +290,10 @@ func PersonClause(loginExpr, viewerParam string) string {
 		accessrule.PersonSeesProjectSQL("("+loginExpr+")", "(select person_kind.member_kind from people person_kind where person_kind.email = ("+loginExpr+"))", "seen")))
 }
 
-// SessionClause passes a session by its immutable initial project. An unplaced session passes
-// full members and its sole person; cumulative credential projects protect transcripts, not identity.
+// SessionClause passes a session by its immutable initial project. An unplaced session passes full
+// members, a viewer whose credential proves that session, and the person that the session's complete
+// history names as its only one (dispatch_session_reader_person). Cumulative credential projects
+// protect transcripts, not identity.
 func SessionClause(sessionExpr, viewerParam string) string {
 	return clause("SessionClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_clause_visible((%[1]s), %[2]s::jsonb, true))`,
@@ -284,9 +301,11 @@ func SessionClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
-// RosterSessionsSQL applies SessionClause to session IDs in $1 and the viewer in $2.
+// RosterSessionsSQL applies SessionClause to session IDs in $1 and the viewer in $2, and says which of the sessions it
+// passes have a stored row.
 const RosterSessionsSQL = Marker + "SessionClause */ " + `
-	select listed.id from unnest($1::text[]) as listed(id)
+	select listed.id, exists (select from public.agent_sessions stored where stored.id = listed.id) as recorded
+	from unnest($1::text[]) as listed(id)
 	where coalesce(($2::jsonb->>'all')::boolean, false)
 		or (coalesce(($2::jsonb->>'open')::boolean, false)
 			and not coalesce(($2::jsonb->>'private')::boolean, false))
@@ -295,15 +314,18 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 func sessionClauseFunctionBody() string {
 	return `select coalesce((
 		select case when held.project_key is null then
-			coalesce(($2->>'open')::boolean, false) or held.person = $2->>'person'
+			coalesce(($2->>'open')::boolean, false) or held.id = $2->>'session'
+			or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
 		else ($2->'sees') ? held.project_key end
 		from public.agent_sessions held where held.id = $1
 	), coalesce(($2->>'open')::boolean, false))`
 }
 
 // SessionContentClause passes a complete transcript only when the viewer covers every project
-// any credential used with it could read. A limited viewer must also be its sole person.
-// A session name alone grants no content access.
+// any credential used with it could read. A name that no project has counts from the moment on
+// which a project takes it. A limited viewer must also be the person that the
+// session's complete history names as its only one. Proof of the session itself opens no content,
+// because another person can have used it.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
@@ -311,13 +333,17 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
+// The function runs as the tables' owner: a project hidden from its caller would else look like one that does not exist,
+// and stop closing the transcript. The offset keeps PostgreSQL from reading every project for a few names.
 func sessionContentFunctionBody() string {
 	return `select coalesce((
-		select (coalesce(($2->>'open')::boolean, false) or held.person = $2->>'person')
+		select (coalesce(($2->>'open')::boolean, false)
+				or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
 			and (held.project_key is null or ($2->'sees') ? held.project_key)
 			and not exists (
 				select from unnest(held.target_project_keys) project(key)
-				where not coalesce(($2->'sees') ? project.key, false))
+				where not coalesce(($2->'sees') ? project.key, false)
+					and exists (select from public.projects known where known.key = project.key offset 0))
 		from public.agent_sessions held where held.id = $1
 	), false)`
 }

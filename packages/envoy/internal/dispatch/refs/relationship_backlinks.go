@@ -8,22 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var keptSourceReaderTriggers = []store.StorageTrigger{
-	{Table: "asks", Name: "dispatch_backlink_ask_source_reader_changed"},
-	{Table: "comments", Name: "dispatch_backlink_comment_source_reader_changed"},
-}
-
 type keptSourceTriggerSpec struct {
 	table  string
 	events []string
 }
 
 var keptSourceTriggerSpecs = []keptSourceTriggerSpec{
-	{table: "asks", events: []string{"update", "delete"}},
-	{table: "comments", events: []string{"update", "delete"}},
+	{table: "asks", events: []string{"delete"}},
+	{table: "comments", events: []string{"delete"}},
 	{table: "messages", events: []string{"update", "delete"}},
-	{table: "ask_blocks", events: []string{"update"}},
-	{table: "comment_blocks", events: []string{"update"}},
 	{table: "message_blocks", events: []string{"update"}},
 	{table: "graph_nodes", events: []string{"insert", "update", "delete"}},
 	{table: "refs", events: []string{"update"}},
@@ -44,7 +37,7 @@ var keptTrackedSourceKinds = []string{
 }
 
 func keptStorageTriggers() []store.StorageTrigger {
-	triggers := append(keptCountTriggers(), keptSourceReaderTriggers...)
+	triggers := keptCountTriggers()
 	for _, spec := range keptSourceTriggerSpecs {
 		for _, event := range spec.events {
 			triggers = append(triggers, store.StorageTrigger{
