@@ -264,6 +264,104 @@ func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
 	})
 }
 
+func TestSignedChildRemovalMarksAnEmptyVisibleAncestorList(t *testing.T) {
+	t.Parallel()
+	for _, hiddenAncestor := range []bool{false, true} {
+		name := "root"
+		if hiddenAncestor {
+			name = "all ancestors hidden"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+			fields := map[string]any{}
+			if hiddenAncestor {
+				ancestor := rig.issue(t, privateTestProject, "Private ancestor", nil)
+				fields["parent"] = ancestor
+				rig.makePrivate(t)
+				requireTaken(t, "read private ancestor as the scoped viewer",
+					rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+ancestor, nil), http.StatusNotFound)
+			}
+			parent := rig.issue(t, brokerTestProject, "Former parent", fields)
+			child := rig.issue(t, brokerTestProject, "Departing child", map[string]any{"parent": parent})
+			requireTaken(t, "read former parent as the scoped viewer",
+				rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusOK)
+			server := httptest.NewServer(rig.handler)
+			testcleanup.Add(t, server.Close)
+			header := rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
+			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+				servedBy(rig.database).read()
+			after := eventHead(t, rig.database)
+			if start := subscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
+				t.Fatalf("socket did not resume from before the removal: %+v", start)
+			}
+
+			requireTaken(t, "unlink the child", rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+child,
+				map[string]any{"parent": nil}), http.StatusOK)
+			frame, _ := eventOfType(t, client, "events", "child.removed")
+			var event struct {
+				IssueKey string `json:"issue_key"`
+				Payload  struct {
+					Child     string   `json:"child_key"`
+					Ancestors []string `json:"ancestors"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(frame.Event, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.IssueKey != parent || event.Payload.Child != child ||
+				event.Payload.Ancestors == nil || len(event.Payload.Ancestors) != 0 {
+				t.Fatalf("removal must name parent %s, child %s and an explicit empty ancestor list: %s", parent, child, frame.Event)
+			}
+
+			history := rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent+"/events", nil)
+			requireTaken(t, "read former parent's event history", history, http.StatusOK)
+			var removals []string
+			for _, entry := range decodeBody[[]struct {
+				Type    string          `json:"type"`
+				Payload json.RawMessage `json:"payload"`
+			}](t, history) {
+				if entry.Type == "child.removed" {
+					removals = append(removals, string(entry.Payload))
+				}
+			}
+			if want := fmt.Sprintf(`{"child_key":%q}`, child); !slices.Equal(removals, []string{want}) {
+				t.Fatalf("removal history payloads = %s, want only %s", removals, want)
+			}
+		})
+	}
+}
+
+func TestLiveRemovalLeavesMalformedPayloadAsStored(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Former parent", nil)
+	var id int64
+	var stored string
+	err := rig.database.Pool.QueryRow(t.Context(), `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select key, last_seq + 1, 'child.removed', '{"kind":"user","id":"alice"}',
+		       '{"child_key":"not-an-issue","scaled":1.00}', false
+		from issues where key = $1
+		returning id, payload::text
+	`, parent).Scan(&id, &stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.served.readEventsAfterIDOnLog(t.Context(), model.Actor{}, 0, time.Time{}, id, maxEventReplay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range rows {
+		if event.ID == id {
+			if raw := event.Payload.(json.RawMessage); string(raw) != stored {
+				t.Fatalf("malformed removal payload = %s, want stored %s", raw, stored)
+			}
+			return
+		}
+	}
+	t.Fatalf("live selection did not return removal %d", id)
+}
+
 func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})

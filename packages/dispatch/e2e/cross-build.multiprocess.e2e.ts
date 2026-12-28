@@ -3814,8 +3814,14 @@ test("safe delete: earlier page keeps its rows: stale count-0 reconnect after re
 
 for (const newPage of [false, true]) {
   const name = newPage ? "new" : "current";
-  test(`W17 prior socket refreshes the unread former parent on the ${name} page`, async ({ browser }) => {
-    expect(binaryB, "the prior release supplies a distinct server binary").toBeDefined();
+  // SLOW(>=2s): Signs in, seeds two branches, and waits for the socket removal and branch reads.
+  test(`Dispatch B removals refresh the unread former parent on the ${name} page`, async ({
+    browser,
+  }) => {
+    const previousRelease = process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
+    if (previousRelease !== undefined) {
+      expect(binaryB, "the prior release supplies a distinct server binary").toBeDefined();
+    }
     const onA = { process: "a" } as const;
     await createProject({ key: "FOLDED", name: "Folded children" }, onA);
     const add = (title: string, parent?: string) =>
@@ -3832,47 +3838,96 @@ for (const newPage of [false, true]) {
     const context = await splitContext(browser, "a", "b");
     try {
       const page = await context.newPage();
-      await page.route((url) => url.origin === new URL(baseUrl).origin, (route) =>
-        route.continue({ headers: { ...route.request().headers(), ...pinnedTo("a") } })
+      await page.route(
+        (url) => url.origin === new URL(baseUrl).origin,
+        (route) => route.continue({ headers: { ...route.request().headers(), ...pinnedTo("a") } })
       );
       if (newPage) {
         await page.goto("/settings");
-        await page.getByRole("region", { name: "Preview" })
-          .getByRole("checkbox", { name: "New issue page", exact: true }).check();
+        await page
+          .getByRole("region", { name: "Preview" })
+          .getByRole("checkbox", { name: "New issue page", exact: true })
+          .check();
       }
       const frames = watchLiveSocket(page);
       const opened = (await liveSocketsProxied()).length;
       await page.goto(`/issues/${root.key}/children`);
       await expect(page.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
-        "src", entryChunkOf(webDistOf("a"))
+        "src",
+        entryChunkOf(webDistOf("a"))
       );
-      const show = (key: string) => page.getByRole("button", { name: `Show the children of ${key}`, exact: true });
+      const show = (key: string) =>
+        page.getByRole("button", { name: `Show the children of ${key}`, exact: true });
       for (const key of [left.key, other.key]) await show(key).click();
       const foldedRow = page.locator(`li:has(> div > a[href="/issues/${folded.key}"])`);
       const keptLink = page.locator(`a[href="/issues/${kept.key}"]`);
       await expect(foldedRow.getByText("0/3 done", { exact: true })).toBeVisible();
       await expect(keptLink).toBeVisible();
-      await expect.poll(() => frames.received.some(({ type }) => type === "events_start")).toBe(true);
-      expect((await liveSocketsProxied()).slice(opened).map(({ upstream }) => upstream)).toEqual(["b"]);
-      const initialReads = (await proxiedRequests()).filter(({ method, path }) => method === "GET" && path.includes("/tree?"));
-      expect(initialReads.some(({ path }) => new URL(path, baseUrl).searchParams.get("branch") === hidden.key)).toBe(false);
+      await expect
+        .poll(() => frames.received.some(({ type }) => type === "events_start"))
+        .toBe(true);
+      expect((await liveSocketsProxied()).slice(opened).map(({ upstream }) => upstream)).toEqual([
+        "b",
+      ]);
+      const initialReads = (await proxiedRequests()).filter(
+        ({ method, path }) => method === "GET" && path.includes("/tree?")
+      );
+      expect(
+        initialReads.some(
+          ({ path }) => new URL(path, baseUrl).searchParams.get("branch") === hidden.key
+        )
+      ).toBe(false);
       const beforeMove = (await proxiedRequests()).length;
       await patchIssue(moved.key, { parent: outside.key }, onA);
-      const olderRemoval = () => frames.received
-        .filter((frame) => frame.type === "event")
-        .map((frame) => frame.event as { type?: string; issue_key?: string; payload?: Record<string, unknown> })
-        .find((event) => event.type === "child.removed" && event.issue_key === hidden.key && event.payload?.child_key === moved.key);
-      await expect.poll(olderRemoval, { message: "the signed older server delivers the removal" }).toBeDefined();
-      expect(olderRemoval()?.payload).not.toHaveProperty("ancestors");
+      const removalFromB = () =>
+        frames.received
+          .filter((frame) => frame.type === "event")
+          .map(
+            (frame) =>
+              frame.event as {
+                type?: string;
+                issue_key?: string;
+                payload?: Record<string, unknown>;
+              }
+          )
+          .find(
+            (event) =>
+              event.type === "child.removed" &&
+              event.issue_key === hidden.key &&
+              event.payload?.child_key === moved.key
+          );
+      await expect
+        .poll(removalFromB, { message: "the signed socket from Dispatch B delivers the removal" })
+        .toBeDefined();
+      const removal = removalFromB()?.payload;
+      // The historical release must exercise the fallback for a frame without ancestors.
+      if (previousRelease === "9d0d0e2da027bb7a16a9f7147ce09bb3d65a6596") {
+        expect(removal).not.toHaveProperty("ancestors");
+      } else if (binaryB === undefined || removal?.ancestors !== undefined) {
+        expect(removal?.ancestors).toEqual([folded.key, left.key, root.key]);
+      }
       await expect(
         foldedRow.getByText("0/2 done", { exact: true }),
-        "the real prior socket refreshes unread former-parent progress"
+        "the removal from Dispatch B refreshes unread former-parent progress"
       ).toBeVisible();
       await expect(show(folded.key)).toHaveAttribute("aria-expanded", "false");
       await expect(keptLink).toBeVisible();
-      const branchReads = (await proxiedRequests()).slice(beforeMove).flatMap(({ method, path, upstream }) => {
+      const readsAfterMove = (await proxiedRequests()).slice(beforeMove);
+      const formerParentReads = readsAfterMove.filter(
+        ({ method, path }) =>
+          method === "GET" && new URL(path, baseUrl).pathname === `/api/v2/issues/${hidden.key}`
+      );
+      expect(formerParentReads.map(({ upstream }) => upstream)).toEqual(
+        removal?.ancestors === undefined ? ["a"] : []
+      );
+      const branchReads = readsAfterMove.flatMap(({ method, path, upstream }) => {
         const url = new URL(path, baseUrl);
-        if (method !== "GET" || url.pathname !== `/api/v2/issues/${root.key}/tree` || url.searchParams.get("kind") !== "issue") return [];
+        if (
+          method !== "GET" ||
+          url.pathname !== `/api/v2/issues/${root.key}/tree` ||
+          url.searchParams.get("kind") !== "issue"
+        )
+          return [];
         expect(upstream).toBe("a");
         return [url.searchParams.get("branch") ?? root.key];
       });

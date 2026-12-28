@@ -1621,7 +1621,7 @@ _CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows: a page 
 
 _CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
 
-_CROSS_BUILD_TRANSPORT = "works against the server|W17 prior socket refreshes"
+_CROSS_BUILD_TRANSPORT = "works against the server|Dispatch B removals refresh"
 
 _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
 

@@ -65,6 +65,13 @@ describe("the child branches a live event reads again", () => {
     const signal = new AbortController().signal;
     try {
       cacheChild(3);
+      await readLegacyChildRemovalAncestors(
+        client,
+        { ...removed, payload: { ...removed.payload, ancestors: [] } },
+        signal
+      );
+      expect(read).not.toHaveBeenCalled();
+
       await readLegacyChildRemovalAncestors(client, removed, signal);
       expect(read).toHaveBeenCalledTimes(1);
       expect(read.mock.calls[0]?.[1]).toEqual({ key: "FROM-1" });

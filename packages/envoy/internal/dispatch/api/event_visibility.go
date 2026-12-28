@@ -65,15 +65,13 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
 			return false, fmt.Errorf("decode removal %d ancestors: %w", event.ID, err)
 		}
 		count := len(ancestors)
-		if hidden {
-			ancestors = nil
-		} else {
+		if !hidden {
 			ancestors = slices.DeleteFunc(ancestors, func(key string) bool {
 				project, valid := contracts.IssueProject(key)
 				return !valid || !slices.Contains(viewer.Sees, project)
 			})
 		}
-		if len(ancestors) == 0 {
+		if hidden {
 			delete(fields, "ancestors")
 		} else if len(ancestors) == count {
 			return hidden, nil
