@@ -557,8 +557,12 @@ func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
 
 // Observe records GitHub's answer on resource and returns the reading to publish for it: the
 // answer's reset, or the established window's when the answer is idle or conflicts with it, with
-// the largest used count GitHub named for that exact reset alone. The error says the answer's
-// reset conflicts with the established window.
+// the largest used count and the limit GitHub named for that exact reset alone. The counter keeps
+// no count of a reset that has passed (record), so when GitHub's answer names a passed reset and
+// the reading names that same reset, the reading carries the answer's own used count and limit.
+// When no answer GitHub gave names a count for the reading's reset, Used and Limit are 0: GitHub
+// never names a limit of 0 (CoreBucket, GraphQLBucket), so a limit of 0 says the reading has no
+// count. The error says the answer's reset conflicts with the established window.
 func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -573,6 +577,8 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 	held := Bucket{Reset: reset}
 	if r := ownReset(c.resets[window{installation: installation, counter: resource}], reset); r != nil {
 		held.Used, held.Limit = r.used, r.limit
+	} else if bucket.Used > 0 && bucket.Reset.Equal(reset) {
+		held.Used, held.Limit = bucket.Used, bucket.Limit
 	}
 	if !accepted {
 		return held, fmt.Errorf("conflicting %s rate reading: reset %s does not match established reset %s",
