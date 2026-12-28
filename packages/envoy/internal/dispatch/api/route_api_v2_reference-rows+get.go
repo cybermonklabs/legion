@@ -27,10 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"same 16 documents that read gives them, less a document the caller may not read. limit 1 to 200 (default 20) and " +
 			"offset index that list; {items, total, limit, offset}, and total is null: GET /api/v2/reference-row-count counts " +
 			"the list. Beside the page, node is the issue as GET /api/v2/references answers it, sources each source the page " +
-			"holds rows of, in the order of its first row, as {key, nodes, rows}: nodes counts distinct citing nodes and rows " +
-			"counts all rows of that source admitted for this reader, on the page and after it. more says whether the list " +
-			"holds a row after the page. 404 NOT_FOUND for an issue that does not exist, the caller may not see, or of a " +
-			"project the caller may not read.",
+			"holds rows of, in the order of its first row, as {key, nodes, rows}: nodes and rows count the distinct citing " +
+			"nodes and the rows of that whole source in the list, on earlier pages, on the page and after it. more says " +
+			"whether the list holds a row after the page. 404 NOT_FOUND for an issue that does not exist, the caller may " +
+			"not see, or of a project the caller may not read.",
 		Handler:  s.listReferenceRowsV2,
 		Resource: "reference-rows", Kind: kindCollection,
 		Query: referencedByRowsV2Query{},

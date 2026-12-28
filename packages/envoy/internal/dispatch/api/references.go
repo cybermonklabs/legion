@@ -115,23 +115,6 @@ func (s *server) readReferences(
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
 		}
-		if node.Pin != nil && node.Pin.State == "removed" {
-			if viewerHidesRows(r.Context()) {
-				projectStatusReference(&node, projectSeen(r.Context()))
-			}
-			trees := wantsDisplayTrees(r)
-			prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
-			reader := s.readDisplayTrees(r.Context(), trees)
-			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
-			answer.Node.shape(reader, footnotes, prefixes)
-			reader.resolve()
-			return answer, true
-		}
 	} else {
 		if query.Direction == "out" && ref.Kind == "artifact" {
 			if err := s.deps.Store.Pool.QueryRow(r.Context(), `select id::text from artifacts where ref_key = $1`, query.ID).Scan(&query.ID); err != nil {
@@ -166,7 +149,8 @@ func (s *server) readReferences(
 			return graphReferencesRead{}, false
 		}
 	}
-	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
+	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
+	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
 		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
