@@ -26,9 +26,6 @@ import (
 func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	if s, ok := any(admission.engine).(interface{ UseTaskSynchronize() }); ok {
-		s.UseTaskSynchronize()
-	}
 	const root = "LEGION-898"
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen carries the plan", Rank: "A", HandedOver: true,

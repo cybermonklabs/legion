@@ -6,20 +6,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+var sjsJoinedAfter = []string{sjsJoined, sjsFinished, sjsRetro, sjsSelfHeld, sjsMerging}
+
 const (
-	sjsJoined   = "LEGION-536"
-	sjsNoticed  = "LEGION-542"
-	sjsLater    = "LEGION-543"
-	sjsFinished = "LEGION-544"
+	sjsJoined    = "LEGION-536"
+	sjsNoticed   = "LEGION-542"
+	sjsLater     = "LEGION-543"
+	sjsFinished  = "LEGION-544"
+	sjsRetro     = "LEGION-545"
+	sjsMerging   = "LEGION-546"
+	sjsSelfHeld  = "LEGION-547"
+	sjsRetroHeld = "LEGION-548"
 )
 
 // TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning is review round 3's same-tree case
@@ -37,6 +47,11 @@ const (
 // after the stop as sjsJoined does, and is done before the expiry, which closes it with the tree.
 // sjsLater is created beneath gcParent while the tree lingers: no work of it starts, so the expiry
 // ends none.
+// sjsRetro and sjsMerging join after the stop as sjsJoined does: sjsRetro's retro is open at the
+// deadline and ends after it, and sjsMerging merges on an open pull request. Neither the close that
+// follows the last retro nor the hand-over of the tree's unfinished members ends their work.
+// sjsSelfHeld joins after the stop too and is then held by a stop of its own, so the close takes it.
+// sjsRetroHeld, which the stop marked, is the control of the retro path: it closes once its retro ends.
 func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []struct {
@@ -61,11 +76,16 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 				r.runningMember(sjsJoined, gcParent, "Y9")
 				r.runningMember(sjsNoticed, gcParent, "Y8")
 				r.runningMember(sjsFinished, gcParent, "Y6")
+				r.runningMember(sjsRetro, gcParent, "Y5")
+				r.runningMember(sjsSelfHeld, gcParent, "Y4")
+				r.runningMember(sjsRetroHeld, gcParent, "Y3")
+				r.mergingMember(sjsMerging, gcParent, "Y2")
 				r.board.mu.Lock()
-				r.board.issues[sjsJoined].parent = ""
-				r.board.issues[sjsFinished].parent = ""
+				for _, key := range sjsJoinedAfter {
+					r.board.issues[key].parent = ""
+				}
 				r.board.mu.Unlock()
-				for _, key := range []string{gcSibling, sjsJoined, sjsNoticed, sjsFinished} {
+				for _, key := range []string{gcSibling, sjsJoined, sjsNoticed, sjsFinished, sjsRetro, sjsSelfHeld, sjsRetroHeld, sjsMerging} {
 					if _, err := r.pool.Exec(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
 						values ('LEGION', $1, now(), 'admission')`, key); err != nil {
 						t.Fatalf("open the flow run of %s: %v", key, err)
@@ -84,7 +104,7 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 					payload["legion_label_change"] = "removed"
 				}
 				move := r.board.store(gcParent, "issue.updated", gcPerson, payload)
-				for _, key := range []string{sjsJoined, sjsFinished} {
+				for _, key := range sjsJoinedAfter {
 					if created {
 						r.createAfterStop(key, gcParent, false)
 					} else {
@@ -93,11 +113,22 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 				}
 				r.readAll(r.notices(gcPerson, string(stop.cause), move.Revision, sjsNoticed))
 				r.readAll([]intake.IssueHint{move})
+				var until time.Time
 				for _, stage := range []string{"after the root's stop, which reached the daemon after " + sjsJoined + " joined its tree", "after the daemon's walk",
-					"after the linger's expiry"} {
+					"after the linger's expiry", "after the close that follows the last retro"} {
 					switch stage {
 					case "after the daemon's walk":
 						r.walk()
+					case "after the close that follows the last retro":
+						ended := until.Add(time.Minute)
+						r.endRetro(sjsRetro, ended)
+						r.endRetro(sjsRetroHeld, ended)
+						r.runLingerClose(gcParent, &ended)
+						r.requireRunning(stage, sjsRetro)
+						r.requireRunning(stage, sjsMerging)
+						if removes := r.outbox(sjsRetroHeld)[string(record.OutboxKindWorkspaceRemove)]; removes == 0 {
+							t.Errorf("%s: %s, which the stop marked and whose retro ended after the deadline, has no workspace removal; want the close of it", stage, sjsRetroHeld)
+						}
 					case "after the linger's expiry":
 						r.board.put(sjsLater, "in_progress", gcParent, true)
 						r.readWithAdmission(r.board.store(sjsLater, "issue.created", gcPerson, map[string]any{"key": sjsLater, "title": sjsLater,
@@ -109,7 +140,16 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 						if _, err := r.pool.Exec(t.Context(), `update issues set status = 'done', dispatch_status = 'done' where key = $1`, sjsFinished); err != nil {
 							t.Fatalf("finish %s: %v", sjsFinished, err)
 						}
-						r.expireLinger(gcParent)
+						if _, err := r.pool.Exec(t.Context(), `update issues set stopped_by = key where key = $1`, sjsSelfHeld); err != nil {
+							t.Fatalf("hold %s by its own stop: %v", sjsSelfHeld, err)
+						}
+						r.openRetro(sjsRetro)
+						r.openRetro(sjsRetroHeld)
+						until = r.runLingerClose(gcParent, nil)
+						if removes := r.outbox(sjsSelfHeld)[string(record.OutboxKindWorkspaceRemove)]; removes == 0 {
+							t.Errorf("%s: %s, which joined the tree after the stop and is held by a stop of its own, has no workspace removal; want the linger's close of it", stage, sjsSelfHeld)
+						}
+						r.requireRunning(stage, sjsMerging)
 						if removes := r.outbox(sjsFinished)[string(record.OutboxKindWorkspaceRemove)]; removes == 0 {
 							t.Errorf("%s: %s, which joined the tree after the stop and is done, has no workspace removal; want the linger's close of it", stage, sjsFinished)
 						}
@@ -156,7 +196,7 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 	}
 }
 
-func (r *gcRig) expireLinger(root string) {
+func (r *gcRig) runLingerClose(root string, retrosEnded *time.Time) time.Time {
 	r.t.Helper()
 	var row record.OutboxRow
 	var until time.Time
@@ -164,11 +204,87 @@ func (r *gcRig) expireLinger(root string) {
 		where o.issue = $1 and o.kind = $2 order by o.id desc limit 1`, root, string(record.OutboxKindLingerClose)).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &until); err != nil {
 		r.t.Fatalf("read the linger close of %s: %v", root, err)
 	}
+	now := until.Add(time.Minute)
+	if retrosEnded != nil {
+		var close record.LingerClose
+		if err := json.Unmarshal(row.Payload, &close); err != nil {
+			r.t.Fatalf("read the linger close of %s: %v", root, err)
+		}
+		close.RetrosEnded = retrosEnded
+		payload, err := json.Marshal(close)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		row.Payload, now = payload, retrosEnded.Add(24*time.Hour)
+	}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Clock: func() time.Time { return until.Add(time.Minute) }}, quietLogger(), workflowtest.Core)
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, handlers: []intake.Handler{engine}, engine: engine}
 	if err := runner.execute(r.t.Context(), row); err != nil {
-		r.t.Fatalf("run the linger close of %s past its deadline %s: %v", root, until, err)
+		r.t.Fatalf("run the linger close of %s at %s, past its deadline %s: %v", root, now, until, err)
+	}
+	return until
+}
+
+func (r *gcRig) mergingMember(key, tree, rank string) {
+	r.t.Helper()
+	issue := r.running(key, tree, tree, rank)
+	issue.Phase = phase.Merging
+	putOutboxIssue(r.t, r.pool, r.records, issue)
+	gcClaim(r.t, r.pool, key, tree)
+	r.board.put(key, "in_progress", tree, false)
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: gcRepo, Number: 46,
+			Branch: "legion/" + key, HeadSHA: "head-" + key, Failing: []string{}, MergeState: record.MergeStateClean})
+	}); err != nil {
+		r.t.Fatalf("open the pull request of %s: %v", key, err)
+	}
+}
+
+func (r *gcRig) openRetro(key string) {
+	r.t.Helper()
+	opened := time.Now()
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.MarkRunStarted(ctx, tx, key, 1, gcParent, opened.Add(-time.Hour), false); err != nil {
+			return err
+		}
+		if err := r.records.MarkRetroStarted(ctx, tx, key, 1, opened); err != nil {
+			return err
+		}
+		return r.records.OpenRetroAfterClose(ctx, tx, key, 1, gcParent, opened, opened.Add(workflow.RetroAfterCloseBound),
+			mustClaimToken(r.t, key, claim.RoleImplementer), 0)
+	}); err != nil {
+		r.t.Fatalf("open the retro of %s: %v", key, err)
+	}
+}
+
+func (r *gcRig) endRetro(key string, ended time.Time) {
+	r.t.Helper()
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := r.records.EndRetroAfterClose(ctx, tx, key, 1, ended, record.RetroOutcomePassed, record.RetroEndReport)
+		return err
+	}); err != nil {
+		r.t.Fatalf("end the retro of %s: %v", key, err)
+	}
+}
+
+func (r *gcRig) requireRunning(stage, key string) {
+	r.t.Helper()
+	if closes, removes := r.treeCloses(key), r.outbox(key)[string(record.OutboxKindWorkspaceRemove)]; closes != 0 || removes != 0 {
+		r.t.Errorf("%s: %s, which joined the tree after the stop, has %d tree_close rows and %d workspace removals; want none", stage, key, closes, removes)
+	}
+	if open := r.openFlowRuns(key); open != 1 {
+		r.t.Errorf("%s: %s has %d open flow runs, want its one run kept", stage, key, open)
+	}
+	if state := r.implementerState(key); state != "working" {
+		r.t.Errorf("%s: the implementer claim of %s stands %q, want it working", stage, key, state)
+	}
+	var handed int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from handovers where issue = $1`, key).Scan(&handed); err != nil {
+		r.t.Fatalf("read the hand-overs of %s: %v", key, err)
+	}
+	if got := readIssue(r.t, r.pool, key); handed != 0 || got == nil || got.Generation != 1 || got.StoppedBy != "" {
+		r.t.Errorf("%s: %s has %d hand-overs and stands as %+v; want none, at generation 1 with no stop", stage, key, handed, got)
 	}
 }
 

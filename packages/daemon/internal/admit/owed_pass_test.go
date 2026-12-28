@@ -275,18 +275,32 @@ func TestAReachedStopOwesItsAdmissionPass(t *testing.T) {
 	seedSlottedInPhase(t, pool, testProject, running, "A", phase.Planning, nil)
 	seedWaiting(t, pool, inventoryRoot, "B")
 	seedNoRankRoute(t, pool)
+	if !holdsSlot(t, pool, running) {
+		t.Fatalf("premise: %s holds no admission slot before the stop; want it holding one", running)
+	}
 	fact := intake.StopReached{Issue: running, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}
 	applyUnsettled(t, pool, "dispatch", "stop-reached", fact, admission.engine, admission)
 
-	if got := issue(t, pool, running); got.StoppedBy != fact.By || holdsSlot(t, pool, running) {
-		t.Fatalf("premise: the remote stop must mark %s and release its slot; got %+v", running, got)
+	if got := issue(t, pool, running); got.StoppedBy != fact.By {
+		t.Fatalf("premise: the remote stop must mark %s; got %+v", running, got)
 	}
-	if owed, paid := owedCounts(admission); reads.live != 0 || owed != 1 || paid != 0 || holdsSlot(t, pool, inventoryRoot) {
-		t.Fatalf("the stop read %d live sets, owed %d and paid %d passes; want no project read, one owed pass and no admission yet",
-			reads.live, owed, paid)
+	if owed, paid := owedCounts(admission); reads.live != 0 || owed != 1 || paid != 0 || !holdsSlot(t, pool, running) || holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("the stop read %d live sets, owed %d and paid %d passes, %s holding a slot %t; want no project read, one owed pass, "+
+			"the slot still held and no admission yet", reads.live, owed, paid, running, holdsSlot(t, pool, running))
 	}
-	if n := settleOwedPasses(t, pool, admission); n != 1 || !holdsSlot(t, pool, inventoryRoot) {
-		t.Fatalf("%d owed passes after the stop; want one that admits %s", n, inventoryRoot)
+	if n := settleOwedPasses(t, pool, admission); n != 1 || holdsSlot(t, pool, running) || !holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("%d owed passes after the stop, %s holding a slot %t; want one that releases its slot and admits %s", n, running, holdsSlot(t, pool, running), inventoryRoot)
+	}
+	if owed, paid := owedCounts(admission); owed != 1 || paid != 1 || len(slots(t, pool)) != 1 || settleOwedPasses(t, pool, admission) != 0 {
+		t.Fatalf("after the settlement, owed %d and paid %d, %d slots held; want the one pass paid once, one slot held and nothing left to settle",
+			owed, paid, len(slots(t, pool)))
+	}
+
+	applyUnsettled(t, pool, "dispatch", "stop-reached-again", fact, admission.engine, admission)
+	settleOwedPasses(t, pool, admission)
+	if holdsSlot(t, pool, running) || !holdsSlot(t, pool, inventoryRoot) || len(slots(t, pool)) != 1 {
+		t.Fatalf("after the stop of %s came again and its passes settled, %s holds a slot %t and %s %t, %d slots held; want %s to keep the slot it took",
+			running, running, holdsSlot(t, pool, running), inventoryRoot, holdsSlot(t, pool, inventoryRoot), len(slots(t, pool)), inventoryRoot)
 	}
 }
 

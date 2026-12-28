@@ -825,10 +825,14 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 	if err != nil {
 		return intake.Result{}, err
 	}
+	spared, err := record.SparedThroughLinger(ctx, tx, root)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	var closing []record.Issue
 	var keys []string
 	for _, member := range members {
-		if left[member.Key] {
+		if left[member.Key] && !leftRunning(spared, member) {
 			closing, keys = append(closing, member), append(keys, member.Key)
 		}
 	}
