@@ -899,6 +899,16 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 	return valid && millis <= now.Add(daemonCleanStopSkew).UnixMilli() && daemonCaller(r)
 }
 
+var errOutsideTheDaemonsProject = errors.New("the registration names a project other than the Legion daemon's")
+
+// daemonStopsWithin answers whether a Legion daemon's clean stop may remove entry: a registration
+// whose projects are exactly the daemon's one project, or one that names no project (a session
+// registered without a broker token).
+func daemonStopsWithin(r *http.Request, entry session.SessionEntry) bool {
+	caller, _ := brokerCaller(r)
+	return len(entry.Projects) == 0 || slices.Equal(entry.Projects, caller.Projects)
+}
+
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
@@ -911,7 +921,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			return
 		}
 		moment, named, valid := notRegisteredAfter(r)
-		if !daemonCleanStop(r, moment, valid, time.Now()) {
+		caller, _ := brokerCaller(r)
+		daemonStop := daemonCleanStop(r, moment, valid, time.Now()) && caller.Session != sessionID
+		if !daemonStop {
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 				return
@@ -928,6 +940,17 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
+		if daemonStop {
+			stored, found, err := d.sessions.StoredByWriter(ctx, sessionID)
+			if err != nil {
+				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+				return
+			}
+			if !found || !daemonStopsWithin(r, stored) {
+				writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
+				return
+			}
+		}
 		_, entryErr := d.sessions.Get(sessionID)
 		held := entryErr == nil
 		recordStop := func() {
@@ -940,6 +963,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 		}
 		copyScope := func(ctx context.Context, stopping session.Stopping) error {
+			if daemonStop && !daemonStopsWithin(r, stopping.Entry) {
+				return errOutsideTheDaemonsProject
+			}
 			err := d.known.RecordStopScopeWithin(ctx, sessionID, stopping, sentSeries(d.checkCounters.RecordWrites, "term", "clean_stop"))
 			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) {
 				logger.Warn("listener could not copy a stopping session's scope onto its known-session record; the stop is answered as failed and deletes nothing",
@@ -948,6 +974,10 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			return err
 		}
 		outcome, err := d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
+		if errors.Is(err, errOutsideTheDaemonsProject) {
+			writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
+			return
+		}
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return

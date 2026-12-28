@@ -9,6 +9,10 @@ body: |-
   finished list again: a restore brings the bucket back, or a rerun of the provisioning Job's
   `envoy-infra topology apply` makes it again and Dispatch then writes the list. Dispatch does
   not make a missing bucket.
+  A Legion daemon's clean stop of another session (`DELETE /v1/sessions/<session>` naming
+  `if_not_registered_after`) now removes only a registration whose projects are exactly the
+  daemon's one project, or one that names no project; any other gets `403`, as a token gets for
+  acting as another session.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: INFRA-9386

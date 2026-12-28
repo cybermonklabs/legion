@@ -455,7 +455,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 	}{
 		{"before the first read", privateRigOptions{unread: true}, func() {}},
 		{"past the stale bound", privateRigOptions{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }}, func() {
-			offset.Store(int64(privateProjectsStale + time.Minute))
+			offset.Store(int64(documentedStaleBound + time.Minute))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -538,7 +538,7 @@ func TestARegistrationRenewsNoClaimOfAnUnnamedProjectWhileItCannotReadThePrivate
 				rig.makePrivate(t, "PRIV")
 			}
 			if row.blind {
-				offset.Store(int64(privateProjectsStale + time.Minute))
+				offset.Store(int64(documentedStaleBound + time.Minute))
 				if projects, ok := rig.private.current(); ok {
 					t.Fatalf("control: past the stale bound the copy still holds a list it may act on: %v", projects)
 				}
@@ -766,6 +766,16 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 // than read privateProjectsUnknown, so a change of the production constant fails them.
 const wantUnknownReason = "private_projects_unknown"
 
+// documentedStaleBound is how long a listener keeps serving its last synced listing after a read
+// fails, and documentedUnknownLine the WARN line it logs while it holds no list, as
+// deploy/README.md's "Private projects rollout" states them. The tests spell them here rather
+// than read privateProjectsStale and privateProjectsUnknownLine, so a change of either production
+// constant fails them.
+const (
+	documentedStaleBound  = 30 * time.Second
+	documentedUnknownLine = "listener holds no list of private projects it may act on"
+)
+
 func TestAColdListenerHoldsUnnamedProjectsUnknownUntilASyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
@@ -961,7 +971,7 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	if refused, err := hold.topicRefused(privIntruder, privTopic); !refused || err != nil {
 		t.Errorf("a hold made before PRIV became private judged its topic as %v, %v", refused, err)
 	}
-	now = now.Add(privateProjectsStale + time.Nanosecond)
+	now = now.Add(documentedStaleBound + time.Nanosecond)
 	if refusal := hold.roleRefusal(privRole); refusal == nil || refusal.status != http.StatusServiceUnavailable {
 		t.Errorf("a hold outliving its list did not refuse with 503: %+v", refusal)
 	}
@@ -997,7 +1007,13 @@ func TestAPrivateHoldRenewsOnlyWhatTheListShowsAndFreesOnlyWhatItRefuses(t *test
 			t.Errorf("with the list read, %s: keeps %t renews %t, want keeps %t renews %t", role, got.keeps, got.renews, want.keeps, want.renews)
 		}
 	}
-	now = now.Add(privateProjectsStale + time.Nanosecond)
+	now = now.Add(documentedStaleBound)
+	for role, want := range read {
+		if got := judge(role); got != want {
+			t.Errorf("at the stale bound, %s: keeps %t renews %t, want keeps %t renews %t", role, got.keeps, got.renews, want.keeps, want.renews)
+		}
+	}
+	now = now.Add(time.Nanosecond)
 	blind := map[string]verdict{
 		privRole:                         {true, false},
 		"legion-pub-pub-4-architect":     {true, false},
