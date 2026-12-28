@@ -130,7 +130,8 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 // less base, is below a tenth of the base's mean, or below v1PairSmallMS for a list that fits in one
 // block. A list that does not pass is read once more, and that reading alone counts. At
 // v1PairIssues the list of one priority is held to the same rule on its full time. At Tenfold's size
-// a list the base does not answer whole is read no further.
+// a list the base does not answer whole is read no further. The lists of the largest priority are read
+// again once one project is private, when each answer hides that project's keys from its reader.
 //
 // It runs in the load test's Job alone (issue-list-run.sh v1-tenfold), which names the servers.
 //
@@ -156,7 +157,20 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 				small = 20
 			}
 			priority := v1Query("advances", corpus.Priorities[0].ID)
-			for _, form := range []v1ListForm{
+			readForms := func(forms []v1ListForm) {
+				for _, form := range forms {
+					if tenfold && !pair.baseAnswersWhole(t, form) {
+						continue
+					}
+					if again := pair.read(t, form, 1); again > 0 {
+						form.reads = again
+						if pair.read(t, form, 2) > 0 {
+							t.Errorf("%s: %s takes more time than the base's twice", profile, form.name)
+						}
+					}
+				}
+			}
+			readForms([]v1ListForm{
 				{name: "all issues", reads: 20},
 				{name: "open=true", query: "open=true", reads: 20},
 				{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20},
@@ -167,17 +181,16 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 				{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
 				{name: "the smallest project", query: v1Query("project", smallestProject(t, corpus)), reads: small},
 				{name: "pinned=true", query: "pinned=true", reads: small},
-			} {
-				if tenfold && !pair.baseAnswersWhole(t, form) {
-					continue
-				}
-				if again := pair.read(t, form, 1); again > 0 {
-					form.reads = again
-					if pair.read(t, form, 2) > 0 {
-						t.Errorf("%s: %s takes more time than the base's twice", profile, form.name)
-					}
-				}
+			})
+			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = (
+				select project_key from issues where project_key <> $1 group by 1 order by count(*) desc, 1 limit 1)`, corpus.LargestProject); err != nil {
+				t.Fatalf("make the second largest project private: %v", err)
 			}
+			readForms([]v1ListForm{
+				{name: "the largest priority, one project private", query: priority, reads: 20, fullTime: !tenfold},
+				{name: "the largest priority, open=true, one project private", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
+				{name: "advances=any, one project private", query: "advances=any", reads: 20},
+			})
 		})
 	}
 	writeV1Report(t, "pairs.md", report.String())

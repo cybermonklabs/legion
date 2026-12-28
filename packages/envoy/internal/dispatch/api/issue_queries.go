@@ -894,10 +894,7 @@ func (s *server) finishIssueListing(w http.ResponseWriter, r *http.Request, issu
 			roster.judge(&issues[index], now)
 		}
 	}
-	if err := projectIssueSummaries(r.Context(), s.deps.Store.Pool, issues); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
+	projectIssueSummaries(r.Context(), issues)
 	return true
 }
 

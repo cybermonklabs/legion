@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -963,6 +964,9 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 // stream_end=database, while the base answers 500 or, where it streams the listing too, cuts its
 // own body in the same way.
 //
+// A reader who does not see one project reads the lists and a page of each beside the base, and no
+// answer names an issue of that project as a parent or as the source of a priority.
+//
 // It has two negative controls. One changes the title of an issue a present case lists between the
 // two reads, and requires the comparison to name that case and the changed title. The other takes
 // every due date away, and requires equal bodies and the member check to name due_date alone.
@@ -1070,6 +1074,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	t.Run("listings that fill the stream's blocks with no listener", func(t *testing.T) {
 		pair.compareRoutedBlocks(t, database, "unknown", "role:nobody", &tally)
 	})
+	t.Run("a reader who does not see every project", func(t *testing.T) { compareV1HiddenProject(t, pair, database, corpus, &tally) })
 	t.Logf("%s: the head streamed %d of its comparison answers (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
 	tally.report(t, "the issue list of /api/v1 over "+profile.String())
 	if empty := tally.members.empty(); len(empty) > 0 {
@@ -1078,6 +1083,51 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	t.Run("the negative control: no issue has a due date", func(t *testing.T) {
 		v1NoDueDateControl(t, pair, database, tally.members)
 	})
+}
+
+func compareV1HiddenProject(t *testing.T, pair *v1Pair, database *store.Store, corpus issuelistseed.Corpus, tally *v1Tally) {
+	t.Helper()
+	ctx := context.Background()
+	private, login := corpus.PrivateProject, corpus.Outsider
+	if private == "" {
+		login = corpus.PinnedBy
+		if err := database.Pool.QueryRow(ctx, `
+			select above.project_key from issues i join issues above on above.key = i.parent_key
+			where above.project_key not in (i.project_key, $1) group by 1 order by count(*) desc, 1 limit 1`, corpus.LargestProject).Scan(&private); err != nil {
+			t.Fatalf("find a project with children in another one: %v", err)
+		}
+		execV1(t, database, "make "+private+" private", `update projects set visibility = 'private' where key = $1`, private)
+	}
+	var parents, sources int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) filter (where above.project_key = $1), count(*) filter (where source.project_key = $1)
+		from issues i join issue_resolved r on r.issue_key = i.key
+		left join issues above on above.key = i.parent_key left join issues source on source.key = r.priority_source
+		where i.project_key <> $1`, private).Scan(&parents, &sources); err != nil {
+		t.Fatalf("count what %s gives the issues of other projects: %v", private, err)
+	}
+	if parents == 0 || sources == 0 {
+		t.Fatalf("%s holds the parent of %d issues of other projects and the priority of %d, want some of each", private, parents, sources)
+	}
+	priority := v1Query("advances", corpus.Priorities[0].ID)
+	for _, query := range []string{
+		"", "order=rank", "open=true", v1Query("project", corpus.LargestProject), v1Query("parent", corpus.ParentOf20),
+		priority, priority + "&open=true", "advances=any", "limit=250", "order=rank&limit=250", priority + "&limit=250",
+	} {
+		c := v1CompareCase{name: "a reader who does not see " + private + ": " + cmp.Or(query, "every issue"), query: query, derived: true}
+		for _, read := range c.reads() {
+			read.login = login
+			tally.expected++
+			compared := pair.compareList(t, read, nil)
+			tally.add(compared)
+			for _, member := range []string{"parent", "priority_from"} {
+				if named := []byte(`"` + member + `":"` + private + `-`); bytes.Contains(compared.head.body, named) {
+					t.Errorf("%s as %s: the head names an issue of %s as %s", read.name, login, private, member)
+				}
+			}
+		}
+	}
+	t.Logf("%s reads without %s, which holds the parent of %d issues of other projects and the priority of %d", login, private, parents, sources)
 }
 
 type v1RosterNeed struct {
