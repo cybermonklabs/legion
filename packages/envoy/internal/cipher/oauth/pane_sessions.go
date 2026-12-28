@@ -134,13 +134,13 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // pilot, and one whose exchange entry names no person or gives a job list, whose panes paneDecision
 // would refuse every trade, ErrMachineRefused; and a session that is another caller's own, a Legion
 // daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another machine's
-// or the actor pilot's), exchange.ErrSessionInvalid, in the words the pod-session registration
-// refuses such a name in. Only a name none of those refuses is read for who holds it: one whose
-// live session binding an identity acting for another person than the machine's holds is refused
-// heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store then binds the name to the
-// person the machine's entry names, and a name that belongs to another person is its
-// *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name bound before
-// names were bound to a person belongs to the person its machine's entry names now (panePerson).
+// or the actor pilot's), exchange.ErrSessionInvalid. Only a name none of those refuses is read for
+// who holds it: one whose live session binding an identity acting for another person than the
+// machine's holds is refused heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store
+// then binds the name to the person the machine's entry names, and a name that belongs to another
+// person is its *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name
+// bound before names were bound to a person belongs to the person its machine's entry names now
+// (panePerson).
 func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
@@ -234,11 +234,9 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 // (oauthstore.Store.PaneSessionRegistered), which only M's daemon, presenting M's own machine
 // token, can have written (POST /v1/oauth/exchange/pane-sessions), only while an exchange entry
 // lists M, names a person and gives no job list, only when no exchange entry fixes S, and only
-// while that person is the one S belongs to: once S records a person (pane_session_registrars), a
-// registration M wrote while its entry named another person admits nothing after the entry is
-// changed. A name bound before names were bound to a person, which records none, belongs to the
-// person its machine's entry names now, so no person is compared for it. Its claims are a sandbox
-// session's, built from that entry as the entry's own decision grants it
+// while that person is the one S belongs to: a registration M wrote while its entry named another
+// person admits nothing once the entry is changed. Its claims are a sandbox session's, built from
+// that entry as the entry's own decision grants it
 // (exchange.Claims.Grant): the session S, held under M's principal, the entry's person, the named
 // scope and the entry's project, and never LegionStatus or IssueCreate, which only M's own session
 // carries, nor an Instance or a launcher credential. So a pane holds neither M's machine token nor
