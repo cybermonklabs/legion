@@ -2,14 +2,18 @@ import { createHash, randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 import { comparableLines, PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
-import { addCardMark, mark } from "@legion/envoy-client/host/card-correlation"
+import { addCardMarks, heldByMarks, marksOf } from "@legion/envoy-client/host/card-correlation"
 import {
   attemptKey,
+  findRepeat,
   type HandledIdentity,
-  identitiesMatch,
+  heldAs,
+  repeats,
+  STILL_HELD,
 } from "@legion/envoy-client/host/identity"
 import {
   type Binding,
+  type DurableEffect,
   type DurableReceipt,
   DurableReceiptSchema,
   type HostRead,
@@ -62,6 +66,8 @@ export interface ClaudeHostRecords extends HostFileRecords {
     words?: string,
   ): Promise<HostWrite>
   findChangedRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
+  /** The row under `uuid`, unless it is the card of another message. */
+  findNamedRow(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
   listLegacyRows(): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
@@ -75,6 +81,8 @@ function holdsWords(row: ClaudeRecordRow, { contentDigest }: PersonRowAttributio
   return contentDigest === undefined || contentDigest === personContentDigest(row.text)
 }
 
+const KEEPER_ROWS_PER_SAVE = 128
+
 export function awaitsRow({ uuid, runId, queueOutcome }: PersonRowAttribution): boolean {
   return uuid === runId && queueOutcome !== "refused"
 }
@@ -83,7 +91,7 @@ function quotedNotes(rows: readonly ClaudeRecordRow[]): ReadonlyMap<string, Quot
   const quoted = new Map<string, QuotedMessage>()
   const notes: ClaudeRecordRow[] = []
   for (const row of rows) {
-    if (row.noteAt !== undefined && row.mark === undefined) notes.push(row)
+    if (row.noteAt !== undefined && row.marks === undefined) notes.push(row)
     for (const quote of row.quotes?.toReversed() ?? []) {
       const digest = personContentDigest(quote.text)
       const note = notes.findLast(({ uuid, text }) => {
@@ -120,13 +128,13 @@ function unnamedNoteRow(
   const saved = [...notes]
   const quoted = quotedNotes(rows)
   for (const [index, [attempt, { person, at }]] of saved.entries()) {
-    const ended = view.handledByIdentity.get(attempt)?.outcome.kind
+    const ended = view.completionByAttempt.get(attempt)?.outcome.kind
     if (!awaitsRow(person) || (ended !== undefined && ended !== "stop-not-known")) continue
     const later = saved.slice(index + 1)
     const written = rows.filter(
       (each) =>
         each.noteAt !== undefined &&
-        each.mark === undefined &&
+        each.marks === undefined &&
         !held.has(each.uuid) &&
         (quoted.get(each.uuid)?.messageId ?? person.id) === person.id &&
         holdsWords(each, person),
@@ -279,6 +287,31 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     return { person, exact, changed: exact === undefined ? carrying[0] : undefined }
   }
 
+  function personRow(
+    view: RecordView,
+    rows: readonly ClaudeRecordRow[],
+    next: HandledIdentity,
+    asOf: number,
+  ) {
+    const accepted = new Map<string, HandledIdentity>()
+    for (const { record } of view.records) {
+      if (record?.kind !== "person-row") continue
+      const { identity } = record.payload
+      const key = attemptKey(identity)
+      if (key !== undefined && repeats(heldAs(identity, STILL_HELD), next, asOf))
+        accepted.set(key, identity)
+    }
+    return findRepeat(
+      [...accepted.values()].flatMap((identity) => {
+        const { person, exact: row } = attributedRow(view, rows, identity)
+        return person === undefined || row === undefined ? [] : [{ identity, person, row }]
+      }),
+      ({ identity, row }) => heldAs(identity, row.at ?? now()),
+      next,
+      asOf,
+    )
+  }
+
   function savePerson(
     identity: HandledIdentity,
     attribution: PersonRowAttribution,
@@ -302,21 +335,20 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     journal,
     steps: options.steps,
     ...(keeper === undefined ? {} : { confirmRecords }),
-    async findRow(address, identity) {
+    async findRow(address, identity, asOf) {
       const view = await records.read(address)
       if (view.kind === "unavailable") return view
       const snapshot = await scanner.read()
       if (snapshot.kind !== "found") return snapshot
-      if (identity.person !== undefined) {
-        if (view.kind !== "found") return { kind: "absent" }
-        const { person, exact } = attributedRow(view.value, snapshot.value.rows, identity)
-        if (person !== undefined && exact !== undefined) {
-          const named = { ...person, uuid: exact.inputUuid }
-          if (awaitsRow(person)) {
-            const saved = await savePerson(identity, { ...named, queueOutcome: "queued" })
+      if (view.kind === "found") {
+        const shown = personRow(view.value, snapshot.value.rows, identity, asOf)
+        if (shown !== undefined) {
+          const named = { ...shown.person, uuid: shown.row.inputUuid }
+          if (awaitsRow(shown.person)) {
+            const saved = await savePerson(shown.identity, { ...named, queueOutcome: "queued" })
             if (saved.kind !== "committed") return saved
           }
-          return { kind: "found", value: { ...exact.reference, person: named } }
+          return { kind: "found", value: { ...shown.row.reference, person: named } }
         }
       }
       const metadata = view.kind === "found" ? view.value.records[0] : undefined
@@ -328,68 +360,91 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       }
       const secret = kind === "file-metadata" ? payload?.secret : undefined
       if (secret === undefined) return { kind: "absent" }
-      const expected = mark(identity, secret)
       const { rows } = snapshot.value
+      const wanted = new Set(marksOf(identity, secret))
+      const marked = rows.filter((row) => row.marks?.some((mark) => wanted.has(mark)))
       const found =
-        rows.find((row) => row.mark === expected) ??
-        rows.find(
-          ({ at, card }) =>
-            card !== undefined &&
-            at !== undefined &&
-            at < recordedAt &&
-            identitiesMatch(card.identity, identity),
+        findRepeat(
+          marked,
+          ({ marks = [], at = now() }) => heldByMarks(marks, secret, at),
+          identity,
+          asOf,
+        ) ??
+        findRepeat(
+          rows.flatMap(({ at, card, reference }) =>
+            card === undefined || at === undefined || at >= recordedAt
+              ? []
+              : [{ at, card, reference }],
+          ),
+          ({ at, card }) => heldAs(card.identity, at),
+          identity,
+          asOf,
         )
       return found === undefined ? { kind: "absent" } : { kind: "found", value: found.reference }
     },
-    async confirmRow(address, row) {
-      const snapshot = await scanner.confirm(row)
+    async confirmRows(address, rows) {
+      const snapshot = await scanner.confirm(rows)
       if (snapshot.kind !== "found") return snapshot
-      const present = snapshot.value.rows.find((candidate) => sameRow(candidate.reference, row))
-      if (
-        present === undefined ||
-        (row.person !== undefined &&
-          (present.inputUuid !== row.person.uuid || !holdsWords(present, row.person)))
-      ) {
-        return unavailable(new Error("Claude row is not a complete eligible conversation input"))
-      }
-      const location = row.location
-      if (location.kind !== "bytes")
-        return unavailable(new Error("Claude row confirmation requires exact bytes"))
-      let receipt: DurableReceipt
-      if (keeper === undefined)
-        receipt = {
-          binding: address,
-          journal: row.journal,
-          frontier: location,
-          fence: { kind: "local" },
-        }
-      else {
-        const current = await keeperCapability()
-        if (current.kind !== "ready") return { kind: "unavailable", reason: current.reason }
-        if (current.incarnation !== row.journal.incarnation)
-          return unavailable(new Error("Claude transcript incarnation changed before save"))
-        const saved = await keeper.save({ rows: [row] })
-        if (saved.kind !== "committed") return { kind: "unavailable", reason: saved.reason }
-        const exact = saved.receipts[0]
-        const savedRow = saved.rows[0]
+      const shown: { readonly row: RowReference; readonly seenAt: ClaudeRecordRow["at"] }[] = []
+      for (const row of rows) {
+        const present = snapshot.value.rows.find((candidate) => sameRow(candidate.reference, row))
         if (
-          saved.generation !== current.generation ||
-          saved.owner !== current.owner ||
-          saved.rows.length !== 1 ||
-          savedRow === undefined ||
-          !sameRow(savedRow, row) ||
-          exact === undefined ||
-          !DurableReceiptSchema.safeParse(exact).success ||
-          !receiptCoversRow(exact, row) ||
-          exact.fence.kind !== "keeper" ||
-          exact.fence.generation !== current.generation ||
-          exact.fence.owner !== current.owner
+          present === undefined ||
+          (row.person !== undefined &&
+            (present.inputUuid !== row.person.uuid || !holdsWords(present, row.person)))
         ) {
-          return unavailable(new Error("Claude keeper returned a different conversation receipt"))
+          return { kind: "absent" }
         }
-        receipt = exact
+        shown.push({ row, seenAt: present.at })
       }
-      return { kind: "found", value: { kind: "conversation", row, receipt, confirmedAt: now() } }
+      if (keeper === undefined) {
+        return {
+          kind: "found",
+          value: shown.map(({ row, seenAt }) => ({
+            kind: "conversation",
+            row,
+            receipt: {
+              binding: address,
+              journal: row.journal,
+              frontier: row.location,
+              fence: { kind: "local" },
+            },
+            confirmedAt: now(),
+            seenAt,
+          })),
+        }
+      }
+      const current = await keeperCapability()
+      if (current.kind !== "ready") return { kind: "unavailable", reason: current.reason }
+      if (rows.some((row) => current.incarnation !== row.journal.incarnation))
+        return { kind: "absent" }
+      const effects: DurableEffect[] = []
+      for (let start = 0; start < shown.length; start += KEEPER_ROWS_PER_SAVE) {
+        const group = shown.slice(start, start + KEEPER_ROWS_PER_SAVE)
+        const saved = await keeper.save({ rows: group.map(({ row }) => row) })
+        if (saved.kind !== "committed") return { kind: "unavailable", reason: saved.reason }
+        for (const [index, { row, seenAt }] of group.entries()) {
+          const exact = saved.receipts[index]
+          const savedRow = saved.rows[index]
+          if (
+            saved.generation !== current.generation ||
+            saved.owner !== current.owner ||
+            saved.rows.length !== group.length ||
+            savedRow === undefined ||
+            !sameRow(savedRow, row) ||
+            exact === undefined ||
+            !DurableReceiptSchema.safeParse(exact).success ||
+            !receiptCoversRow(exact, row) ||
+            exact.fence.kind !== "keeper" ||
+            exact.fence.generation !== current.generation ||
+            exact.fence.owner !== current.owner
+          ) {
+            return unavailable(new Error("Claude keeper returned a different conversation receipt"))
+          }
+          effects.push({ kind: "conversation", row, receipt: exact, confirmedAt: now(), seenAt })
+        }
+      }
+      return { kind: "found", value: effects }
     },
   })
 
@@ -409,6 +464,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       ) {
         return unavailable(new Error("Legacy recovery requires an explicit source checkpoint"))
       }
+      const rows: RowReference[] = []
       for (const record of imports) {
         if (record.kind !== "completion") continue
         if (record.payload.confirmation !== "confirmed")
@@ -426,12 +482,13 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
             new Error("Legacy recovery row is not in the complete current transcript"),
           )
         }
-        const confirmed = await records.confirmRow(binding, effect.row)
-        if (confirmed.kind !== "found")
-          return confirmed.kind === "unavailable"
-            ? confirmed
-            : unavailable(new Error("Legacy recovery row is not confirmed"))
+        rows.push(effect.row)
       }
+      const confirmed = await records.confirmRows(binding, rows)
+      if (confirmed.kind !== "found")
+        return confirmed.kind === "unavailable"
+          ? confirmed
+          : unavailable(new Error("Legacy recovery row is not confirmed"))
       return records.recoverLegacyRecords(imports)
     },
     async prepareCard(identity, content) {
@@ -440,7 +497,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       try {
         const metadata = await records.ensureMetadata()
         return metadata.kind === "found"
-          ? { kind: "found", value: addCardMark(content, mark(identity, metadata.value.secret)) }
+          ? { kind: "found", value: addCardMarks(content, identity, metadata.value.secret) }
           : metadata
       } catch (error) {
         return unavailable(error)
@@ -511,6 +568,15 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         ? { kind: "absent" }
         : { kind: "found", value: changed.reference }
     },
+    async findNamedRow(identity, uuid) {
+      const snapshot = await scanner.read()
+      if (snapshot.kind !== "found") return snapshot
+      const row = snapshot.value.rows.find(({ inputUuid }) => inputUuid === uuid)
+      return row === undefined ||
+        (row.card !== undefined && !repeats(heldAs(row.card.identity, STILL_HELD), identity, now()))
+        ? { kind: "absent" }
+        : { kind: "found", value: row.reference }
+    },
     async listLegacyRows() {
       const snapshot = await scanner.read()
       if (snapshot.kind !== "found") return snapshot
@@ -538,7 +604,8 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
             candidate !== undefined &&
             !rows.some(
               (row) =>
-                sameRow(row.row, candidate.reference) && identitiesMatch(row.identity, identity),
+                sameRow(row.row, candidate.reference) &&
+                repeats(heldAs(row.identity, STILL_HELD), identity, now()),
             )
           ) {
             rows.push({ row: { ...candidate.reference, person: attribution }, identity })

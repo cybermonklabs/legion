@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test"
+import { createHash } from "node:crypto"
 import {
   appendFileSync,
   mkdirSync,
@@ -8,11 +9,16 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs"
+import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
-import type { ConfirmedHostRecords, HostRead } from "@legion/envoy-client/host/records"
-import { recordsConformance } from "@legion/envoy-client/test/host-records-conformance"
+import type { HostRead, RowReference } from "@legion/envoy-client/host/records"
+import {
+  recordsConformance,
+  repeatLineConformance,
+} from "@legion/envoy-client/test/host-records-conformance"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { fitArgument } from "../src/codex/codex-cli"
 import {
@@ -27,14 +33,19 @@ import {
   putInbox,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
+import { blockedPaths } from "./blocked-paths"
 import {
   compacted,
   type HistoryBase,
   hookContextRow,
   inputRows,
+  type Rollout,
+  toolResultRow,
   typedRows,
+  userRow,
   writeRollout,
 } from "./codex-record-fixture"
 
@@ -50,18 +61,19 @@ afterEach(async () => {
   for (const records of stores.splice(0)) await records.close()
 })
 
-function homes() {
+function homes(now: () => number = () => 3) {
   const root = scratch()
   const home = join(root, "codex-home")
   const state = join(root, "plugin-data")
   for (const directory of [home, state]) mkdirSync(directory)
-  const open = (thread: string): CodexHostRecords => {
+  const open = (thread: string, transcriptPath?: () => string | null): CodexHostRecords => {
     const records = createCodexHostRecords({
       binding: { sessionId: thread, journalId: thread },
       codexHome: home,
       stateDirectory: state,
       steps: hostFileSteps(),
-      now: () => 3,
+      now,
+      ...(transcriptPath === undefined ? {} : { transcriptPath }),
     })
     stores.push(records)
     return records
@@ -107,6 +119,28 @@ test("a row names the exact rollout and bytes that hold it, also behind a go-bac
   expect(line.indexOf("\n")).toBe(line.length - 1)
   expect(JSON.stringify(JSON.parse(line).payload)).toContain(JSON.stringify(card))
   expect(found(await records.confirmRow(binding, row)).row).toEqual(row)
+})
+
+test("a found row that then changed is absent, and one whose rollout is gone is unavailable", async () => {
+  const { home, open } = homes()
+  const records = open(THREAD)
+  const binding = { sessionId: THREAD, journalId: THREAD }
+  const card = async (words: string) => {
+    const identity = mail(THREAD, words)
+    return { identity, text: found(await records.prepareCard(identity, cardOf(words))) }
+  }
+  const first = await card("the build is green")
+  const second = await card("the tests are green")
+  const rollout = writeRollout(home, { thread: THREAD, made: 1 })
+  rollout.append(...inputRows(first.text), ...inputRows(second.text))
+  const changed = found(await records.findRow(binding, first.identity))
+  const whole = readFileSync(rollout.path, "utf8")
+  writeFileSync(rollout.path, whole.replaceAll("the build is green", "the build is GREEN"))
+  expect(await records.confirmRow(binding, changed)).toEqual({ kind: "absent" })
+
+  const kept = found(await records.findRow(binding, second.identity))
+  unlinkSync(rollout.path)
+  expect((await records.confirmRow(binding, kept)).kind).toBe("unavailable")
 })
 
 test("a fork imports the marked card its source was shown, though the mark was made with another secret", async () => {
@@ -257,6 +291,94 @@ test("a label that names a message this session never accepted shows nothing", a
   expect(await records.findRow(PERSON, attemptOf(1))).toEqual({ kind: "absent" })
 })
 
+test("the words of a message in a hook context name no other message, whether they quote its label or its card", async () => {
+  const { home, state, open } = homes()
+  const records = open(THREAD)
+  const quotedPost = { ...attemptOf(1), person: { ...attemptOf(1).person, id: "message-2" } }
+  await accept(records, [
+    [attemptOf(1), 0],
+    [quotedPost as HandledIdentity, 0],
+  ])
+  const card = "envoy:\n  id: evt-quoted\n  from: ses_peer\n  message: quoted words"
+  const item = {
+    content: `Look at this:\n\nA person wrote to you from Dispatch (message message-2, attempt 1):\nShip it.\n\n${card}`,
+    dispatchMessageId: "message-1",
+    dispatchAttempt: 1,
+  }
+  const rollout = writeRollout(home, { thread: THREAD, made: 1 })
+  rollout.append(hookContextRow(inboxContext([item])))
+  const look = async () => ({
+    own: (await records.findRow(PERSON, attemptOf(1))).kind,
+    quotedPost: (await records.findRow(PERSON, quotedPost as HandledIdentity)).kind,
+    cards: found(await records.listLegacyRows()).filter(({ identity }) => identity.eventId),
+  })
+  expect(await look()).toEqual({ own: "found", quotedPost: "absent", cards: [] })
+
+  const inbox = codexInboxDirectory(state, THREAD)
+  await putInbox(inbox, item)
+  expect(await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES)).toHaveLength(1)
+  expect(await look()).toEqual({ own: "found", quotedPost: "absent", cards: [] })
+})
+
+test.each([0, 31_000])(
+  "a queued message is found where the save of its run took %d ms",
+  async (waited) => {
+    const { home, state, open } = homes()
+    const records = open(THREAD)
+    const identity = attemptOf(1)
+    await accept(records, [[identity, 0]])
+    const start = Date.now()
+    const release = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const lock = withHostFileLock(codexHostRecordsFile(state, THREAD), async () => {
+      held.resolve()
+      await release.promise
+    })
+    await held.promise
+    const saving = records.recordRun(identity, "Ship it.")
+    setSystemTime(new Date(start + waited))
+    try {
+      release.resolve()
+      await lock
+      expect((await saving).kind).toBe("found")
+      const queuedAt = start + waited + 100
+      writeRollout(home, { thread: THREAD, made: 1 }).append(
+        ...inputRows("Ship it.", Bun.randomUUIDv7("hex", queuedAt), queuedAt),
+      )
+      expect((await records.findRow(PERSON, identity)).kind).toBe("found")
+    } finally {
+      setSystemTime()
+    }
+  },
+)
+
+test("a queue run whose message a later card showed does not take the next message's row", async () => {
+  const { home, open } = homes(Date.now)
+  const records = open(THREAD)
+  const first = attemptOf(1)
+  const second = {
+    ...first,
+    person: { ...attemptOf(1).person, id: "message-2" },
+  } as HandledIdentity
+  const at = Date.now() - 5_000
+  await accept(records, [
+    [first, at],
+    [second, at],
+  ])
+  const digest = createHash("sha256").update("Ship it.").digest("hex")
+  await records.importRuns([
+    { identities: [first], runId: "run-1", at, digest, outcome: "not-known" },
+    { identities: [second], runId: "run-2", at: at + 2_000, digest, outcome: "queued" },
+  ])
+  const card = found(await records.prepareCard(first, "envoy:\n  id: evt-1\n  from: dispatch"))
+  writeRollout(home, { thread: THREAD, made: 1 }).append(
+    ...inputRows(card, Bun.randomUUIDv7("hex", at + 1_000), at + 1_000),
+    userRow("Ship it.", at + 3_000),
+  )
+  const row = found(await records.findRow(PERSON, second))
+  expect(row.person?.runId).toBe("run-2")
+})
+
 test("a deleted record file is unavailable, and the rollouts still list its marked card", async () => {
   const { home, state, open } = homes()
   const words = "the build is green"
@@ -367,6 +489,242 @@ test("every rollout of a thread is found, oldest first, with one made after an e
   expect(await findTranscripts(home, THREAD)).toEqual([first.path, second.path, third.path])
 })
 
+const QUEUED = "The person's words."
+
+for (const [name, line, rowsOf] of [
+  [
+    "a card that a queue run gave it",
+    "card",
+    (card: string, _: HandledIdentity, at: number) =>
+      inputRows(card, Bun.randomUUIDv7("hex", at), at),
+  ],
+  [
+    "a card in its hook's row",
+    "card",
+    (card: string, _: HandledIdentity, at: number) => [
+      { ...hookContextRow(inboxContext([{ content: card }])), at },
+    ],
+  ],
+  [
+    "a person's words that a queue run gave it",
+    "typed",
+    (_card: string, _: HandledIdentity, at: number) =>
+      inputRows(QUEUED, Bun.randomUUIDv7("hex", at), at),
+  ],
+  [
+    "a person's words in its hook's row",
+    "typed",
+    (_card: string, { person }: HandledIdentity, at: number) => {
+      if (person === undefined) throw new Error("a hook labels a person's message alone")
+      const item = {
+        content: QUEUED,
+        dispatchMessageId: person.id,
+        dispatchAttempt: person.attempt,
+      }
+      return [{ ...hookContextRow(inboxContext([item])), at }]
+    },
+  ],
+] as const) {
+  repeatLineConformance({
+    name: `Codex, ${name}`,
+    line,
+    async create() {
+      const { home, open } = homes(Date.now)
+      const rollout = writeRollout(home, { thread: THREAD, made: 1 })
+      return {
+        binding: PERSON,
+        open: () => open(THREAD),
+        async leave(identity, printed, at) {
+          const records = open(THREAD)
+          let card = printed
+          if (line === "card") card = found(await records.prepareCard(identity, printed))
+          else {
+            await accept(records, [[identity, at - 1]])
+            const digest = createHash("sha256").update(QUEUED).digest("hex")
+            await records.importRuns([
+              { identities: [identity], runId: "run", at: at - 1, digest, outcome: "queued" },
+            ])
+          }
+          rollout.append(...rowsOf(card, identity, at))
+        },
+      }
+    },
+  })
+}
+
+test("a mark in a tool's output is not the row of its message", async () => {
+  const { home, open } = homes()
+  const records = open(THREAD)
+  const words = "the build is green"
+  const card = found(await records.prepareCard(mail(THREAD, words), cardOf(words)))
+  writeRollout(home, { thread: THREAD, made: 1 }).append({
+    type: "response_item",
+    payload: { type: "function_call_output", call_id: "read", output: card },
+  })
+  expect(await records.findRow(PERSON, mail(THREAD, words))).toEqual({ kind: "absent" })
+})
+
+function oldCards(home: string, count: number): readonly [Rollout, Rollout] {
+  const cards = Array.from({ length: count }, (_, index) =>
+    userRow(`envoy:\n  id: evt-${index}\n  from: ses_peer\n  message: words number ${index}`),
+  )
+  const first = writeRollout(home, { thread: THREAD, made: 1 })
+  first.append(...cards.slice(0, count / 2))
+  const second = writeRollout(home, { thread: THREAD, made: 2, suffix: BACK, base: first.here() })
+  second.append(...cards.slice(count / 2))
+  return [first, second]
+}
+
+test("a takeover looks for the thread's rollouts and syncs them no more often for 300 old cards than for 30", async () => {
+  const calls = async (count: number) => {
+    const { home, state, open } = homes()
+    const paths = oldCards(home, count).map(({ path }) => realpathSync(path))
+    let looks = 0
+    const records = open(THREAD, () => {
+      looks += 1
+      return null
+    })
+    const syncs: { mock: { calls: unknown[] } }[] = []
+    const { open: openFile } = fs
+    const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+      const file = await openFile(...args)
+      if (paths.includes(String(args[0]))) syncs.push(spyOn(file, "sync"))
+      return file
+    })
+    try {
+      const taken = found(
+        await takeOverCodexRecords({
+          binding: PERSON,
+          records,
+          stateDirectory: state,
+          listenerTopics: async () => [],
+        }),
+      )
+      expect(taken.completions).toHaveLength(count)
+    } finally {
+      opens.mockRestore()
+    }
+    return { looks, syncs: syncs.reduce((sum, { mock }) => sum + mock.calls.length, 0) }
+  }
+  const few = await calls(30)
+  expect(few.syncs).toBe(2)
+  expect(await calls(300)).toEqual(few)
+})
+
+const BAD_ROWS: Readonly<
+  Record<
+    string,
+    {
+      readonly reason: RegExp
+      readonly change: (row: RowReference, rollouts: readonly [Rollout, Rollout]) => RowReference
+    }
+  >
+> = {
+  "is written over after it was listed": {
+    reason: /^Legacy conversation row changed before confirmation$/,
+    change: (row, [first]) => {
+      const before = readFileSync(first.path, "utf8")
+      expect(before).toContain('words number 3"')
+      writeFileSync(first.path, before.replace('words number 3"', 'WORDS NUMBER 3"'))
+      return row
+    },
+  },
+  "names bytes that no rollout shows": {
+    reason: /^Legacy conversation row changed before confirmation$/,
+    change: (row) => {
+      if (row.location.kind !== "bytes") throw new Error("a Codex row is a byte range")
+      return { ...row, location: { ...row.location, digest: "0".repeat(64) } }
+    },
+  },
+  "is in a rollout that is deleted after the listing": {
+    reason: /^the Codex rollout .* is gone, so its rows cannot be confirmed$/,
+    change: (row, [, second]) => {
+      rmSync(second.path)
+      return row
+    },
+  },
+}
+
+test.each(Object.keys(BAD_ROWS))(
+  "a takeover imports nothing where one of many old cards %s",
+  async (fault) => {
+    const bad = BAD_ROWS[fault]
+    if (bad === undefined) throw new Error(`no row for ${fault}`)
+    const { home, state, open } = homes()
+    const rollouts = oldCards(home, 60)
+    const opened = open(THREAD)
+    const records = {
+      ...opened,
+      async listLegacyRows() {
+        const listed = found(await opened.listLegacyRows())
+        const card = listed[3]
+        if (card === undefined) throw new Error("the rollouts show no fourth card")
+        const row = bad.change(card.row, rollouts)
+        return { kind: "found" as const, value: listed.with(3, { ...card, row }) }
+      },
+    }
+    const taken = await takeOverCodexRecords({
+      binding: PERSON,
+      records,
+      stateDirectory: state,
+      listenerTopics: async () => [],
+    })
+    expect(taken).toEqual({ kind: "unavailable", reason: expect.stringMatching(bad.reason) })
+    expect(await open(THREAD).read(PERSON)).toEqual({ kind: "absent" })
+  },
+)
+
+const MIB = 1024 * 1024
+
+async function farApart(home: string, records: CodexHostRecords) {
+  const rollout = writeRollout(home, { thread: THREAD, made: 1 })
+  rollout.append(
+    userRow("envoy:\n  id: evt-first\n  from: ses_peer\n  message: first words"),
+    toolResultRow("x".repeat(12 * MIB)),
+    userRow("envoy:\n  id: evt-last\n  from: ses_peer\n  message: last words"),
+    toolResultRow("x".repeat(MIB)),
+  )
+  const rows = found(await records.listLegacyRows()).map(({ row }) => row)
+  expect(rows).toHaveLength(2)
+  return { rollout, rows }
+}
+
+test("two rows far apart in a rollout are confirmed without a read of what stands between them", async () => {
+  const { home, open } = homes()
+  const reads: { readonly mock: { readonly calls: readonly (readonly unknown[])[] } }[] = []
+  const lengths = () =>
+    reads.flatMap(({ mock }) => mock.calls.map(([, , length]) => Number(length)))
+  const { open: openFile } = fs
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const file = await openFile(...args)
+    if (String(args[0]).includes("rollout-")) reads.push(spyOn(file, "read"))
+    return file
+  })
+  try {
+    const records = open(THREAD)
+    const { rows } = await farApart(home, records)
+    const listing = lengths().length
+    expect(found(await records.confirmRows(PERSON, rows))).toHaveLength(2)
+    const confirming = lengths().slice(listing)
+    expect(confirming.length).toBeGreaterThan(0)
+    expect(confirming.reduce((sum, length) => sum + length, 0)).toBeLessThan(MIB)
+  } finally {
+    opens.mockRestore()
+  }
+})
+
+test.each(["first", "last"])(
+  "a changed byte in the %s of two rows far apart in a rollout refuses both",
+  async (changed) => {
+    const { home, open } = homes()
+    const records = open(THREAD)
+    const { rollout, rows } = await farApart(home, records)
+    const before = readFileSync(rollout.path, "utf8")
+    writeFileSync(rollout.path, before.replace(`${changed} words`, `${changed} WORDS`))
+    expect(await records.confirmRows(PERSON, rows)).toEqual({ kind: "absent" })
+  },
+)
+
 recordsConformance({
   name: "Codex rollouts and locked file records",
   implementation: "real-adapter",
@@ -378,45 +736,40 @@ recordsConformance({
     const words = "conformance person words"
     const first = writeRollout(home, { thread: THREAD, made: 1 })
     const beforeRow = first.here()
-    let outage: "read" | "findRow" | "confirmRow" | "append" | undefined
-    let rowSaved = true
+    const files = {
+      read: recordFile,
+      append: `${recordFile}.lock`,
+      findRow: first.path,
+      confirmRow: first.path,
+    }
+    const disk = blockedPaths()
     let rebound = false
     let hidden = false
     let shown: HandledIdentity | undefined
-    const wrap = (records: CodexHostRecords, activeOnly = false): ConfirmedHostRecords => {
-      const fault = (operation: NonNullable<typeof outage>) =>
-        rebound || outage === operation
-          ? { kind: "unavailable" as const, reason: `isolated ${operation} fault` }
-          : undefined
-      return {
-        capability: "confirmed",
-        read: async (address) => fault("read") ?? records.read(address),
-        findRow: async (address, identity) =>
-          fault("findRow") ??
-          (activeOnly && hidden ? { kind: "absent" } : records.findRow(address, identity)),
-        confirmRow: async (address, row) =>
-          fault("confirmRow") ??
-          (rowSaved
-            ? records.confirmRow(address, row)
-            : { kind: "unavailable", reason: "isolated save boundary" }),
-        append: async (address, batch) => fault("append") ?? records.append(address, batch),
-      }
-    }
     return {
-      binding,
-      open: () => wrap(open(THREAD)),
-      activeSlice: () => wrap(open(THREAD), true),
+      get binding() {
+        return rebound ? { sessionId: OTHER, journalId: OTHER } : binding
+      },
+      open: () => open(THREAD),
+      activeSlice() {
+        const records = open(THREAD)
+        return {
+          ...records,
+          findRepeat: async (address, identity, at) =>
+            hidden ? { kind: "absent" } : records.findRepeat(address, identity, at),
+        }
+      },
       async show(identity, saved) {
         const records = open(THREAD)
         found(await records.recordRun(identity, words))
         first.append(...inputRows(words))
         const row = found(await records.findRow(binding, identity))
         shown = identity
-        rowSaved = saved
+        if (!saved) disk.block(files.confirmRow)
         return { row }
       },
       async saveRows() {
-        rowSaved = true
+        disk.release()
       },
       async hideRows() {
         hidden = true
@@ -459,7 +812,8 @@ recordsConformance({
         expect(recovered.kind).toBe("committed")
       },
       outage(operation) {
-        outage = operation
+        disk.release()
+        if (operation !== undefined) disk.block(files[operation])
       },
       async injectRaw(line) {
         found(await open(THREAD).ensureMetadata())
@@ -498,7 +852,9 @@ recordsConformance({
       async rebind() {
         rebound = true
       },
-      async close() {},
+      async close() {
+        disk.release()
+      },
     }
   },
 })

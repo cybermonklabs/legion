@@ -1,8 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery, type HandledIdentity, identitiesMatch } from "./identity";
+import { decideDelivery, type HandledIdentity, heldAs, repeats } from "./identity";
 import { projectRecords } from "./records";
-import { BINDING, completion, EFFECT, found, HOUR, PERSON, T0 } from "./records-test-fixtures";
-
+import {
+  ANSWER,
+  BINDING,
+  completion,
+  EFFECT,
+  found,
+  HOUR,
+  PERSON,
+  T0,
+} from "./records-test-fixtures";
+import { REPEAT_CASES } from "./repeat-cases";
+const repeatsForGood = (held: HandledIdentity, next: HandledIdentity): boolean =>
+  repeats(heldAs(held, T0), next, T0 + 73 * HOUR);
 describe("source-bound handled identities", () => {
   test("keeps source sender words and unrelated content-grouping events distinct", () => {
     const session: HandledIdentity = {
@@ -50,8 +61,8 @@ describe("source-bound handled identities", () => {
       ],
     ];
     for (const [left, right, expected] of cases) {
-      expect(identitiesMatch(left, right)).toBe(expected);
-      expect(identitiesMatch(right, left)).toBe(expected);
+      expect(repeatsForGood(left, right)).toBe(expected);
+      expect(repeatsForGood(right, left)).toBe(expected);
     }
   });
 
@@ -84,7 +95,7 @@ describe("source-bound handled identities", () => {
       },
     ];
     for (const next of later) {
-      expect(identitiesMatch(PERSON, next)).toBe(false);
+      expect(repeatsForGood(PERSON, next)).toBe(false);
       expect(decideDelivery(shown, next, undefined, T0 + 71 * HOUR).kind).toBe("handled");
       expect(decideDelivery(shown, next, undefined, T0 + 73 * HOUR).kind).toBe("unseen");
     }
@@ -142,5 +153,97 @@ describe("source-bound handled identities", () => {
       ])
     );
     expect(decideDelivery(started, attemptTwo, undefined, T0 + 73 * HOUR).kind).toBe("handled");
+  });
+});
+
+const seen = { kind: "conversation", shown: true, effect: EFFECT } as const;
+const seenAt = (at: number) => ({ ...seen, effect: { ...EFFECT, confirmedAt: at } });
+
+describe("a second copy of a message on record", () => {
+  for (const { name, held, next, hours, repeats } of REPEAT_CASES) {
+    test(`${name}, ${hours} hours after the agent saw it, is ${repeats ? "a repeat" : "new"}`, () => {
+      const view = found(projectRecords(BINDING, [completion(held, seen)]));
+      expect(decideDelivery(view, next, undefined, T0 + hours * HOUR).kind).toBe(
+        repeats ? "handled" : "unseen"
+      );
+    });
+  }
+
+  const attempt = (number: number): HandledIdentity => ({
+    ...PERSON,
+    eventId: `event-${number}`,
+    person: { ...PERSON.person, attempt: number },
+  });
+
+  test("counts the 72 hours from the last time the agent saw an attempt of it", () => {
+    const view = found(
+      projectRecords(BINDING, [
+        completion(attempt(1), seenAt(T0), "first"),
+        completion(attempt(2), seenAt(T0 + 73 * HOUR), "second"),
+      ])
+    );
+    expect(decideDelivery(view, attempt(3), undefined, T0 + 75 * HOUR).kind).toBe("handled");
+    expect(decideDelivery(view, attempt(3), undefined, T0 + 146 * HOUR).kind).toBe("unseen");
+  });
+
+  test("does not count them from a later attempt that was hidden", () => {
+    const view = found(
+      projectRecords(BINDING, [
+        completion(attempt(1), seenAt(T0), "first"),
+        completion(
+          attempt(2),
+          { kind: "passed-over", shown: false, reason: "the agent saw an earlier attempt" },
+          "second"
+        ),
+      ])
+    );
+    expect(decideDelivery(view, attempt(2), undefined, T0 + 100 * HOUR).kind).toBe("handled");
+    expect(decideDelivery(view, attempt(3), undefined, T0 + 71 * HOUR).kind).toBe("handled");
+    expect(decideDelivery(view, attempt(3), undefined, T0 + 73 * HOUR).kind).toBe("unseen");
+  });
+
+  test("knows the plain copy of a command's event once the command was answered", () => {
+    const view = found(
+      projectRecords(BINDING, [
+        completion(PERSON, { kind: "answered-command", shown: false, answer: ANSWER }),
+      ])
+    );
+    const plain = { ...PERSON, person: undefined, dedupeKey: "dispatch:issue:command" };
+    expect(decideDelivery(view, plain, undefined, T0 + 100 * HOUR).kind).toBe("handled");
+  });
+
+  test.each([
+    ["queued", "unseen"],
+    ["started", "handled"],
+    ["result-not-known", "handled"],
+  ] as const)("a %s command leaves its Retry %s", (state, decision) => {
+    const view = found(
+      projectRecords(BINDING, [
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "command",
+          kind: "command-state",
+          recordedAt: T0,
+          payload: { identity: attempt(1), state, command: "!run-once" },
+        },
+      ])
+    );
+    expect(decideDelivery(view, attempt(2), undefined, T0 + 100 * HOUR).kind).toBe(decision);
+  });
+
+  test("a copy that shows to nobody hides only a copy that would show to nobody too", () => {
+    const quiet = { sessionId: BINDING.sessionId, source: "dispatch", eventId: "event-quiet" };
+    const silent: HandledIdentity = { ...quiet, silent: true };
+    const hidden = { kind: "passed-over", shown: false, reason: "shows to nobody" } as const;
+    const first = found(projectRecords(BINDING, [completion(silent, hidden)]));
+    expect(decideDelivery(first, silent, undefined, T0).kind).toBe("handled");
+    expect(decideDelivery(first, quiet, undefined, T0).kind).toBe("unseen");
+    const both = found(
+      projectRecords(BINDING, [completion(silent, hidden, "first"), completion(quiet, seen)])
+    );
+    expect(decideDelivery(both, silent, undefined, T0).kind).toBe("handled");
+    expect(decideDelivery(both, quiet, undefined, T0).kind).toBe("handled");
   });
 });

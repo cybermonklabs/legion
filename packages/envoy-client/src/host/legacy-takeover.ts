@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
-import { attemptKey, commandKey, decideDelivery, eventIdentityKeys } from "./identity";
+import { attemptKey, commandKey, decideDelivery, namesOf } from "./identity";
 import type {
   Binding,
   CommandPayload,
@@ -30,17 +30,18 @@ export function identityFromCard(binding: Binding, content: string): HandledIden
   if (card?.id === undefined) return undefined;
   if (card.dispatch) return { sessionId: binding.sessionId, source: "dispatch", eventId: card.id };
   if (card.from === undefined) return undefined;
-  if (Object.hasOwn(EXTERNAL_CARD_SOURCES, card.from)) {
+  const isSessionMail = card.sessionId !== undefined || card.expectsReply === true;
+  if (!isSessionMail && Object.hasOwn(EXTERNAL_CARD_SOURCES, card.from)) {
     return { sessionId: binding.sessionId, source: card.from, eventId: card.id };
   }
-  if (card.words === undefined) return undefined;
+  if (card.said === undefined) return undefined;
   return {
     sessionId: binding.sessionId,
     source: "agent",
     sessionMail: true,
     eventId: card.id,
     sender: card.sessionId ?? card.from,
-    words: card.words.text,
+    words: card.said,
   };
 }
 
@@ -104,7 +105,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     } as HostRecord<K>;
   };
   const addEvidence = (identity: HandledIdentity, evidence: LegacyEvidence) => {
-    const exact = attemptKey(identity) ?? eventIdentityKeys(identity)[0];
+    const exact = attemptKey(identity) ?? namesOf(identity)[0]?.text;
     if (exact === undefined || imported.has(exact)) return;
     if (decideDelivery(view, identity, undefined, now).kind === "handled") return;
     imported.add(exact);

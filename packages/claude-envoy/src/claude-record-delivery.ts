@@ -22,11 +22,18 @@ import {
   attemptKey,
   decideDelivery,
   type HandledIdentity,
-  identitiesMatch,
-  identityKeys,
-  textVersion,
+  type Held,
+  heldAs,
+  joins,
+  repeats,
+  STILL_HELD,
 } from "@legion/envoy-client/host/identity"
-import { createDeliveryCoordinator } from "@legion/envoy-client/host/record-delivery"
+import {
+  createDeliveryCoordinator,
+  createStoreHold,
+  type StoreHold,
+  type StoreHoldOptions,
+} from "@legion/envoy-client/host/record-delivery"
 import {
   type Binding,
   type CommandPayload,
@@ -36,6 +43,7 @@ import {
   type DispatchAnswer,
   type DurableEffect,
   type DurableReceipt,
+  type FoundRow,
   type HostRead,
   type HostRecord,
   type HostRecordKind,
@@ -45,17 +53,20 @@ import {
   projectRecords,
   type RecordView,
   type RowReference,
+  type Unavailable,
 } from "@legion/envoy-client/host/records"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
+  handledAttemptKey,
   isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
 } from "@legion/pi-shared/dispatch-user-turn"
 import {
+  CLAUDE_STOP_NOT_KNOWN,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
   StopUnreadError,
@@ -108,9 +119,10 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
     words?: string,
   ): Promise<HostWrite>
   findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
+  findNamedRow?(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
 }
 
-export interface ClaudeRecordRuntimeOptions {
+export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awaitRetry"> {
   readonly binding: Binding
   readonly records: DeliveryRecords
   readonly now?: () => number
@@ -123,6 +135,7 @@ export interface ClaudeRecordRuntimeOptions {
 export interface ClaudeRecordRuntime {
   readonly binding: Binding
   readonly now: () => number
+  readonly hold: StoreHold
   read(): Promise<RecordView>
   append(records: readonly HostRecord[]): Promise<DurableReceipt>
   record<Kind extends HostRecordKind>(
@@ -134,9 +147,15 @@ export interface ClaudeRecordRuntime {
   attempt(identity: HandledIdentity, words: string): Promise<void>
   attemptRefused(identity: HandledIdentity): Promise<void>
   attribute(identity: HandledIdentity, uuid: string, words?: string): Promise<void>
+  /** Whether the row under `uuid` can be this message: it is there, and no other message's card. */
+  names(identity: HandledIdentity, uuid: string): Promise<boolean>
+  /** The line that makes this copy a repeat now. */
+  findRepeat(identity: HandledIdentity): Promise<RowReference | undefined>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
   row(identity: HandledIdentity, check: () => void, signal?: AbortSignal): Promise<DurableEffect>
   rowsChanged(): void
+  /** Ends every wait for a row, for a process that stops: the next start finds a row written later. */
+  endRowWaits(): void
   deliver(request: {
     readonly identity: HandledIdentity
     readonly effect: () => DeliveryWork<ConfirmedOutcome>
@@ -179,6 +198,7 @@ export function createClaudeRecordRuntime(
   const now = options.now ?? Date.now
   const lifetime = new AbortController()
   const { signal } = lifetime
+  const rowWaits = new AbortController()
   const projected = projectRecords(binding, [])
   if (projected.kind !== "found") throw new Error("the empty record projection is unavailable")
   const empty = projected.value
@@ -200,6 +220,7 @@ export function createClaudeRecordRuntime(
     read: (address) => during(calls, store.read(address)),
     append: (address, batch) => during(calls, store.append(address, batch)),
     findRow: (address, identity) => during(calls, store.findRow(address, identity)),
+    findRepeat: (address, identity, at) => during(calls, store.findRepeat(address, identity, at)),
     confirmRow: (address, row) => during(calls, store.confirmRow(address, row)),
     prepareCard: (identity, content) => during(calls, store.prepareCard(identity, content)),
   }
@@ -216,24 +237,21 @@ export function createClaudeRecordRuntime(
     await delay(options.storeRetryMs ?? STORE_RETRY_MS, undefined, { signal })
   }
 
-  const read = async (): Promise<RecordView> => {
-    for (;;) {
-      signal.throwIfAborted()
-      const answer = await untilAborted(records.read(binding), signal)
-      if (answer.kind === "found") return answer.value
-      if (answer.kind === "absent") return empty
-      await outageWait(answer.reason)
-    }
+  const hold = createStoreHold({ ...options, awaitRetry: outageWait })
+  const ask = async <Answer extends { readonly kind: string }>(
+    question: () => Promise<Answer | Unavailable>,
+  ): Promise<Answer> => {
+    signal.throwIfAborted()
+    return hold.ask(question, (work) => untilAborted(work, signal))
   }
 
-  const append = async (batch: readonly HostRecord[]): Promise<DurableReceipt> => {
-    for (;;) {
-      signal.throwIfAborted()
-      const written = await untilAborted(records.append(binding, batch), signal)
-      if (written.kind === "committed") return written.receipt
-      await outageWait(written.reason)
-    }
+  const read = async (): Promise<RecordView> => {
+    const answer = await ask(() => records.read(binding))
+    return answer.kind === "found" ? answer.value : empty
   }
+
+  const append = async (batch: readonly HostRecord[]): Promise<DurableReceipt> =>
+    (await ask(() => records.append(binding, batch))).receipt
 
   const record: ClaudeRecordRuntime["record"] = <Kind extends HostRecordKind>(
     kind: Kind,
@@ -250,44 +268,40 @@ export function createClaudeRecordRuntime(
     }) as HostRecord<Kind>
 
   const savePerson = async (save: () => Promise<HostWrite> | undefined): Promise<void> => {
-    for (;;) {
-      signal.throwIfAborted()
+    await ask(() => {
       const saving = save()
       if (saving === undefined) {
         throw new Error("this host does not name a person's row by its UUID")
       }
-      const written = await untilAborted(during(calls, saving), signal)
-      if (written.kind === "committed") return
-      await outageWait(written.reason)
-    }
+      return during(calls, saving)
+    })
   }
 
   const tag = (uuid: string, person: HandledIdentity["person"]): void => {
     if (isTargetedPost(person)) rememberBoundedEntry(tags, uuid, person.id, ROW_TAGS_MAX)
   }
 
+  const taggedRow = async (
+    question: () => Promise<FoundRow>,
+  ): Promise<RowReference | undefined> => {
+    const found = await ask(question)
+    if (found.kind === "absent") return undefined
+    const { person } = found.value
+    if (person !== undefined) tag(person.uuid, person)
+    return found.value
+  }
+
   const find = async (identity: HandledIdentity): Promise<DurableEffect | undefined> => {
     for (;;) {
-      signal.throwIfAborted()
-      const row = await untilAborted(records.findRow(binding, identity), signal)
-      if (row.kind === "absent") return undefined
-      if (row.kind === "found") {
-        const effect = await untilAborted(records.confirmRow(binding, row.value), signal)
-        if (effect.kind === "found") {
-          const { person } = effect.value.row
-          if (person !== undefined) tag(person.uuid, person)
-          return effect.value
-        }
-        await outageWait(
-          effect.kind === "unavailable" ? effect.reason : "the found row left the transcript",
-        )
-        continue
-      }
-      await outageWait(row.reason)
+      const row = await taggedRow(() => records.findRow(binding, identity))
+      if (row === undefined) return undefined
+      const effect = await ask(() => records.confirmRow(binding, row))
+      if (effect.kind === "found") return effect.value
+      await outageWait("the found row left the transcript")
     }
   }
 
-  const coordinator = createDeliveryCoordinator({ records, now, awaitRetry: outageWait })
+  const coordinator = createDeliveryCoordinator({ records, now, awaitRetry: outageWait, hold })
 
   const confirmDisplays = async (): Promise<void> => {
     for (const [completionId, identity] of undisplayed) {
@@ -309,9 +323,11 @@ export function createClaudeRecordRuntime(
   const runtime: ClaudeRecordRuntime = {
     binding,
     now,
+    hold,
     read,
     append,
     record,
+    findRepeat: (identity) => taggedRow(() => records.findRepeat(binding, identity, now())),
     find,
     async complete(identity, outcome) {
       await tracked(
@@ -320,12 +336,9 @@ export function createClaudeRecordRuntime(
     },
     async card(identity, content) {
       for (;;) {
-        signal.throwIfAborted()
-        const prepared = await untilAborted(records.prepareCard(identity, content), signal)
+        const prepared = await ask(() => records.prepareCard(identity, content))
         if (prepared.kind === "found") return prepared.value
-        await outageWait(
-          prepared.kind === "unavailable" ? prepared.reason : "the record file has no metadata",
-        )
+        await outageWait("the record file has no metadata")
       }
     },
     attempt: (identity, words) => savePerson(() => store.recordPersonAttempt?.(identity, words)),
@@ -340,9 +353,20 @@ export function createClaudeRecordRuntime(
       }
       tag(uuid, identity.person)
     },
+    async names(identity, uuid) {
+      const { findNamedRow } = store
+      return (
+        findNamedRow !== undefined &&
+        (await ask(() => during(calls, findNamedRow(identity, uuid)))).kind === "found"
+      )
+    },
     async row(identity, check, rowSignal) {
       const longest = options.rowPollMs ?? ROW_POLL_MS
-      const ended = rowSignal === undefined ? signal : AbortSignal.any([signal, rowSignal])
+      const ended = AbortSignal.any([
+        signal,
+        rowWaits.signal,
+        ...(rowSignal === undefined ? [] : [rowSignal]),
+      ])
       let wait = Math.min(ROW_POLL_FIRST_MS, longest)
       for (;;) {
         ended.throwIfAborted()
@@ -350,11 +374,11 @@ export function createClaudeRecordRuntime(
         const woken = rowWake.promise.then(() => true)
         const effect = await find(identity)
         if (effect !== undefined) return effect
-        const changing =
-          identity.person === undefined ? undefined : store.findChangedRow?.(identity)
+        const { findChangedRow } = store
         if (
-          changing !== undefined &&
-          (await untilAborted(during(calls, changing), signal)).kind === "found"
+          identity.person !== undefined &&
+          findChangedRow !== undefined &&
+          (await ask(() => during(calls, findChangedRow(identity)))).kind === "found"
         ) {
           throw new ChangedWordsError()
         }
@@ -376,6 +400,7 @@ export function createClaudeRecordRuntime(
       woken.resolve()
       if (undisplayed.size > 0) void runtime.displaysConfirmed().catch(() => undefined)
     },
+    endRowWaits: () => rowWaits.abort(),
     deliver({ identity, effect, command, recoverCommand }) {
       const work = coordinator.deliver({
         binding,
@@ -461,7 +486,6 @@ type Prepared =
 
 interface Active {
   readonly identity: HandledIdentity
-  readonly keys: ReadonlySet<string>
   readonly settled: Promise<void>
 }
 
@@ -476,14 +500,6 @@ interface PersonEntry {
   inEffect: boolean
   readonly leftOut: () => void
   saved?: Promise<boolean>
-}
-
-function joins(live: HandledIdentity, next: HandledIdentity): boolean {
-  const attempt = attemptKey(next)
-  if (attempt !== undefined) {
-    return attempt === attemptKey(live) && textVersion(next) === textVersion(live)
-  }
-  return live.person === undefined && identitiesMatch(live, next)
 }
 
 export interface ClaudeRecordDeliveryOptions {
@@ -501,6 +517,8 @@ export interface ClaudeRecordDeliveryOptions {
   readonly unreadPersonMessages?: (() => Promise<readonly string[]>) | undefined
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
+  readonly waits?: (handled: Promise<unknown>) => void
+  readonly markStarted?: (attemptKey: string) => Promise<void>
 }
 
 export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
@@ -513,7 +531,7 @@ const COMMAND_RESULT_NOT_KNOWN =
 export function createClaudeRecordDelivery(
   input: ClaudeRecordDeliveryOptions,
 ): ClaudeRecordDelivery {
-  const inbox: ChannelInboxEntry[] = []
+  const inbox: { readonly held: Held; readonly entry: ChannelInboxEntry }[] = []
   const active = new Set<Active>()
   const people = new Set<PersonEntry>()
   const stops = new Set<Promise<void>>()
@@ -521,21 +539,24 @@ export function createClaudeRecordDelivery(
   let preparing: Promise<unknown> = Promise.resolve()
   let admitting: Promise<unknown> = Promise.resolve()
 
-  const list = (rendered: RenderInboundResult): void => {
+  const list = (rendered: RenderInboundResult, identity: HandledIdentity, now: number): void => {
     const { envelope } = rendered
     if (envelope === undefined) return
-    const eventId = envelope.event_id
-    if (eventId !== undefined && inbox.some((entry) => entry.event_id === eventId)) return
+    if (inbox.some(({ held }) => repeats(held, identity, now))) return
+    const eventId = envelope.event_id ?? "unknown"
     if (rendered.payloadShownAsText !== undefined) {
       input.stderr(
-        `envoy-channel: message ${eventId ?? "unknown"}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
+        `envoy-channel: message ${eventId}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
       )
     }
     inbox.unshift({
-      event_id: eventId ?? "unknown",
-      at: inboundTimestamp(envelope.issued_at),
-      from: envelope.source_session ?? envelope.source,
-      summary: envelope.payload_summary ?? "unknown",
+      held: heldAs(identity, now),
+      entry: {
+        event_id: eventId,
+        at: inboundTimestamp(envelope.issued_at),
+        from: envelope.source_session ?? envelope.source,
+        summary: envelope.payload_summary ?? "unknown",
+      },
     })
     if (inbox.length > INBOX_LIMIT) inbox.pop()
   }
@@ -570,7 +591,7 @@ export function createClaudeRecordDelivery(
       }
       const placed = async (): Promise<boolean> =>
         decideDelivery(await runtime.read(), identity, undefined, runtime.now()).kind ===
-          "handled" || (await runtime.find(identity)) !== undefined
+          "handled" || (await runtime.findRepeat(identity)) !== undefined
       let notKnown: Promise<DispatchAnswer | { readonly refused: string }> | undefined
       const entry: PersonEntry | undefined =
         candidate === undefined
@@ -582,17 +603,19 @@ export function createClaudeRecordDelivery(
               holds: new Set(),
               stopped: Promise.withResolvers(),
               withdraw: async () => {
+                const isInDoubt = await mayRun()
                 if ((await placed()) || notKnown !== undefined) return false
+                if (isInDoubt) {
+                  tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
+                  return false
+                }
                 lifetime.started()
                 await runtime.complete(identity, withdrawnByStop)
                 return true
               },
               leftOut: () => {
                 const isCommand = candidate.body.startsWith("/")
-                notKnown = tell(candidate, {
-                  error: isCommand ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED,
-                })
-                notKnown.catch(() => undefined)
+                tellStopped(candidate, isCommand ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED)
               },
               state: "waiting",
               inEffect: false,
@@ -617,6 +640,19 @@ export function createClaudeRecordDelivery(
         if (withdrawn()) return "withdrawn"
         check()
         return await write()
+      }
+
+      const tellStopped = (delivery: DispatchDelivery, error: string): void => {
+        notKnown = tell(delivery, { error })
+        notKnown.catch(() => undefined)
+      }
+
+      const mayRun = async (): Promise<boolean> => {
+        const key = attemptKey(identity)
+        const isBehindBridge = input.unreadPersonMessages === undefined
+        if (entry === undefined || key === undefined || !isBehindBridge) return false
+        if (!(await runtime.read()).personAttributions.has(key)) return false
+        return (await entry.stopped.promise) === "not-known"
       }
 
       const tell = (
@@ -665,7 +701,7 @@ export function createClaudeRecordDelivery(
         if (target === undefined || passedOver || rendered.rejectedDelivery !== undefined) {
           return { kind: "card" }
         }
-        if (target.mode !== "btw" && (await runtime.find(identity)) !== undefined) {
+        if (target.mode !== "btw" && (await runtime.findRepeat(identity)) !== undefined) {
           return { kind: "handled" }
         }
         check()
@@ -708,6 +744,7 @@ export function createClaudeRecordDelivery(
         const eventId = whole.envelope?.event_id
         const notification: ChannelNotification = {
           content,
+          identity,
           ...(eventId === undefined ? {} : { eventId }),
           ...(isTargetedPost(target) && whole.payloadShownAsText === undefined
             ? { dispatchMessageId: target.id }
@@ -725,6 +762,12 @@ export function createClaudeRecordDelivery(
         })
         admit()
         if (written === "withdrawn") {
+          const isInDoubt = await mayRun()
+          const effect = await runtime.find(identity)
+          if (effect !== undefined) return { kind: "conversation", shown: true, effect }
+          if (isInDoubt && candidate !== undefined && notKnown === undefined) {
+            tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
+          }
           return withdrawnByStop
         }
         if (typeof written === "object" && written.outcome === "withdrawn") {
@@ -827,8 +870,9 @@ export function createClaudeRecordDelivery(
           })(),
         )
 
-      const keys = new Set(identityKeys(identity))
-      const earlier = [...active].filter((other) => [...keys].some((key) => other.keys.has(key)))
+      const earlier = [...active].filter((other) =>
+        repeats(heldAs(other.identity, STILL_HELD), identity, runtime.now()),
+      )
       const joined = earlier.some((other) => joins(other.identity, identity))
       const full =
         entry !== undefined &&
@@ -850,10 +894,12 @@ export function createClaudeRecordDelivery(
             return error instanceof DispatchWriteLandedError
           }
         }
+        const withdrawalSaved = async (): Promise<"done" | "nak"> =>
+          (await entry?.saved?.catch(() => false)) === true ? "done" : "nak"
         lifetime.replyOnClose(async () => {
-          if (withdrawn()) return "done"
+          if (withdrawn()) return await withdrawalSaved()
           const prepared = await ahead?.catch(() => undefined)
-          if (withdrawn()) return "done"
+          if (withdrawn()) return await withdrawalSaved()
           const kind = target.mode === "btw" ? "side-question" : preparedTurnKind(prepared)
           if (kind === "plain") {
             await movedReply({ body: MOVED_ACCEPTED_SEND_REPLY })
@@ -903,6 +949,8 @@ export function createClaudeRecordDelivery(
                       if (entry !== undefined) entry.inEffect = true
                       const started = await guard(async () => {
                         await reserve()
+                        if (target !== undefined)
+                          await input.markStarted?.(handledAttemptKey(target.id, target.attempt))
                         return await guard(() => Promise.resolve(begin()))
                       })
                       return started === "withdrawn"
@@ -913,17 +961,18 @@ export function createClaudeRecordDelivery(
                 }),
             ...(target === undefined ? {} : { recoverCommand }),
           })
+          let outcome: RecordedOutcome
           try {
             await work.admitted
+            admitted.resolve()
+            outcome = await work.effect
           } catch (error) {
             if (!(error instanceof UnpreparedDeliveryError)) throw error
             if (entry !== undefined) people.add(entry)
             prepared = await prepare()
             continue
           }
-          admitted.resolve()
-          const outcome = await work.effect
-          if (outcome.kind === "conversation") list(rendered)
+          if (outcome.kind === "conversation") list(rendered, identity, runtime.now())
           if (outcome.kind === "withdrawn" && notKnown !== undefined) return await saveNotKnown()
           return outcome
         }
@@ -934,8 +983,9 @@ export function createClaudeRecordDelivery(
         () => undefined,
         () => undefined,
       )
-      const self: Active = { identity, keys, settled }
+      const self: Active = { identity, settled }
       active.add(self)
+      input.waits?.(settled)
       if (entry !== undefined) {
         entry.saved = run.then(
           (outcome) => outcome.kind === "withdrawn",
@@ -955,7 +1005,6 @@ export function createClaudeRecordDelivery(
         (entry) => entry.recipient === input.identity.id && entry.open(),
       )
       const waiting = captured.filter((entry) => entry.state === "waiting")
-      const handed = captured.filter((entry) => entry.state === "handed")
       for (const entry of waiting) entry.holds.add(hold.promise)
       stops.add(hold.promise)
       return {
@@ -975,7 +1024,7 @@ export function createClaudeRecordDelivery(
             withdrawn.push(entry.id)
           }
           if (stopped !== undefined) {
-            for (const entry of handed) {
+            for (const entry of captured) {
               entry.stopped.resolve(stopped.includes(entry.id) ? "withdrawn" : "not-known")
             }
             for (const id of stopped) {
@@ -991,12 +1040,10 @@ export function createClaudeRecordDelivery(
 
     async savedWithdrawals(withdrawn) {
       const named = new Set(withdrawn)
-      const saving = new Set<string>()
       const saved = new Set<string>()
       const pending = new Set<PersonEntry>()
       const saves = [...people].flatMap((entry) => {
         if (!named.has(entry.id) || entry.saved === undefined) return []
-        saving.add(entry.id)
         pending.add(entry)
         return entry.saved.then(
           (held) => {
@@ -1013,7 +1060,7 @@ export function createClaudeRecordDelivery(
       ])
       bound.abort()
       for (const entry of pending) entry.leftOut()
-      return withdrawn.filter((id) => saved.has(id) || !saving.has(id))
+      return withdrawn.filter((id) => saved.has(id))
     },
 
     async notice(content, addressed) {
@@ -1031,7 +1078,7 @@ export function createClaudeRecordDelivery(
       await show({ content, status: true })
     },
 
-    inbox: () => [...inbox],
+    inbox: () => inbox.map(({ entry }) => entry),
   }
 }
 
@@ -1071,6 +1118,7 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
   }
   const endRecords = async (saves: readonly unknown[], settleBy: number): Promise<void> => {
     recordsEnd.abort()
+    for (const active of recordRuntimes) active.endRowWaits()
     const left = settleBy - Date.now()
     const closing = Math.min(RECORDS_CLOSE_MS, left / 2)
     await settledWithin(

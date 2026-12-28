@@ -22,6 +22,7 @@ export class RecordedDispatch {
   readonly accepts: string[] = [];
   readonly reads: string[] = [];
   silent = false;
+  refusesReads: { readonly status: 403 | 404; readonly code: string } | undefined;
   readsWaitFor: Promise<void> | undefined;
   oncePerMessage: boolean;
   refusesWithdrawn: boolean;
@@ -158,6 +159,10 @@ export class RecordedDispatch {
     await this.readsWaitFor;
     if (this.silent) {
       return Response.json({ code: "UNAVAILABLE", error: "no answer" }, { status: 503, headers });
+    }
+    if (this.refusesReads !== undefined) {
+      const { status, code } = this.refusesReads;
+      return Response.json({ code, error: "the read is refused" }, { status, headers });
     }
     const sent = this.#of(id);
     const latest = sent.at(-1);

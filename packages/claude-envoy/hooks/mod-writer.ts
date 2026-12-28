@@ -5,6 +5,7 @@ import type {
   SessionAppendResult,
 } from "claude-code"
 import {
+  type ComposerRecovery,
   HOST_STOPPED,
   MOD_PLUGIN_NAME,
   type ModAppendOrigin,
@@ -26,6 +27,8 @@ const PROMPT_ROW_MS = 2_000
 const TURN_START_MS = 2_000
 
 const CARD_KEY_PREFIX = "message:"
+
+const EVENT_MARK = /^envoy:\n {2}mark: (\S+)/
 
 const WRITTEN_MAX = 256
 
@@ -49,7 +52,7 @@ export interface RowStamp {
 export interface RowClaim {
   readonly stamp: RowStamp
   readonly attributionToken?: string
-  readonly eventId?: string
+  readonly writeKey?: string
 }
 
 interface AwaitedRow {
@@ -109,7 +112,9 @@ export interface MessageWriter {
   readonly cancelWithdrawal: (token: string) => Promise<ModCallResults["session.withdraw-cancel"]>
   readonly notePending: () => Promise<void> | undefined
   readonly recordedRow: (engine: WriterHost, eventId: string) => Promise<string | undefined>
-  readonly rememberPrompt: (eventId: string) => void
+  readonly rememberPrompt: (
+    prompt: Pick<Extract<ComposerRecovery, { kind: "prompt" }>, "eventId" | "messageId">,
+  ) => void
   readonly rowRefused: (claim: RowClaim) => void
   readonly conversationEnded: () => void
   readonly pointerPending: () => Promise<void> | undefined
@@ -142,6 +147,18 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   const recordKey = (eventId: string): string =>
     `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
+
+  const writeKey = (eventId: string, name: string): string =>
+    JSON.stringify([options.sessionId(), eventId, name])
+
+  const writeKeyOf = (
+    eventId: string,
+    message: ModCallArguments["session.message"]["message"],
+  ): string => {
+    if (message.kind === "person") return writeKey(eventId, message.messageId)
+    const named = message.kind === "card" ? message.dispatchMessageId : undefined
+    return writeKey(eventId, named ?? EVENT_MARK.exec(message.text)?.[1] ?? message.text)
+  }
 
   const awaitRow = (text: string, claim: RowClaim): { readonly drop: () => void } => {
     const waiting: AwaitedRow = { text, claim }
@@ -306,7 +323,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const sent = await submitPrompt(engine, message.text, message.kind === "person", {
         stamp,
         ...(token === undefined ? {} : { attributionToken: token }),
-        ...(args.eventId === undefined ? {} : { eventId: args.eventId }),
+        ...(args.eventId === undefined ? {} : { writeKey: writeKeyOf(args.eventId, message) }),
       })
       if (sent.drop === undefined) return { as: "prompt" }
       if (sent.drop !== HOST_STOPPED || message.kind === "person") {
@@ -371,7 +388,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     eventId: string,
     args: ModCallArguments["session.message"],
   ): Promise<ModCallResults["session.message"]> => {
-    const key = recordKey(eventId)
+    const key = writeKeyOf(eventId, args.message)
     const behind = writing.get(key)
     const ofConversation = written
     const run = (async () => {
@@ -506,11 +523,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (!("as" in recorded) || recorded.as !== "row" || !("uuid" in recorded)) return undefined
       return typeof recorded.uuid === "string" ? recorded.uuid : undefined
     },
-    rememberPrompt: (eventId) => rememberWritten(recordKey(eventId), { as: "prompt" }),
-    rowRefused({ eventId }) {
-      if (eventId === undefined) return
-      const key = recordKey(eventId)
-      if (!written.delete(key)) refusedEarly.add(key)
+    rememberPrompt: ({ eventId, messageId }) => {
+      if (eventId !== undefined) rememberWritten(writeKey(eventId, messageId), { as: "prompt" })
+    },
+    rowRefused({ writeKey: key }) {
+      if (key !== undefined && !written.delete(key)) refusedEarly.add(key)
     },
     conversationEnded() {
       written = new Map()

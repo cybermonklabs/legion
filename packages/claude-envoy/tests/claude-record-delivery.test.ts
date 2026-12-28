@@ -74,10 +74,14 @@ async function fixture() {
 test("record outage before admission makes no harness effect", async () => {
   const f = await fixture()
   let offline = true
+  let refusals = 0
   const runtime = runtimeOn({
     ...f.records,
-    read: async (address) =>
-      offline ? { kind: "unavailable", reason: "offline" } : f.records.read(address),
+    async read(address) {
+      if (!offline) return await f.records.read(address)
+      refusals += 1
+      return { kind: "unavailable", reason: "offline" }
+    },
   })
   const shown: string[] = []
   const delivery = deliveryOn(runtime, {
@@ -87,7 +91,7 @@ test("record outage before admission makes no harness effect", async () => {
     },
   })
   const pending = delivery.enqueue(frame("one"), openDelivery)
-  await settled()
+  await until("five refused reads, or a card", () => refusals >= 5 || shown.length > 0)
   expect(shown).toEqual([])
   offline = false
   expect(await pending).toBe(true)
@@ -120,6 +124,74 @@ test("the card of a direct post names the post to Claude Code, and a mention's c
     expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
   }
   expect(named).toEqual([post, undefined])
+})
+
+test.each([
+  ["the session's own copy", [subject], 1],
+  ["the quiet copy of the issue", ["issue"], 0],
+  ["the quiet copy, then the session's own", ["issue", subject], 1],
+  ["the session's own copy, then the quiet one", [subject, "issue"], 1],
+] as const)("of one Dispatch event, %s shows as many cards as its own copies", async (_, topics, cards) => {
+  const f = await fixture()
+  const shown: string[] = []
+  const delivery = deliveryOn(f.runtime, {
+    async notification({ content }) {
+      shown.push(content)
+      await f.row(`row-${shown.length}`, content)
+    },
+  })
+  const actor = { kind: "user", id: "alice" }
+  for (const each of topics) {
+    const topic =
+      each === "issue" ? "notifications.dispatch.issue.CORE.CORE-1.message.created" : each
+    const raw = JSON.stringify({
+      event_id: "dispatch-7",
+      source: "dispatch",
+      source_event_id: "7",
+      topic,
+      dedupe_key: "dispatch-7",
+      issued_at: 1_760_000_000_000,
+      payload_summary: "CORE-1 message",
+      payload: JSON.stringify({
+        id: 7,
+        seq: 7,
+        issue_key: "CORE-1",
+        type: "message.created",
+        actor,
+        notify: false,
+        quiet: true,
+        created_at: "2026-11-02T00:00:00Z",
+        payload: {
+          id: "44444444-4444-4444-8444-444444444444",
+          issue_key: "CORE-1",
+          author: actor,
+          body: "the words",
+          created_at: "2026-11-02T00:00:00Z",
+        },
+      }),
+    })
+    expect(await delivery.enqueue({ subject: topic, raw }, openDelivery)).toBe(true)
+  }
+  expect(shown).toHaveLength(cards)
+})
+
+test("the inbox lists two messages that share an event id, and a repeat of one of them once", async () => {
+  const f = await fixture()
+  let rows = 0
+  const delivery = deliveryOn(f.runtime, {
+    async notification({ content }) {
+      rows += 1
+      await f.row(`row-${rows}`, content)
+    },
+  })
+  const from = (source_session: string) => ({
+    subject,
+    raw: JSON.stringify({ ...JSON.parse(frame("shared").raw), source_session }),
+  })
+  for (const sender of ["sender", "another", "sender"]) {
+    expect(await delivery.enqueue(from(sender), openDelivery)).toBe(true)
+  }
+  expect(delivery.inbox().map((entry) => entry.from)).toEqual(["another", "sender"])
 })
 
 test("burst admits distinct messages while an earlier row waits", async () => {
@@ -282,6 +354,98 @@ test("an outage after handover keeps the effect pending without another handover
   offline = false
   await pending
   expect((await runtime.read()).completions).toHaveLength(1)
+})
+
+test("a row that the store cannot confirm holds the next message, and both go on once it can", async () => {
+  const f = await fixture()
+  const refused = Promise.withResolvers<void>()
+  let answers = false
+  let tries = 0
+  const runtime = runtimeOn({
+    ...f.records,
+    async confirmRow(address, row) {
+      if (answers) return await f.records.confirmRow(address, row)
+      tries += 1
+      refused.resolve()
+      return { kind: "unavailable", reason: "the store is down" }
+    },
+  })
+  const shown: string[] = []
+  const delivery = deliveryOn(runtime, {
+    async notification({ content }) {
+      shown.push(content)
+      await f.row(`row-${shown.length}`, content)
+    },
+  })
+  const first = delivery.enqueue(frame("first"), openDelivery)
+  await refused.promise
+  const second = delivery.enqueue(frame("second"), openDelivery)
+  const before = tries
+  await until("twenty more refusals", () => tries >= before + 20)
+  expect(shown).toHaveLength(1)
+  answers = true
+  expect(await Promise.all([first, second])).toEqual([true, true])
+  expect(shown).toHaveLength(2)
+  expect((await runtime.read()).completions).toHaveLength(2)
+})
+
+test.each([
+  ["a session's message", frame("odd")],
+  [
+    "a person's message",
+    {
+      subject,
+      raw: personPostFrame({
+        session: sessionId,
+        eventId: "odd",
+        postId: "44444444-4444-4444-8444-444444444444",
+        body: "Look at the build.",
+      }),
+    },
+  ],
+])("%s whose own row is not there when it is confirmed does not stop the next one", async (_kind, odd) => {
+  const f = await fixture()
+  const written = Promise.withResolvers<void>()
+  const ended = runtimeOn({
+    ...f.records,
+    append: async (address, batch) =>
+      batch.some(({ kind }) => kind === "completion")
+        ? { kind: "unavailable", reason: "the process ends here" }
+        : await f.records.append(address, batch),
+  })
+  const unfinished = deliveryOn(ended, {
+    async notification({ content }) {
+      await f.row("odd-row", content)
+      written.resolve()
+    },
+  })
+    .enqueue(odd, openDelivery)
+    .catch(() => "ended")
+  await written.promise
+  await ended.close()
+  expect(await unfinished).toBe("ended")
+
+  let gone = true
+  const restarted = runtimeOn({
+    ...f.records,
+    confirmRow: async (address, row) =>
+      gone && row.location.kind === "bytes" && row.location.startByte === 0
+        ? { kind: "absent" }
+        : await f.records.confirmRow(address, row),
+  })
+  const shown: string[] = []
+  const delivery = deliveryOn(restarted, {
+    async notification({ content }) {
+      shown.push(content)
+      await f.row("next-row", content)
+    },
+  })
+  const again = delivery.enqueue(odd, openDelivery)
+  await delivery.enqueue(frame("next"), openDelivery)
+  expect(shown).toEqual([expect.stringContaining("summary: next")])
+  gone = false
+  expect(await again).toBe(true)
+  expect(shown).toHaveLength(1)
 })
 
 test("a closed conversation ends its waits at once, and is closed once its running store call ends", async () => {

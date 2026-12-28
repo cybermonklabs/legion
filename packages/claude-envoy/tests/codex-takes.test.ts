@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { CodexCommand } from "../src/codex/codex-cli"
@@ -303,6 +304,7 @@ test("a queue run whose record waits when the session ends saves nothing and que
   })
   const queued = codexTakes(directory, () => undefined, {
     of: () => records,
+    hold: () => undefined,
     signal: stopping.signal,
   })
     .queue(
@@ -338,6 +340,79 @@ test("a queue run whose record waits when the session ends saves nothing and que
     expect(codex.latestClientId()).toBeUndefined()
   } finally {
     release.resolve()
+    await records.close()
+  }
+})
+
+test("a queue run waits while another call of its session gets no answer from the store", async () => {
+  const directory = scratch()
+  const codex = await storingCodex(directory)
+  const thread = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+  const records = createCodexHostRecords({
+    binding: { sessionId: thread, journalId: thread },
+    codexHome: directory,
+    stateDirectory: directory,
+    steps: hostFileSteps(),
+  })
+  const retry = Promise.withResolvers<void>()
+  const refused = Promise.withResolvers<void>()
+  const hold = createStoreHold({
+    awaitRetry: () => {
+      refused.resolve()
+      return retry.promise
+    },
+  })
+  let answers = false
+  const other = hold.ask(
+    async () =>
+      answers ? { kind: "found" as const } : { kind: "unavailable" as const, reason: "full" },
+    (work) => work,
+  )
+  await refused.promise
+  const reached = Promise.withResolvers<void>()
+  const queued = codexTakes(directory, refuseWarnings, {
+    of: () => records,
+    hold: () => ({
+      waiting: hold.waiting,
+      ask(question, until) {
+        reached.resolve()
+        return hold.ask(question, until)
+      },
+    }),
+    signal: new AbortController().signal,
+  }).queue(
+    codex.command,
+    thread,
+    {
+      content: "a person's words",
+      identity: {
+        sessionId: thread,
+        source: "dispatch",
+        person: {
+          resource: "message",
+          id: "message-1",
+          attempt: 1,
+          mode: "steer",
+          target: `session:${thread}`,
+        },
+      },
+    },
+    null,
+  )
+  try {
+    await Promise.race([reached.promise, queued])
+    expect({ waiting: hold.waiting(), client: codex.latestClientId() }).toEqual({
+      waiting: true,
+      client: undefined,
+    })
+    answers = true
+    retry.resolve()
+    await other
+    await queued
+    expect((await codex.run()).argument).toBe("a person's words")
+  } finally {
+    answers = true
+    retry.resolve()
     await records.close()
   }
 })

@@ -73,7 +73,7 @@ Omitting `--host` runs every applicable host for the selected case and schedule;
 Unknown or inapplicable host, case or schedule combinations exit 2 without starting the stack.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection and prints the resolved schedule list as JSON without requiring PostgreSQL or starting services.
 
-`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover` or `upgrade/return-and-back` is selected (including `--case upgrade` and `--case all`).
+`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case lost-record` and `--case all`).
 
 ### Claude Code schedules
 
@@ -91,13 +91,16 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 - `upgrade`: `legacy-takeover`, `return-and-back`, `keeper-blank-line`.
   The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
 
-- `lost-record`: `record-deleted`, `marked-card-fork`, `quoted-native-line`.
+- `lost-record`: `record-deleted`, `marked-card-fork`, `quoted-native-line`, `unseen-post` (pod also runs `old-pod-saves`).
+  The [unseen post](lib/host-records-unseen-post.md) goes from the base release to the head without the base release's record.
 
 - `follows`: `restart-backlog`, `new-session`, `role-message`.
+  The [session helper](lib/host-records-claude-sessions.md) describes `new-session`, which types `/clear` in the running terminal and brings one event to both sessions.
 
 - `origin`: `session-dispatch-collision`.
 
-- `stop`: `stop-not-known-retry`.
+- `stop`: `stop-not-known-retry`, `stop-unechoed`.
+  The [unechoed Stop](lib/host-records-claude-stop.md) stops a message that the bridge has written and Claude Code has not echoed.
 
 - `expiry`: `two-losses-quiet-control`, `reconnect-losses`, `unread-losses` (each refuses unless the tested head's `envoy-listener` implements `Envoy-Gap-Stream-Id` / `confirmed_gap`).
 
@@ -127,12 +130,13 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 - `stop`: `stop-not-known-retry`.
 
 - `expiry`: `two-losses-quiet-control`, `reconnect-losses`, `unread-losses`.
+  With `HOST_RECORDS_PI_UNCONFIRMED=1` they read the [loss notices](lib/host-records-pi-losses.md) in the conversation, because such a release records no loss.
 
 - `receipt-time`: `requested-save`.
 
 - `event-restore`: `database-restore`.
 
-Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation journal itself), `operator-replay` (native-only), and Claude-specific keeper/row schedules (`periodic-save-control`, `replacement-fence`, `queue-operation-only`, `keeper-blank-line`).
+Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation journal itself), and Claude-specific keeper/row schedules (`periodic-save-control`, `replacement-fence`, `queue-operation-only`, `keeper-blank-line`).
 
 ### Codex schedules
 
@@ -145,9 +149,11 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `upgrade`: `legacy-takeover`, `return-and-back`.
 
-- `lost-record`: `marked-card-fork`, `record-deleted`, `quoted-native-line`.
+- `lost-record`: `marked-card-fork`, `record-deleted`, `quoted-native-line`, `unseen-post`.
+  The [unseen post](lib/host-records-unseen-post.md) goes from the base release to the head without the base release's record.
 
 - `follows`: `restart-backlog`, `new-session`, `role-message`.
+  `new-session` types `/new` in the running terminal, and brings one event to the session before it and to the new one.
 
 - `origin`: `session-dispatch-collision`.
 
@@ -155,7 +161,7 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `event-restore`: `database-restore`.
 
-Excluded for Codex: `stop`, `receipt-time`, pod placement, and `operator-replay`.
+Excluded for Codex: `stop`, `receipt-time` and pod placement.
 
 ## Scoped broker fixture
 

@@ -28,17 +28,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Local confirmation syncs that row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
   The completion record is confirmed separately before the relay receives `done`.
   No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
+  Between the record of a started command and that check, the server also marks the command `started` in the turns file, the one entry by which a release without these records sees that it was started, so a return to it does not show the command as a card.
+  The file names each such mark in `host_records`, so a later takeover does not read it as something that release wrote, and this build decides nothing by it.
   One record holds the relay's position and every follow time, so a crash cannot save one without the other.
-  An abort during the start closes the session's records at once; after the start only `shutdown` closes them, once it has given the last saves their time.
+  An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   That close waits, within the shutdown's limit, for every store step that takes a file lock, whoever called the store, and no step starts after it: a late step would make the records' directory again.
 
 - Claude's host-record file and transcript retain their original session binding across a restart.
   A session keeps host records only when it is served under its transcript's ID, since they find a message's row by that ID.
   A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
+  The launcher never takes a replaced process back, so its first `stale-owner` answer ends this process's Envoy traffic for good, while a store that is only unavailable is asked again without end.
+  That end answers no open message `done`, and it leaves the registration, the consumer and the role, since they belong to the replacement.
+  Only the log says so, since that process goes with its pod.
+  The agent is told that its records do not answer only once that costs it something: after a message, or a start that cannot open the records, has waited more than a minute.
+  That line goes round the records, since they are what fails.
   A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
-  A missing initialized file is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
+  A record file that is missing, or holds no whole record, where a record was before is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
   A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
-  So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's mark.
+  So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's marks.
+  A person can paste or quote a card, so a row that Claude Code says a person typed is no card.
+  Behind the pod's bridge a row does not say who wrote it, so there a pasted card from before the first record still counts.
 
 - What an earlier release saved names less than today's records do.
   An attribution without words matches by its UUID alone, and an attempt without an event by its message.
@@ -61,6 +70,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A Stop waits for none of these saves, so the mod counts a written note as unread before the host has saved its UUID.
   Where a withdrawal is saved too late for the Stop's answer, the records keep what the person was told: that the outcome is not known.
   A message that comes again is judged by its row first, and only one without a row by what Dispatch shows of a Stop.
+
+- One place holds a person's message at each moment, and a Stop asks each place that can: the plugin's own queues, the mod or the bridge, and never Envoy.
+  Its answer passes through the records last, so no place can name a message as withdrawn that the records do not hold as withdrawn.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.

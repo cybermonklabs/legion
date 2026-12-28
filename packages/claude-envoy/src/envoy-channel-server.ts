@@ -55,6 +55,7 @@ import {
   natsFailureReason,
 } from "@legion/envoy-client/errors"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import {
   inboundRestoredNoticeText,
@@ -160,7 +161,12 @@ import {
   deliveryIdentity,
 } from "./channel-topics"
 import { claudeHostRecordsFile, createClaudeHostRecords } from "./claude-host-records"
-import { CLAUDE_SAVE_SOCKET, type ClaudeKeeper, createClaudeKeeper } from "./claude-keeper"
+import {
+  CLAUDE_SAVE_SOCKET,
+  type ClaudeKeeper,
+  createClaudeKeeper,
+  watchKeeperOwner,
+} from "./claude-keeper"
 import {
   type ClaudeRecordDelivery,
   type ClaudeRecordRuntime,
@@ -219,6 +225,7 @@ import {
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
 import { type ModSession, type ModStopSession, modSession, SHOW_TIMEOUT_MS } from "./mod-session"
+import { recordsOutage } from "./records-outage"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -261,6 +268,7 @@ import {
   type UserTurnRouterOptions,
 } from "./user-turn-router"
 import {
+  markCommandStarted,
   pruneStaleSessionTurns,
   readUserTurnState,
   type UserTurnState,
@@ -317,6 +325,7 @@ interface ChannelNotificationOf<Take, Block> {
   readonly messageId?: string
   readonly dispatchMessageId?: string
   readonly take?: Take
+  readonly identity?: HandledIdentity
   readonly blocks?: readonly Block[]
   /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
   readonly status?: true
@@ -535,6 +544,7 @@ interface ChannelSessionOptionsOf<Notification, Router, Title, Records> {
   readonly followSession?: () => Promise<void>
   readonly reportOutagesTo?: (outage: RelayOutage) => void
   readonly adopted?: (previous: string, next: string) => void
+  readonly replaced?: () => void
   readonly reopen?: ReopenConnection
   readonly startSignal?: AbortSignal
   readonly userAgent?: string
@@ -559,7 +569,8 @@ type DispatchSessionOptions = ChannelSessionOptionsOf<
     records?: ClaudeRecordRuntime,
   ) => UserTurnRouter,
   SessionTitle,
-  ClaudeRecordsConfig | { readonly open: OpenHostRecords }
+  | ClaudeRecordsConfig
+  | { readonly open: OpenHostRecords; readonly file: (sessionId: string) => string }
 >
 
 const argumentSchemas = new WeakMap<ToolSpec, z.ZodObject<z.ZodRawShape>>()
@@ -1632,19 +1643,22 @@ class RecordsClosedError extends Error {
   }
 }
 
-function openClaudeRecords(config: ClaudeRecordsConfig, stateDirectory: string): OpenHostRecords {
+function openClaudeRecords(
+  config: ClaudeRecordsConfig,
+  stateDirectory: string,
+  replaced: (reason: string) => void,
+): OpenHostRecords {
   return async ({ binding, listenerTopics, steps }) => {
     await config.ready?.()
-    const keeper =
+    const launcher =
       config.keeper ??
       (config.requiresKeeper ? createClaudeKeeper({ sessionId: binding.sessionId }) : undefined)
-    const pod = keeper === undefined ? {} : { keeper }
+    const pod = launcher === undefined ? {} : { keeper: watchKeeperOwner(launcher, replaced) }
     const { configDir } = config
     const records = createClaudeHostRecords({ binding, configDir, steps, ...pod })
     const restored = await takeOverClaudeRecords({
       binding,
       records,
-      recordsFile: claudeHostRecordsFile(configDir, binding.sessionId),
       stateDirectory,
       ...pod,
       listenerTopics,
@@ -1669,6 +1683,7 @@ interface ChannelSessionStateOf<Routing, Records, RecordDelivery> {
   routing: Routing | undefined
   heldRole: string | undefined
   shuttingDown: boolean
+  replaced: boolean
   recorded: Records | undefined
   recordDelivery: RecordDelivery | undefined
   tellUntold: (() => Promise<void>) | undefined
@@ -1706,6 +1721,7 @@ function newChannelSessionState(
     routing: undefined,
     heldRole: undefined,
     shuttingDown: initial.shuttingDown,
+    replaced: false,
     recorded: undefined,
     recordDelivery: undefined,
     tellUntold: undefined,
@@ -1729,6 +1745,7 @@ interface ChannelSessionLaterOf<Turns> {
   openDelivery: () => Promise<void>
   registrations: RegistrationLane<SubscribeResult | undefined>
   heartbeat: (fromRetry?: boolean) => Promise<void>
+  replaced: (reason: string) => void
 }
 
 type ChannelSessionLater = ChannelSessionLaterOf<UserTurnState>
@@ -1859,12 +1876,13 @@ function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDelivery
 }
 
 interface RecordedTurnStopContext {
+  readonly options: Pick<DispatchSessionOptions, "hostRecords">
   readonly vars: Pick<ChannelSessionState, "recordDelivery">
   readonly stopHost: ChannelTurnStop | undefined
 }
 
 function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | undefined {
-  const { vars, stopHost } = context
+  const { options, vars, stopHost } = context
   return stopHost === undefined
     ? undefined
     : {
@@ -1875,11 +1893,9 @@ function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | u
         async stopTurn(turn) {
           const records = vars.recordDelivery
           const outcome = await stopHost.stopTurn(turn)
-          if (outcome.outcome !== "stopped" || records === undefined) return outcome
-          return {
-            outcome: "stopped",
-            withdrawn: await records.savedWithdrawals(outcome.withdrawn),
-          }
+          if (outcome.outcome !== "stopped" || options.hostRecords === undefined) return outcome
+          const withdrawn = await records?.savedWithdrawals(outcome.withdrawn)
+          return { outcome: "stopped", withdrawn: withdrawn ?? [] }
         },
       }
 }
@@ -1951,7 +1967,7 @@ function installChannelSetup<Host extends object, Mod>(
     delivery,
     sessionStderr,
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
-  const turnStop = recordedTurnStop({ vars, stopHost })
+  const turnStop = recordedTurnStop({ options, vars, stopHost })
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
   const showStatus = (content: string): Promise<void> =>
@@ -1975,12 +1991,14 @@ function installChannelSetup<Host extends object, Mod>(
   ): Promise<void> => {
     await later.registrations.deregister(
       sessionID,
-      () =>
-        options.client.unregisterSession({
+      async () => {
+        if (vars.replaced) return
+        await options.client.unregisterSession({
           sessionID,
           clientInstanceID: options.clientInstanceID,
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        }),
+        })
+      },
       settleFor,
     )
   }
@@ -2275,7 +2293,7 @@ function installRelay(
     refusal: CloseRefusal,
   ): Promise<void> | undefined => {
     if (!handoff.handed) handoff.claim.release()
-    if (handoff.replyOnClose === undefined) {
+    if (handoff.replyOnClose === undefined || vars.replaced) {
       handoff.frame.nak(refusal)
       return undefined
     }
@@ -2332,7 +2350,7 @@ function installRelay(
           await finishClosedHandoff(handoff, closedRelayRefusal())
           return
         }
-        if (error instanceof StopUnreadError) {
+        if (error instanceof StopUnreadError && !error.refused) {
           frame.nak("other")
           return
         }
@@ -2643,6 +2661,7 @@ function installRelay(
     exactShortKeys: readonly string[] = [],
     settledShortKeys = exactShortKeys,
   ): Promise<void> {
+    if (vars.replaced) return
     if (topics.length === 0 && exactShortKeys.length === 0) {
       if (settledShortKeys.length > 0) await ledger.released([], settledShortKeys)
       return
@@ -2826,10 +2845,12 @@ function installRecordRestore(
   options: DispatchSessionOptions,
   scope: ChannelSetupPart & TurnRestorePart,
   vars: ChannelSessionState,
+  later: ChannelSessionLater,
 ) {
   const {
     identity,
     sessionStderr,
+    showStatus,
     deliveryReply,
     unreadPersonMessages,
     recordRuntimes,
@@ -2838,13 +2859,27 @@ function installRecordRestore(
     restoreTurns,
   } = scope
   let recordsFailure: string | undefined
+  const outage = recordsOutage({
+    show: (text) => {
+      showStatus(text).catch((error: unknown) => {
+        sessionStderr(
+          `envoy-channel: the session could not be told whether its records answer — ${messageFor(error)}\n`,
+        )
+      })
+    },
+    stopping: () => vars.shuttingDown,
+  })
   const restoreRecords = async (
     config: NonNullable<DispatchSessionOptions["hostRecords"]>,
     sessionId: string,
   ): Promise<ReplayStateFile | undefined> => {
     const binding = { sessionId, journalId: sessionId }
+    const file =
+      "open" in config ? config.file(sessionId) : claudeHostRecordsFile(config.configDir, sessionId)
     const openRecords =
-      "open" in config ? config.open : openClaudeRecords(config, options.stateDirectory)
+      "open" in config
+        ? config.open
+        : openClaudeRecords(config, options.stateDirectory, (reason) => later.replaced(reason))
     const open = async () => {
       const found = await openRecords({
         binding,
@@ -2866,14 +2901,18 @@ function installRecordRestore(
         sessionStderr(`envoy-channel: durable delivery is disconnected — ${reason}\n`)
       }
       recordsFailure = reason
+      outage.openRefused({ kind: "unavailable", reason }, file)
       throw new RecordsClosedError(reason)
     }
     recordsFailure = undefined
+    outage.answered()
     if (vars.shuttingDown) return undefined
     const active = createClaudeRecordRuntime({
       binding,
       records: opened.records,
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
+      refused: (answer) => outage.refused(answer, file),
+      answered: outage.answered,
     })
     vars.recorded = active
     recordRuntimes.add(active)
@@ -2901,6 +2940,9 @@ function installRecordRestore(
       ...(unreadPersonMessages === undefined ? {} : { unreadPersonMessages }),
       stderr: sessionStderr,
       stopping: () => vars.shuttingDown,
+      waits: outage.waits,
+      markStarted: (attemptKey) =>
+        markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
     })
     await restoreTurns()
     const replay = claudeRecordReplay(opened.view)
@@ -3408,6 +3450,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     options,
     { ...channelSetupPart, ...turnRestorePart },
     vars,
+    later,
   )
   const deliveryOpeningPart = installDeliveryOpening(
     options,
@@ -3467,6 +3510,23 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   }
   let reopening = false
   let shutdownStarted = false
+  let endHeartbeats = (): void => undefined
+  const endTraffic = (): void => {
+    vars.shuttingDown = true
+    endHeartbeats()
+    registrations.stop()
+    closeRelay()
+  }
+  later.replaced = (reason) => {
+    if (vars.replaced) return
+    vars.replaced = true
+    sessionStderr(
+      `envoy-channel: this session receives nothing more here: another process has it now (${reason})\n`,
+    )
+    endTraffic()
+    void closeRecords()
+    options.replaced?.()
+  }
 
   const syncRegisteredInterests = async (): Promise<void> => {
     const registered = await registeredInterests()
@@ -3575,10 +3635,16 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       sessionStderr(`envoy-channel: could not prune stale session state (${messageFor(error)})\n`)
     })
   }
-  const heartbeatTimer = setInterval(() => {
-    void heartbeat()
-  }, options.heartbeatMs)
-  const unwatchHandoffFile = watchHandoffFile({ handoffFile, requestHeartbeat })
+  if (!vars.shuttingDown) {
+    const heartbeatTimer = setInterval(() => {
+      void heartbeat()
+    }, options.heartbeatMs)
+    const unwatchHandoffFile = watchHandoffFile({ handoffFile, requestHeartbeat })
+    endHeartbeats = () => {
+      clearInterval(heartbeatTimer)
+      unwatchHandoffFile()
+    }
+  }
   function connectionClosed(closed: ChannelConnection, closeError: unknown): void {
     if (vars.shuttingDown || closed !== vars.connection || lostConnections.has(closed)) return
     lostConnections.add(closed)
@@ -3768,12 +3834,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true
-      vars.shuttingDown = true
       turnStopLifetime?.abort()
-      clearInterval(heartbeatTimer)
-      registrations.stop()
-      unwatchHandoffFile()
-      closeRelay()
+      endTraffic()
       const settleBy = Date.now() + shutdownSettleMs
       const closing = Array.from(closingRelays.values(), ({ closed }) => closed)
       const recordsEnded =
@@ -4241,6 +4303,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   }
 
   let connection: ChannelConnection | undefined
+  const replaced = new AbortController()
   try {
     const { inbound } = envoy
     if ("off" in inbound) {
@@ -4329,6 +4392,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           claudeStop: {
             inboxSocket,
             stopSocket,
+            ...(inbox === undefined ? {} : { inbox }),
             ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
             ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
           },
@@ -4358,6 +4422,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             if (agentStream === undefined) paneCards?.move(next)
             else agentStream.sessionAdopted(previous, next)
           },
+          replaced: () => replaced.abort(),
           reopen,
           startSignal: booting.signal,
         },
@@ -4419,7 +4484,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         client,
         clientInstanceID,
         session,
-        signal: booting.signal,
+        signal: AbortSignal.any([booting.signal, replaced.signal]),
         log: logLegionLine,
         stop: endPane,
         onFirstTurn: (started) => {

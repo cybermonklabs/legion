@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ModWithdrawal } from "../hooks/mod-protocol"
-import { type BridgeStopOutcome, type BridgeTurn, stopTurn, watchTurns } from "./legion-inbox"
+import {
+  type BridgeStopOutcome,
+  type BridgeTurn,
+  type InboxNotifier,
+  stopTurn,
+  watchTurns,
+} from "./legion-inbox"
 import type { ModStopSession } from "./mod-session"
 import type { TmuxPaneInput } from "./session-title"
 
@@ -34,6 +40,7 @@ export interface ClaudeStop {
 export interface ClaudeStopHost {
   readonly inboxSocket: string | undefined
   readonly stopSocket: string | undefined
+  readonly inbox?: Pick<InboxNotifier, "stopTurn">
   readonly tmux?: { readonly pane: TmuxPaneInput; readonly mod: ModStopSession }
   readonly bridgeSettled?: (outcome: BridgeStopOutcome["outcome"]) => void
 }
@@ -50,7 +57,7 @@ interface ClaudeStopOptions extends ClaudeStopHost {
 }
 
 export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
-  const { inboxSocket, signal } = host
+  const { inbox, inboxSocket, signal } = host
   if (inboxSocket === undefined && host.tmux !== undefined) return tmuxStop(host, host.tmux)
   const log = (
     session: string,
@@ -85,7 +92,9 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
     const marked = host.markWaiting()
     let result: BridgeStopOutcome
     try {
-      result = await stopTurn(inboxSocket, turn, signal)
+      result = await (inbox === undefined
+        ? stopTurn(inboxSocket, turn, signal)
+        : inbox.stopTurn(turn, signal))
     } catch (error) {
       marked.finish(undefined)
       log(session, turn, "cannot_stop", [], began)

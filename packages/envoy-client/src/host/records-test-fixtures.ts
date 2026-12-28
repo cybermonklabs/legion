@@ -1,4 +1,4 @@
-import { type HandledIdentity, identitiesMatch } from "./identity";
+import { type HandledIdentity, heldAs, repeats } from "./identity";
 import {
   type Binding,
   type ConfirmedHostRecords,
@@ -6,6 +6,7 @@ import {
   type DeliveryWork,
   type DurableEffect,
   type DurableReceipt,
+  type FoundRow,
   type HostRead,
   type HostRecord,
   projectRecords,
@@ -116,19 +117,38 @@ export function observeSettlement(promise: Promise<unknown>) {
 }
 
 type Operation = "read" | "findRow" | "confirmRow" | "append";
-export function deterministicStore(seed = true) {
+export function deterministicStore(seed = true, now: () => number = () => T0) {
   const raw: string[] = [];
   const rows: {
     identity: HandledIdentity;
     row: RowReference;
+    at: number;
     confirmed: boolean;
     active: boolean;
-  }[] = seed ? [{ identity: PERSON, row: ROW, confirmed: true, active: true }] : [];
+  }[] = seed ? [{ identity: PERSON, row: ROW, at: T0, confirmed: true, active: true }] : [];
   let outage: Operation | undefined;
   let binding = BINDING;
   let next = 8;
   const calls: string[] = [];
   const addressed = (requested: Binding) => sameBinding(binding, requested);
+  const search = async (
+    activeOnly: boolean,
+    requested: Binding,
+    identity: HandledIdentity,
+    at: number
+  ): Promise<FoundRow> => {
+    calls.push("findRow");
+    if (!addressed(requested) || outage === "findRow")
+      return { kind: "unavailable", reason: "transcript unavailable" };
+    const row = rows.find(
+      (candidate) =>
+        (!activeOnly || candidate.active) &&
+        repeats(heldAs(candidate.identity, candidate.at), identity, at)
+    );
+    return row === undefined
+      ? { kind: "absent" }
+      : { kind: "found", value: row.row, seenAt: row.at };
+  };
   const reader = (activeOnly: boolean) => ({
     async read(requested: Binding) {
       calls.push("read");
@@ -136,18 +156,10 @@ export function deterministicStore(seed = true) {
         return { kind: "unavailable" as const, reason: "record store unavailable" };
       return raw.length === 0 ? { kind: "absent" as const } : projectRecords(requested, raw);
     },
-    async findRow(requested: Binding, identity: HandledIdentity) {
-      calls.push("findRow");
-      if (!addressed(requested) || outage === "findRow")
-        return { kind: "unavailable" as const, reason: "transcript unavailable" };
-      const row = rows.find(
-        (candidate) =>
-          (!activeOnly || candidate.active) && identitiesMatch(candidate.identity, identity)
-      );
-      return row === undefined
-        ? { kind: "absent" as const }
-        : { kind: "found" as const, value: row.row };
-    },
+    findRow: (requested: Binding, identity: HandledIdentity) =>
+      search(activeOnly, requested, identity, Infinity),
+    findRepeat: (requested: Binding, identity: HandledIdentity, at: number) =>
+      search(activeOnly, requested, identity, at),
   });
   const effectFor = (row: RowReference): DurableEffect => ({
     kind: "conversation",
@@ -170,7 +182,7 @@ export function deterministicStore(seed = true) {
       const row = rows.find((candidate) => sameRow(candidate.row, reference));
       if (row === undefined) return { kind: "absent" };
       if (!row.confirmed) return { kind: "unavailable", reason: "row not saved" };
-      return { kind: "found", value: effectFor(row.row) };
+      return { kind: "found", value: { ...effectFor(row.row), seenAt: row.at } };
     },
     async append(requested, records) {
       calls.push("append");
@@ -204,14 +216,14 @@ export function deterministicStore(seed = true) {
     rebind(value: Binding) {
       binding = value;
     },
-    show(identity: HandledIdentity, confirmed = true) {
+    show(identity: HandledIdentity, confirmed = true, at = T0) {
       const ordinal = next++;
       const row: RowReference = {
         binding,
         journal: { journalId: binding.journalId, incarnation: "incarnation-a" },
         location: { kind: "entry", entryId: `entry-${ordinal}`, ordinal },
       };
-      rows.push({ identity, row, confirmed, active: true });
+      rows.push({ identity, row, at, confirmed, active: true });
       return { row };
     },
   };

@@ -30,7 +30,7 @@ function store(file: string, steps?: HostFileSteps) {
     binding,
     journal: async () => ({ kind: "found", value: journal }),
     findRow: async () => ({ kind: "absent" }),
-    confirmRow: async () => ({ kind: "absent" }),
+    confirmRows: async () => ({ kind: "absent" }),
     steps,
   })
 }
@@ -45,6 +45,80 @@ test("new absence differs from initialized missing corrupt and unreadable record
   await writeFile(file, "not JSON\n")
   expect((await store(file).read(binding)).kind).toBe("unavailable")
   expect((await store(join(file, "not-a-file")).read(binding)).kind).toBe("unavailable")
+})
+
+test("a store that has read its record starts no second one where both files are gone, and makes no directory again", async () => {
+  const file = join(temp(), "hosts", "records.jsonl")
+  const running = store(file)
+  expect((await running.append(binding, [record("one")])).kind).toBe("committed")
+  await unlink(file)
+  await unlink(`${file}.lock`)
+  expect((await running.append(binding, [record("two")])).kind).toBe("unavailable")
+  await rm(dirname(file), { recursive: true })
+  expect((await running.read(binding)).kind).toBe("unavailable")
+  expect((await running.append(binding, [record("two")])).kind).toBe("unavailable")
+  expect((await running.ensureMetadata()).kind).toBe("unavailable")
+  expect(existsSync(dirname(file))).toBe(false)
+  expect(await store(file).read(binding)).toEqual({ kind: "absent" })
+  expect((await store(file).append(binding, [record("three")])).kind).toBe("committed")
+})
+
+const initialization: HostRecord = {
+  format: 1,
+  required: true,
+  ...binding,
+  id: "init-1",
+  recordedAt: 1,
+  kind: "initialization",
+  payload: { firstUpgradedAt: 1, checkpoint: { sources: [] } },
+}
+
+for (const [held, bytes] of [
+  ["nothing", ""],
+  ["the launcher's empty line", "\n"],
+  ["a first write that was cut", '{"format":1,"requi'],
+  ["an empty line and a first write that was cut", '\n{"format":1,"requi'],
+] as const) {
+  test(`a record file that holds ${held} is lost: a running store waits, and a start makes it again`, async () => {
+    const file = join(temp(), "records.jsonl")
+    const running = store(file)
+    expect((await running.append(binding, [record("one")])).kind).toBe("committed")
+    await writeFile(file, bytes)
+    const lost = { kind: "unavailable", lost: true }
+    expect(await running.read(binding)).toMatchObject(lost)
+    expect(await running.append(binding, [record("two")])).toMatchObject(lost)
+    expect(await running.ensureMetadata()).toMatchObject(lost)
+
+    const started = store(file)
+    expect(await started.read(binding)).toMatchObject(lost)
+    expect(await started.append(binding, [record("two")])).toMatchObject(lost)
+    expect(await readFile(file, "utf8")).toBe(bytes)
+    expect((await started.recoverLegacyRecords([initialization])).kind).toBe("committed")
+    const view = await store(file).read(binding)
+    if (view.kind !== "found") throw new Error(JSON.stringify(view))
+    expect(view.value.initialization?.firstUpgradedAt).toBe(1)
+
+    await writeFile(file, bytes)
+    await unlink(`${file}.lock`)
+    expect(await running.read(binding)).toMatchObject(lost)
+    const first = store(file)
+    expect(await first.read(binding)).toEqual({ kind: "absent" })
+    expect((await first.append(binding, [record("three")])).kind).toBe("committed")
+    expect((await store(file).read(binding)).kind).toBe("found")
+  })
+}
+
+test("a record file that holds a whole line is damaged and not lost, and no recovery writes over it", async () => {
+  const file = join(temp(), "records.jsonl")
+  expect((await store(file).append(binding, [record("one")])).kind).toBe("committed")
+  for (const bytes of ["\ndamaged\n", `${JSON.stringify(record("two"))}\n{"format":1,"requi`]) {
+    await writeFile(file, bytes)
+    const read = await store(file).read(binding)
+    expect(read.kind).toBe("unavailable")
+    expect(read).not.toHaveProperty("lost")
+    expect((await store(file).recoverLegacyRecords([initialization])).kind).toBe("unavailable")
+    expect(await readFile(file, "utf8")).toBe(bytes)
+  }
 })
 
 test("metadata is durable before cards and remains identical across instances", async () => {
@@ -91,7 +165,7 @@ test("does not commit an append before exact record prefix confirmation", async 
     binding,
     journal: async () => ({ kind: "found", value: journal }),
     findRow: async () => ({ kind: "absent" }),
-    confirmRow: async () => ({ kind: "absent" }),
+    confirmRows: async () => ({ kind: "absent" }),
     confirmRecords: async (prefix) => ({
       kind: "found",
       value: {
@@ -143,7 +217,7 @@ test("two appenders and a killed owner retain committed records", async () => {
           `
       import { createHostFileRecords } from ${JSON.stringify(join(import.meta.dir, "host-file-records.ts"))};
       const binding=${JSON.stringify(binding)};
-      const target=createHostFileRecords({file:${JSON.stringify(file)},binding,journal:async()=>({kind:"found",value:${JSON.stringify(journal)}}),findRow:async()=>({kind:"absent"}),confirmRow:async()=>({kind:"absent"})});
+      const target=createHostFileRecords({file:${JSON.stringify(file)},binding,journal:async()=>({kind:"found",value:${JSON.stringify(journal)}}),findRow:async()=>({kind:"absent"}),confirmRows:async()=>({kind:"absent"})});
       console.log("started");
       for(let i=0;i<8;i++){
         const answer=await target.append(binding,[{format:1,required:true,...binding,id:${JSON.stringify(prefix)}+i,recordedAt:1,kind:"relay-position",payload:{consumer:${JSON.stringify(prefix)}+i,sequence:1}}]);
@@ -190,7 +264,7 @@ test("failed keeper retries retain one physical record and publish no tentative 
     binding,
     journal: async () => ({ kind: "found", value: journal }),
     findRow: async () => ({ kind: "absent" }),
-    confirmRow: async () => ({ kind: "absent" }),
+    confirmRows: async () => ({ kind: "absent" }),
     async confirmRecords(prefix) {
       if (failing) return { kind: "unavailable", reason: "keeper unavailable" }
       return {
@@ -237,7 +311,7 @@ test("keeper blank-line fences before metadata and between generations stay read
       binding,
       journal: async () => ({ kind: "found", value: journal }),
       findRow: async () => ({ kind: "absent" }),
-      confirmRow: async () => ({ kind: "absent" }),
+      confirmRows: async () => ({ kind: "absent" }),
       async confirmRecords(prefix) {
         const bytes = await readFile(file)
         const expected = createHash("sha256")
@@ -285,16 +359,9 @@ test("keeper blank-line fences before metadata and between generations stay read
 
   const legacyFile = join(temp(), "keeper-legacy.jsonl")
   await writeFile(legacyFile, "\n")
-  const initRecord: HostRecord = {
-    format: 1,
-    required: true,
-    ...binding,
-    id: "init-1",
-    recordedAt: 1,
-    kind: "initialization",
-    payload: { firstUpgradedAt: 1, checkpoint: { sources: [] } },
-  }
-  expect((await withKeeper(legacyFile).recoverLegacyRecords([initRecord])).kind).toBe("committed")
+  expect((await withKeeper(legacyFile).recoverLegacyRecords([initialization])).kind).toBe(
+    "committed",
+  )
   expect((await readFile(legacyFile, "utf8")).startsWith("\n{")).toBe(true)
 
   const corruptFile = join(temp(), "spaces-corrupt.jsonl")

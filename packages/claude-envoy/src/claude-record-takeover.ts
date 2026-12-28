@@ -2,10 +2,6 @@ import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
-import {
-  type ConsumerDeliverySnapshot,
-  ConsumerDeliverySnapshotSchema,
-} from "@legion/envoy-client/consumer-delivery"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   decideDelivery,
@@ -21,7 +17,6 @@ import {
   type CommandPayload,
   type HostRead,
   type HostRecord,
-  type HostRecordPayloads,
   type LegacyEvidence,
   type LegacySourcePosition,
   projectRecords,
@@ -29,6 +24,7 @@ import {
   type RowReference,
   type TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records"
+import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
 import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
 import type { ClaudeRecordRuntime } from "./claude-record-delivery"
@@ -45,9 +41,11 @@ import {
   takenMarkerName,
   takenMessagesDirectory,
 } from "./taken-messages"
-import { readUserTurnState, type UserTurnStateFile, userTurnStateFile } from "./user-turn-state"
-
-const UNBOUND_STREAM = "legacy-unbound"
+import {
+  readOlderUserTurnState,
+  type UserTurnStateFile,
+  userTurnStateFile,
+} from "./user-turn-state"
 
 async function source(path: string): Promise<LegacySourcePosition | undefined> {
   let file: Awaited<ReturnType<typeof open>>
@@ -96,7 +94,7 @@ export function personIdentity(
 
 export type TakeoverRecords = Pick<
   HostFileRecords,
-  "read" | "append" | "confirmRow" | "recoverLegacyRecords"
+  "read" | "append" | "confirmRows" | "recoverLegacyRecords"
 > & {
   listLegacyRows(): Promise<
     HostRead<readonly { readonly row: RowReference; readonly identity: HandledIdentity }[]>
@@ -107,7 +105,6 @@ export type TakeoverRecords = Pick<
 export async function takeOverClaudeRecords(options: {
   readonly binding: Binding
   readonly records: TakeoverRecords
-  readonly recordsFile: string
   readonly stateDirectory: string
   readonly keeper?: ClaudeKeeper
   readonly listenerTopics?: () => Promise<readonly string[] | undefined>
@@ -117,16 +114,8 @@ export async function takeOverClaudeRecords(options: {
   const now = options.now?.() ?? Date.now()
   try {
     const current = await records.read(binding)
-    let missing = false
-    if (current.kind === "unavailable") {
-      try {
-        await stat(options.recordsFile)
-      } catch (error) {
-        if (!hasErrnoCode(error, "ENOENT")) return current
-        missing = true
-      }
-      if (!missing) return current
-    }
+    const missing = current.kind === "unavailable" && current.lost === true
+    if (current.kind === "unavailable" && !missing) return current
     const empty = projectRecords(binding, [])
     if (empty.kind !== "found") return empty
     const view = current.kind === "found" ? current.value : empty.value
@@ -134,13 +123,19 @@ export async function takeOverClaudeRecords(options: {
     const turnsPath = userTurnStateFile(options.stateDirectory, binding.sessionId)
     const takesPath = takenMessagesDirectory(options.stateDirectory, binding.sessionId)
     const sources: LegacySourcePosition[] = []
-    const [replaySource, turnsSource] = await Promise.all([source(replayPath), source(turnsPath)])
+    const [replaySource, turnsFile] = await Promise.all([source(replayPath), source(turnsPath)])
     const replay: ReplayStateFile =
       replaySource === undefined ? { ledger: [] } : await readReplayState(replayPath)
-    const turns: UserTurnStateFile =
-      turnsSource === undefined
-        ? { handled: [], commands: [], rows: [] }
-        : await readUserTurnState(turnsPath)
+    const olderTurns = turnsFile === undefined ? undefined : await readOlderUserTurnState(turnsPath)
+    const turns: UserTurnStateFile = olderTurns ?? { handled: [], commands: [], rows: [] }
+    const turnsSource: LegacySourcePosition | undefined =
+      olderTurns === undefined
+        ? undefined
+        : {
+            source: turnsPath,
+            incarnation: "older-turns",
+            fingerprint: createHash("sha256").update(JSON.stringify(olderTurns)).digest("hex"),
+          }
     if (replaySource !== undefined) sources.push(replaySource)
     if (turnsSource !== undefined) sources.push(turnsSource)
     const names = await readdir(takesPath).catch((error: unknown) => {
@@ -292,14 +287,23 @@ export async function takeOverClaudeRecords(options: {
       rows: [],
     })
     if (computed.kind !== "found") return computed
+    const shown = (historical.kind === "found" ? historical.value : []).filter(
+      ({ identity }) => decideDelivery(view, identity, undefined, now).kind !== "handled",
+    )
+    const confirmed = await records.confirmRows(
+      binding,
+      shown.map(({ row }) => row),
+    )
+    if (confirmed.kind === "unavailable") return confirmed
+    const effects = confirmed.kind === "found" ? confirmed.value : []
     const imports: HostRecord[] = []
-    for (const item of historical.kind === "found" ? historical.value : []) {
-      if (decideDelivery(view, item.identity, undefined, now).kind === "handled") continue
-      const effect = await records.confirmRow(binding, item.row)
-      if (effect.kind !== "found")
-        return effect.kind === "unavailable"
-          ? effect
-          : { kind: "unavailable", reason: "Legacy conversation row changed before confirmation" }
+    for (const [index, { identity }] of shown.entries()) {
+      const effect = effects[index]
+      if (effect === undefined)
+        return {
+          kind: "unavailable",
+          reason: "Legacy conversation row changed before confirmation",
+        }
       imports.push({
         format: 1,
         required: true,
@@ -308,9 +312,9 @@ export async function takeOverClaudeRecords(options: {
         recordedAt: now,
         kind: "completion",
         payload: {
-          identity: item.identity,
+          identity,
           confirmation: "confirmed",
-          outcome: { kind: "conversation", shown: true, effect: effect.value },
+          outcome: { kind: "conversation", shown: true, effect },
         },
       })
     }
@@ -382,101 +386,41 @@ export async function takeOverClaudeRecords(options: {
   }
 }
 
+/** The saved follows in the form of the replay file, which a session without records keeps instead. */
 export function claudeRecordReplay(view: RecordView): ReplayStateFile {
-  let topics = new Set<string>()
-  let unfollowed = new Set<string>()
-  let unreleased = new Set<string>()
-  let consumer: ConsumerDeliverySnapshot = { follows: {} }
-  for (const { record } of view.records) {
-    if (record?.kind === "follow-change") {
-      const change = record.payload
-      if (change.operation === "replace") {
-        topics = new Set(change.topics)
-        unfollowed = new Set(change.unfollowed)
-        unreleased = new Set(change.unreleasedShortKeys)
-        if (change.since !== undefined) {
-          consumer = ConsumerDeliverySnapshotSchema.parse({
-            resume: consumer.resume,
-            follows: change.since,
-            ended: change.ended,
-          })
-        }
-      } else if (change.operation === "follow") {
-        topics.add(change.topic)
-        unfollowed.delete(change.topic)
-        consumer = {
-          ...consumer,
-          follows: { ...consumer.follows, [change.topic]: change.since ?? 0 },
-        }
-      } else {
-        const { [change.topic]: _left, ...follows } = consumer.follows
-        topics.delete(change.topic)
-        consumer = { ...consumer, follows }
-        if (change.released === true) unfollowed.delete(change.topic)
-        else unfollowed.add(change.topic)
-      }
-    }
-    if (record?.kind === "relay-position") {
-      const { consumer: streamID, sequence, ...position } = record.payload
-      const resume =
-        streamID === UNBOUND_STREAM ? consumer.resume : { stream_id: streamID, seq: sequence }
-      consumer =
-        position.follows === undefined
-          ? { ...consumer, ...(resume === undefined ? {} : { resume }) }
-          : ConsumerDeliverySnapshotSchema.parse({ ...position, resume })
-    }
-  }
-  return {
-    ledger: [],
-    state: {
-      topics: [...topics],
-      ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }),
-      ...(unreleased.size === 0 ? {} : { unreleasedShortKeys: [...unreleased] }),
-    },
-    consumer,
-  }
-}
-
-function relayPosition({
-  resume,
-  ...position
-}: ConsumerDeliverySnapshot): HostRecordPayloads["relay-position"] {
-  return { ...position, consumer: resume?.stream_id ?? UNBOUND_STREAM, sequence: resume?.seq ?? 0 }
+  const { state = { topics: [] }, position = { follows: {} } } = savedFollows(view)
+  return { ledger: [], state, consumer: position }
 }
 
 export function claudeRecordStateWriter(
   runtime: Pick<ClaudeRecordRuntime, "append" | "record">,
   restored: ReplayStateFile,
 ): ReplayStateWriter {
+  let follows = restored.state
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
   let writing: Promise<void> = Promise.resolve()
-  const write = (next: () => HostRecord | undefined): Promise<void> => {
-    const run = writing.then(async () => {
-      const record = next()
-      if (record !== undefined) await runtime.append([record])
-    })
+  const write = (step: () => Promise<void>): Promise<void> => {
+    const run = writing.then(step)
     writing = run.catch(() => undefined)
     return run
   }
   return {
     ledger: ({ state }) =>
-      write(() =>
-        runtime.record("follow-change", {
-          operation: "replace",
-          topics: rememberedTopics(state?.topics),
-          unfollowed: state?.unfollowed ?? [],
-          unreleasedShortKeys: state?.unreleasedShortKeys ?? [],
-        }),
-      ),
+      write(async () => {
+        const next = { ...state, topics: rememberedTopics(state?.topics) }
+        const change = followChange(follows, next)
+        if (change !== undefined) await runtime.append([runtime.record("follow-change", change)])
+        follows = next
+      }),
     consumer(snapshot) {
       newest = snapshot
-      return write(() => {
+      return write(async () => {
         const position = newest
         const text = JSON.stringify(position)
-        if (position === undefined || text === saved) return undefined
+        if (position === undefined || text === saved) return
+        await runtime.append([runtime.record("relay-position", relayPosition(position))])
         saved = text
-        return runtime.record("relay-position", relayPosition(position))
       })
     },
     idle: () => writing,

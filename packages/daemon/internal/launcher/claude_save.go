@@ -396,6 +396,20 @@ func (k *claudeKeeper) named(binding keeperBinding, journal keeperJournal) error
 }
 
 func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *keeperPrefix) error {
+	if records != nil && k.hostRecords.changed {
+		return fmt.Errorf("%s: %w", k.hostRecords.path, errRecordChanged)
+	}
+	for {
+		if reopened := k.conn.Reopened(); reopened != k.reopened {
+			k.reopened, k.hostRecords.confirmed = reopened, confirmedPrefix{}
+		}
+		if err := k.confirmSaved(ctx, rows, records); err != nil || k.conn.Reopened() == k.reopened {
+			return err
+		}
+	}
+}
+
+func (k *claudeKeeper) confirmSaved(ctx context.Context, rows []keeperRow, records *keeperPrefix) error {
 	var ranges []ompsessions.KeeperRange
 	var local [][]byte
 	expect := func(f *keptFile, start int64, body []byte) error {
@@ -409,7 +423,7 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 		}
 		return nil
 	}
-	for _, row := range rows {
+	if err := k.eachRow(rows, func(file *os.File, row keeperRow) error {
 		if err := k.named(row.Binding, row.Journal); err != nil {
 			return err
 		}
@@ -417,19 +431,16 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 		if at.Kind != "bytes" || at.FileID == "" || at.FileID != k.transcript.path {
 			return fmt.Errorf("the row names %q, not bytes of the keeper's transcript %q", at.FileID, k.transcript.path)
 		}
-		if err := oneRow(at.FileID, at.Start, at.End); err != nil {
-			return err
-		}
-		body, err := localRange(at.FileID, at.Start, at.End)
+		body, err := rowBytes(file, at.Start, at.End)
 		if err != nil {
 			return err
 		}
 		if digestHex(body) != at.Digest {
 			return incompleteRange(at.FileID, at.Start, at.End)
 		}
-		if err := expect(k.transcript, at.Start, body); err != nil {
-			return err
-		}
+		return expect(k.transcript, at.Start, body)
+	}); err != nil {
+		return err
 	}
 	var next confirmedPrefix
 	var added []byte
@@ -454,12 +465,14 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 			return fmt.Errorf("the table's bytes of %s from %d to %d are not the ones the reference names", ranges[i].Path, ranges[i].Start, ranges[i].End)
 		}
 	}
-	for _, row := range rows {
-		at := row.Location
-		body, err := localRange(at.FileID, at.Start, at.End)
-		if err != nil || digestHex(body) != at.Digest {
+	if err := k.eachRow(rows, func(file *os.File, row keeperRow) error {
+		body, err := fileRange(file, row.Location.Start, row.Location.End)
+		if err != nil || digestHex(body) != row.Location.Digest {
 			return errors.New("the local transcript row changed during the saved-byte read")
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if len(added) != 0 {
 		body, err := localRange(k.hostRecords.path, records.End-int64(len(added)), records.End)
@@ -518,20 +531,37 @@ func (f *keptFile) stored(start, end int64) ([]ompsessions.KeeperRange, error) {
 	return ranges, nil
 }
 
-func oneRow(path string, start, end int64) error {
-	if start < 0 || end <= start {
-		return fmt.Errorf("the row range from %d to %d is invalid", start, end)
+func (k *claudeKeeper) eachRow(rows []keeperRow, check func(*os.File, keeperRow) error) error {
+	if len(rows) == 0 {
+		return nil
 	}
-	from := max(start-1, 0)
-	body, err := localRange(path, from, end)
+	file, err := rolefile.OpenRegular(unix.AT_FDCWD, k.transcript.path, k.transcript.path, unix.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
-	line := body[start-from:]
-	if start > 0 && body[0] != '\n' || bytes.IndexByte(line, '\n') != len(line)-1 || !json.Valid(line) {
-		return fmt.Errorf("the bytes of %s from %d to %d are not one complete row", path, start, end)
+	defer file.Close()
+	for _, row := range rows {
+		if err := check(file, row); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func rowBytes(file *os.File, start, end int64) ([]byte, error) {
+	if start < 0 || end <= start {
+		return nil, fmt.Errorf("the row range from %d to %d is invalid", start, end)
+	}
+	from := max(start-1, 0)
+	body, err := fileRange(file, from, end)
+	if err != nil {
+		return nil, err
+	}
+	line := body[start-from:]
+	if start > 0 && body[0] != '\n' || bytes.IndexByte(line, '\n') != len(line)-1 || !json.Valid(line) {
+		return nil, fmt.Errorf("the bytes of %s from %d to %d are not one complete row", file.Name(), start, end)
+	}
+	return line, nil
 }
 
 func localRange(path string, start, end int64) ([]byte, error) {
@@ -540,12 +570,16 @@ func localRange(path string, start, end int64) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
+	return fileRange(file, start, end)
+}
+
+func fileRange(file *os.File, start, end int64) ([]byte, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if start < 0 || end <= start || end > info.Size() {
-		return nil, fmt.Errorf("%s holds %d bytes, not the ones from %d to %d", path, info.Size(), start, end)
+		return nil, fmt.Errorf("%s holds %d bytes, not the ones from %d to %d", file.Name(), info.Size(), start, end)
 	}
 	body := make([]byte, end-start)
 	if _, err := file.ReadAt(body, start); err != nil {

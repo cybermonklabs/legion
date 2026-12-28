@@ -76,7 +76,7 @@ import {
   prepareManagedCodexHandoff,
   readCodexPhaseNews,
   readManagedCodexHandoff,
-  readManagedCodexHandoffOfEvent,
+  readManagedCodexHandoffByMessage,
   readPreparedCodexHandoffs,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
@@ -97,9 +97,13 @@ import {
   codexRelayPhaseSource,
   readCodexRelayDelivery,
 } from "./codex-cli"
-import { type CodexInboxHandoff, createCodexDelivery } from "./codex-delivery"
+import { type CodexInboxHandoff, createCodexDelivery, isKeptHandoffOf } from "./codex-delivery"
 import { followRollout } from "./codex-history"
-import { type CodexHostRecords, createCodexHostRecords } from "./codex-host-records"
+import {
+  type CodexHostRecords,
+  codexHostRecordsFile,
+  createCodexHostRecords,
+} from "./codex-host-records"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
@@ -220,12 +224,13 @@ export function codexCardNotifier(
   deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   return {
-    notification({ content, eventId, dispatchMessageId, take, status }, deliveryKey) {
+    notification({ content, eventId, dispatchMessageId, take, identity, status }, deliveryKey) {
       const item: CodexInboxItem = {
         content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
         ...(take === undefined ? {} : { take }),
+        ...(identity === undefined ? {} : { cardIdentity: identity }),
         ...(status === true ? { status } : {}),
       }
       return deliver(item, deliveryKey)
@@ -1506,7 +1511,14 @@ function startCodexThreadRuntime(
     const takes = codexTakes(
       stateDirectory,
       warn,
-      recording ? { of: (sessionId) => stores.get(sessionId), signal: stopping.signal } : undefined,
+      recording
+        ? {
+            of: (sessionId) => stores.get(sessionId),
+            hold: (sessionId) =>
+              recordRuntime?.binding.sessionId === sessionId ? recordRuntime.hold : undefined,
+            signal: stopping.signal,
+          }
+        : undefined,
     )
     let following: string | undefined
     let followedPath: string | null = null
@@ -1714,15 +1726,13 @@ function startCodexThreadRuntime(
       resumeManagedHandoff:
         phaseRole === undefined
           ? undefined
-          : async (inbox, messageId, eventId) => {
+          : async (inbox, messageId, item) => {
               if (record.session_id !== managedSession || record.codex_home !== bound.codex_home)
                 return
-              const handoff = await readManagedCodexHandoffOfEvent(
-                await phaseRole(),
-                messageId,
-                eventId,
-              )
-              return handoff === null ? undefined : planHandoff(handoff, inbox)
+              const handoff = await readManagedCodexHandoffByMessage(await phaseRole(), messageId)
+              if (handoff === null) return undefined
+              const planned = await planHandoff(handoff, inbox)
+              return isKeptHandoffOf(planned.item, item) ? planned : undefined
             },
       managedHandoffTaken:
         phaseRole === undefined
@@ -1975,7 +1985,14 @@ function startCodexThreadRuntime(
         notifier,
         pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        ...(recording ? { hostRecords: { open: openRecords } } : {}),
+        ...(recording
+          ? {
+              hostRecords: {
+                open: openRecords,
+                file: (sessionId) => codexHostRecordsFile(stateDirectory, sessionId),
+              },
+            }
+          : {}),
         router: (state, reply, taken, opened) => {
           recordRuntime = opened
           return createCodexUserTurnRouter({

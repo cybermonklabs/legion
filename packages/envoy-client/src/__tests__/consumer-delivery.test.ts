@@ -10,11 +10,11 @@ import {
   createConsumerDelivery,
   DELIVER_SUBJECT_PREFIX,
   deliverSubject,
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   RELAY_PROGRESS_INTERVAL_MS,
 } from "../consumer-delivery";
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../host/follows";
 import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
@@ -378,7 +378,7 @@ describe("relay frames", () => {
     });
   });
 
-  test("a keyed loss requires both valid identity headers and a gap", () => {
+  test("a damaged identity of a loss leaves the message and a loss without a key", () => {
     const decode = (extra: Record<string, string>) => {
       const headers: Record<string, string> = {
         "Envoy-Subject": ISSUE,
@@ -402,7 +402,7 @@ describe("relay frames", () => {
     expect(decode(keyed)).toMatchObject({
       frame: { gap: true, gapKey: { stream_id: "lost-stream", sequence: 12 } },
     });
-    for (const invalid of [
+    for (const damaged of [
       { ...keyed, "Envoy-Gap-Stream-Id": "" },
       { ...keyed, "Envoy-Gap-Stream-Seq": "" },
       { ...keyed, "Envoy-Gap-Stream-Seq": "0" },
@@ -411,7 +411,9 @@ describe("relay frames", () => {
       { ...keyed, "Envoy-Gap-Stream-Seq": "9007199254740992" },
       { ...keyed, "Envoy-Gap": "false" },
     ]) {
-      expect(decode(invalid)).toHaveProperty("error");
+      const decoded = decode(damaged);
+      expect(decoded).toMatchObject({ frame: { gap: true, data: "{}" } });
+      expect(decoded).not.toHaveProperty("frame.gapKey");
     }
     expect(decode({ "Envoy-Gap": "true" })).toMatchObject({ frame: { gap: true } });
   });

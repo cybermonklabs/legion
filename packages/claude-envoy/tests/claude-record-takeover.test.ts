@@ -1,10 +1,16 @@
-import { expect, test } from "bun:test"
-import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { expect, spyOn, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
+import * as fs from "node:fs/promises"
+import { mkdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
+import type { HostRecord, RowReference } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createClaudeHostRecords } from "../src/claude-host-records"
+import type { ClaudeKeeper, ClaudeKeeperCapability } from "../src/claude-keeper"
 import {
   claudeRecordReplay,
   personIdentity,
@@ -12,7 +18,7 @@ import {
 } from "../src/claude-record-takeover"
 import { replayStateFile } from "../src/replay-state"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
-import { userTurnStateFile } from "../src/user-turn-state"
+import { markCommandStarted, userTurnStateFile } from "../src/user-turn-state"
 
 const temp = temporaryDirectories("claude-takeover-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -24,9 +30,9 @@ async function setup() {
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)
   await writeFile(transcriptPath, "")
   await mkdir(join(stateDirectory, "turns"), { recursive: true })
-  const records = createClaudeHostRecords({ binding, configDir, transcriptPath })
+  const open = () => createClaudeHostRecords({ binding, configDir, transcriptPath })
   const recordsFile = join(configDir, `envoy-host-records-${sessionId}.jsonl`)
-  return { recordsFile, stateDirectory, records, binding }
+  return { recordsFile, transcriptPath, stateDirectory, records: open(), open, binding }
 }
 
 test("accepted attempt imports without completion or a second acceptance", async () => {
@@ -120,6 +126,106 @@ test("a command an earlier release left queued imports as result not known", asy
   expect(result.value.completions).toEqual([])
 })
 
+const PLUGIN = { kind: "plugin", name: "claude-envoy" }
+const GITHUB_CARD = "envoy:\n  from: github\n  id: evt-github\n  summary: the build is green"
+const SESSION_CARD = renderInbound(
+  JSON.stringify({
+    event_id: "evt-github",
+    source: "agent",
+    source_session: "github",
+    source_event_id: "source-1",
+    topic: `notifications.agent.${sessionId}`,
+    dedupe_key: "publish.0123456789abcdef0123456789abcdef",
+    issued_at: 100,
+    payload_summary: "hello",
+    trace_id: "trace-1",
+  }),
+  sessionId,
+  `notifications.agent.${sessionId}`,
+).content
+
+test.each([
+  ["a card that the mod wrote", "handled", GITHUB_CARD, { origin: PLUGIN, entrypoint: "cli" }],
+  [
+    "a card that the channel wrote",
+    "handled",
+    GITHUB_CARD,
+    { origin: { kind: "channel", server: "envoy" }, entrypoint: "cli" },
+  ],
+  [
+    "a card behind the pod's bridge, which typed words are not told from",
+    "handled",
+    GITHUB_CARD,
+    { promptSource: "sdk", entrypoint: "sdk-cli" },
+  ],
+  [
+    "words that a person typed in a terminal",
+    "unseen",
+    GITHUB_CARD,
+    { origin: { kind: "human" }, promptSource: "typed", entrypoint: "cli" },
+  ],
+  [
+    "a card of a session that calls itself github",
+    "unseen",
+    SESSION_CARD,
+    { origin: PLUGIN, entrypoint: "cli" },
+  ],
+] as const)(
+  "at the upgrade, a GitHub event with the id of %s is %s",
+  async (_, kind, text, stamps) => {
+    const f = await setup()
+    await writeFile(
+      f.transcriptPath,
+      `${JSON.stringify({
+        type: "user",
+        sessionId,
+        uuid: "row",
+        timestamp: new Date(100).toISOString(),
+        message: { role: "user", content: text },
+        ...stamps,
+      })}\n`,
+    )
+    const result = await takeOverClaudeRecords({ ...f, now: () => 101 })
+    if (result.kind !== "found") throw new Error(JSON.stringify(result))
+    const event = { sessionId, source: "github", eventId: "evt-github" }
+    expect(decideDelivery(result.value, event, undefined, 102).kind).toBe(kind)
+  },
+)
+
+test("a kill in the first write of the journal file leaves records that a restart reads", async () => {
+  for (const cut of ["", '{"incarnation":"cut","si']) {
+    const f = await setup()
+    await writeFile(`${f.recordsFile}.journal`, cut)
+    const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
+    if (result.kind !== "found") throw new Error(JSON.stringify(result))
+    expect((await f.records.read(binding)).kind).toBe("found")
+  }
+})
+
+test("a journal file that is empty at a later start costs no saved record", async () => {
+  const f = await setup()
+  await writeFile(
+    userTurnStateFile(f.stateDirectory, sessionId),
+    JSON.stringify({ handled: [`${message}#1`], commands: [], rows: [] }),
+  )
+  await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+  expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("found")
+  const saved = await readFile(f.recordsFile, "utf8")
+
+  await writeFile(`${f.recordsFile}.journal`, "")
+  const { transcriptPath } = f
+  const records = createClaudeHostRecords({
+    binding,
+    configDir: dirname(transcriptPath),
+    transcriptPath,
+  })
+  const result = await takeOverClaudeRecords({ ...f, records, now: () => 101 })
+  if (result.kind !== "found") throw new Error(JSON.stringify(result))
+  const identity = personIdentity(binding, message, 1, "steer")
+  expect(decideDelivery(result.value, identity, undefined, 102).kind).toBe("handled")
+  expect(await readFile(f.recordsFile, "utf8")).toStartWith(saved)
+})
+
 test("unreadable initialized legacy state never becomes an empty takeover", async () => {
   const f = await setup()
   await writeFile(replayStateFile(f.stateDirectory, sessionId), "not json")
@@ -127,7 +233,7 @@ test("unreadable initialized legacy state never becomes an empty takeover", asyn
   expect((await f.records.read(binding)).kind).toBe("absent")
 })
 
-test("a damaged record file stops the takeover, and only a missing one is rebuilt", async () => {
+test("a damaged record file stops the takeover, and only a lost one is rebuilt", async () => {
   const f = await setup()
   const topics = ["notifications.team.deploys"]
   await writeFile(
@@ -140,10 +246,52 @@ test("a damaged record file stops the takeover, and only a missing one is rebuil
   expect((await takeOverClaudeRecords({ ...f, now: () => 101 })).kind).toBe("unavailable")
   expect(await readFile(f.recordsFile, "utf8")).toBe("damaged\n")
 
-  await rm(f.recordsFile)
-  const rebuilt = await takeOverClaudeRecords({ ...f, now: () => 102 })
-  if (rebuilt.kind !== "found") throw new Error(JSON.stringify(rebuilt))
-  expect(claudeRecordReplay(rebuilt.value).state?.topics).toEqual(topics)
+  for (const lost of [undefined, "", "\n"]) {
+    await rm(f.recordsFile)
+    if (lost !== undefined) await writeFile(f.recordsFile, lost)
+    const rebuilt = await takeOverClaudeRecords({ ...f, now: () => 102 })
+    if (rebuilt.kind !== "found") throw new Error(JSON.stringify(rebuilt))
+    expect(claudeRecordReplay(rebuilt.value).state?.topics).toEqual(topics)
+  }
+})
+
+test("after an older image ran in the pod, the listener's row says what the session follows, and no row keeps the records' follows", async () => {
+  const kept = "notifications.team.kept"
+  const left = "notifications.team.left"
+  const capability: ClaudeKeeperCapability = {
+    kind: "ready",
+    sessionId,
+    generation: "2",
+    owner: "pod",
+    incarnation: "incarnation",
+    recordsFile: "/records.jsonl",
+    unfencedWrite: { id: "rollback", previousByteLen: 0, currentByteLen: 1 },
+  }
+  const keeper: ClaudeKeeper = {
+    capability: async () => capability,
+    save: async () => ({ kind: "unavailable", reason: "nothing is saved through this keeper" }),
+    acknowledgeTakeover: async () => ({ kind: "committed" }),
+  }
+  for (const [row, follows] of [
+    [[kept], [kept]],
+    [undefined, [kept, left]],
+  ] as const) {
+    const f = await setup()
+    await writeFile(
+      replayStateFile(f.stateDirectory, sessionId),
+      JSON.stringify({ ledger: [], state: { topics: [kept, left] } }),
+    )
+    expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("found")
+    const result = await takeOverClaudeRecords({
+      ...f,
+      records: { ...f.records, keeperCapability: async () => capability },
+      keeper,
+      listenerTopics: async () => row,
+      now: () => 101,
+    })
+    if (result.kind !== "found") throw new Error(JSON.stringify(result))
+    expect(claudeRecordReplay(result.value).state?.topics).toEqual([...follows])
+  }
 })
 
 test("a rollback's replay file replaces the follows of the records", async () => {
@@ -175,6 +323,90 @@ test("a rollback's replay file replaces the follows of the records", async () =>
   expect(result.value.initialization?.firstUpgradedAt).toBe(102)
 })
 
+test("the mark of a started command is no change of an older release, and once that release writes the file, the record of a finished command still holds", async () => {
+  const f = await setup()
+  const turns = userTurnStateFile(f.stateDirectory, sessionId)
+  const command = "55555555-5555-4555-8555-555555555555"
+  const identity = personIdentity(binding, command, 1, "steer")
+  const record = { format: 1, required: true, ...binding, recordedAt: 101 } as const
+  await writeFile(
+    replayStateFile(f.stateDirectory, sessionId),
+    JSON.stringify({ ledger: [], state: { topics: ["notifications.team.old"] } }),
+  )
+  const handled = [`${message}#1`]
+  await writeFile(turns, JSON.stringify({ handled, commands: [], rows: [] }))
+  expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("found")
+  const topics = ["notifications.team.current"]
+  await f.records.append(binding, [
+    {
+      ...record,
+      id: "current",
+      kind: "follow-change",
+      payload: { operation: "replace", topics },
+    },
+    {
+      ...record,
+      id: "started",
+      kind: "command-state",
+      payload: { identity, command: "/version", state: "started" },
+    },
+  ])
+  await markCommandStarted(turns, `${command}#1`)
+  expect(JSON.parse(await readFile(turns, "utf8"))).toMatchObject({
+    handled,
+    commands: [[`${command}#1`, "started"]],
+  })
+
+  const own = await takeOverClaudeRecords({ ...f, now: () => 200 })
+  if (own.kind !== "found") throw new Error(JSON.stringify(own))
+  expect(own.value.initialization?.firstUpgradedAt).toBe(100)
+  expect(claudeRecordReplay(own.value).state?.topics).toEqual(topics)
+
+  const answer = {
+    kind: "dispatch-answer",
+    resource: "message",
+    id: command,
+    attempt: 1,
+    mode: "steer",
+    target: `session:${sessionId}`,
+    confirmedAt: 201,
+    commandOutcome: "completed",
+  } as const
+  await f.records.append(binding, [
+    {
+      ...record,
+      id: "finished",
+      kind: "completion",
+      payload: {
+        identity,
+        confirmation: "confirmed",
+        outcome: { kind: "answered-command", shown: false, answer },
+      },
+    },
+  ])
+  await writeFile(
+    turns,
+    JSON.stringify({ handled, commands: [[`${command}#1`, "started"]], rows: [] }),
+  )
+  const back = await takeOverClaudeRecords({ ...f, now: () => 300 })
+  if (back.kind !== "found") throw new Error(JSON.stringify(back))
+  expect(back.value.initialization?.firstUpgradedAt).toBe(300)
+  const retry = personIdentity(binding, command, 2, "steer")
+  expect(decideCommand(back.value, retry, 301)).toMatchObject({
+    kind: "answered",
+    command: { answer: { commandOutcome: "completed" } },
+  })
+})
+
+test("a file that holds only marks of this build is no source of a takeover", async () => {
+  const f = await setup()
+  expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("found")
+  await markCommandStarted(userTurnStateFile(f.stateDirectory, sessionId), `${message}#1`)
+  const result = await takeOverClaudeRecords({ ...f, now: () => 200 })
+  if (result.kind !== "found") throw new Error(JSON.stringify(result))
+  expect(result.value.initialization?.firstUpgradedAt).toBe(100)
+})
+
 test("a position saved in the replay file keeps its follow times, ends and owed frames", async () => {
   const f = await setup()
   const topic = "notifications.legion.ACME.controller"
@@ -191,4 +423,214 @@ test("a position saved in the replay file keeps its follow times, ends and owed 
   const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
   expect(claudeRecordReplay(result.value).consumer).toEqual(consumer)
+})
+
+const oldCards = (count: number): string =>
+  Array.from({ length: count }, (_, index) => {
+    const content = `envoy:\n  id: mail-${index}\n  from: sender\n  message: words number ${index}`
+    const row = {
+      type: "user",
+      sessionId,
+      uuid: `row-${index}`,
+      message: { role: "user", content },
+    }
+    return `${JSON.stringify(row)}\n`
+  }).join("")
+
+async function lostRecords(cards: string) {
+  const f = await setup()
+  await writeFile(f.transcriptPath, cards)
+  expect((await f.records.append(binding, [])).kind).toBe("committed")
+  await rm(f.recordsFile)
+  return { ...f, records: f.open() }
+}
+
+async function firstStart(cards: string) {
+  const f = await setup()
+  await writeFile(f.transcriptPath, cards)
+  return f
+}
+
+interface Spied {
+  readonly mock: { readonly calls: readonly unknown[] }
+}
+
+const made = (spies: readonly Spied[]): number =>
+  spies.reduce((sum, { mock }) => sum + mock.calls.length, 0)
+
+test.each([
+  ["first start", firstStart, 1],
+  ["start that finds its records lost", lostRecords, 2],
+] as const)(
+  "a %s reads and syncs the transcript no more often for 300 old cards than for 100",
+  async (_, begin, expected) => {
+    const calls = async (count: number) => {
+      const f = await begin(oldCards(count))
+      const path = await realpath(f.transcriptPath)
+      const reads: Spied[] = []
+      const syncs: Spied[] = []
+      const { open } = fs
+      const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+        const file = await open(...args)
+        if (args[0] === path) {
+          reads.push(spyOn(file, "read"))
+          syncs.push(spyOn(file, "sync"))
+        }
+        return file
+      })
+      try {
+        const taken = await takeOverClaudeRecords({ ...f, now: () => 100 })
+        if (taken.kind !== "found") throw new Error(JSON.stringify(taken))
+        expect(taken.value.completions).toHaveLength(count)
+      } finally {
+        opens.mockRestore()
+      }
+      return { reads: made(reads), syncs: made(syncs) }
+    }
+    const few = await calls(100)
+    expect(few.syncs).toBe(expected)
+    expect(await calls(300)).toEqual(few)
+  },
+)
+
+const CHANGED = 40
+const CHANGED_ROW = "Legacy conversation row changed before confirmation"
+const NOTE = `${JSON.stringify({ type: "assistant", sessionId, uuid: "answer", message: { role: "assistant", content: "Done." } })}\n`
+
+const bytesOf = (row: RowReference) => {
+  if (row.location.kind !== "bytes") throw new Error("a Claude row is a byte range")
+  return row.location
+}
+
+async function rowAt(
+  row: RowReference,
+  transcript: string,
+  startByte: number,
+  endByteExclusive: number,
+): Promise<RowReference> {
+  const bytes = (await readFile(transcript)).subarray(startByte, endByteExclusive)
+  const digest = createHash("sha256").update(bytes).digest("hex")
+  return { ...row, location: { ...bytesOf(row), startByte, endByteExclusive, digest } }
+}
+
+const otherWords = (row: RowReference): RowReference => ({
+  ...row,
+  person: {
+    resource: "message",
+    id: message,
+    attempt: 1,
+    mode: "steer",
+    target: `session:${sessionId}`,
+    recipient: sessionId,
+    uuid: `row-${CHANGED}`,
+    contentDigest: "0".repeat(64),
+  },
+})
+
+const otherDigest = (row: RowReference): RowReference => ({
+  ...row,
+  location: { ...bytesOf(row), digest: "0".repeat(64) },
+})
+
+const BAD_ROWS: Readonly<
+  Record<
+    string,
+    {
+      readonly reason: string
+      readonly change: (
+        row: RowReference,
+        transcript: string,
+      ) => RowReference | Promise<RowReference>
+    }
+  >
+> = {
+  "names bytes that the transcript does not hold": {
+    reason: CHANGED_ROW,
+    change: otherDigest,
+  },
+  "is no input of the conversation": {
+    reason: CHANGED_ROW,
+    change: async (row, transcript) => {
+      const { size } = await fs.stat(transcript)
+      return rowAt(row, transcript, size - Buffer.byteLength(NOTE), size)
+    },
+  },
+  "does not hold its person's words": {
+    reason: CHANGED_ROW,
+    change: otherWords,
+  },
+  "is written over after it was listed": {
+    reason: CHANGED_ROW,
+    change: async (row, transcript) => {
+      const before = await readFile(transcript, "utf8")
+      const words = `words number ${CHANGED}"`
+      expect(before).toContain(words)
+      await writeFile(transcript, before.replace(words, words.toUpperCase()))
+      return row
+    },
+  },
+  "belongs to another session": {
+    reason: "Row confirmation belongs to another binding",
+    change: (row) => ({ ...row, binding: { ...row.binding, sessionId: message } }),
+  },
+}
+
+test.each(Object.keys(BAD_ROWS))(
+  "a takeover imports nothing where one of many old cards %s",
+  async (fault) => {
+    const bad = BAD_ROWS[fault]
+    if (bad === undefined) throw new Error(`no row for ${fault}`)
+    const f = await firstStart(oldCards(2 * CHANGED) + NOTE)
+    const records = {
+      ...f.records,
+      async listLegacyRows() {
+        const listed = await f.records.listLegacyRows()
+        const card = listed.kind === "found" ? listed.value[CHANGED] : undefined
+        if (listed.kind !== "found" || card === undefined) throw new Error(JSON.stringify(listed))
+        const row = await bad.change(card.row, f.transcriptPath)
+        return { ...listed, value: listed.value.with(CHANGED, { ...card, row }) }
+      },
+    }
+    expect(await takeOverClaudeRecords({ ...f, records, now: () => 100 })).toEqual({
+      kind: "unavailable",
+      reason: bad.reason,
+    })
+    expect(await f.open().read(binding)).toEqual({ kind: "absent" })
+  },
+)
+
+test.each([
+  ["does not hold its person's words", otherWords, "Legacy recovery row is not confirmed"],
+  [
+    "is not in the transcript",
+    otherDigest,
+    "Legacy recovery row is not in the complete current transcript",
+  ],
+] as const)("a recovery saves nothing where one of many rows %s", async (_, change, reason) => {
+  const f = await lostRecords(oldCards(2 * CHANGED))
+  const changed = (record: HostRecord | undefined): HostRecord => {
+    if (record?.kind !== "completion" || record.payload.confirmation !== "confirmed")
+      throw new Error(JSON.stringify(record))
+    const { outcome } = record.payload
+    if (outcome.kind !== "conversation") throw new Error(JSON.stringify(record))
+    const effect = { ...outcome.effect, row: change(outcome.effect.row) }
+    return { ...record, payload: { ...record.payload, outcome: { ...outcome, effect } } }
+  }
+  const records = {
+    ...f.records,
+    recoverLegacyRecords: (imports: readonly HostRecord[]) =>
+      f.records.recoverLegacyRecords(imports.with(CHANGED, changed(imports[CHANGED]))),
+  }
+  expect(await takeOverClaudeRecords({ ...f, records, now: () => 100 })).toEqual({
+    kind: "unavailable",
+    reason,
+  })
+  expect(existsSync(f.recordsFile)).toBe(false)
+})
+
+test("a recovery whose old state holds no card confirms no row", async () => {
+  const f = await lostRecords("")
+  const taken = await takeOverClaudeRecords({ ...f, now: () => 100 })
+  if (taken.kind !== "found") throw new Error(JSON.stringify(taken))
+  expect(taken.value.completions).toEqual([])
 })

@@ -2,6 +2,7 @@ package claudebridge
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"io"
 	"log"
@@ -84,6 +85,24 @@ func identityPending(t *testing.T, ch <-chan InboxAnswer) {
 	case got := <-ch:
 		t.Fatalf("premature answer %+v", got)
 	default:
+	}
+}
+
+func identityOpen(t *testing.T, b *bridge, uuid string, ch <-chan InboxAnswer) {
+	t.Helper()
+	identityPending(t, ch)
+	named := func(d delivery) bool { return d.uuid == uuid }
+	if !slices.ContainsFunc(b.unsettled, named) || slices.ContainsFunc(b.taking, named) {
+		t.Fatalf("input %s is not open past its step: unsettled %+v, taking %+v", uuid, b.unsettled, b.taking)
+	}
+}
+
+func identityEnded(t *testing.T, b *bridge, uuid string, ch <-chan InboxAnswer, taken bool) {
+	t.Helper()
+	if taken {
+		identityAnswer(t, ch, true)
+	} else {
+		identityOpen(t, b, uuid, ch)
 	}
 }
 
@@ -170,7 +189,7 @@ func TestNativeNamingResultsDistinguishPromptCheck(t *testing.T) {
 			uuid, answer := identitySend(b, "input")
 			identityStart(b, uuid)
 			identityLine(b, uuid, tc.result)
-			identityAnswer(t, answer, tc.taken)
+			identityEnded(t, b, uuid, answer, tc.taken)
 			identityRow(b, uuid, "cancelled")
 			identityPending(t, answer)
 			if b.turn != "" {
@@ -206,7 +225,7 @@ func TestNativeFinalLifecycleSettlesOnlyItsDroppedInput(t *testing.T) {
 			}
 			b.fromClaude([]byte(result))
 			if !kept {
-				identityAnswer(t, answer, false)
+				identityOpen(t, b, uuid, answer)
 			}
 			if len(b.toClaude.pending) != 2 {
 				t.Fatal("the consuming result did not release the next Send")
@@ -258,7 +277,7 @@ func TestNativeStopIgnoresAnotherTurnsResult(t *testing.T) {
 	}
 	identityStart(b, uuid)
 	b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"terminal_reason":"aborted_streaming","errors":["prompt_check: the turn was stopped before its prompt was checked"],"user_message_uuids":["` + uuid + `"]}`))
-	identityAnswer(t, answer, false)
+	identityOpen(t, b, uuid, answer)
 	select {
 	case got := <-stopped:
 		if !got.OK || got.Outcome != "stopped" {
@@ -287,15 +306,75 @@ func TestNativePromptResultBelongsToItsInput(t *testing.T) {
 	}
 }
 
-func TestNativeUnnamedResultEndsStartedInputNotTaken(t *testing.T) {
+func TestNativeUnnamedResultLeavesStartedInputOpen(t *testing.T) {
 	b := identityBridge()
 	uuid, answer := identitySend(b, "unknown-end")
 	identityStart(b, uuid)
 	b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["throw without input attribution"]}`))
-	identityAnswer(t, answer, false)
+	identityOpen(t, b, uuid, answer)
 	if b.turn != "" {
 		t.Fatal("an unattributed result after the input started must end its turn")
 	}
+	next, later := identitySend(b, "next")
+	identityStart(b, next)
+	identityEcho(b, next)
+	identityAnswer(t, later, true)
+	identityOwnResult(b, next)
+	identityOpen(t, b, uuid, answer)
+	identityEcho(b, uuid)
+	identityAnswer(t, answer, true)
+	if len(b.unsettled) != 0 {
+		t.Fatalf("an input Claude Code named late stayed open: %+v", b.unsettled)
+	}
+}
+
+func TestNativeStopCallsAnOpenInputNotKnown(t *testing.T) {
+	b := identityBridge()
+	person, answer := identityPerson(b)
+	identityStart(b, person)
+	_, cardAnswer := identitySend(b, "card")
+	b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true}`))
+	identityOpen(t, b, person, answer)
+	card := b.native.uuid
+	identitySend(b, "next")
+	identityStart(b, card)
+	b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true}`))
+	identityOpen(t, b, card, cardAnswer)
+	stopped := identityStop(b)
+	identityRefused(t, answer, "not_known")
+	identityOpen(t, b, card, cardAnswer)
+	identityPending(t, stopped)
+}
+
+func TestNativeInOrderConnectionGetsAnAnswerAtAnUnknownEnd(t *testing.T) {
+	b := identityBridge()
+	answer := make(chan InboxAnswer, 2)
+	b.deliver(delivery{id: "in-order", content: "same text", answer: answer, inOrder: true})
+	identityStart(b, b.native.uuid)
+	b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true}`))
+	identityAnswer(t, answer, false)
+	if len(b.unsettled) != 0 {
+		t.Fatalf("a delivery whose answer holds up the next stayed open: %+v", b.unsettled)
+	}
+}
+
+func TestNativeUnsettledDeliveryWaitsForExitThroughRun(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, "-p", "--resume", sessionID)
+	d := r.dialInbox()
+	d.negotiate("capabilities")
+	d.deliver("waiting", "background-first success started completed")
+	r.sawInput("background-first")
+	r.release("background")
+	r.logged("another turn's result subtype=success")
+	r.release("own")
+	r.logged("Envoy delivery waiting stays open")
+	d.deliver("next", "say next")
+	d.deliveryAnswer("next", "", "")
+	d.noAnswer()
+	d.deliver("last", "die")
+	d.deliveryAnswer("last", errClaudeExited.Error(), "")
+	d.deliveryAnswer("waiting", errClaudeExited.Error(), "")
 }
 
 func TestNativeBackgroundResultBeforeQueuedLifecycle(t *testing.T) {
@@ -361,7 +440,7 @@ func TestNativeResultTakesOnlyItsSoleNamedInput(t *testing.T) {
 						_, next = identitySend(b, "next")
 					}
 					identityLine(b, input, `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming",`+tc.fields+`}`)
-					identityAnswer(t, answer, tc.taken)
+					identityEnded(t, b, input, answer, tc.taken)
 					identityPending(t, answer)
 					if queued {
 						identityPending(t, next)
@@ -395,7 +474,11 @@ func TestNativeOwnFinalRowEndsStepWithHeldResult(t *testing.T) {
 					identityStart(b, input)
 				}
 				identityRow(b, input, state)
-				identityAnswer(t, answer, false)
+				if order == "never_started" && state != "completed" {
+					identityAnswer(t, answer, false)
+				} else {
+					identityOpen(t, b, input, answer)
+				}
 				identityPending(t, next)
 				if len(b.toClaude.pending) != 2 || b.turn == "" {
 					t.Fatal("the input's own final row did not write the next Send")
@@ -448,7 +531,7 @@ func TestNativeTurnRunningAtOwnFinalRowGoesOn(t *testing.T) {
 	b.fromClaude([]byte(`{"type":"system","subtype":"init","session_id":"s"}`))
 	identityRow(b, input, "started")
 	identityRow(b, input, "completed")
-	identityAnswer(t, answer, false)
+	identityOpen(t, b, input, answer)
 	if b.turn == "" {
 		t.Fatal("the turn still running was left outside any turn")
 	}
@@ -579,7 +662,7 @@ func TestNativeMalformedResultFieldDoesNotDropCompletion(t *testing.T) {
 			input, answer := identitySend(b, "input")
 			identityStart(b, input)
 			identityLine(b, input, `{"type":"result","subtype":"success",`+tc.fields+`}`)
-			identityAnswer(t, answer, tc.taken)
+			identityEnded(t, b, input, answer, tc.taken)
 			if b.turn != "" {
 				t.Fatal("an unexpected identity field prevented step completion")
 			}
@@ -620,7 +703,7 @@ func TestNativeLateRowsAndStopDoNotAffectNextTurn(t *testing.T) {
 	identityPending(t, answer)
 	identityStart(b, second)
 	b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":1}`))
-	identityAnswer(t, answer, false)
+	identityOpen(t, b, second, answer)
 }
 
 func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
@@ -1307,6 +1390,8 @@ const nextInput = "1547e889-7355-4a40-ac5b-51e618223ee9"
 
 const zeroTurnInterrupt = `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":0,"user_message_uuids":["` + recordedInput + `"]}`
 
+const twoInputInterrupt = `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["` + recordedInput + `","other-input"]}`
+
 func identityRefused(t *testing.T, ch <-chan InboxAnswer, code string) {
 	t.Helper()
 	select {
@@ -1351,15 +1436,16 @@ func identityStable(b *bridge, id, input string) <-chan InboxAnswer {
 
 func TestNativeStopRequiresExactNotRunEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		name, state      string
-		started, foreign bool
-		withdrawn        []string
+		name, state, result string
+		started, foreign    bool
+		withdrawn           []string
 	}{
 		{name: "cancelled before start", state: "cancelled", withdrawn: []string{"dispatch-person"}},
 		{name: "discarded before start", state: "discarded", withdrawn: []string{"dispatch-person"}},
 		{name: "refused before start", state: "refused", withdrawn: []string{"dispatch-person"}},
 		{name: "completed is not cancellation", state: "completed"},
 		{name: "cancelled after start", state: "cancelled", started: true},
+		{name: "cancelled, but its own result ran turns", state: "cancelled", result: twoInputInterrupt},
 		{name: "other input cancelled", state: "cancelled", foreign: true},
 		{name: "generic interrupt"},
 	} {
@@ -1378,7 +1464,7 @@ func TestNativeStopRequiresExactNotRunEvidence(t *testing.T) {
 				}
 				identityRow(b, named, tc.state)
 			}
-			identityLine(b, input, zeroTurnInterrupt)
+			identityLine(b, input, cmp.Or(tc.result, zeroTurnInterrupt))
 			code := "not_known"
 			if tc.withdrawn != nil {
 				code = "withdrawn"

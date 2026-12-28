@@ -223,7 +223,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && d.InputUUID != "" && !canonicalUUID(d.InputUUID):
 				refusal = "an inbox delivery's inputUuid is not a lowercase, hyphenated UUID"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer, inOrder: correlated == nil}}
 			case d.Kind == "capabilities" && d.ID == "":
 				refusal = "an inbox capabilities line has no id"
 			case d.Kind == "capabilities":

@@ -46,7 +46,11 @@ const PEOPLE = { sessionId: SESSION, journalId: SESSION }
 export type Host = "the bridge of a pod" | "a terminal"
 export const HOSTS: Host[] = ["the bridge of a pod", "a terminal"]
 
-type Harness = "writes its row" | "has not written it" | "took it and lost its row"
+type Harness =
+  | "writes its row"
+  | "has not written it"
+  | "wrote it and has not named its row"
+  | "took it and lost its row"
 
 const running = new Set<{ readonly kill: () => Promise<void> }>()
 afterEach(async () => {
@@ -104,7 +108,8 @@ export class Machine {
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line) as { readonly message: { readonly content: unknown } })
-      .filter(({ message }) => claudeRowText(message.content).includes(words)).length
+      .map(({ message }) => claudeRowText(message.content))
+      .filter((text) => text.includes(words) && !text.startsWith("The person withdrew ")).length
   }
 
   #records() {
@@ -172,9 +177,11 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     capability: records.capability,
     read: unless(reads, records.read),
     findRow: unless(reads, records.findRow),
+    findRepeat: unless(reads, records.findRepeat),
     confirmRow: unless(reads, records.confirmRow),
     prepareCard: unless(reads, records.prepareCard),
     findChangedRow: unless(reads, records.findChangedRow),
+    findNamedRow: unless(reads, records.findNamedRow),
     append: unless(saves, records.append),
     recordPersonAttempt: unless(saves, records.recordPersonAttempt),
     refusePersonAttempt: unless(saves, records.refusePersonAttempt),
@@ -182,9 +189,17 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
   }
 }
 
+interface BridgeLink {
+  readonly lose: (abilities: "given" | "withheld") => Promise<void>
+  readonly giveAbilities: () => void
+  readonly withdraw: () => void
+  readonly echo: () => Promise<void>
+}
+
 interface Claude {
   readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier" | "router">
   readonly holds: () => boolean
+  readonly link?: BridgeLink
   readonly startTurn: () => string
   readonly endTurn: () => Promise<void>
   readonly writeLostRow: () => Promise<void>
@@ -198,6 +213,7 @@ interface Around {
   readonly dispatch: NonNullable<ChannelSessionOptions["dispatch"]>
   readonly ran: string[]
   readonly prompts: string[]
+  readonly command: () => Promise<string>
 }
 
 type RouterOptions = Parameters<typeof createUserTurnRouter>[0]
@@ -236,9 +252,17 @@ async function bridge(around: Around): Promise<Claude> {
   let turns = 0
   const path = join(sockets(), "inbox.sock")
   const connections = new Set<Socket>()
+  let offers = 0
+  let gives = true
+  const withheld: (() => void)[] = []
+  let handed = 0
   const take = async (line: Line, answer: (fields: object) => void): Promise<void> => {
     if (line.kind === "capabilities") {
-      answer({ ok: true, capabilities: { inputUuid: true, correlatedAnswers: true } })
+      offers += 1
+      const offer = (): void =>
+        answer({ ok: true, capabilities: { inputUuid: true, correlatedAnswers: true } })
+      if (gives) offer()
+      else withheld.push(offer)
     } else if (line.kind === "stop") {
       const known = around.harness() === "has not written it"
       const code = known ? "withdrawn" : "not_known"
@@ -284,10 +308,38 @@ async function bridge(around: Around): Promise<Claude> {
   return {
     options: {
       notifier: inbox,
-      claudeStop: { inboxSocket: path, stopSocket: path },
-      router: routing(around, unlinked, inbox.notification),
+      claudeStop: { inboxSocket: path, stopSocket: path, inbox },
+      router: routing(around, unlinked, (input) => {
+        handed += 1
+        return inbox.notification(input)
+      }),
     },
-    holds: () => held.length > 0,
+    holds: () => held.length > 0 || (withheld.length > 0 && handed > 0),
+    link: {
+      async lose(abilities) {
+        const earlier = offers
+        gives = abilities === "given"
+        for (const socket of connections) socket.destroy()
+        connections.clear()
+        await until("the plugin to open its next link to the bridge", () => {
+          void inbox.capabilities().catch(() => undefined)
+          return offers > earlier
+        })
+      },
+      giveAbilities() {
+        gives = true
+        for (const offer of withheld.splice(0)) offer()
+      },
+      withdraw() {
+        const error = "withdrawn by a stop of another client"
+        for (const input of held.splice(0)) input.answer({ ok: false, code: "withdrawn", error })
+      },
+      async echo() {
+        const [input] = held.splice(0)
+        if (input?.line.inputUuid === undefined) throw new Error("the bridge holds no message")
+        await machine.row(identity.id, input.line.inputUuid, input.line.content)
+      },
+    },
     startTurn: () => `bridge-turn-${++turns}`,
     endTurn: async () => undefined,
     async writeLostRow() {
@@ -322,6 +374,10 @@ function terminal(around: Around): Claude {
     storeGet: async () => undefined,
   }
   const attribute = async (row: ModRowAttribution) => {
+    if (row.phase === "after-write" && around.harness() === "wrote it and has not named its row") {
+      waiting = Promise.withResolvers()
+      await waiting.promise
+    }
     const answer = await attributeModRow(row, {
       sessionId: identity.id,
       attribute: (arrived) => session.attributeRow(arrived),
@@ -375,7 +431,7 @@ function terminal(around: Around): Claude {
             case "command.run": {
               const { command } = args as ModCallArguments["command.run"]
               around.ran.push(command)
-              return { text: "it ran" }
+              return { text: await around.command() }
             }
             default:
               throw new Error(`${call} is no call of this test`)
@@ -448,7 +504,11 @@ function terminal(around: Around): Claude {
 export async function claudeProcess(
   host: Host,
   machine: Machine,
-  options: { readonly heartbeatMs?: number } = {},
+  options: {
+    readonly heartbeatMs?: number
+    readonly command?: () => Promise<string>
+    readonly keepsRecords?: boolean
+  } = {},
 ) {
   let harness: Harness = "writes its row"
   const { dispatch } = machine
@@ -481,6 +541,7 @@ export async function claudeProcess(
     dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
     ran,
     prompts,
+    command: options.command ?? (async () => "it ran"),
   }
   const claude = host === "a terminal" ? terminal(around) : await bridge(around)
   let turn = claude.startTurn()
@@ -489,6 +550,8 @@ export async function claudeProcess(
   const nats = new FakeNats()
   const openings: Opening[] = []
   let refusesRegistrations = false
+  let refusesOpening = false
+  let refusedOpenings = 0
   const session = await startChannelSession(
     sessionOptions(identity, machine.stateDirectory, {
       ...claude.options,
@@ -509,26 +572,34 @@ export async function claudeProcess(
           })
         },
       }),
-      hostRecords: {
-        async open({ binding, listenerTopics, steps }) {
-          const { configDir } = machine
-          const records = createClaudeHostRecords({ binding, configDir, steps })
-          const view = await takeOverClaudeRecords({
-            binding,
-            records,
-            recordsFile: claudeHostRecordsFile(machine.configDir, binding.sessionId),
-            stateDirectory: machine.stateDirectory,
-            listenerTopics,
-          })
-          if (view.kind !== "found") return view
-          const opening: Opening = { refuses: "nothing" }
-          openings.push(opening)
-          return {
-            kind: "found",
-            value: { records: throughOutages(records, opening), view: view.value },
-          }
-        },
-      },
+      ...(options.keepsRecords === false
+        ? {}
+        : {
+            hostRecords: {
+              file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
+              async open({ binding, listenerTopics, steps }) {
+                if (refusesOpening) {
+                  refusedOpenings += 1
+                  return { kind: "unavailable", reason: "the records' store did not open" }
+                }
+                const { configDir } = machine
+                const records = createClaudeHostRecords({ binding, configDir, steps })
+                const view = await takeOverClaudeRecords({
+                  binding,
+                  records,
+                  stateDirectory: machine.stateDirectory,
+                  listenerTopics,
+                })
+                if (view.kind !== "found") return view
+                const opening: Opening = { refuses: "nothing" }
+                openings.push(opening)
+                return {
+                  kind: "found",
+                  value: { records: throughOutages(records, opening), view: view.value },
+                }
+              },
+            },
+          }),
     }),
     claudeTurnStopParts,
   )
@@ -543,6 +614,10 @@ export async function claudeProcess(
     dispatch,
     holds: claude.holds,
     writeLostRow: claude.writeLostRow,
+    get link(): BridgeLink {
+      if (claude.link === undefined) throw new Error("a terminal has no link to a bridge")
+      return claude.link
+    },
     harness(next: Harness) {
       harness = next
     },
@@ -581,6 +656,11 @@ export async function claudeProcess(
       await switchTo(SESSION)
       harness = "writes its row"
       turn = claude.startTurn()
+    },
+    async leaveWithoutRecords(): Promise<void> {
+      refusesOpening = true
+      await writeSessionHandoff(handoff, ELSEWHERE)
+      await until("the next session's records to stay closed", () => refusedOpenings > 0)
     },
     async kill(): Promise<void> {
       if (!running.delete(live)) return

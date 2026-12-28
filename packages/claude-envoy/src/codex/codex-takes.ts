@@ -2,6 +2,9 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery"
+import type { Unavailable } from "@legion/envoy-client/host/records"
+import { untilAborted } from "../claude-record-delivery"
 import { recordTakenMessage } from "../taken-messages"
 import {
   type CodexCommand,
@@ -34,6 +37,8 @@ export interface CodexTakes {
 
 export interface CodexTakeRecords {
   readonly of: (sessionId: string) => CodexHostRecords | undefined
+  /** The session's own hold. A queue run can come before the session's records run, and waits by itself then. */
+  readonly hold: (sessionId: string) => StoreHold | undefined
   readonly signal: AbortSignal
 }
 
@@ -50,6 +55,14 @@ export function codexTakes(
     told = reason
     await delay(RECORD_RETRY_MS, undefined, { signal: recorded?.signal })
   }
+  const unopened = createStoreHold({ awaitRetry: outageWait })
+  const ask = <Answer extends { readonly kind: string }>(
+    thread: string,
+    question: () => Promise<Answer | Unavailable>,
+  ): Promise<Answer> =>
+    (recorded?.hold(thread) ?? unopened).ask(question, (work) =>
+      recorded === undefined ? work : untilAborted(work, recorded.signal),
+    )
   const recordRun = async (
     records: CodexHostRecords,
     identity: HandledIdentity,
@@ -57,16 +70,11 @@ export function codexTakes(
     clientId: string | undefined,
   ): Promise<CodexQueueRun> => {
     for (;;) {
-      const saved = await records.recordRun(identity, input, clientId)
+      const saved = await ask(identity.sessionId, () =>
+        records.recordRun(identity, input, clientId),
+      )
       if (saved.kind === "found") return saved.value
-      await outageWait(saved.kind === "unavailable" ? saved.reason : "it was not saved")
-    }
-  }
-  const recordRefusal = async (records: CodexHostRecords, run: CodexQueueRun): Promise<void> => {
-    for (;;) {
-      const saved = await records.recordRunOutcome(run, "refused")
-      if (saved.kind === "committed") return
-      await outageWait(saved.reason)
+      await outageWait("it was not saved")
     }
   }
 
@@ -109,7 +117,7 @@ export function codexTakes(
         }
       } catch (error) {
         if (records !== undefined && run !== undefined && error instanceof CodexQueueRefusedError) {
-          await recordRefusal(records, run)
+          await ask(thread, () => records.recordRunOutcome(run, "refused"))
         }
         throw error
       } finally {

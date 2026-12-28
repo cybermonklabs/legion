@@ -22,6 +22,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import { messageFor } from "@legion/envoy-client/errors"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -250,6 +251,8 @@ export interface QueueRun {
 export interface RelayedFrame {
   readonly subject: string
   readonly payload: string
+  readonly storedAt?: string
+  readonly seq?: number
 }
 
 export interface PersonOptions {
@@ -265,12 +268,28 @@ export interface RecordedAttempt {
 
 export type Fate = "done" | "queued"
 
+export type DispatchStep = "accept" | "reply"
+
+export type KillAt = "before it" | "with its answer lost" | "before the record"
+
+interface HeldRequest {
+  readonly store: () => Promise<void>
+  readonly answer: () => Promise<void>
+}
+
+export interface RecordFaults {
+  readonly env: Readonly<Record<string, string>>
+  readonly refuseAppends: () => void
+  readonly restore: () => void
+  readonly appendTries: () => number
+}
+
 export interface CodexFixtureRegistration {
   readonly topics: readonly string[]
   readonly delivery: DeliveryRequest
 }
 
-export function recordFaults(directory: string) {
+export function recordFaults(directory: string): RecordFaults {
   mkdirSync(directory, { recursive: true })
   const control = join(directory, "control.json")
   return {
@@ -306,9 +325,8 @@ export function codexConversations() {
     const inbox = codexInboxDirectory(state, thread)
 
     const hub = new FakeNatsServer(options.managed === true ? { nonce: crypto.randomUUID() } : {})
-    const bodies = new Map<string, string>()
-    const refusals = new Map<string, string>()
-    const accepts: string[] = []
+    const dispatch = new RecordedDispatch()
+    const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
     const confirmedGaps: EnvoyGapKey[] = []
     let gap: EnvoyGapKey | undefined
@@ -319,7 +337,8 @@ export function codexConversations() {
       hostname: loopbackHost(),
       idleTimeout: 0,
       fetch: async (request) => {
-        const { pathname } = new URL(request.url)
+        const url = new URL(request.url)
+        const { pathname } = url
         if (pathname === TOKEN_PATH) {
           return Response.json({
             access_token: fixtureSecret("envoy"),
@@ -360,40 +379,27 @@ export function codexConversations() {
         if (pathname === `/v1/interests/${thread}`) {
           return Response.json({ ...interest, topics: options.follows ?? [] })
         }
-        const accept =
-          /^\/api\/v[12]\/(messages|comments)\/([^/]+)\/deliveries\/(\d+)\/(?:accept|state)$/.exec(
-            pathname,
-          )
-        const [, kind, id = "", attempt] = accept ?? []
-        const body = bodies.get(id)
-        if (accept !== null && body !== undefined) {
-          accepts.push(`${id}#${attempt}`)
-          const key = request.headers.get("Idempotency-Key")
-          const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key }
-          const code = refusals.get(id)
-          if (code !== undefined) {
-            return Response.json({ code, error: "refused by the test" }, { status: 409, headers })
-          }
-          return Response.json(
-            {
-              [kind === "comments" ? "comment_id" : "message_id"]: id,
-              session_id: thread,
-              body,
-              delivery: "steer",
-              accepted_as: "user_turn",
-              accepted_at: new Date().toISOString(),
-              attempt: Number(attempt),
+        const respond = async (): Promise<Response | undefined> =>
+          await dispatch.answer(url, {
+            method: request.method,
+            headers: request.headers,
+            body: JSON.stringify(read.body),
+          })
+        const step = /\/(accept|reply)$/.exec(pathname.replace(/direct-replies$/, "reply"))?.[1]
+        const hold = holds.get(step as DispatchStep)
+        if (hold !== undefined) {
+          holds.delete(step as DispatchStep)
+          const { promise, resolve } = Promise.withResolvers<Response | undefined>()
+          hold({
+            store: async () => {
+              await respond()
             },
-            { headers },
-          )
+            answer: async () => resolve(await respond()),
+          })
+          return await promise
         }
-        if (pathname.startsWith("/api/v1/") && pathname.endsWith("/reply")) {
-          const key = request.headers.get("Idempotency-Key")
-          return Response.json(
-            {},
-            key === null ? { status: 201 } : { status: 201, headers: { "Idempotency-Key": key } },
-          )
-        }
+        const answered = await respond()
+        if (answered !== undefined) return answered
         if (request.method === "DELETE") return new Response(null, { status: 200 })
         return Response.json({ error: "not found" }, { status: 404 })
       },
@@ -538,7 +544,7 @@ exit "$(cat "$call/exit")"
     const send = (frame: RelayedFrame): { answers(): string[] } => {
       sequence += 1
       const reply = `_INBOX.record-${sequence}`
-      hub.deliverRelay(thread, { ...frame, seq: sequence, reply })
+      hub.deliverRelay(thread, { seq: sequence, ...frame, reply })
       return {
         answers: () =>
           hub.published.filter(({ subject }) => subject === reply).map(({ payload }) => payload),
@@ -562,22 +568,47 @@ exit "$(cat "$call/exit")"
       return run
     }
 
+    const relayOnce = async (frame: RelayedFrame): Promise<Fate | "nak"> => {
+      const sent = send(frame)
+      return await waitUntil(
+        "the message to be answered as handled or handed to Codex",
+        (): Fate | "nak" | undefined => {
+          if (queuedRuns() > taken) return "queued"
+          const answers = sent.answers()
+          if (answers.includes("done")) return "done"
+          return answers.includes("nak") ? "nak" : undefined
+        },
+      )
+    }
+
     const relay = async (frame: RelayedFrame): Promise<Fate> => {
       for (;;) {
-        const sent = send(frame)
-        const fate = await waitUntil(
-          "the message to be answered as handled or handed to Codex",
-          (): Fate | "nak" | undefined => {
-            if (queuedRuns() > taken) return "queued"
-            const answers = sent.answers()
-            if (answers.includes("done")) return "done"
-            return answers.includes("nak") ? "nak" : undefined
-          },
-        )
+        const fate = await relayOnce(frame)
         if (fate === "nak") continue
         if (fate === "queued") (await nextRun()).end()
         return fate
       }
+    }
+
+    const killAt = async (
+      frame: RelayedFrame,
+      step: DispatchStep,
+      at: KillAt,
+      faults: RecordFaults,
+    ): Promise<void> => {
+      const arrival = Promise.withResolvers<HeldRequest>()
+      holds.set(step, arrival.resolve)
+      send(frame)
+      const request = await arrival.promise
+      if (at === "with its answer lost") await request.store()
+      if (at === "before the record") {
+        faults.refuseAppends()
+        const before = faults.appendTries()
+        await request.answer()
+        await waitUntil("the record to be refused", () => faults.appendTries() > before)
+      }
+      await kill()
+      if (at === "before the record") faults.restore()
     }
 
     const fates = async <Name extends string>(
@@ -692,6 +723,8 @@ exit "$(cat "$call/exit")"
       nextRun,
       handOver,
       relay,
+      relayOnce,
+      killAt,
       fates,
       queuedRuns,
       waiting,
@@ -700,10 +733,7 @@ exit "$(cat "$call/exit")"
       confirmHookTakes,
       completions,
       recorded,
-      accepts,
-      refuse: (messageId: string, code: string): void => {
-        refusals.set(messageId, code)
-      },
+      dispatch,
       outage: async (): Promise<void> => {
         const before = waiting()
         refusesRegistrations = true
@@ -733,20 +763,16 @@ exit "$(cat "$call/exit")"
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        bodies.set(messageId, words)
         const { attempt = 1, post = false } = options
-        const frame = {
-          session: thread,
-          eventId: attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`,
-          body: words.slice(0, 4_000),
-          attempt,
-        }
-        return {
-          subject: legacyAgentSubject(thread),
-          payload: post
+        const payload = (body: string): string => {
+          const eventId = attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`
+          const frame = { session: thread, eventId, body, attempt }
+          return post
             ? personPostFrame({ ...frame, postId: messageId })
-            : personSendFrame({ ...frame, messageId }),
+            : personSendFrame({ ...frame, messageId })
         }
+        dispatch.stores(payload(words))
+        return { subject: legacyAgentSubject(thread), payload: payload(words.slice(0, 4_000)) }
       },
       card: ({ payload, subject }: RelayedFrame): string =>
         renderInbound(payload, thread, subject).content,

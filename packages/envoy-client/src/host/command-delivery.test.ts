@@ -78,19 +78,28 @@ describe("durable command boundaries", () => {
     expect(recovered).toBe(1);
   });
 
-  test("answered command returns its recorded answer without launch or repeated Dispatch recovery", async () => {
-    const store = deterministicStore(false);
-    await store.open().append(BINDING, [
-      initialization,
-      {
-        format: 1,
-        required: true,
-        ...BINDING,
-        id: "answered",
-        recordedAt: T0,
+  test.each([
+    {
+      saved: "command state",
+      record: {
         kind: "command-state",
         payload: { identity: PERSON, command: "!once", state: "answered", answer: ANSWER },
       },
+    },
+    {
+      saved: "completion",
+      record: {
+        kind: "completion",
+        payload: { identity: PERSON, confirmation: "confirmed", outcome: answer },
+      },
+    },
+  ] as const)("a Retry of a command answered in its $saved gets that answer, without launch or repeated Dispatch recovery", async ({
+    record,
+  }) => {
+    const store = deterministicStore(false);
+    await store.open().append(BINDING, [
+      initialization,
+      { format: 1, required: true, ...BINDING, id: "answered", recordedAt: T0, ...record },
     ]);
     let launches = 0;
     let recoveries = 0;

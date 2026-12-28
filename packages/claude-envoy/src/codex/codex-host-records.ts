@@ -1,11 +1,18 @@
 import { createHash, randomUUID } from "node:crypto"
 import { dirname, resolve } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
-import { addCardMark, mark, readCardMark } from "@legion/envoy-client/host/card-correlation"
+import {
+  addCardMarks,
+  heldByMarks,
+  marksOf,
+  readCardMarks,
+} from "@legion/envoy-client/host/card-correlation"
 import {
   attemptKey,
+  findRepeat,
   type HandledIdentity,
-  identitiesMatch,
+  heldAs,
+  repeats,
 } from "@legion/envoy-client/host/identity"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
 import type {
@@ -41,6 +48,8 @@ import { jsonObject } from "./codex-rollouts"
 import { codexHostRecordsFile } from "./codex-thread-id"
 
 export { codexHostRecordsFile }
+
+const RUN_SAVE_MAX_MS = 1_000
 
 export type CodexRunOutcome = "queued" | "refused" | "not-known"
 
@@ -239,10 +248,8 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     }
     const items = hookItems(row.text)
     if (items === undefined) {
-      return contextBlocks(row.text).flatMap((block) => {
-        const label = readDispatchItemLabel(block)
-        return label === undefined ? [] : labelled(label)
-      })
+      const label = contextBlocks(row.text).map(readDispatchItemLabel).find(Boolean)
+      return label === undefined ? [] : labelled(label)
     }
     return items.flatMap(({ identity, dispatchMessageId: messageId, dispatchAttempt: attempt }) => {
       if (identity !== undefined) return identity.sessionId === binding.sessionId ? [identity] : []
@@ -262,8 +269,15 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     const blocks = contextBlocks(row.text)
     const person = blocks.findIndex((block) => block.startsWith(DISPATCH_ITEM_PREFIX))
     return blocks.filter(
-      (block, index) => person === -1 || index < person || readCardMark(block) !== undefined,
+      (block, index) => person === -1 || index < person || readCardMarks(block) !== undefined,
     )
+  }
+
+  function marksIn(row: CodexRecordRow): readonly (readonly string[])[] {
+    return cardsIn(row).flatMap((content) => {
+      const marks = readCardMarks(content)
+      return marks === undefined ? [] : [marks]
+    })
   }
 
   async function shownRows(
@@ -309,10 +323,16 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       if (row.kind !== "hook") continue
       for (const identity of hookIdentities(view, row)) give(row, identity)
     }
-    const waiting = (view === undefined ? [] : recordedRuns(view)).filter(
+    if (view === undefined) return found
+    const unclaimed = recordedRuns(view).filter(
       (run) => run.outcome !== "refused" && !consumed.has(run.runId),
     )
-    if (waiting.length === 0) return found
+    if (unclaimed.length === 0) return found
+    const secret = secretOf(view) ?? ""
+    const cards = heldByMarks(rows.flatMap(marksIn).flat(), secret, Number.NEGATIVE_INFINITY)
+    const waiting = unclaimed.filter(
+      (run) => !run.identities.some((identity) => repeats(cards, identity, now())),
+    )
     const open = rows.filter((row) => row.kind === "user" && !given.has(row.key))
     const claim = (
       row: CodexRecordRow,
@@ -351,44 +371,55 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     binding,
     journal: rollouts.journal,
     steps: options.steps,
-    async findRow(address, identity) {
+    async findRow(address, identity, asOf) {
       const read = await records.read(address)
       if (read.kind === "unavailable") return read
       const view = read.kind === "found" ? read.value : undefined
       const rows = await shownRows(view)
       if (rows.kind !== "found") return rows
-      if (identity.person !== undefined) {
-        const attempt = attemptKey(identity)
-        const shown = personRows(view, rows.value).find(
-          (known) =>
-            attemptKey(known.identity) === attempt && identitiesMatch(known.identity, identity),
-        )
-        if (shown !== undefined) return { kind: "found", value: shown.row }
-      }
+      const times = new Map(rows.value.map((row) => [row.key, row.at]))
+      const person = findRepeat(
+        personRows(view, rows.value),
+        (known) => heldAs(known.identity, times.get(rolloutRowKey(known.row)) || now()),
+        identity,
+        asOf,
+      )
+      if (person !== undefined) return { kind: "found", value: person.row }
       const secret = view === undefined ? undefined : secretOf(view)
       if (secret === undefined) return { kind: "absent" }
-      const expected = mark(identity, secret)
-      const card = rows.value.find((row) =>
-        cardsIn(row).some((content) => readCardMark(content) === expected),
+      const wanted = new Set(marksOf(identity, secret))
+      const card = findRepeat(
+        rows.value.flatMap((row) =>
+          marksIn(row)
+            .filter((marks) => marks.some((mark) => wanted.has(mark)))
+            .map((marks) => ({ row, marks })),
+        ),
+        ({ row, marks }) => heldByMarks(marks, secret, row.at || now()),
+        identity,
+        asOf,
       )
-      return card === undefined ? { kind: "absent" } : { kind: "found", value: card.reference }
+      return card === undefined ? { kind: "absent" } : { kind: "found", value: card.row.reference }
     },
-    async confirmRow(address, row) {
-      const synced = await rollouts.sync(row)
+    async confirmRows(address, rows) {
+      const synced = await rollouts.sync(rows)
       if (synced.kind !== "found") return synced
+      const times = synced.value
+      if (times === undefined) return { kind: "absent" }
+      const confirmedAt = now()
       return {
         kind: "found",
-        value: {
+        value: rows.map((row) => ({
           kind: "conversation",
           row,
-          confirmedAt: now(),
+          confirmedAt,
+          seenAt: times.get(rolloutRowKey(row)) || undefined,
           receipt: {
             binding: address,
             journal: row.journal,
             frontier: row.location,
             fence: { kind: "local" },
           },
-        },
+        })),
       }
     },
   })
@@ -403,22 +434,29 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       const metadata = await records.ensureMetadata()
       if (metadata.kind !== "found") return metadata
       try {
-        return { kind: "found", value: addCardMark(content, mark(identity, metadata.value.secret)) }
+        return {
+          kind: "found",
+          value: addCardMarks(content, identity, metadata.value.secret),
+        }
       } catch (error) {
         return unavailable(error)
       }
     },
     async recordRun(identity, input, clientId) {
-      const run: CodexQueueRun = {
-        identities: [identity],
-        runId: randomUUID(),
-        at: Date.now(),
-        digest: inputDigest(input),
-        outcome: "not-known",
-        ...(clientId === undefined ? {} : { clientId }),
+      const runId = randomUUID()
+      for (;;) {
+        const run: CodexQueueRun = {
+          identities: [identity],
+          runId,
+          at: Date.now(),
+          digest: inputDigest(input),
+          outcome: "not-known",
+          ...(clientId === undefined ? {} : { clientId }),
+        }
+        const saved = await records.append(binding, runRecords(binding, run, now()))
+        if (saved.kind !== "committed") return saved
+        if (Date.now() - run.at < RUN_SAVE_MAX_MS) return { kind: "found", value: run }
       }
-      const saved = await records.append(binding, runRecords(binding, run, now()))
-      return saved.kind === "committed" ? { kind: "found", value: run } : saved
     },
     recordRunOutcome: (run, outcome) =>
       records.append(binding, runRecords(binding, { ...run, outcome }, now())),
