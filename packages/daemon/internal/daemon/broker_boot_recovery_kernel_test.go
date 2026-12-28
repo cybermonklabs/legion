@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// A failed sample has no figures: a missing counter or listener is not a measured zero.
 type bootListenFigures struct {
 	overflows, drops, somaxconn, acceptQueue uint64
 	listenRow                                string
@@ -24,8 +23,6 @@ type bootNetRead struct {
 	err  error
 }
 
-// bootReadNet uses the same sampler command and parser for setup and periodic observations.
-// Its caller supplies the context and keeps the raw output, including output from failed execs.
 func bootReadNet(ctx context.Context, sampler string) (bootNetRead, []byte) {
 	const script = `status=0
 for path in /proc/net/netstat /proc/net/snmp /proc/net/tcp /proc/net/tcp6; do
@@ -48,7 +45,6 @@ exit "$status"
 	return read, output
 }
 
-// bootNetStat reads the labelled proc files emitted by the sampler's shell script.
 func bootNetStat(content string) (*bootListenFigures, error) {
 	sections := map[string][]string{}
 	section := ""
@@ -178,8 +174,6 @@ func bootListenCounterGrowth(first, last uint64) *uint64 {
 	return &growth
 }
 
-// Every interval keeps its own missing data. A failed sample or a counter reset also voids
-// whole-window growth, even if a later counter rose past the first successful sample's value.
 func bootSidecarListenData(start time.Time, sidecars [][]bootNetRead) bootListenData {
 	data := bootListenData{Sidecars: make([]bootSidecarListen, 0, len(sidecars)), Errors: []string{},
 		EffectiveBacklogNote: "derived, not measured: min(nginx's default Linux backlog of 511, the last successful somaxconn)"}

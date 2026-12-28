@@ -8,23 +8,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// HeldCheckState is the newest state of one check at one head of an issue that the daemon took
-// from Dispatch's check.state_changed (intake.DispatchCheckState): its state (`yes`, `no` or
-// `unknown`), why it is not yes, the roles whose pass counts there, the `ci.case` of a check CI
-// proves, and Seq, the sequence of the event in the issue's Dispatch event log, which is what makes
-// it the newest.
 type HeldCheckState struct {
 	Issue, Repo, Head, Check, State, Reason, CICase string
 	Roles                                           []string
-	Seq                                             int64 // the Dispatch event's sequence
+	Seq                                             int64
 }
 
-// HeadStates is what the daemon holds of an issue's checks at one head: the head's set of checks,
-// nil where no event has told it yet and empty where the head has no check, and the newest state of
-// each check it holds one of, by check id.
 type HeadStates struct {
-	Checks []string                  // nil: no set held yet
-	States map[string]HeldCheckState // by check id
+	Checks []string
+	States map[string]HeldCheckState
 }
 
 func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error) {
@@ -56,6 +48,52 @@ func (s *Postgres) PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head
 		return false, fmt.Errorf("put the set of checks of %s at %s of %s at sequence %d: %w", issue, head, repo, seq, err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+type heldCheckKey struct{ repo, head, check string }
+
+type HeldCheckStateSeqs struct {
+	sets   map[heldCheckKey]int64
+	states map[heldCheckKey]int64
+}
+
+func (h HeldCheckStateSeqs) Carries(repo, head, check string, seq int64) bool {
+	set, ok := h.sets[heldCheckKey{repo: repo, head: head}]
+	if !ok || set < seq {
+		return false
+	}
+	if check == "" {
+		return true
+	}
+	state, ok := h.states[heldCheckKey{repo: repo, head: head, check: check}]
+	return ok && state >= seq
+}
+
+func (s *Postgres) HeldCheckStateSeqs(ctx context.Context, tx pgx.Tx, issue string) (HeldCheckStateSeqs, error) {
+	held := HeldCheckStateSeqs{sets: map[heldCheckKey]int64{}, states: map[heldCheckKey]int64{}}
+	var key heldCheckKey
+	var seq int64
+	rows, err := tx.Query(ctx, `select repo, head, dispatch_seq from check_state_sets where issue = $1`, issue)
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&key.repo, &key.head, &seq}, func() error {
+			held.sets[key] = seq
+			return nil
+		})
+	}
+	if err != nil {
+		return HeldCheckStateSeqs{}, fmt.Errorf("read the sets of checks %s holds: %w", issue, err)
+	}
+	rows, err = tx.Query(ctx, `select repo, head, check_id, dispatch_seq from check_states where issue = $1`, issue)
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&key.repo, &key.head, &key.check, &seq}, func() error {
+			held.states[key] = seq
+			return nil
+		})
+	}
+	if err != nil {
+		return HeldCheckStateSeqs{}, fmt.Errorf("read the check states %s holds: %w", issue, err)
+	}
+	return held, nil
 }
 
 func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error) {

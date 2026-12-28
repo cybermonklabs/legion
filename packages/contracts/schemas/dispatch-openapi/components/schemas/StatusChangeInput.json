@@ -19,12 +19,20 @@
         "integer"
       ]
     },
+    "external_links": {
+      "items": {
+        "$ref": "#/components/schemas/ExternalLink"
+      },
+      "type": "array"
+    },
     "include_children": {
       "type": "boolean"
     },
     "include_parent": {
       "type": "boolean"
     },
+    "parent": {},
+    "repo": {},
     "status": {
       "type": "string"
     },

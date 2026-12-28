@@ -28,7 +28,7 @@ from pathlib import Path
 from threading import Condition
 from urllib.parse import unquote, urlsplit
 
-# Candidate bundle files, in Go's Linux order. Do not pick up a build's SSL_CERT_FILE.
+
 _SYSTEM_BUNDLES = (
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
@@ -62,7 +62,7 @@ def make_tls(directory, system_bundle=None):
     def openssl(*args):
         subprocess.run(["openssl", *args], cwd=work, check=True, capture_output=True)
 
-    # The CA's private key never leaves this staging directory.
+
     with tempfile.TemporaryDirectory(dir=directory) as work:
         staging = Path(work)
         openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "7",
@@ -140,7 +140,7 @@ class CacheServer(ThreadingHTTPServer):
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(Path(tls_dir) / "server.pem", Path(tls_dir) / "server.key")
         super().__init__(("127.0.0.1", port), _Handler)
-        # Handshake in the connection's thread, not in the accept loop.
+
         self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
 
     def counts(self):
@@ -161,7 +161,7 @@ class CacheServer(ThreadingHTTPServer):
 
         keys = [(*scope, model, dimensions, encoding, text) for text in texts]
         with self._changed:
-            # A concurrent request for a cold key uses the first successful answer.
+
             self._changed.wait_for(lambda: self._pending.isdisjoint(keys))
             vectors = [self._cache.get(key) for key in keys]
             misses = [i for i, vector in enumerate(vectors) if vector is None]
@@ -177,8 +177,8 @@ class CacheServer(ThreadingHTTPServer):
                     return status, headers, data
                 fetched = _vectors(data, len(misses), dimensions)
                 if fetched is None:
-                    # Let the build diagnose an unmodified answer. A shortened answer cannot
-                    # be returned as a successful embedding of the original batch.
+
+
                     return (status, headers, data) if all_missed else (502, [], b"invalid upstream embedding\n")
                 with self._changed:
                     for i, vector in zip(misses, fetched):
@@ -194,7 +194,7 @@ class CacheServer(ThreadingHTTPServer):
                     self._changed.notify_all()
 
     def handle_error(self, request, client_address):
-        # Tracebacks can contain request data; don't write them to the Job's log.
+
         pass
 
 
@@ -206,7 +206,7 @@ class _Handler(BaseHTTPRequestHandler):
     timeout = 60
 
     def log_message(self, *args):
-        # The default access log includes the raw path and query string.
+
         pass
 
     def _reply(self, status, headers, body):
@@ -247,7 +247,7 @@ class _Handler(BaseHTTPRequestHandler):
         headers = dict(_end_to_end(self.headers, "host", "content-length", "accept-encoding"))
 
         def send(payload):
-            # The configured origin is fixed. http.client neither follows redirects nor uses a proxy.
+
             try:
                 with closing(connection(host, port, timeout=self.timeout)) as conn:
                     conn.request(self.command, target, body=payload, headers=headers)

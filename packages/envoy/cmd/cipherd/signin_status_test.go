@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// signInStatus is GET /signin/status's answer, as a production check reads it.
 type signInStatus struct {
 	ClientCheck            *string    `json:"client_check"`
 	ClientCheckedAt        *time.Time `json:"client_checked_at"`
@@ -35,8 +35,6 @@ type signInStatus struct {
 	LastDecisionAt         *time.Time `json:"last_decision_at"`
 }
 
-// fetchSignInStatus fetches GET /signin/status from base with no credential at all, and answers
-// it as parsed and as read.
 func fetchSignInStatus(t *testing.T, base string) (signInStatus, string) {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -64,9 +62,6 @@ func fetchSignInStatus(t *testing.T, base string) (signInStatus, string) {
 	return status, strings.TrimSpace(string(body))
 }
 
-// awaitClientCheck waits for the boot pass of a broker's client check to reach the row, and
-// answers the status it then reads. Each read spends the bucket GET /signin/status shares with
-// the approval page's routes, so it is asked every tenth of a second.
 func awaitClientCheck(t *testing.T, base string) (signInStatus, string) {
 	t.Helper()
 	var status signInStatus
@@ -78,16 +73,10 @@ func awaitClientCheck(t *testing.T, base string) (signInStatus, string) {
 	return status, body
 }
 
-// unreachableIssuer is an issuer nothing answers for: a port the test holds and nothing listens
-// on (testport.Refused), so every dial to it is refused.
 func unreachableIssuer(t *testing.T) string {
 	return "http://" + testport.Refused(t)
 }
 
-// TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient drives one pass of the check
-// directly, rather than waiting an hour for the loop's second pass, against a provider that
-// serves the broker's client, one that refuses its secret, and one that cannot be reached at
-// all. Each pass writes its own word and the time it was taken, and nothing else of the status.
 func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
@@ -113,7 +102,7 @@ func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := time.Now().Add(-time.Second)
-			checkSignInClient(ctx, c.signIn, st, &logged)
+			checkSignInClient(ctx, c.signIn, testwait.BoundArm(t), st, &logged)
 			status, err := st.SignInStatus(ctx)
 			if err != nil {
 				t.Fatalf("SignInStatus: %v", err)
@@ -130,9 +119,52 @@ func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
 	}
 }
 
-// clientCheckLines renders the client check's own lines among records as "LEVEL message", with
-// state= and was= where the line carries them, leaving out the issuer and the error, whose text
-// is the provider's or the pool's.
+type answeringTransport func(*http.Request) (*http.Response, error)
+
+func (f answeringTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+//nolint:paralleltest // it replaces http.DefaultTransport, which every client of the process with no transport of its own sends through.
+func TestClientCheckRunsWithNoGiveUpSet(t *testing.T) {
+	const issuer = "https://issuer.example"
+	st := storetest.Open(t)
+	shipped := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = shipped })
+	var asked []string
+	began := time.Now()
+	http.DefaultTransport = answeringTransport(func(r *http.Request) (*http.Response, error) {
+		if "https://"+r.URL.Host != issuer {
+			return shipped.RoundTrip(r)
+		}
+		if err := r.Context().Err(); errors.Is(err, context.Canceled) {
+			return nil, err
+		}
+		asked = append(asked, r.URL.Path)
+		if end, bounded := r.Context().Deadline(); !bounded || end.Before(began.Add(10*time.Second)) || end.After(time.Now().Add(10*time.Second)) {
+			t.Errorf("%s was sent with the deadline %v (bounded %t), want 10 s after its call", r.URL.Path, end, bounded)
+		}
+		status, body := http.StatusOK, `{"issuer":"`+issuer+`","authorization_endpoint":"`+issuer+`/authorize","token_endpoint":"`+issuer+`/token","jwks_uri":"`+issuer+`/keys","token_endpoint_auth_methods_supported":["client_secret_basic"]}`
+		if r.URL.Path == "/token" {
+			status, body = http.StatusBadRequest, `{"error":"invalid_grant"}`
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	var logged clientCheckLog
+	checkSignInClient(t.Context(), approval.SignIn{Issuer: issuer, ClientID: "client"}, nil, st, &logged)
+	status, err := st.SignInStatus(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("SignInStatus: %v", err)
+	}
+	if status.ClientCheckState == nil {
+		t.Fatalf("the client check wrote no state, want %q", oidc.ClientCheckReady)
+	}
+	if got := *status.ClientCheckState; got != string(oidc.ClientCheckReady) {
+		t.Fatalf("the client check wrote %q, want %q", got, oidc.ClientCheckReady)
+	}
+	if want := []string{"/.well-known/openid-configuration", "/token"}; !slices.Equal(asked, want) {
+		t.Fatalf("the client check asked for %q, want %q", asked, want)
+	}
+}
+
 func clientCheckLines(records []slog.Record) []string {
 	var lines []string
 	for _, r := range records {
@@ -153,8 +185,6 @@ func clientCheckLines(records []slog.Record) []string {
 	return lines
 }
 
-// clientCheckPass is one pass of the check in a test of what the passes log: the provider and the
-// store it takes, and the client check's lines it must write.
 type clientCheckPass struct {
 	name   string
 	signIn approval.SignIn
@@ -162,8 +192,6 @@ type clientCheckPass struct {
 	want   []string
 }
 
-// passClientChecks takes each pass in order on one clientCheckLog, as runClientChecks does, and
-// fails at the first pass whose client check lines are not the ones it wants.
 func passClientChecks(t *testing.T, passes []clientCheckPass) {
 	t.Helper()
 	capture := &logtest.Recorder{}
@@ -172,7 +200,7 @@ func passClientChecks(t *testing.T, passes []clientCheckPass) {
 	ctx := testwait.Context(t)
 	for _, pass := range passes {
 		before := len(capture.Records())
-		checkSignInClient(ctx, pass.signIn, pass.st, &logged)
+		checkSignInClient(ctx, pass.signIn, testwait.BoundArm(t), pass.st, &logged)
 		if got := clientCheckLines(capture.Records()[before:]); !slices.Equal(got, pass.want) {
 			t.Fatalf("%s logged %q, want %q", pass.name, got, pass.want)
 		}
@@ -184,8 +212,9 @@ func passClientChecks(t *testing.T, passes []clientCheckPass) {
 // finds the same state again writes nothing, a pass that finds another state that is not ready
 // writes it once more, and the pass that finds the client ready again writes
 // clientCheckReadyMessage once, naming the state it leaves, after which ready writes nothing.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -211,8 +240,9 @@ func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
 // all, so a token written as its user name reaches the check. The line that names a provider
 // nothing answers for holds no 10-character run of the token, in the issuer or in the error. The
 // token is made up.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const token = "madeUpIssuerToken0123456789"
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
@@ -221,7 +251,7 @@ func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	var logged clientCheckLog
-	checkSignInClient(testwait.Context(t), signIn, st, &logged)
+	checkSignInClient(testwait.Context(t), signIn, nil, st, &logged)
 	var lines []string
 	for _, r := range capture.Records() {
 		line := r.Level.String() + " " + r.Message
@@ -249,8 +279,9 @@ func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
 // once, after which a write writes nothing. Every pass finds the client ready, so no line of the
 // check's own state is written beside them. The store that fails is a pool on the test's own
 // database, closed before it runs a statement, as a database that stopped answering fails.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -273,11 +304,6 @@ func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
 	}
 }
 
-// TestTheBinaryAnswersSignInStatusFromPostgres drives the REAL compiled broker: its boot client
-// check reaches the public route with no credential, a person's sign-in and decision are written
-// there too, and a second broker process on the same database - and a third started after both
-// are gone - answers the same facts, which is what keeping them in Postgres is for. Nothing in
-// the answer names the person, the record or the secret.
 func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	t.Parallel()
 	f := newApprovalFixture(t)
@@ -319,8 +345,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	}
 	signedIn, decided := *status.LastSignInAt, *status.LastDecisionAt
 
-	// A second process on the same database, with nobody signed in to it: it answers the facts
-	// the first one wrote, since neither pod holds them.
 	second := f.start(t, databaseURL, public.URL, f.signInEnv()...)
 	public.route(t, second)
 	status, body = fetchSignInStatus(t, base)
@@ -329,7 +353,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 		t.Fatalf("the second process answers %s, want ada's sign-in at %s and her decision at %s", body, signedIn, decided)
 	}
 
-	// And after a restart: both processes gone, a third started on the same database.
 	for _, process := range []*brokerProcess{first, second} {
 		process.Terminate(t)
 		if err := process.AwaitExit(t); err != nil {
@@ -348,10 +371,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	}
 }
 
-// TestTheBinaryEndSessionsEndsALiveSession runs the REAL compiled broker's subcommand against the real
-// Postgres: ada's live session, made by signing in to a broker's own page, no longer signs her
-// in once `broker end-sessions ada@example.com` has printed that it ended it, while carol's
-// session stands. The subcommand binds nothing, and refuses an argument it does not know.
 func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 	t.Parallel()
 	f := newApprovalFixture(t)
@@ -371,8 +390,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 
 	adaBrowser := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
 	adaBrowser.SignIn(t, record, ciphertest.Person(ada))
-	// The form ada's page offered while her session was live, and the cookie that signed it: A2
-	// asks what they decide once the operator has ended her sessions, which is nothing.
 	form := ciphertest.DecisionForm(t, adaBrowser.Page(t, record).Body, record)
 	if form == nil {
 		t.Fatalf("ada's page for %s offers no decision", record)
@@ -391,7 +408,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 		t.Fatalf("the subcommand bound a listener: %s", out)
 	}
 
-	// Ada's cookie signs nobody in now and decides nothing; carol's still signs her in.
 	requireSignInRedirect(t, f.issuer, adaBrowser.Get(t, "/approve/"+record), "ada's page after her sessions were ended")
 	replay := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
 	res := replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, adaCookie)
@@ -401,7 +417,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 	requirePending(pods, pod, reply.RequestID, "the ended session's POST")
 	carolBrowser.Page(t, record)
 
-	// A second run finds nothing left to end, and a login with no session is no failure.
 	if out := runBrokerCommand(t, f.binary, databaseURL, public.URL, 0, endSessionsCommand, ada); !strings.Contains(out, "ended 0 sessions of "+ada) {
 		t.Fatalf("a second run printed %q, want 0 sessions", out)
 	}
@@ -426,10 +441,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 	}
 }
 
-// TestEndSessionsDoesNotMigrateTheDatabase pins the half of the subcommand that matters when an
-// image is older than the deployment asking it for one: it works on the schema the servers
-// applied and brings nothing up to date itself, so an unmigrated database is an error rather
-// than a migration nobody asked for.
 func TestEndSessionsDoesNotMigrateTheDatabase(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
@@ -454,8 +465,6 @@ func TestEndSessionsDoesNotMigrateTheDatabase(t *testing.T) {
 	}
 }
 
-// runBrokerCommand runs the broker binary with args and the configuration a broker pod has,
-// requires the exit code wantExit, and answers everything it printed.
 func runBrokerCommand(t *testing.T, binary, databaseURL, publicURL string, wantExit int, args ...string) string {
 	t.Helper()
 	env := append(append(os.Environ(), productionEnv(t, nil)...),

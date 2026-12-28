@@ -210,7 +210,10 @@ revision:
   replace stays open, naming it, until the server confirms its delete, so a failed delete is
   retried by the next call's Step 0.
 - **Delete:** reserve, read and save the floor (one that cannot be read stops the call), delete,
-  clear the current.
+  clear the current. It answers the floor it saved, whether the server deleted the current, and
+  the current's info the floor was read from (`Deletion`), so a family can count what the deleted
+  consumer still owed; a round a record conflict sends back after the delete answers the round
+  that deleted it.
 - **At a full cap:** the retired names the server holds are deleted, those it does not hold are
   dropped by `DropRetired`'s rule, and the create is tried once more with a fresh candidate. The
   refused candidate is not retired: the server answered its create, so it names no consumer, now
@@ -257,7 +260,7 @@ Each process reads `ENVOY_CONSUMER_NAMES` (`ModeEnvVar`) once at its start, exac
   unchanged. A process changes mode only by a restart with a new value. A reconnect never changes
   it, and nothing a store holds selects it. A creator in the fixed mode reads its store's cutover
   marker and refuses to run fixed names over a store the cutover converted. The listener does
-  this per NATS connection; see `packages/envoy/README.md`.
+  this per NATS connection (`markerGated`, `packages/envoy/cmd/listener/consumer_naming.go`).
 - **`fresh`**: the protocol above. Every call is refused (`ErrCutoverNotRun`) until the store's
   sentinel says `cutover = done` (`Admit`).
 - Any other value, a padded one or another case among them, refuses the start, naming the
@@ -344,8 +347,6 @@ serving a pull.
 The tests check every fetch's asynchronous batch error before judging its deliveries.
 `TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription` withholds the incoming routed
 subscription while consumer info still names a leader, then requires delivery after release.
-`TestForcedOrderFetchHelpersReportBatchErrors` makes the server reject each helper's batch and
-requires the failure to identify the error, test and server version.
 Each wait sends a consumer read again when no server answers it: nats-server 2.15.1 answers a
 consumer info from no member while the consumer's new group elects its leader, and nats.go sends
 a request once. `TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers` drops the

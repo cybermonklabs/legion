@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 )
 
-// The display tree a response carries is ReadForDisplay's own tree as the wire encoding writes
-// it, encoded once and kept by the text it was read from, so two readers of one comment are
-// served the same bytes. The read mints no block id, so a second read of one text is the same
-// bytes without a generator being held still for it.
 func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	t.Parallel()
 	const markdown = "A **bold** line nothing else in this package reads.\n"
@@ -37,11 +33,6 @@ func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	}
 }
 
-// The cache the display trees are kept in holds at most what it is given room for, and the least
-// recently read entry is the one that leaves. The cache itself is shared (bytelru), which has its
-// own tests; this one holds the trees to the bound DisplayCacheBytes promises, under the key this
-// package builds. What each tree is charged against that bound, its array, its key and its entry
-// (displayCacheEntrySize), is TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound's.
 func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	t.Parallel()
 	const limit int64 = 64
@@ -54,7 +45,6 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	if _, held := cache.Get(first); !held {
 		t.Fatalf("the first tree left while the cache still had room")
 	}
-	// Reading the first put the second at the back, so the third evicts it.
 	cache.Put(third, make(json.RawMessage, 32))
 	if _, held := cache.Get(second); held {
 		t.Errorf("the least recently read tree stayed")
@@ -71,8 +61,8 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // useEmptyDisplayCache replaces the process's display cache.
 func TestDisplayTreeLongestKeptFillsTheCacheInForce(t *testing.T) {
-	// Not parallel: useEmptyDisplayCache replaces the process's display cache.
 	for _, bound := range []int64{1024, 2048} {
 		t.Run(fmt.Sprint(bound), func(t *testing.T) {
 			useEmptyDisplayCache(t, bound)
@@ -97,8 +87,8 @@ func TestDisplayTreeLongestKeptFillsTheCacheInForce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the child changes the process's Go memory limit.
 func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
-	// Not parallel: the child changes the process's Go memory limit.
 	const child = "PMDOC_DISPLAY_CACHE_LIMIT_CHILD"
 	if os.Getenv(child) != "1" {
 		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse$")
@@ -127,8 +117,6 @@ func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
 	}
 }
 
-// A search snippet's tree is the snippet read for display with the match marked: the sentinels
-// are gone from the text and the words between them carry DisplayHighlightMark.
 func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -166,9 +154,6 @@ func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	}
 }
 
-// An empty sentinel is none: it cuts nothing, so a snippet read with one comes back with its text
-// whole and the other sentinel taken out. An empty start opens no highlight, and an empty stop
-// closes none.
 func TestDisplaySnippetJSONReadsAnEmptySentinelAsNone(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -198,9 +183,6 @@ func TestDisplaySnippetJSONReadsAnEmptySentinelAsNone(t *testing.T) {
 	}
 }
 
-// A headline the window cut is balanced by SearchSnippet before DisplaySnippetJSON reads it, so
-// the palette is shown no delimiter the parser would have paired across the cut. The headline is
-// ts_headline's for this source (fragment_test.go, "a long body cut in the middle of prose").
 func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -218,15 +200,12 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 	}
 }
 
-// snippetRun is one text node of a snippet tree's first paragraph: its text, the href of its link
-// mark where it has one, and whether it carries DisplayHighlightMark.
 type snippetRun struct {
 	text        string
 	href        string
 	highlighted bool
 }
 
-// snippetRuns decodes a one-paragraph snippet tree into its runs.
 func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	t.Helper()
 	var root struct {
@@ -264,13 +243,6 @@ func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	return runs
 }
 
-// A search that matched a link's address marks that address in the link's href as well as in its
-// words: ts_headline reads `[dispatch://CORE-1](dispatch://CORE-1)`, which is how a document
-// stores the autolink `<dispatch://CORE-1>`, as words like any other. The headlines below are
-// PostgreSQL 18's own for these sources searched for CORE with headlineOptions (measured
-// 2026-11-14). Only the words carry the highlight: the href is the address itself, so
-// the browser still reads it as a reference, and the sentinels in it start and stop nothing, so
-// the words after the link stay plain.
 func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -323,12 +295,6 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 	}
 }
 
-// No sentinel survives into a snippet's tree, wherever in the markdown the query matched: every
-// attribute a reading fills from the text - an address, a caption, a title, a code block's
-// language, a footnote's label - is shown the reader as something other than marked words, so the
-// highlight is taken out of it rather than drawn. An html node's value, inline HTML's included, is
-// cut around the marked word instead, since the web draws an html node as its text
-// (TestASnippetMarksAMatchInsideHTML), and no sentinel reaches it either.
 func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -349,16 +315,6 @@ func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 	}
 }
 
-// A match inside HTML is marked in the snippet's tree as it is in the HTML snippet. The display
-// read draws a block of HTML as an html node holding the HTML in its value, which the web draws
-// as its text, so the walk cuts that value around the marked word. Each headline below is what
-// PostgreSQL 18.7 answers for zqai in its body with headlineOptions, ts_headline writing each tag
-// as a space, so a headline never holds a tag. For the <details> body the headline holds those
-// spaces, and SearchSnippet sets the tags back. For `<p>Use the zqai rig</p>` the headline is the
-// marked zqai alone: a short body whose headline stands in it as it is, which SearchSnippet
-// answers whole with zqai marked and no tag to set back. Either way the snippet is the whole body,
-// one block of HTML. The reader sees, html values and text together, the source without the
-// sentinels, and the matched word alone marked.
 func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -391,8 +347,6 @@ func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	}
 }
 
-// readHTMLSnippet is what a reader sees in a snippet tree: every text node's text and every html
-// node's value in document order, and the text of each node carrying DisplayHighlightMark.
 func readHTMLSnippet(t *testing.T, tree []byte) (string, []string) {
 	t.Helper()
 	type node struct {
@@ -433,10 +387,6 @@ func readHTMLSnippet(t *testing.T, tree []byte) (string, []string) {
 	return text.String(), highlighted
 }
 
-// A search snippet read in DisplayBody drops HTML comments - whether the footer stands on its own
-// block or inline, and whether or not highlight sentinels fell inside the comment - while keeping
-// the matched words and their highlight. Read in DisplayLatest, the same snippet keeps its html
-// node, as a document hit must.
 func TestDisplaySnippetJSONBodyModeDropsHTMLComments(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"

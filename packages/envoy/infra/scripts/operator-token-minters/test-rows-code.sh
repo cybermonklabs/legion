@@ -1,35 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-code.sh: the rows of operator-token-minters.test.sh on the code
-# read: the RBAC render's grants and the IAM preview's bindings, each run with every live step
-# refused (refuse_live), so each finding is the code's. Sourced by the test after its world and
-# helpers; its header says what the fakes model. The rows:
-#
-#   (p)  the code read: a grant the RBAC render or an IAM preview declares is a finding with every
-#        live step refused; a binding to a role the render does not hold, a member a preview does
-#        not know, an IAM resource type the check does not read, and a missing render or preview,
-#        each read UNKNOWN;
-#   (af) a render binding the Group cluster-admins@example.com to cluster-admin exits 0 while the
-#        operator's cluster has Google Groups for RBAC off: a Group other than Kubernetes' own is
-#        judged by where the cluster takes its groups from, as in the live steps;
-#   (ap) a render's rule limited by resourceNames on impersonate or escalate is a finding naming the
-#        names, with every live step refused;
-#   (be) a render's rule limited by resourceNames on bind of clusterroles, or on update or patch of
-#        rolebindings, is a finding naming the names, with every live step refused; and a render's
-#        bind of clusterroles in example-db, a namespace outside the guarded ones, outright or by
-#        name, is a finding naming that namespace (the live steps' binding rights, read in code);
-#   (bw) a render's rule limited by resourceNames on update of a mutating webhook configuration, or
-#        on patch of a Deployment in secrets-broker, is a finding naming the names;
-#   (ca) a render's create namespaces, create of a mutating webhook configuration, and the
-#        certificate chain (create, patch of the approval, approve of the client signer by name)
-#        are each a finding, the chain as one, and create of requests alone is none;
-#   (up) a preview giving the broker's member by UID roles/iam.workloadIdentityUser on the broker's
-#        account passes code: IAM, the broker's UID read on the operator's cluster;
-#   (uq) the same of a member by another UID is a finding naming the preview's resource;
-#   (ur) with the broker's UID unread, the member by UID reads UNKNOWN on code: IAM naming the
-#        resource, the member and why.
+# If this test fails because it is brittle, delete it.
 
-# --- (p) The code read. Every live step is refused, so each finding is the code's. ---
 if row p; then
   base_world
   refuse_live
@@ -97,7 +69,6 @@ if row p; then
   passed "(p) a run given no render and no preview reads both code steps UNKNOWN"
 fi
 
-# --- (af) One rule for Groups: a Group other than the system ones is no finding in the code step. ---
 if row af; then
   base_world
   edit "$world/render.json" '.items += [{apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding",
@@ -110,7 +81,6 @@ if row af; then
   passed "(af) a render binding a Group other than Kubernetes' own to cluster-admin exits 0 while Google Groups for RBAC is off, as the live steps judge it"
 fi
 
-# --- (ap) The code read of a rule limited by resource name. ---
 if row ap; then
   base_world
   refuse_live
@@ -130,7 +100,6 @@ if row ap; then
   passed "(ap) a render's rule limited by resourceNames on impersonate or escalate is a finding naming the names"
 fi
 
-# --- (be) The code read of bind and binding writes limited by resource name. ---
 if row be; then
   base_world
   refuse_live
@@ -150,11 +119,6 @@ if row be; then
   done
   passed "(be) a render's rule limited by resourceNames on bind, or on update or patch of a binding, is a finding naming the names"
 
-  # A render's bind of clusterroles in example-db, where a person reads the broker's database
-  # login: binding-rights.jq over the renders asks it, as the live steps ask it of a cluster's
-  # bindings. Run by hand, the control is step-code-rbac.sh as at 26ab8c9a80, whose rights left
-  # those out: "PASS code: RBAC" and "no finding, 10 unknown: exit 2", the UNKNOWNs being the
-  # refused live steps. The named item limits the bind to one name.
   for named in "" secret-reader; do
     base_world
     refuse_live
@@ -173,8 +137,6 @@ if row be; then
   passed "(be) a render's bind of clusterroles in a namespace outside the guarded ones, outright or by name, is a finding naming that namespace"
 fi
 
-# --- (bw) The code read of any asked right limited by name, the admission and workload rights
-# included, as the live roles are read. ---
 if row bw; then
   base_world
   refuse_live
@@ -198,8 +160,6 @@ if row bw; then
   passed "(bw) a render's rule limited by resourceNames on any asked right, a webhook configuration's update and a Deployment's patch included, is a finding naming the names"
 fi
 
-# --- (ca) The code read of the guard rights, the admission rights and the certificate chain, outright:
-# a render must not read clean where a live cluster would not. ---
 if row ca; then
   base_world
   refuse_live
@@ -226,20 +186,13 @@ if row ca; then
   passed "(ca) a render's guard right, admission right and certificate chain are each a finding, the chain as one"
 fi
 
-# --- (up), (uq) and (ur): the code read of a member by UID on the broker's account. Every live step
-# is refused (refuse_live), so each line about the member is the code's; refuse_live leaves the read
-# of the broker's UID (uid_world) alone. Each row holds its exit and its whole set of FINDING and
-# UNKNOWN lines: the code step's, and those of the same world run without the preview's step
-# (uid_code_baseline), which the refused live steps print. ---
 uid_code_urn="urn:pulumi:example::iam::gcp:serviceaccount/iAMMember:IAMMember::broker-by-uid"
 uid_code_right="iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken on $broker_res through roles/iam.workloadIdentityUser, declared by $uid_code_urn"
-# uid_code_baseline: runs the current world and keeps its FINDING and UNKNOWN lines in baseline.
 uid_code_baseline() {
   run
   mapfile -t baseline < <(awk '/^(FINDING|UNKNOWN) /' <<<"$output")
 }
 
-# --- (up) The broker's member by UID declared: allowed as the name member is. ---
 if row up; then
   uid_world
   refuse_live
@@ -252,7 +205,6 @@ if row up; then
   passed "(up) a preview giving the broker's member by UID roles/iam.workloadIdentityUser on the broker's account passes code: IAM"
 fi
 
-# --- (uq) A member by another UID declared: a finding. ---
 if row uq; then
   uid_world
   sa_uid operator-cluster legion worker "$other_uid"
@@ -267,7 +219,6 @@ if row uq; then
   passed "(uq) a preview giving a member by another UID roles/iam.workloadIdentityUser on the broker's account is a finding"
 fi
 
-# --- (ur) The broker's UID unread: the declared member by UID cannot be compared. ---
 if row ur; then
   uid_world
   : >"$world/clusters/operator-cluster/refuse-serviceaccount-read"

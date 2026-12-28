@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/proxy/rig_test.go
-//
-// The world a row runs in, and nothing that asserts anything about it: the proxy on a loopback
-// listener, the fake GrantSource behind it, the stand-in service behind the bound host, the two
-// tunnelled services, the certificate authority the rows sign with, and the log they read back.
-// proxy_test.go, aws_test.go, azure_test.go, upgrade_test.go and h2_test.go each build one with
-// newRig, and ca_test.go takes the authority helpers alone. Why the rig is built out of real
-// listeners and real TLS rather than mocks is in proxy_test.go's own comment.
-//
-// TestMain runs the whole suite twice: once with every rig's client speaking HTTP/1.1 to a bound
-// host, and once speaking HTTP/2 alone, as a gRPC client does (rig.protocol).
 package proxy
 
 import (
@@ -18,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -34,13 +24,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -101,14 +91,16 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "AIRLOCK_PROXY_TEST_PROTOCOL is %q, want %q or %q\n", protocol, protocolHTTP1, protocolH2)
 		os.Exit(2)
 	}
+	flag.Parse()
+	if flag.Lookup("test.list").Value.String() != "" {
+		os.Exit(testwait.Run(m))
+	}
 
 	code := 0
 	for _, protocol := range protocols {
 		suiteProtocol = protocol
-		// run_named_test in scripts/airlock-mutants.sh matches this line word for word to check
-		// that the binary ran only the requested protocol. Update the script if this text changes.
 		fmt.Printf("proxy: every rig's client speaks %s to a bound host in the run below\n", protocol)
-		if run := m.Run(); run != 0 {
+		if run := testwait.Run(m); run != 0 {
 			code = run
 		}
 	}
@@ -245,7 +237,8 @@ type fakeGrants struct {
 	enrollmentErr   error
 	grantErrs       map[string]error
 	// rules is the airlock's rules the fake answers (AirlockRules), as the broker's live policy
-	// holds them: testRules unless the row's rig was built with others (newRuledRig).
+	// holds them: testRules unless the row's rig was built with others (newRuledRig), or the row
+	// changes them (setRules) to play a retag the broker read.
 	rules proxyrules.Rules
 }
 
@@ -261,11 +254,19 @@ func newFakeGrants() *fakeGrants {
 	}
 }
 
-// AirlockRules is the rules the fake holds, read under the lock as every other read is.
+// AirlockRules is the rules the fake holds now, read under the lock as every other read is, since
+// a row can change them while a connection's request reads them.
 func (f *fakeGrants) AirlockRules() proxyrules.Rules {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.rules
+}
+
+// setRules replaces the rules every later request and CONNECT reads.
+func (f *fakeGrants) setRules(rules proxyrules.Rules) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rules = rules
 }
 
 func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
@@ -289,8 +290,6 @@ func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[strin
 	if f.valuesErr != nil {
 		return nil, "", f.valuesErr
 	}
-	// A copy, as the broker's own read answers a map of its own: a row that changes what the
-	// next read answers must not change the map a held answer is still being read from.
 	held := map[string]requests.AirlockSecret{}
 	maps.Copy(held, f.values[grantID])
 	return held, f.version, nil
@@ -376,8 +375,6 @@ func (f *fakeGrants) AirlockAccessPlaceholder(_ context.Context, grantID, name, 
 		if conn.GrantID != grantID || !carries {
 			continue
 		}
-		// Copied rather than written to: a connection already open is reading the map it was
-		// handed, and the row this mints reaches it only on its next connection.
 		slots := maps.Clone(held.Slots)
 		slots[slot] = mint
 		names := maps.Clone(conn.Names)
@@ -646,9 +643,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	r := &rig{t: t, grants: newFakeGrants(), logs: newLogCapture(), trust: x509.NewCertPool(), protocol: suiteProtocol}
 	r.grants.rules = rules
 
-	// The stand-in service behind the bound host, with a certificate of its own naming that
-	// host and an authority of the rig's own behind it, which is the only thing the proxy
-	// trusts upstream.
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: append([]string{boundHost}, also...)})
 	if err != nil {
 		t.Fatalf("the stand-in service: %v", err)
@@ -656,8 +650,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	r.service = service
 	t.Cleanup(r.service.Close)
 
-	// The two tunnelled services: one that speaks TLS with a certificate of its own, and one
-	// plain echo the idle and drain rows run bytes through.
 	tunnelCA := newTestAuthority(t)
 	tunnelCertificate, err := tunnelCA.leaf(tunnelHost)
 	if err != nil {
@@ -686,9 +678,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 		r.dialTo[net.JoinHostPort(host, "443")] = r.service.Addr()
 	}
 
-	// The fake grants, unless the row gives a grant source of its own: a real broker's
-	// requests.Machine (profile_test.go, and slack_test.go's newSlackBroker), whose reads no map a
-	// row writes stands in for. r.grants is then a fake nothing reads.
 	if o.Grants == nil {
 		o.Grants = r.grants
 	}
@@ -696,8 +685,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	o.Log = slog.New(r.logs)
 	o.Dial = r.dial
 	o.Resolve = r.resolve
-	// What the proxy trusts upstream: the stand-in service's own authority, in place of the
-	// host's roots. Nothing else about the upstream side is replaced.
 	o.UpstreamRoots = r.service.Authority().Pool()
 	r.proxy = New(o)
 
@@ -705,8 +692,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	if err != nil {
 		t.Fatalf("bind the proxy port: %v", err)
 	}
-	// The address is the real listener's, which is what a row dials; the wrapper is only what
-	// the proxy serves on.
 	r.addr = listener.Addr().String()
 	served := &wrapListener{Listener: listener, wrap: wrap}
 	go func() {
@@ -804,8 +789,6 @@ func (r *rig) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if ok && len(queued) > 0 {
 		next := queued[0]
 		if len(queued) > 1 {
-			// The last answer stands for every lookup after it, so a row names one answer
-			// for the check and one for everything the name is looked up for afterwards.
 			r.answers[host] = queued[1:]
 		}
 		r.answersMu.Unlock()
@@ -884,16 +867,19 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
-// watchTick moves the rig's fake clock one watch interval on once a watcher of a carried call has
-// its timer armed on it, and so wakes each watcher armed then once, for one more read of its
-// grant. A watcher arms its timer again as soon as it wakes, before that read (watchCarried), so
-// an arm does not say the last read has returned: a tick that lands while it runs is held in the
-// timer, whose channel buffers one firing, and wakes the watcher once that read returns. A row
-// that counts the reads waits on the count.
+// watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
+// carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
+// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
+// after a read has returned and its calls are checked, at the next moment of its grid
+// (publishCarried), so an arm one interval from now says the last read has returned; a row that
+// counts the reads of the tick it made still waits on the count, since the move returns before
+// the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// rather than for any timer: the value cache arms one of its own on the same clock once it holds
+// a grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
-	fake.AwaitArmed(t, "the watch of a carried call", 1)
+	fake.AwaitArmedAt(t, "the watch of a grant a carried call depends on", fake.Now().Add(watchInterval))
 	fake.Advance(watchInterval)
 }
 
@@ -934,9 +920,14 @@ func (r *rig) client(password string) *http.Client {
 // every other wait gives up, and a streamed answer runs for as long as the row reads it.
 func (r *rig) clientAt(addr, password string) *http.Client {
 	r.t.Helper()
-	proxyURL, err := url.Parse("http://agent:" + password + "@" + addr)
+	return r.clientAs(addr, "agent", password)
+}
+
+// clientAs lets a test send an explicit proxy user to exercise caller attribution.
+func (r *rig) clientAs(addr, user, password string) *http.Client {
+	r.t.Helper()
+	proxyURL, err := url.Parse("http://" + user + ":" + password + "@" + addr)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		r.t.Fatal("the proxy URL, which holds the grant's password, does not parse")
 	}
 	transport := &http.Transport{

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 )
 
-// forwardedRequest is a request whose connection comes from peer, carrying each of forwarded as
-// one X-Forwarded-For line.
 func forwardedRequest(peer string, forwarded []string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 	request.RemoteAddr = peer
@@ -21,16 +19,6 @@ func forwardedRequest(peer string, forwarded []string) *http.Request {
 	return request
 }
 
-// TestAPeerOutsideEveryRangeKeepsTheRightmostEntry: a peer in no trusted proxy range keeps the
-// rule Dispatch has always read, the rightmost X-Forwarded-For entry, with ranges configured or
-// not. So a caller that reaches Dispatch directly and forges a line of two entries never makes
-// the second from the right, which it chose, its key, and a header such a caller writes is never
-// refused: only a configured proxy is held to the line it writes. A request the router never
-// resolved reads the same (ForwardedAddress).
-//
-// Control: make ResolveForwardedAddress read every peer as a configured one (drop the range
-// check), and the forged rows answer the entry the caller wrote second from the right, and the
-// one-entry, two-line and no-header rows are refused.
 func TestAPeerOutsideEveryRangeKeepsTheRightmostEntry(t *testing.T) {
 	const peer = "127.0.0.1:40000"
 	for _, list := range []struct {
@@ -66,15 +54,6 @@ func TestAPeerOutsideEveryRangeKeepsTheRightmostEntry(t *testing.T) {
 	}
 }
 
-// TestAConfiguredPeerIsReadByForwardedClient: a peer in a trusted proxy range is read as
-// netaddr.ForwardedClient reads the one line such a proxy writes, the client it appended second
-// from the right: an IPv4 client as it is, one written as IPv6 as the IPv4 address it holds, an
-// IPv6 client as its /64, and never an entry to its left, which the caller wrote. A peer written as
-// an IPv4-mapped IPv6 address is in the IPv4 range that holds it. A header such a proxy could not
-// have written is ForwardedClient's refusal, and no address.
-//
-// Control: read a configured peer by the rightmost entry, and the accepted rows answer the
-// proxy's forwarding rule, 10.0.0.9, and the refusals answer an address.
 func TestAConfiguredPeerIsReadByForwardedClient(t *testing.T) {
 	configured := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	for _, row := range []struct {

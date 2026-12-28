@@ -6,12 +6,6 @@ import (
 	"time"
 )
 
-// 20261124130001 records, beside a pull request's merge state, how many review requests GitHub
-// holds open on it and whether a check of its head was still running when that state was read. A
-// pull request written before it holds neither, and nothing in the row derives either, so the row
-// takes the values that say no read wrote them - a null count and an empty rollup - beside the
-// merge_state it already held, never a zero that would read as none open. The round does not end
-// on `blocked` beside them, and the daemon's next read of the pull request writes both.
 func TestAPullRequestRecordedBefore20261124130001HoldsNoCountAndNoRollup(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

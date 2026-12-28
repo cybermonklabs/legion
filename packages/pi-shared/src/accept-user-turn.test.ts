@@ -1,19 +1,36 @@
-/**
- * The accept step both Envoy plugins take before a frame becomes a person's own turn
- * (INFRA-1026): what it asks Dispatch, in what order it records the attempt, and every frame it
- * leaves as the card it was.
- */
-import { expect, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_ANSWER_NOT_KEPT, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
+import { describe, expect, jest, spyOn, test } from "bun:test";
+import {
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
+} from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
-import { acceptUserTurn, type UserTurnRefusal } from "./accept-user-turn";
+import {
+  DISPATCH_WRITE_RETRY,
+  DispatchClient,
+  DispatchNoRouteError,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
+} from "@legion/envoy-client/dispatch-http";
+import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { settled } from "@legion/test-fixtures/wait";
+import { type CommentOwner, commentFrame } from "../test/comment-frames";
+import {
+  ACCEPT_WITHDRAWN,
+  type AcceptedUserTurnDelivery,
+  acceptUserTurn,
+  type RetainedUserTurnRequest,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
+  type UserTurnAcceptFrame,
+  type UserTurnRefusal,
+} from "./accept-user-turn";
 
 const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;
 const MESSAGE = "44444444-4444-4444-8444-444444444444";
 
-/** One of a person's direct messages to this session, as the listener publishes it. */
 function personSends(
   body: string,
   overrides: {
@@ -52,20 +69,31 @@ function personSends(
   });
 }
 
-type AcceptArgs = Parameters<DispatchClient["acceptMessageDelivery"]>;
+function personPosts(
+  body: string,
+  overrides: {
+    readonly mode?: "aside" | "steer" | "btw";
+    readonly broadcastId?: string;
+    readonly author?: { readonly id: string; readonly kind: string };
+    readonly target?: string;
+    readonly owner?: CommentOwner;
+  } = {}
+): string {
+  return commentFrame({ session: SESSION, id: MESSAGE, body, ...overrides });
+}
 
-/** A host as thin as the step allows: the record of handled attempts, the accept route's answer,
- *  and what it was asked, in the order it happened. */
+type AcceptArgs = Parameters<DispatchClient["acceptMessageDelivery"]>;
+type TakeArgs = Parameters<DispatchClient["acceptCommentDelivery"]>;
+
 function host(
   input: {
     readonly accept?: (...args: AcceptArgs) => unknown;
-    readonly dispatch?: () => Promise<DispatchClient | undefined>;
+    readonly take?: (...args: TakeArgs) => unknown;
+    readonly dispatch?: (timeoutMs: number) => Promise<DispatchClient | undefined>;
     readonly handledAlready?: readonly string[];
   } = {}
 ) {
   const handled = new Set<string>(input.handledAlready ?? []);
-  /** What a host writing its record from the delivery would write (the Oh My Pi extension's
-   *  transcript entry), so the step is pinned to hand over the attempt it is about to spend. */
   const entries: { readonly attempt: number; readonly message_id: string }[] = [];
   const order: string[] = [];
   const refusals: UserTurnRefusal[] = [];
@@ -83,6 +111,14 @@ function host(
               return { body: "Ship it.", delivery: "steer", message_id: id };
             }
             return input.accept(...args);
+          },
+          acceptCommentDelivery: async (...args: TakeArgs) => {
+            const [id, attempt] = args;
+            order.push(`take:${id}#${attempt}`);
+            if (input.take === undefined) {
+              return { body: "Ship it.", delivery: "steer", comment_id: id };
+            }
+            return input.take(...args);
           },
         }) as unknown as DispatchClient),
     entries,
@@ -102,8 +138,13 @@ function host(
   };
 }
 
-// The attempt is recorded before Dispatch is asked: a frame forged inside the accept's minute
-// finds the attempt spent, whatever the accept answers.
+function taken(
+  result: AcceptedUserTurnDelivery | "withdrawn" | undefined
+): AcceptedUserTurnDelivery | undefined {
+  if (result === "withdrawn") throw new Error("the take was refused as withdrawn");
+  return result;
+}
+
 test("records the attempt before it asks Dispatch, and injects the stored body", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -111,8 +152,8 @@ test("records the attempt before it asks Dispatch, and injects the stored body",
     ...session,
   });
 
-  expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
-  expect(accepted?.delivery.attempt).toBe(1);
+  expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+  expect(taken(accepted)?.delivery.attempt).toBe(1);
   expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`]);
   expect(session.entries).toEqual([{ attempt: 1, message_id: MESSAGE }]);
   expect(session.refusals).toEqual([]);
@@ -149,10 +190,10 @@ test("measures receipt to accept after the handled write and Dispatch setup", as
         expect(monotonicMs).toBe(30);
         await Promise.resolve();
         monotonicMs = 47.5;
-        return session.dispatch();
+        return session.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.message);
       },
     });
-    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
   } finally {
     now.mockRestore();
   }
@@ -166,7 +207,7 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
     dispatch: async () => {
       configuring.resolve();
       await configured.promise;
-      return client.dispatch();
+      return client.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.message);
     },
   });
   let open = true;
@@ -178,7 +219,7 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
     },
   });
 
-  await configuring.promise;
+  await settled("acceptUserTurn to reach its Dispatch configuration", configuring.promise);
   open = false;
   configured.resolve();
 
@@ -187,8 +228,6 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
   expect(client.order).toEqual([]);
 });
 
-// The route answers 404 for a transient database error too, so forgetting the attempt would let
-// a later forged frame spend it: the record stands whatever the accept answers.
 test("keeps the record when the accept fails, and the frame keeps its card", async () => {
   const session = host({
     accept: () => {
@@ -222,8 +261,6 @@ test("an attempt this session already handled is never accepted twice", async ()
   expect(session.refusals.map((refusal) => refusal.reason)).toEqual(["handled"]);
 });
 
-// The accept's answer is JSON off the network: one without the stored body injects nothing, and
-// the frame's own text is never the turn.
 test("an accept answering without the stored body keeps the card", async () => {
   const session = host({ accept: () => ({ message_id: MESSAGE }) });
   const accepted = await acceptUserTurn({
@@ -235,9 +272,6 @@ test("an accept answering without the stored body keeps the card", async () => {
   expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:no-body"]);
 });
 
-// An accept Dispatch recorded and gave no copy of its answer for is no failure: the accept was
-// made, and only the stored body a turn is made of is missing. Its reason says so, so the host
-// says the accept was recorded and why no turn follows, never that Dispatch did not accept it.
 test("an accept that landed with no answer keeps the card under its own reason", async () => {
   for (const landed of [
     new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", "https://dispatch.test"),
@@ -260,7 +294,51 @@ test("an accept that landed with no answer keeps the card under its own reason",
   }
 });
 
-// A BTW is a side turn, never the session's own, so no attempt of one is ever spent.
+// If this test fails because it is brittle, delete it.
+test("a take Dispatch refuses because a Stop of this session withdrew its attempt is withdrawn, not a card", async () => {
+  for (const [frame, route] of [
+    [personSends("Ship it?"), "accept"],
+    [personPosts("Ship it?"), "take"],
+  ] as const) {
+    const refuse = () => {
+      throw new DispatchServiceError(ACCEPT_WITHDRAWN, 409, "a Stop of this session withdrew it");
+    };
+    const session = host({ [route]: refuse });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(frame, SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(accepted).toBe("withdrawn");
+    expect(session.order).toEqual([
+      `handle:${MESSAGE}#1`,
+      `${route}:${MESSAGE}#1`,
+      "warn:withdrawn",
+    ]);
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("a take refused under any other code keeps the card", async () => {
+  for (const refusal of [
+    new DispatchServiceError("ACCEPT_SUPERSEDED", 409, "attempt 1 is not the latest"),
+    new DispatchServiceError(ACCEPT_WITHDRAWN, 400, "not Dispatch's take refusal"),
+  ]) {
+    const session = host({
+      accept: () => {
+        throw refusal;
+      },
+    });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(accepted).toBeUndefined();
+    expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:failed"]);
+  }
+});
+
 test("a frame no person's direct Send or Aside could be is never recorded or accepted", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -273,13 +351,9 @@ test("a frame no person's direct Send or Aside could be is never recorded or acc
   expect([...session.recorded]).toEqual([]);
 });
 
-// An issue message's flow replies on its issue, so it keeps its envelope: no attempt of one is
-// spent, and Dispatch is never asked to accept it. It is the one kind of message its author can
-// edit or delete, so no turn this step makes is ever the text of a post its author withdrew.
 test("a person's message on an issue is never recorded or accepted, and keeps its card", async () => {
   const session = host();
   const rendered = renderInbound(personSends("Ship it?", { issueKey: "INFRA-7" }), SESSION, DIRECT);
-  // The frame is the delivery a direct Send is, a person's steer, in all but its issue key.
   expect(rendered.delivery).toMatchObject({
     resource: "message",
     id: MESSAGE,
@@ -297,8 +371,6 @@ test("a person's message on an issue is never recorded or accepted, and keeps it
   expect(session.refusals).toEqual([]);
 });
 
-// Dispatch not being configured is no refusal: there is nothing to accept with. The attempt is
-// recorded all the same, since this session has handled it as a card.
 test("a session with no Dispatch records the attempt and keeps the card without a word", async () => {
   const session = host({ dispatch: async () => undefined });
   const accepted = await acceptUserTurn({
@@ -309,4 +381,386 @@ test("a session with no Dispatch records the attempt and keeps the card without 
   expect(accepted).toBeUndefined();
   expect(session.order).toEqual([`handle:${MESSAGE}#1`]);
   expect(session.refusals).toEqual([]);
+});
+
+for (const [name, frame, limitMs] of [
+  ["a direct message's take", personSends("Ship it?"), 10_000],
+  ["a direct post's take", personPosts("Ship it?"), 18_750],
+] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(`${name} that Dispatch never answers ends after ${limitMs} ms, and the frame keeps its card`, async () => {
+    jest.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const silent = ((input: string | URL | Request, init?: RequestInit) => {
+        sent.push(String(input));
+        const { promise, reject } = Promise.withResolvers<Response>();
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        return promise;
+      }) as typeof fetch;
+      const session = host({
+        dispatch: async (deadlineMs) =>
+          new DispatchClient("http://dispatch.test", bearerCredential("secret"), silent, {
+            deadlineMs,
+          }),
+      });
+      const started = performance.now();
+      let endedAt: number | undefined;
+      const accepting = acceptUserTurn({
+        rendered: renderInbound(frame, SESSION, DIRECT),
+        ...session,
+      }).finally(() => {
+        endedAt = performance.now() - started;
+      });
+      await turnsUntil("the take to be sent", () => sent.length === 1);
+      await turnsUntil("the take to end", () => endedAt !== undefined, {
+        each: () => jest.advanceTimersByTime(250),
+      });
+
+      expect(await settledInRealTime("the take's end", accepting)).toBeUndefined();
+      expect(endedAt).toBe(limitMs);
+      expect(session.refusals.map(({ reason }) => reason)).toEqual(["failed"]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+}
+
+describe("a person's direct post", () => {
+  // If this test fails because it is brittle, delete it.
+  test("records the attempt before it asks Dispatch, and injects the stored body", async () => {
+    const session = host();
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personPosts("The frame's own words"), SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    expect(taken(accepted)?.delivery).toMatchObject({
+      resource: "comment",
+      id: MESSAGE,
+      attempt: 1,
+    });
+    expect(session.order).toEqual([`handle:${MESSAGE}#1`, `take:${MESSAGE}#1`]);
+    expect(session.entries).toEqual([{ attempt: 1, message_id: MESSAGE }]);
+    expect(session.refusals).toEqual([]);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("an attempt this session already handled is never accepted twice", async () => {
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(accepted).toBeUndefined();
+    expect(session.order).toEqual(["warn:handled"]);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a frame no person's direct Send or Aside could be is never recorded or accepted", async () => {
+    for (const frame of [
+      personPosts("Ship it?", { mode: "btw" }),
+      personPosts("Ship it?", { broadcastId: "66666666-6666-4666-8666-666666666666" }),
+      personPosts("Ship it?", {
+        owner: { direct_session_id: null, issue_key: "INFRA-7", artifact_id: null },
+      }),
+      personPosts("Ship it?", {
+        owner: {
+          direct_session_id: null,
+          issue_key: null,
+          artifact_id: "77777777-7777-4777-8777-777777777777",
+        },
+      }),
+      personPosts("Ship it?", { author: { id: "ses_other", kind: "session" } }),
+      personPosts("Ship it?", { target: "role:controller" }),
+    ]) {
+      const session = host();
+      const rendered = renderInbound(frame, SESSION, DIRECT);
+      expect(rendered.delivery).toMatchObject({ resource: "comment", id: MESSAGE });
+
+      expect(await acceptUserTurn({ rendered, ...session })).toBeUndefined();
+      expect(session.order).toEqual([]);
+    }
+  });
+
+  const NO_ROUTE_FOR_THE_TAKE = {
+    code: "NO_ROUTE",
+    error: `no route for PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+    hint: "GET /api/v2 lists every route",
+  };
+
+  function wire(answer: (sent: number) => Response) {
+    const sent: { path: string; key: string | null; body: unknown }[] = [];
+    const waits: number[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER);
+      sent.push({
+        path: `${init?.method} ${new URL(String(input)).pathname}`,
+        key,
+        body: JSON.parse(String(init?.body)),
+      });
+      const response = answer(sent.length);
+      if (key !== null && response.ok) response.headers.set(IDEMPOTENCY_KEY_HEADER, key);
+      return response;
+    }) as typeof fetch;
+    const dispatch = async (deadlineMs: number) =>
+      new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+        deadlineMs,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+        writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
+      });
+    return { dispatch, sent, waits };
+  }
+
+  const noRoute = () => Response.json(NO_ROUTE_FOR_THE_TAKE, { status: 404 });
+
+  const connectionLost = (): never => {
+    throw new TypeError("The socket connection was closed unexpectedly");
+  };
+
+  for (const [lost, firstAnswer] of [
+    ["a connection reset", connectionLost],
+    [
+      "a 502 gateway page",
+      () =>
+        new Response("<h1>502 Bad Gateway</h1>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+    ],
+    [
+      "a 503 DATABASE_BUSY",
+      () =>
+        Response.json({ code: "DATABASE_BUSY", error: "the database is busy" }, { status: 503 }),
+    ],
+  ] as const) {
+    // If this test fails because it is brittle, delete it.
+    test(`a take first answered with ${lost} is sent again under its key and ends as the turn, as a message's is`, async () => {
+      for (const [frame, id] of [
+        [personSends("Ship it?"), "message_id"],
+        [personPosts("Ship it?"), "comment_id"],
+      ] as const) {
+        const { dispatch, sent } = wire((count) =>
+          count === 1
+            ? firstAnswer()
+            : Response.json({ body: "Ship it.", delivery: "steer", [id]: MESSAGE, attempt: 1 })
+        );
+        const session = host({ dispatch });
+
+        const accepted = await acceptUserTurn({
+          rendered: renderInbound(frame, SESSION, DIRECT),
+          ...session,
+        });
+
+        expect(taken(accepted)?.turn).toEqual({
+          body: "Ship it.",
+          messageId: MESSAGE,
+          mode: "steer",
+        });
+        expect(session.refusals).toEqual([]);
+        expect(sent).toHaveLength(2);
+        expect(sent[0]?.key).toEqual(expect.any(String));
+        expect(sent[1]).toEqual(sent[0] as (typeof sent)[number]);
+      }
+    });
+  }
+
+  // If this test fails because it is brittle, delete it.
+  test("a take that gets no route is sent again after each wait, and the longest waits leave its limit 10 s", async () => {
+    const { dispatch, sent, waits } = wire((count) =>
+      count <= 3
+        ? noRoute()
+        : Response.json({ body: "Ship it.", delivery: "aside", comment_id: MESSAGE, attempt: 1 })
+    );
+    const session = host({ dispatch });
+    const random = spyOn(Math, "random").mockReturnValue(1);
+    try {
+      const accepted = await acceptUserTurn({
+        rendered: renderInbound(personPosts("Ship it?", { mode: "aside" }), SESSION, DIRECT),
+        ...session,
+      });
+      expect(taken(accepted)?.turn).toEqual({
+        body: "Ship it.",
+        messageId: MESSAGE,
+        mode: "aside",
+      });
+    } finally {
+      random.mockRestore();
+    }
+
+    expect(sent.map(({ path }) => path)).toEqual(
+      Array.from({ length: 4 }, () => `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`)
+    );
+    expect(waits).toEqual([1_250, 2_500, 5_000]);
+    expect(USER_TURN_ACCEPT_TIMEOUT_MS).toEqual({ message: 10_000, comment: 18_750 });
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a take that never gets a route keeps the card after its fourth send, for a session that retains its request too", async () => {
+    for (const retains of [false, true]) {
+      const forgotten: string[] = [];
+      const { dispatch, sent } = wire(noRoute);
+      const session = host({ dispatch });
+      const accepted = await acceptUserTurn({
+        rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+        ...session,
+        ...(retains
+          ? {
+              retained: {
+                request: async (_delivery, create) => create?.(),
+                forget: async (delivery) => {
+                  forgotten.push(delivery.id);
+                },
+              },
+            }
+          : {}),
+      });
+
+      expect(accepted).toBeUndefined();
+      expect(sent).toHaveLength(4);
+      expect(session.order).toEqual([`handle:${MESSAGE}#1`, "warn:failed"]);
+      expect(forgotten).toEqual(retains ? [MESSAGE] : []);
+    }
+  });
+
+  async function takeOnTheWire(frame: UserTurnAcceptFrame) {
+    const { dispatch, sent } = wire(() =>
+      Response.json({ body: "Ship it.", delivery: "steer", comment_id: MESSAGE, attempt: 1 })
+    );
+    const accepted = await acceptUserTurn({
+      ...host({ dispatch }),
+      rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+      frame,
+    });
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    return sent;
+  }
+
+  // If this test fails because it is brittle, delete it.
+  test("a late take, whose frame holds the listener's first-handling proof, sends its token under its key at /api/v2", async () => {
+    const storedAt = "2026-12-03T04:05:06.123456789Z";
+    const proof = { token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", key: crypto.randomUUID() };
+    let claims = 0;
+
+    const sent = await takeOnTheWire({
+      storedAt,
+      receivedAtMonotonicMs: performance.now(),
+      claimFirstHandling: () => {
+        claims += 1;
+        return proof;
+      },
+    });
+
+    expect(claims).toBe(1);
+    expect(sent).toEqual([
+      {
+        path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+        key: proof.key,
+        body: {
+          state: "accepted",
+          actor: { id: SESSION, kind: "session" },
+          envoy_stored_at: storedAt,
+          plugin_receipt_to_accept_ms: expect.any(Number),
+          first_handling: proof.token,
+        },
+      },
+    ]);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a take whose frame holds no first-handling proof sends no token, under a key of its own", async () => {
+    const storedAt = "2026-12-03T04:05:06.123456789Z";
+    for (const frame of [
+      { storedAt, receivedAtMonotonicMs: performance.now() },
+      { storedAt, receivedAtMonotonicMs: performance.now(), claimFirstHandling: () => undefined },
+    ]) {
+      const sent = await takeOnTheWire(frame);
+
+      expect(sent).toEqual([
+        {
+          path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+          key: expect.any(String),
+          body: {
+            state: "accepted",
+            actor: { id: SESSION, kind: "session" },
+            envoy_stored_at: storedAt,
+            plugin_receipt_to_accept_ms: expect.any(Number),
+          },
+        },
+      ]);
+    }
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a retained take that lost its answer stays pending when the frame comes again and finds no route, and is the turn once the route answers", async () => {
+    const storedAt = "2026-12-03T04:05:06.123456789Z";
+    let kept: RetainedUserTurnRequest | undefined;
+    let forgotten = 0;
+    const retained = {
+      request: async (_delivery: DispatchDelivery, create?: () => RetainedUserTurnRequest) => {
+        kept ??= create?.();
+        return kept;
+      },
+      forget: async () => {
+        forgotten += 1;
+        kept = undefined;
+      },
+    };
+    let answer: () => Response = connectionLost;
+    const { dispatch, sent } = wire(() => answer());
+    const session = host({ dispatch });
+    const frameComes = (elapsedMs: number) =>
+      acceptUserTurn({
+        ...session,
+        frame: { storedAt, receivedAtMonotonicMs: performance.now() - elapsedMs },
+        rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+        retained,
+      });
+
+    await expect(frameComes(0)).rejects.toBeInstanceOf(DispatchWriteUnsettledError);
+    const first = kept;
+    expect(first).toEqual({
+      key: expect.any(String),
+      proof: undefined,
+      timing: { envoy_stored_at: storedAt, plugin_receipt_to_accept_ms: expect.any(Number) },
+    });
+
+    answer = noRoute;
+    await expect(frameComes(500)).rejects.toBeInstanceOf(DispatchNoRouteError);
+    expect(kept).toBe(first);
+
+    answer = () =>
+      Response.json({
+        accepted_as: "user_turn",
+        accepted_at: "2026-12-03T04:05:07.000Z",
+        attempt: 1,
+        body: "Ship it.",
+        comment_id: MESSAGE,
+        delivery: "steer",
+        session_id: SESSION,
+      });
+    expect(taken(await frameComes(1_000))?.turn).toEqual({
+      body: "Ship it.",
+      messageId: MESSAGE,
+      mode: "steer",
+    });
+
+    expect(forgotten).toBe(0);
+    expect(session.refusals).toEqual([]);
+    for (const request of sent) {
+      expect(request).toEqual({
+        path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+        key: first?.key ?? null,
+        body: {
+          state: "accepted",
+          actor: { id: SESSION, kind: "session" },
+          ...first?.timing,
+        },
+      });
+    }
+  });
 });

@@ -1,16 +1,9 @@
-// packages/envoy-client/test/relay-socket-fixtures.ts
-//
-// What the relay socket's test files share: a stand-in listener and broker per row
-// (`./relay-socket-stand-in.ts`), a pod's environment that trades at it, a relay socket opened on
-// it, a relay frame as the listener sends one, and one registration through a shared outage
-// report. `relaySocketFixtures` registers, in the file that calls it at its top level, the hooks
-// that stop what each row started and forget the broker clients after it.
-
 import { afterEach } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until as waitUntil } from "@legion/test-fixtures/wait";
 import { brokerCredential, forgetBrokerClients } from "../src/broker-credential";
 import type { EnvoyEnvironment } from "../src/envoy-settings";
 import type { InboundUnavailable } from "../src/inbound-outage";
@@ -24,28 +17,18 @@ import {
   startRelaySocketStandIn,
 } from "./relay-socket-stand-in";
 
-/** What a row of the relay socket's test files may say it heard on a socket it opened. */
 export interface Heard {
   readonly logs?: string[];
   readonly asks?: { count: number };
-  /** Counts each ask the credential has answered, with headers or a failure. */
   readonly answers?: { count: number };
-  /** Counts each time the relay tells the credential that the token it presented caused an end
-   *  (`RequestCredential.stale`), which it does just before it sets the wait for its next open. */
   readonly stales?: { count: number };
-  /** The outage report the socket shares with a row's registrations; one that tells nothing
-   *  where a row gives none. */
   readonly outage?: RelayOutage;
   readonly boundMs?: number;
-  /** While above 0, each time the relay asks for the upgrade's headers the trade fails, as a
-   *  broker that refuses it does, and the count goes down by one. */
   readonly tradeFails?: { count: number };
 }
 
-/** The fixtures of one test file, its rows' cleanup registered (the file's header). */
 export function relaySocketFixtures(prefix: string) {
   const tempDir = temporaryDirectories(prefix);
-  /** What each row started, stopped after it in the reverse order. */
   const started: (() => unknown)[] = [];
   afterEach(async () => {
     for (const stop of started.splice(0).reverse()) await stop();
@@ -58,7 +41,6 @@ export function relaySocketFixtures(prefix: string) {
     return server;
   }
 
-  /** A pod's environment whose broker and listener are both `server`. */
   function podEnvironment(server: RelaySocketStandIn): EnvoyEnvironment {
     const dir = tempDir();
     const tokenFile = path.join(dir, "token");
@@ -72,9 +54,6 @@ export function relaySocketFixtures(prefix: string) {
     };
   }
 
-  /** A relay socket for `session` at `server`, open once the first socket opens or `boundMs`
-   *  pass; closed after the row. `heard.asks` counts each time the relay asks the credential for
-   *  the upgrade's headers. */
   async function opened(
     server: RelaySocketStandIn,
     session: string | (() => string),
@@ -122,14 +101,12 @@ export function relaySocketFixtures(prefix: string) {
   return { tempDir, started, standIn, podEnvironment, opened };
 }
 
-/** One registration of `ses_a` through `outage`, as a host makes one: refused 503
- *  `consumer_error` (the listener could not give the session a consumer, so the session receives
- *  nothing) while `refuse()` holds, accepted otherwise. Answers once it settled, either way. */
 export async function registerOnce(
   outage: InboundUnavailable,
   refuse: () => boolean
 ): Promise<void> {
   await registerWithRelay({
+    counts: () => true,
     relay: {
       setFollowed: () => undefined,
       unfollow: () => undefined,
@@ -158,17 +135,16 @@ export async function registerOnce(
   }).catch(() => undefined);
 }
 
-/** Waits until `check` holds, failing with `what()` once `ms` pass. */
-export async function until(check: () => boolean, ms: number, what: () => string): Promise<void> {
-  const ends = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > ends) throw new Error(what());
-    await Bun.sleep(5);
+export async function until(check: () => boolean, what: () => string): Promise<void> {
+  try {
+    await waitUntil("relay condition", check);
+  } catch (error) {
+    throw new Error(`${what()} (${error instanceof Error ? error.message : String(error)})`, {
+      cause: error,
+    });
   }
 }
 
-/** A relay frame on `session`'s own agent subject, stored now, as the listener relays one: each
- *  header a list of its values, as the wire carries a `nats.Header` (`../src/listener-relay.ts`). */
 export function frame(
   session: string,
   seq: number,
@@ -187,7 +163,6 @@ export function frame(
   };
 }
 
-/** The upgrades `server` opened, in order. */
 export function opens(server: RelaySocketStandIn): StandInUpgrade[] {
   return server.upgrades.filter((upgrade) => upgrade.status === 101);
 }

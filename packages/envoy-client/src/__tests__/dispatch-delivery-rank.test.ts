@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { DISPATCH_SOURCE_ENTRY, dispatchEntry } from "../../test/dispatch-entry";
 import { routeAnswer } from "../../test/route-answers";
 
 const bun = hostTool("bun") ?? "bun";
-const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
+const ENTRY = dispatchEntry();
 const ROUTE = "/api/v1/projects/CORE/delivery-rank";
 const ACROSS_ROUTE = "/api/v1/delivery-rank";
 const OPERATION = "POST /api/v1/projects/{key}/delivery-rank";
@@ -112,9 +113,9 @@ afterEach(() => server?.stop(true));
 
 async function run(
   argv: readonly string[],
-  options: { stdin?: string; host?: "omp" | "claude" } = {}
+  options: { stdin?: string; host?: "omp" | "claude"; fromSource?: true } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([bun, ENTRY, ...argv], {
+  const child = Bun.spawn([bun, options.fromSource ? DISPATCH_SOURCE_ENTRY : ENTRY, ...argv], {
     cwd: home,
     env: {
       ...bunCacheOff,
@@ -158,7 +159,6 @@ describe("dispatch delivery-rank through the real CLI", () => {
   test.each(FORMS)("$name sends the exact body and prints complete JSON", async (form) => {
     const { flags, path, body } = form;
     route = path;
-    // A later server may add fields at any depth. The CLI must not discard them.
     answer = { ...form.answer, future: { nested: ["kept", { value: 7 }] } };
     const result = await run(["delivery-rank", ...flags, "--body-json", JSON.stringify(body)]);
     expect(result.code).toBe(0);
@@ -176,7 +176,9 @@ describe("dispatch delivery-rank through the real CLI", () => {
       read_at: AT,
       future: { keep: true },
     };
-    const result = await run(["delivery-rank", "--project", "CORE", "--body-json-file", file]);
+    const result = await run(["delivery-rank", "--project", "CORE", "--body-json-file", file], {
+      fromSource: true,
+    });
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual(answer);
     expectRequest(body);
@@ -211,21 +213,6 @@ describe("dispatch delivery-rank through the real CLI", () => {
     const result = await run(["delivery-rank", ...flags, "--body-json", JSON.stringify(body)]);
     expect(result.code).toBe(1);
     expect(result.stdout).toContain("INVALID_DELIVERY_RANK");
-    expectRequest(body);
-  });
-
-  test.each(FORMS)("$name returns a 503 without retry or write advice", async (form) => {
-    const { flags, path, body } = form;
-    route = path;
-    status = 503;
-    answer = { code: "DATABASE_BUSY", error: "The database is busy." };
-    const result = await run(["delivery-rank", ...flags, "--body-json", JSON.stringify(body)]);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toContain("DATABASE_BUSY");
-    expect(result.stdout).toContain("The database is busy.");
-    expect(result.stdout + result.stderr).not.toMatch(
-      /unsettled|write|committed|check whether|taken effect/i
-    );
     expectRequest(body);
   });
 

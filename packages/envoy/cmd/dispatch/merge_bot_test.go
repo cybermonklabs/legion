@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -16,14 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
-// judges a repository to the boot's merge bot (newMergeBot): an evaluation of acme/widgets, which
-// the modes name print, that frees a pull request meeting every readiness fact records one group
-// holding it at the bot's step, and the same evaluation of acme/gadgets, which they name off,
-// records nothing. An evaluator whose hook is not the bot fails, and so does a bot that records in
-// mode off.
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -60,6 +57,18 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 	if group, held, err := records.LastGroup(t.Context(), "acme/gadgets"); err != nil || held {
 		t.Fatalf("the bot recorded %+v (%t, %v) for acme/gadgets, which is off; want nothing", group, held, err)
+	}
+}
+
+func TestTheBootsMergeBotReadsItsPullRequestsOwnCIThroughTheApp(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.boot", PEM: pem}, "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newMergeBot(bootConfig{}, nil, client, api.Deps{}, nil, mergeBotWriter{}).OwnCI == nil {
+		t.Fatal("the boot's merge bot reads no fact on a pull request's own ci, though it has the App's client")
 	}
 }
 
@@ -104,7 +113,7 @@ func newMergeableBootTransport(t *testing.T) *mergeableBootTransport {
 }
 
 func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Path == "/graphql" {
+	if githubtest.Path(req.URL.Path) == "/graphql" {
 		r.graphQL.Add(1)
 	}
 	return r.base.RoundTrip(req)

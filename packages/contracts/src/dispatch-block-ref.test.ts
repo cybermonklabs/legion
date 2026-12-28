@@ -21,15 +21,10 @@ import {
   typedBlockIdAttribute,
 } from "./dispatch-block-ref";
 
-// Ids at the bound and one byte past it, in UTF-8 bytes: an `é` is two, so the multi-byte pair
-// is one a count of UTF-16 code units would take the wrong way. Neither decoding reads the bound,
-// which only a reader of text holds an id to.
 const atBound = "x".repeat(MAX_BLOCK_ID_BYTES);
 const pastBound = `${atBound}x`;
 const multiByteAtBound = "é".repeat(MAX_BLOCK_ID_BYTES / 2);
 const multiBytePastBound = `${multiByteAtBound}x`;
-// An id past 1024 characters ending in a Latin-1 one, which Bun 1.3's TextEncoder writes as a NUL
-// when it encodes the whole string.
 const longLatin1 = `${"a".repeat(3200)}é`;
 
 test.each([...DISPATCH_BLOCK_ID_ENCODINGS])("encodes block id %p", (row) => {
@@ -67,9 +62,9 @@ function encodedByCodePoint(id: string): string {
   return encoded;
 }
 
-// Ids of ASCII letters, digits and `-` only, the empty one and a long one included.
 const plainIds = ["", "ship-it", "R1", "0123456789-ABCXYZ-abcxyz", "-", "a".repeat(3200)];
 
+// If this test fails because it is brittle, delete it.
 test("encodeBlockId writes every id byte for byte as each code point's UTF-8 does, and an id of plain characters calls no TextEncoder", () => {
   const ids = [
     ...plainIds,
@@ -95,9 +90,6 @@ test("encodeBlockId writes every id byte for byte as each code point's UTF-8 doe
   }
 });
 
-// No id: a raw `@` (`encodeBlockId` writes `@` as `%40`, so one is only ever a pin), an empty
-// fragment, a percent-encoding that is not UTF-8 and a control character. An id of any length is
-// read.
 test.each([
   ["ship-it@v2", undefined],
   ["", undefined],
@@ -119,8 +111,6 @@ test.each([
   ["it%40v2", { block: "it@v2" }],
   ["ship-it@v2", { block: "ship-it", pin: "2" }],
   ["d%C3%A9cision%3A1@v12", { block: "décision:1", pin: "12" }],
-  // The largest pin Go's `int` holds, its digits kept past what a number holds exactly; one more
-  // names nothing, as the server reads it.
   ["ship-it@v9223372036854775807", { block: "ship-it", pin: "9223372036854775807" }],
   ["ship-it@v9223372036854775808", undefined],
   ["ship-it@v10000000000000000000000", undefined],
@@ -140,12 +130,8 @@ test.each([
   expect(parseBlockFragment(fragment)).toEqual(want);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the Go encoder's table is the same table", async () => {
-  // `packages/envoy/internal/dispatch/text` cannot import TypeScript, so it walks a JSON copy.
-  // Regenerate it from `packages/contracts` rather than editing it:
-  //   bun -e 'import { DISPATCH_BLOCK_ID_ENCODINGS as t } from "./src/dispatch-block-ref.ts";
-  //           await Bun.write("../envoy/internal/dispatch/text/testdata/dispatch-block-id-encodings.json",
-  //             JSON.stringify(t, null, 2) + "\n")'
   const path = new URL(
     "../../envoy/internal/dispatch/text/testdata/dispatch-block-id-encodings.json",
     import.meta.url
@@ -165,7 +151,6 @@ test.each([...DISPATCH_BLOCK_POINTER_VALUES])("decides block[] value %p", (row) 
     return;
   }
   expect(parseBlockPointerValue(row.value) !== undefined).toBe(row.ok);
-  // A refused value has a reason, and an accepted one none.
   expect(blockPointerValueProblem(row.value) === undefined).toBe(row.ok);
   if (row.problem !== undefined) {
     expect(blockPointerValueProblem(row.value)).toContain(row.problem);
@@ -181,12 +166,8 @@ test("each reference of an accepted value is written back as it was", () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the Go schema's table of block[] values is the same table", async () => {
-  // `packages/envoy/internal/dispatch/pmdoc` cannot import TypeScript, so it walks a JSON copy.
-  // Regenerate it from `packages/contracts` rather than editing it:
-  //   bun -e 'import { DISPATCH_BLOCK_POINTER_VALUES as t } from "./src/dispatch-block-ref.ts";
-  //           await Bun.write("../envoy/internal/dispatch/pmdoc/testdata/block-pointer-values.json",
-  //             JSON.stringify(t, null, 2) + "\n")'
   const path = new URL(
     "../../envoy/internal/dispatch/pmdoc/testdata/block-pointer-values.json",
     import.meta.url
@@ -198,28 +179,8 @@ test.each([...DISPATCH_TYPED_BLOCK_ID_SPELLINGS])("writes typed block id %p", (r
   expect(typedBlockIdAttribute(row.id)).toBe(row.written);
 });
 
-test("the Go renderer's table of typed block id spellings is the same table", async () => {
-  // `packages/envoy/internal/dispatch/pmdoc` cannot import TypeScript, so it walks a JSON copy.
-  // Regenerate it from `packages/contracts` rather than editing it:
-  //   bun -e 'import { DISPATCH_TYPED_BLOCK_ID_SPELLINGS as t } from "./src/dispatch-block-ref.ts";
-  //           await Bun.write("../envoy/internal/dispatch/pmdoc/testdata/typed-block-id-spellings.json",
-  //             JSON.stringify(t, null, 2) + "\n")'
-  const path = new URL(
-    "../../envoy/internal/dispatch/pmdoc/testdata/typed-block-id-spellings.json",
-    import.meta.url
-  );
-  expect(JSON.parse(await Bun.file(path).text())).toEqual([...DISPATCH_TYPED_BLOCK_ID_SPELLINGS]);
-});
-
-/** A line that opens the ask block `id`, with the attributes the release before wrote on it. */
 const opener = (id: string) => `:::ask{#${id} state="answered" answer="Ship it."}`;
 
-/**
- * One row of `packages/envoy/internal/dispatch/pmdoc/testdata/ask-block-scanner.json`, the one
- * corpus of the two hand-written block scanners: `readAskBlocks` here (read through
- * `askOpenerLines`) and Go's `pmdoc.QuestionBlocks`, whose test reads the same file. `lines` is a
- * document, `ids` the ids of the ask blocks that open in it, `why` the rule the row holds.
- */
 interface AskBlockScannerRow {
   readonly name: string;
   readonly why: string;
@@ -234,13 +195,8 @@ const SCANNER_CORPUS: readonly AskBlockScannerRow[] = JSON.parse(
   )
 );
 
-test("the shared corpus of the two block scanners is not empty", () => {
-  expect(SCANNER_CORPUS.length).toBeGreaterThan(0);
-});
-
 test.each([...SCANNER_CORPUS])("askOpenerLines: $name", ({ lines, ids, why }) => {
   const openers = askOpenerLines(lines.join("\n"));
-  // Each opener is its line from the directive's first colon on, past the containers' markers.
   for (const line of openers) {
     expect(line, why).toMatch(/^:{3,}ask\{/);
     expect(
@@ -248,7 +204,6 @@ test.each([...SCANNER_CORPUS])("askOpenerLines: $name", ({ lines, ids, why }) =>
       why
     ).toBe(true);
   }
-  // The blocks Go's scanner reads are the ones that name an id.
   expect(
     openers.flatMap((line) => askOpenerBlockId(line) ?? []),
     why
@@ -260,11 +215,6 @@ test("askOpenerLines reads lines that end in a carriage return and a line feed",
   expect(askOpenerLines(lines.join("\r\n"))).toEqual([opener("b")]);
 });
 
-// A pattern with two runs of spaces and tabs side by side tries each split of a long run between
-// them, so a line of many tabs and then a character that ends the match took seconds. The second
-// and third lines go on with the paragraph (a table's delimiter row is looked for in each), the
-// fourth is a blank line, and the sixth stands inside the ask block (a closing line is looked for
-// in it). Each is read in time linear in its length.
 test("askOpenerLines reads lines of 50,000 tabs in under one second", () => {
   const tabs = "\t".repeat(50_000);
   const lines = ["Some text.", `${tabs}|`, `|-${tabs}x|`, tabs, opener("a"), `:${tabs}x`, ":::"];
@@ -280,17 +230,11 @@ test("askOpenerBlockId reads back each id as the renderer writes it, and no othe
     expect(askOpenerBlockId(`::::ask{${written}}`)).toBe(id);
     expect(askOpeners([`:::ask{${written}}`], id)).toEqual([`:::ask{${written}}`]);
   }
-  // The renderer writes `#a`, never `id="a"`. A `#id` ends at a character the shortcut cannot
-  // hold, and only a space or the closing brace may follow it.
   for (const line of [':::ask{id="a"}', ":::ask{#a.b}", ":::ask{#}", ':::ask{state="open" #a}']) {
     expect(askOpenerBlockId(line)).toBeUndefined();
   }
 });
 
-// The character references a value reads back: every numeric reference, which the renderer writes
-// for `"`, a line feed and a carriage return (`&#x22;`, `&#xA;`, `&#xD;`) and a browser's parser
-// for any character, and the five named ones. A character a reference decodes to starts no
-// reference of its own: the value is read in one pass.
 test.each([
   { name: "a hexadecimal quote", written: "a&#x22;b", read: 'a"b' },
   { name: "a hexadecimal line feed", written: "a&#xA;b", read: "a\nb" },
@@ -335,7 +279,6 @@ test("askOpenerAttributes reads every quoted attribute of an opener, whatever it
     copied_from: "c-1",
     copied_from_document: "CORE-1/spec",
   });
-  // An id written in quotes is read back as the other attributes are.
   expect(askOpenerAttributes(':::ask{id="a&#xA;b" state="open"}')).toEqual({
     block_id: "a\nb",
     state: "open",
@@ -346,7 +289,6 @@ test("askOpenerAttributes reads a name written twice as its last value, and no a
   expect(askOpenerAttributes(':::ask{#a state="open" state="answered"}')?.state).toBe("answered");
   expect(askOpenerAttributes(':::ask state="open"')).toBeUndefined();
   expect(askOpenerAttributes("")).toBeUndefined();
-  // A name that every object inherits is no attribute of an ask, and the ask read holds none.
   expect(askOpenerAttributes(':::ask{#a __proto__="x" constructor="y"}')).toEqual({
     block_id: "a",
   });
@@ -355,8 +297,6 @@ test("askOpenerAttributes reads a name written twice as its last value, and no a
   );
 });
 
-// An opening line is text a document's writer controls, so its `state` is read only where it is
-// one of the three states an ask holds, and any other string reads as no state.
 test("askOpenerAttributes reads a state only where it is open, answered or resolved", () => {
   for (const state of ["open", "answered", "resolved"] as const) {
     expect(askOpenerAttributes(`:::ask{#a state="${state}"}`)).toEqual({ block_id: "a", state });

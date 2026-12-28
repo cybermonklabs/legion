@@ -53,7 +53,6 @@ const CLOSED = entry({
   reason: "The counterparty's later message settles it.",
 });
 
-/** A day document another writer made first, with its own section after the kind's. */
 const OTHERS = `# Owner proxy record ${DAY}\n\n## graph_items\n\n## code_owner_reviews\n\n**code_owner_reviews** \`acme/app#4\` · approve (shadow) · The change touches only tests.\n`;
 
 function depsOf(docs: DispatchDocuments): RecordDeps {
@@ -82,7 +81,6 @@ test("a missing day document is created once, and a second writer's create is re
   );
   expect(readRecordEntries(made)).toEqual({ entries: [LISTED, CLOSED], bad: [] });
 
-  // A second writer makes the document between this writer's read and its create.
   const raced = new DispatchDocuments();
   const deps = depsOf(raced);
   deps.dispatchArtifact = async (project, name, content) => {
@@ -93,7 +91,6 @@ test("a missing day document is created once, and a second writer's create is re
   const kept = raced.markdown("REC", SLUG) ?? "";
   expect(kept.endsWith(OTHERS.slice(OTHERS.indexOf("## code_owner_reviews")))).toBe(true);
   expect(readRecordEntries(kept).entries).toEqual([LISTED]);
-  // The other writer's version, then this writer's insert: the refused create wrote nothing.
   expect(raced.version("REC", SLUG)).toBe(2);
 });
 
@@ -113,7 +110,6 @@ test("another writer's version in between reads again and appends once", async (
   expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({ ok: true, sends: 2 });
   const markdown = docs.markdown("REC", SLUG) ?? "";
   expect(readRecordEntries(markdown).entries).toEqual([LISTED]);
-  // The entry sits under the kind's heading; the other section holds both of its writer's lines.
   const section = markdown.indexOf("## code_owner_reviews");
   expect(markdown.indexOf("**graph_items**")).toBeGreaterThan(markdown.indexOf("## graph_items"));
   expect(markdown.indexOf("**graph_items**")).toBeLessThan(section);
@@ -131,7 +127,6 @@ test("an entry already in the document after a lost answer is not sent again", a
     return { ok: false, text: "DATABASE_BUSY: the write may or may not have taken effect" };
   };
   expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({ ok: true, sends: 1 });
-  // A later wake that finds the entry there sends nothing.
   expect(await appendRecordEntry(depsOf(docs), "REC", LISTED)).toEqual({ ok: true, sends: 0 });
   expect(readRecordEntries(docs.markdown("REC", SLUG) ?? "").entries).toEqual([LISTED]);
   expect(edits(docs)).toHaveLength(1);
@@ -166,7 +161,6 @@ test("an accepted send whose entry does not read back is reported, never counted
     full: false,
     reason: "the send was accepted, but the entry does not read back",
   });
-  // Control: the real store reads the entry back.
   expect(await appendRecordEntry(depsOf(docs), "REC", LISTED)).toEqual({ ok: true, sends: 1 });
 });
 
@@ -180,8 +174,6 @@ test("a read Dispatch answers with no route is unreadable, never a document to m
   expect(read).toBeInstanceOf(Unreadable);
   const why = (read as Unreadable).message;
   const path = `/api/v1/projects/REC/artifacts/${SLUG}`;
-  // The document, its project, the path read and what Dispatch answered, in words of its own; the
-  // path and the answer name the project too, so the project is looked for outside them.
   expect(why).toContain(NAME);
   expect(why.replace(path, "").replace(route, "")).toContain("REC");
   expect(why).toContain(path);
@@ -208,12 +200,10 @@ test("a document with no section of the kind gets its heading with the first ent
   expect(readRecordEntries(markdown).entries).toEqual([LISTED, CLOSED]);
 });
 
-/** The blocks of `markdown` as Dispatch lists them: each `[type, text]` in document order. */
 function listedBlocks(markdown: string, blocks: readonly (readonly [string, string])[]) {
   const bytes = Buffer.from(markdown);
   let from = 0;
   return blocks.map(([type, text], n) => {
-    // A nested block starts at or after the start of the block that holds it.
     from = bytes.indexOf(text, from);
     if (from === -1) throw new Error(`no ${type} ${text} in the document`);
     return { id: `b${n}`, type, from, to: from + Buffer.byteLength(text) };
@@ -272,7 +262,6 @@ test.each([
       },
     };
     await appendRecordEntry(deps, "REC", CLOSED);
-    // b4 is the list or the quote: every send goes after it, never after a block inside it.
     expect(sent).toEqual(["block:b4", "block:b4", "block:b4"]);
   }
 );
@@ -298,14 +287,12 @@ test("a fence that is not json after the kind's line is no entry, whatever it ho
     entries: [],
     bad: [{ line: 3, raw: null, why: "no json block follows the **graph_items** line" }],
   });
-  // Control: the same block fenced as json is the entry.
   expect(readRecordEntries(text.replace("```text", "```json")).entries).toEqual([CLOSED]);
 });
 
 test("a kind line in another writer's section is not the kind's, and its block is no entry", () => {
   const text = `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}\n## code_owner_reviews\n\n${renderGraphEntry(CLOSED)}`;
   expect(readRecordEntries(text)).toEqual({ entries: [LISTED], bad: [] });
-  // Control: the same lines under the kind's heading are its entries.
   expect(
     readRecordEntries(text.replace("## code_owner_reviews", "## graph_items")).entries
   ).toEqual([LISTED, CLOSED]);
@@ -336,14 +323,12 @@ test("Dispatch's refusal of a document too large to store ends the sends, named 
     ),
   });
   expect(edits(docs)).toHaveLength(1);
-  // The refusal is read from any line of the command's output, a warning before it.
   const warned = depsOf(docs);
   warned.dispatchDocEdit = async (edit) => {
     const answer = await docs.docEdit(edit);
     return { ok: answer.ok, text: `dispatch: warning: an older client\n${answer.text}` };
   };
   expect(await appendRecordEntry(warned, "REC", CLOSED)).toMatchObject({ sends: 1, full: true });
-  // Control: a field past its cap is CAP_EXCEEDED too, but no full document: it is sent again.
   const capped = depsOf(docs);
   capped.dispatchDocEdit = async () => ({
     ok: false,
@@ -379,8 +364,6 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
   const read = await readDayRecord(kinded("file").dispatchGet, "REC", DAY).catch((e: unknown) => e);
   expect(read).toBeInstanceOf(Unreadable);
   const why = (read as Unreadable).message;
-  // The reason names the document, its project and the path read, in words of its own; the path
-  // names the project too, so the project is looked for outside it.
   expect(why).toContain(NAME);
   expect(why).toContain(metaPath);
   expect(why.replace(metaPath, "")).toContain("REC");
@@ -391,7 +374,6 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
     reason: why,
   });
   expect(docs.calls).toEqual([]);
-  // Control: the same answer of kind doc is the day's record, which holds the listed entry.
   expect(await readDayRecord(kinded("doc").dispatchGet, "REC", DAY)).toEqual({
     entries: [LISTED],
     bad: [],

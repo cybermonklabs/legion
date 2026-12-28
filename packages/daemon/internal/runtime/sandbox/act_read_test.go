@@ -1,14 +1,5 @@
 package sandbox
 
-// GPT-6.1 Sol's point 2 on #5285 at fa9deb04 and the Legion reviewer's point A, which
-// the spec's architect ruled fixes inside R7: the read a sweep makes of a recorded replacement
-// before it forgets the record (runtime.ActReader) takes the pod's launch turn first, and answers
-// ErrTurnBusy without deciding anything while a launch or a replacement holds it. Under the turn
-// it reads the Sandbox and the pod from the API server: a store whose feed fails holds what it last
-// heard, a Sandbox Running over the pod after its suspension landed among it, and a record forgotten
-// on that read would lose the notice of what the suspension took. The control is the pod running as
-// the Sandbox's own, which is an act not made.
-
 import (
 	"context"
 	"errors"
@@ -21,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// readAct is what ReadAct answers of the pod-taking act on the pod of loc's Sandbox, and whether it
-// called decide.
 func readAct(g *rig, pod string) (runtime.ActState, bool, error) {
 	g.t.Helper()
 	state, decided := runtime.ActUncertain, false

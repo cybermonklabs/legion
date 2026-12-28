@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -73,12 +74,11 @@ func unfinished(run object) object {
 type failingWriter struct {
 	Writer
 
-	mu sync.Mutex
-	// records is how many more calls of RecordRuns fail before the writes land again.
+	mu      sync.Mutex
 	records int
 }
 
-func (w *failingWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
 	w.mu.Lock()
 	failing := w.records > 0
 	if failing {
@@ -88,7 +88,7 @@ func (w *failingWriter) RecordRuns(ctx context.Context, observations []contracts
 	if failing {
 		return false, errors.New("the CI record store refused the write")
 	}
-	return w.Writer.RecordRuns(ctx, observations)
+	return w.Writer.RecordHeadRuns(ctx, head, observations)
 }
 
 // failWrites makes the pass and the verify loop bind a writer whose first records writes of check
@@ -223,9 +223,7 @@ func TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead(t *testing.T) {
 }
 
 // A head is taken up only once its event is UnreadGrace old, so its own webhooks have reached the
-// listener first: a head whose event is moments old is neither taken up nor stamped. A new head
-// commit of a pull request a pass took up is unread again, with no writer saying so: the row's head
-// moved and its CI read did not. A closed and a merged pull request are taken up by no pass.
+// listener first: a head whose event is moments old is neither taken up nor stamped.
 func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -272,8 +270,8 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 	// The pull request is pushed to: a new head commit is unread again. Its event is a minute after
 	// the row's, so the write is the newer and applies, and it is still past the grace.
 	h.seedHead(gitHubRepository, fresh.number, pushed.sha, "open", pastGrace.Add(time.Minute))
-	if read := h.ciReadSHA(gitHubRepository, fresh.number); read != fresh.sha {
-		t.Fatalf("the head write touched the CI read: %q, want it left at %q", read, fresh.sha)
+	if read := h.ciReadSHA(gitHubRepository, fresh.number); read != "" {
+		t.Fatalf("the head write kept the old CI read stamp %q, want it cleared", read)
 	}
 	h.pass()
 	if line := h.passLine(); number(t, line, "heads_unread") != 1 || number(t, line, "heads_recorded") != 1 {
@@ -472,7 +470,7 @@ func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
-	if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a limit on the App: %v", err)
 	}
 
@@ -491,12 +489,16 @@ func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 
 // Beside a listener that marks records (besideAListenerThatMarksRecords), a fork's head whose CI
 // starts late -- a workflow waiting for a person to approve the run -- has no record (its webhooks
-// name no pull request) and its first read finds no check run. The pass leaves it unread rather
-// than stamping it, holds it out of the passes inside UnrecordedRetry, and reads it again once the
-// wait has passed; GitHub then holds a completed run, which that read records, and the head
-// settles. It stays unread, read again on the doubled wait, since no webhook writes its record.
-// The control is a stamp after any read that landed, under which no later pass reads the head and
-// no record appears.
+// name no pull request), and its first read finds what GitHub answers for that case: no check run
+// and GitHub Actions' suite 900, completed, concluded action_required, with no run
+// (latest_check_runs_count 0) and no pull request listed. The read records the suite, which holds
+// the head (cistore's suiteHolds), so the record waits on an end, and the pass leaves the head
+// unread rather than stamping it, holds it out of the passes inside UnrecordedRetry, and reads it
+// again once the wait has passed; GitHub then holds a completed run beside the approved suite,
+// completed with success and still listing no pull request, which that read records, and the head
+// settles. It stays unread, read again on the doubled wait, since no webhook writes its record and
+// GitHub's answer names no pull request. The control is a stamp after any read that landed, under
+// which no later pass reads the head and no run reaches the record.
 func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -504,14 +506,18 @@ func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	settlements := h.subscribe()
+	waiting := checkSuite(900, "completed", "action_required", githubActionsApp, "2026-11-05T03:01:00Z")
+	waiting["latest_check_runs_count"] = 0
+	waiting["pull_requests"] = []any{}
+	h.github.setCheckSuites(gitHubRepository, headSHA, waiting)
 
 	h.pass()
 
-	if _, _, ok := h.record(); ok {
-		t.Fatal("a read that found no check run left the head a record")
+	if state, _, ok := h.record(); !ok || state.Suites["900"].Conclusion != "action_required" || len(state.Checks) != 0 {
+		t.Fatalf("the record the first read made is %+v (held %t), want suite 900 concluded action_required and no check", state, ok)
 	}
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
-		t.Fatalf("a head whose read recorded nothing is stamped read at %s", read)
+		t.Fatalf("a head whose record waits for a person to approve its run is stamped read at %s", read)
 	}
 	if line := h.passLine(); number(t, line, "heads_waiting") != 1 {
 		t.Fatalf("the pass line is %v, want the head counted waiting", line)
@@ -528,7 +534,11 @@ func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	}
 
 	// The person approves the run and it completes.
+	approved := checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T04:01:00Z")
+	approved["latest_check_runs_count"] = 1
+	approved["pull_requests"] = []any{}
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T04:01:00Z"))
+	h.github.setCheckSuites(gitHubRepository, headSHA, approved)
 	advance(UnrecordedRetry / 2)
 	h.pass()
 
@@ -618,17 +628,22 @@ func TestAForkHeadsRerunReachesTheRecordAtThePassesNextRead(t *testing.T) {
 	}
 }
 
-// A head open at deploy whose record was written without the webhook mark, holding a red check
-// run, is read rather than stamped: no webhook of this release has said that webhooks keep it, so
-// it may be a fork head's that only Dispatch's reads change. The read brings the green rerun GitHub
-// holds now, and the head stays unread for a read after the wait. Once a webhook of the head marks
-// the record, the pass after the wait stamps it with no GitHub call. The control is the rule that a
-// record carries its head unless a read made it, under which the first pass stamps the head with no
-// read and the rerun never reaches the record.
-func TestAHeadWhoseRecordNoWebhookMarkedIsReadRatherThanStamped(t *testing.T) {
+// Beside a listener that marks records, a head open at deploy whose record was written without the
+// webhook mark, holding a red check run, is read rather than stamped from the record: no webhook of
+// this release has said that webhooks keep it, so it may be a fork head's that only Dispatch's
+// reads change. The read brings the green rerun GitHub holds now, and GitHub lists on that run the
+// pull request of the head's own repository, so every later check run of the head reaches the
+// listener as a webhook of that repository attributed to its pull request. With the record waiting
+// on no end, the pass stamps the head from its read, with the record's expiry as its deadline,
+// though the record stays unmarked, counts it answered rather than waiting, names the stamp at
+// INFO, and the pass after UnrecordedRetry sends GitHub nothing. The control is main's rule, that
+// only a record a webhook marked lets the pass stamp a head it read, under which the head stays
+// unread and is read again after the wait.
+func TestAHeadWhoseUnmarkedRecordItsReadNamesIsStampedAndNotReadAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
+	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	h.putOlderListenerRecord(cistore.State{
 		Checks: map[string]cistore.Check{
@@ -637,8 +652,8 @@ func TestAHeadWhoseRecordNoWebhookMarkedIsReadRatherThanStamped(t *testing.T) {
 		Suites:      map[string]cistore.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
-	rerun := checkRun(2, "test", "completed", "success", otherApp, "2026-11-05T04:01:00Z")
-	h.github.setCheckRuns(gitHubRepository, headSHA, rerun)
+	h.github.setCheckRuns(gitHubRepository, headSHA,
+		listsPulls(checkRun(2, "test", "completed", "success", otherApp, "2026-11-05T04:01:00Z"), gitHubRepository, 7))
 
 	h.pass()
 
@@ -648,22 +663,22 @@ func TestAHeadWhoseRecordNoWebhookMarkedIsReadRatherThanStamped(t *testing.T) {
 	if state, _, ok := h.record(); !ok || state.Checks["test"].Conclusion != "success" || state.Webhook {
 		t.Fatalf("the record after the read is %+v (held %t), want the green rerun and no webhook mark", state, ok)
 	}
-	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
-		t.Fatalf("a head whose record no webhook marked is stamped read at %q", read)
+	if row := h.ciRow(gitHubRepository, 7); row.read != headSHA || !row.expiresWithin(55*time.Minute, 65*time.Minute) {
+		t.Fatalf("the head whose read named its pull request is %+v, want it stamped at %s with its record's expiry an hour on", row, headSHA)
 	}
+	if line := h.passLine(); number(t, line, "heads_answered") != 1 || number(t, line, "heads_waiting") != 0 {
+		t.Fatalf("the pass line is %v, want the head counted answered and none waiting", line)
+	}
+	wantStampLines(t, h, map[int64]string{7: "names_pull_request"})
 
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, checkRun(2, "test", "completed", "success", otherApp, "2026-11-05T04:01:00Z"))), "d1")
-	if state, _, ok := h.record(); !ok || !state.Webhook {
-		t.Fatalf("the record after the head's webhook is %+v (held %t), want it marked", state, ok)
-	}
 	advance(UnrecordedRetry)
 	sent := h.github.count()
 	h.pass()
 	if more := h.github.count() - sent; more != 0 {
-		t.Fatalf("the pass after the webhook marked the record sent GitHub %d requests, want none: %+v", more, h.github.received()[sent:])
+		t.Fatalf("the pass after the wait sent GitHub %d requests, want none: %+v", more, h.github.received()[sent:])
 	}
 	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
-		t.Fatalf("the head whose record a webhook marked is stamped read at %q, want %q", read, headSHA)
+		t.Fatalf("the head stamped from its read is stamped at %q after the next pass, want %q", read, headSHA)
 	}
 }
 
@@ -864,9 +879,9 @@ func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[verifyCaller] != 2 || core[githubrate.Other] != 0 {
+	if core[VerifyCaller] != 2 || core[githubrate.Other] != 0 {
 		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
-			core, verifyCaller, githubrate.Other)
+			core, VerifyCaller, githubrate.Other)
 	}
 }
 
@@ -1180,6 +1195,10 @@ func (row ciRow) expiresWithin(from, to time.Duration) bool {
 		row.expires.Time.After(now.Add(from)) && row.expires.Time.Before(now.Add(to))
 }
 
+func (row ciRow) passedForGood() bool {
+	return row.expires.Valid && row.expires.InfinityModifier == pgtype.NegativeInfinity
+}
+
 // expireRecord stands for the bucket's MaxAge passing over the record of repository's pull request
 // number at sha with no put renewing it: the server removes the key, as the purge here does, and
 // the deadline a pass or the record watch put on the head's row has passed.
@@ -1202,9 +1221,11 @@ func (h *harness) expireRecord(repository string, number int64, sha string) {
 func (h *harness) storeHeads(repository string, from, to int64, stamped bool, expires string) {
 	h.t.Helper()
 	h.exec(`
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, ci_read_sha, ci_record_expires_at)
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
+		  ci_read_sha, ci_read_version, ci_record_expires_at)
 		select $1, n, lpad(to_hex(n), 40, '0'), 'topic-' || n, 'main', 'open', $2, now(),
-		  case when $3::boolean then lpad(to_hex(n), 40, '0') end, `+expires+`
+		  case when $3::boolean then lpad(to_hex(n), 40, '0') end,
+		  case when $3::boolean then 1 end, `+expires+`
 		from generate_series($4::integer, $5::integer) n
 	`, repository, longAgo, stamped, from, to)
 }
@@ -1232,6 +1253,26 @@ func (h *harness) push(repository string, number int64, before, after string) {
 	h.requireFormerHead(repository, number, before)
 }
 
+func (h *harness) writeHeadAtSameSecond(before, after string, reopened bool) {
+	h.t.Helper()
+	if err := delivery.UpsertPullRequestHead(h.ctx, h.pool, nil, delivery.PullRequestHead{
+		Repo: gitHubRepository, Number: 7, HeadSHA: after, HeadRef: "topic-7", BaseRef: "main",
+		State: "open", EventAt: &longAgo, FromEvent: before != "" || reopened, Before: before, Reopened: reopened,
+	}); err != nil {
+		h.t.Fatalf("write the pull request head from %s to %s: %v", before, after, err)
+	}
+}
+
+func (h *harness) requireHeadAtSameSecond(sha string) {
+	h.t.Helper()
+	var stored string
+	var at time.Time
+	if err := h.pool.QueryRow(h.ctx, `select head_sha, event_at from pull_request_heads
+		where repo = $1 and number = 7`, gitHubRepository).Scan(&stored, &at); err != nil || stored != sha || !at.Equal(longAgo) {
+		h.t.Fatalf("stored head at the original event time = %s at %v, %v; want %s at %v", stored, at, err, sha, longAgo)
+	}
+}
+
 // requireFormerHead fails the test unless sha is a former head of repository's pull request number
 // (pull_request_former_heads), and the row holds another head.
 func (h *harness) requireFormerHead(repository string, number int64, sha string) {
@@ -1246,6 +1287,31 @@ func (h *harness) requireFormerHead(repository string, number int64, sha string)
 	if !former {
 		h.t.Fatalf("%s is no former head of %s#%d", sha, repository, number)
 	}
+}
+
+func TestAMergedPullRequestsKeptFormerHeadIsNotReadAsOpen(t *testing.T) {
+	t.Parallel()
+	const number = 70
+	database := storetest.Open(t)
+	h := &harness{t: t, ctx: t.Context(), pool: database.Pool}
+	before, after := head(number).sha, head(number+1).sha
+	h.storeHeads(gitHubRepository, number, number, false, "null")
+	h.push(gitHubRepository, number, before, after)
+
+	requireHead := func(state string, former bool) {
+		t.Helper()
+		row, found, err := authoritativeHead(h.ctx, h.pool, gitHubRepository, number, before)
+		if err != nil || !found || row.state != state || row.sha != after || row.former != former {
+			t.Fatalf("read the former head with the pull request %s: row=%+v, found=%t, error=%v; want current head %s and former=%t",
+				state, row, found, err, after, former)
+		}
+	}
+	requireHead("open", true)
+
+	h.exec(`update pull_request_heads set state = 'merged', event_at = now() where repo = $1 and number = $2`,
+		gitHubRepository, number)
+	h.requireFormerHead(gitHubRepository, number, before)
+	requireHead("merged", false)
 }
 
 // pushWhileLocked starts a push of repository's pull request number from before to after (pushTo)
@@ -1450,12 +1516,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 	})
 
-	// A pass that ends right after it found a stamped head's record gone leaves the head unread
-	// with its deadline passed -- set to now for a stamp kept from before deadlines -- so a
-	// replacement pass under a limit on the App still finds the head, marks its issue once, and
-	// clears the deadline, after which a pass marks nothing more. The control is a check that
-	// clears the deadline with the stamp, under which the replacement finds nothing and marks
-	// nothing.
 	for _, row := range []struct {
 		name   string
 		legacy bool
@@ -1493,15 +1553,15 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				t.Fatalf("the interrupted pass read the head from GitHub: %+v", asked)
 			}
 
-			if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+			if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatalf("record a limit on the App: %v", err)
 			}
 			replacement := h.replica()
 			replacement.Pass(h.ctx)
 
 			h.requireMarks(mark, map[string]int{issue: 1}, "the replacement pass under the limit")
-			if got := h.ciRow(gitHubRepository, pull.number); got.read != "" || got.expires.Valid {
-				t.Fatalf("the head after the replacement pass is %+v, want it unread with no deadline", got)
+			if got := h.ciRow(gitHubRepository, pull.number); got.read != "" || !got.passedForGood() {
+				t.Fatalf("the head after the replacement pass is %+v, want it unread with its deadline passed for good", got)
 			}
 			replacement.Pass(h.ctx)
 			h.requireMarks(mark, map[string]int{issue: 1}, "a second pass under the limit")
@@ -1526,7 +1586,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		issue := h.issueInRepository(gitHubRepository, pull.number)
 		h.pass()
 		h.expireRecord(gitHubRepository, pull.number, pull.sha)
-		if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+		if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		refreshed := false
@@ -1557,8 +1617,8 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		mark = h.lastMark()
 		h.pass()
 		h.requireMarks(mark, map[string]int{issue: 1}, "the pass after the refreshed record expired")
-		if row := h.ciRow(gitHubRepository, pull.number); row.expires.Valid || row.read != "" {
-			t.Fatalf("the head after its refreshed record expired is %+v, want it unread with no deadline", row)
+		if row := h.ciRow(gitHubRepository, pull.number); !row.passedForGood() || row.read != "" {
+			t.Fatalf("the head after its refreshed record expired is %+v, want it unread with its deadline passed for good", row)
 		}
 	})
 
@@ -1589,20 +1649,217 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 	})
 
-	// Every way out of a head's read that writes no record and gives the head up for no good --
-	// GitHub's 500, a rate limit GitHub answers, an empty answer, a write that does not land --
-	// marks the issue that holds its pull request where the bucket holds no record of the head and
-	// the head is still its open pull request's, for a head that was stamped and whose record
-	// expired as for one never stamped; it clears the head's deadline after the mark. The controls
-	// are a read that marks nothing on these ways out, under which no mark is made, and one that
-	// marks every way out, under which the two rows below are marked.
+	for _, row := range []struct {
+		name           string
+		lands, limited bool
+		apply          func(h *harness, pull fakePull)
+	}{
+		{name: "GitHub's 500 leaves its deadline passed", apply: func(h *harness, pull fakePull) {
+			h.github.answerStatus(runsOf(pull), http.StatusInternalServerError)
+		}},
+		{name: "a read that lands moves its deadline on", lands: true, apply: func(h *harness, pull fakePull) {
+			h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"),
+				runAt(pull, 2, "unit", "completed", "success", "2026-11-05T04:01:00Z"))
+		}},
+		{name: "a limit on the App leaves its row as it was", limited: true, apply: func(h *harness, _ fakePull) {
+			if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
+				h.t.Fatalf("record a limit on the App: %v", err)
+			}
+		}},
+	} {
+		t.Run("a record still there past its deadline: "+row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.besideAListenerThatMarksRecords()
+			pull := head(40)
+			h.listHeads(pull)
+			h.post("check_run", webhookFor("check_run", runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), pull.number), "d1")
+			h.issueInRepository(gitHubRepository, pull.number)
+			h.pass()
+			if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha {
+				t.Fatalf("the head its webhook recorded is %+v, want it stamped", got)
+			}
+			h.expireRecord(gitHubRepository, pull.number, pull.sha)
+			h.post("check_run", webhookFor("check_run", runAt(pull, 2, "unit", "completed", "success", "2026-11-05T04:01:00Z"), pull.number), "d2")
+			before := h.ciRow(gitHubRepository, pull.number)
+			row.apply(h, pull)
+			mark, sent := h.lastMark(), h.github.count()
+
+			h.pass()
+
+			h.requireMarks(mark, map[string]int{}, "a pass over a head whose record is still there past its deadline")
+			got := h.ciRow(gitHubRepository, pull.number)
+			if row.limited {
+				if asked := h.github.count() - sent; asked != 0 {
+					t.Fatalf("the pass under the limit sent GitHub %d requests, want none: %+v", asked, h.github.received()[sent:])
+				}
+				if got.read != pull.sha || !got.passed || !got.expires.Time.Equal(before.expires.Time) {
+					t.Fatalf("the head after the pass under the limit is %+v, want it as it was, %+v", got, before)
+				}
+				return
+			}
+			if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+				t.Fatalf("the pass read the head's check runs %d times, want once: a head whose record is still there past its deadline is read whole", len(asked))
+			}
+			if !row.lands {
+				if got.read != "" || !got.passed || !got.expires.Time.Equal(before.expires.Time) {
+					t.Fatalf("the head after the failed read is %+v, want it unread with the deadline it held, %s, still passed", got, before.expires.Time)
+				}
+				return
+			}
+			if got.read != pull.sha || !got.expiresWithin(55*time.Minute, 65*time.Minute) {
+				t.Fatalf("the head after the read that landed is %+v, want it stamped with its record's new expiry an hour on", got)
+			}
+			if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.Checks["ci-ok"].CheckRunID != 1 || state.Checks["unit"].CheckRunID != 2 {
+				t.Fatalf("the record after the read that landed is %+v, want both runs", state)
+			}
+		})
+	}
+
+	t.Run("a record still there past its deadline whose read failed waits out the failure's retry", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, verdictAppID)
+		advance := h.clockAt(h.ciClock.Now())
+		h.besideAListenerThatMarksRecords()
+		pull := head(43)
+		h.listHeads(pull)
+		h.post("check_run", webhookFor("check_run", runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), pull.number), "d1")
+		h.pass()
+		if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha {
+			t.Fatalf("the head its webhook recorded is %+v, want it stamped", got)
+		}
+		h.expireRecord(gitHubRepository, pull.number, pull.sha)
+		h.post("check_run", webhookFor("check_run", runAt(pull, 2, "unit", "completed", "success", "2026-11-05T04:01:00Z"), pull.number), "d2")
+		h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"),
+			runAt(pull, 2, "unit", "completed", "success", "2026-11-05T04:01:00Z"))
+		h.github.failNext(runsOf(pull))
+		sent := h.github.count()
+
+		h.pass()
+
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+			t.Fatalf("the pass read the head's check runs %d times, want once", len(asked))
+		}
+		if got := h.ciRow(gitHubRepository, pull.number); got.read != "" || !got.passed {
+			t.Fatalf("the head after the failed read is %+v, want it unread with its deadline still passed", got)
+		}
+
+		sent = h.github.count()
+		h.pass()
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 0 {
+			t.Fatalf("a pass inside the failed read's retry read the head's check runs %d times, want none", len(asked))
+		}
+
+		advance(verifyRetryAfter(1))
+		sent = h.github.count()
+		h.pass()
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+			t.Fatalf("the pass after the failed read's retry read the head's check runs %d times, want once", len(asked))
+		}
+		if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha || !got.expiresWithin(55*time.Minute, 65*time.Minute) {
+			t.Fatalf("the head after the read that landed is %+v, want it stamped with its record's new expiry an hour on", got)
+		}
+	})
+
+	for _, row := range []struct {
+		name  string
+		reads int
+		leave func(h *harness, pull fakePull)
+	}{
+		{name: "its read fails", reads: 1, leave: func(h *harness, pull fakePull) { h.github.failNext(runsOf(pull)) }},
+		{name: "a limit on the App ends the pass", leave: func(h *harness, _ fakePull) {
+			if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
+				h.t.Fatalf("record a limit on the App: %v", err)
+			}
+		}},
+	} {
+		t.Run("a record made again after "+row.name+" at a head whose record was gone is read whole", func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			h.besideAListenerThatMarksRecords()
+			pull := head(42)
+			h.listHeads(pull)
+			h.post("check_run", webhookFor("check_run", runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), pull.number), "d1")
+			issue := h.issueInRepository(gitHubRepository, pull.number)
+			h.pass()
+			if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha {
+				t.Fatalf("the head its webhook recorded is %+v, want it stamped", got)
+			}
+			h.expireRecord(gitHubRepository, pull.number, pull.sha)
+			row.leave(h, pull)
+			mark, sent := h.lastMark(), h.github.count()
+
+			h.pass()
+
+			if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != row.reads {
+				t.Fatalf("the pass read the head's check runs %d times, want %d", len(asked), row.reads)
+			}
+			h.requireMarks(mark, map[string]int{issue: 1}, "the pass that left a head whose record is gone")
+			left := h.ciRow(gitHubRepository, pull.number)
+			if left.read != "" || !left.passedForGood() {
+				t.Errorf("the head the pass left is %+v, want it unread with its deadline passed for good", left)
+			}
+			bind := h.reconciler.Open
+			h.reconciler.Open = func() (Writer, error) { return nil, errors.New("the test binds no CI record writer") }
+			h.pass()
+			h.reconciler.Open = bind
+			h.requireMarks(mark, map[string]int{issue: 1}, "a pass that bound no writer")
+			if got := h.ciRow(gitHubRepository, pull.number); got != left {
+				t.Errorf("the head after a pass that bound no writer is %+v, want it as the pass before left it, %+v", got, left)
+			}
+
+			h.clearLimits()
+			h.post("check_run", webhookFor("check_run", runAt(pull, 2, "unit", "completed", "success", "2026-11-05T04:01:00Z"), pull.number), "d2")
+			h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"),
+				runAt(pull, 2, "unit", "completed", "success", "2026-11-05T04:01:00Z"))
+			advance(verifyRetryAfter(1))
+			sent = h.github.count()
+
+			h.pass()
+
+			if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+				t.Fatalf("the next pass that reads read the head's check runs %d times, want once: a record made again after its deadline is read whole", len(asked))
+			}
+			if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.Checks["ci-ok"].CheckRunID != 1 || state.Checks["unit"].CheckRunID != 2 {
+				t.Fatalf("the record after the whole read is %+v, want both runs", state)
+			}
+			if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha || !got.expiresWithin(55*time.Minute, 65*time.Minute) {
+				t.Fatalf("the head after the whole read is %+v, want it stamped with its record's new expiry an hour on", got)
+			}
+		})
+	}
+
+	t.Run("a stamp kept with no deadline whose record is still there takes its record's expiry with no read", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, verdictAppID)
+		h.besideAListenerThatMarksRecords()
+		pull := head(41)
+		h.listHeads(pull)
+		h.post("check_run", webhookFor("check_run", runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), pull.number), "d1")
+		h.pass()
+		h.exec(`update pull_request_heads set ci_record_expires_at = null where repo = $1 and number = $2`, gitHubRepository, pull.number)
+		if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha || got.expires.Valid {
+			t.Fatalf("the head is %+v before the pass, want it stamped with no deadline", got)
+		}
+		sent := h.github.count()
+
+		h.pass()
+
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 0 {
+			t.Fatalf("the pass read the head's check runs %d times, want none: no deadline passed", len(asked))
+		}
+		if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha || !got.expiresWithin(55*time.Minute, 65*time.Minute) {
+			t.Fatalf("the head after the pass is %+v, want it stamped with its record's expiry an hour on", got)
+		}
+	})
+
 	for _, exit := range []struct {
 		name  string
 		apply func(h *harness, pull fakePull)
 	}{
 		{"GitHub's 500", func(h *harness, pull fakePull) { h.github.answerStatus(runsOf(pull), http.StatusInternalServerError) }},
 		{"a rate limit GitHub answers", func(h *harness, pull fakePull) { h.github.rateLimitNext(runsOf(pull)) }},
-		{"an empty answer", func(*harness, fakePull) {}},
 		{"a write that does not land", func(h *harness, pull fakePull) {
 			h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 3, "ci-ok", "completed", "success", "2026-11-05T05:01:00Z"))
 			h.failWrites(1)
@@ -1634,8 +1891,8 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 					t.Fatalf("the pass asked for the head's check runs %d times, want once", len(asked))
 				}
 				h.requireMarks(mark, map[string]int{issue: 1}, "a read that wrote no record of a head the bucket holds none of")
-				if row := h.ciRow(gitHubRepository, pull.number); row.read != "" || row.expires.Valid {
-					t.Fatalf("the head after the mark is %+v, want it unread with no deadline", row)
+				if row := h.ciRow(gitHubRepository, pull.number); row.read != "" || row.passedForGood() != stamped || (!stamped && row.expires.Valid) {
+					t.Fatalf("the head after the mark is %+v, want it unread, with its deadline passed for good where its record expired and with none where it held none (stamped %t)", row, stamped)
 				}
 			})
 		}
@@ -1838,7 +2095,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		h.attribute(gitHubRepository, 1700, pair)
 		h.attribute(gadgets, 1700, pair)
 		probes := h.probeWrites()
-		if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+		if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		mark := h.lastMark()
@@ -1861,8 +2118,8 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			repository string
 			number     int64
 		}{{gitHubRepository, 1501}, {gitHubRepository, 1601}, {gadgets, 1700}} {
-			if row := h.ciRow(expired.repository, expired.number); row.read != "" || row.expires.Valid {
-				t.Fatalf("the expired head %s#%d after the mark is %+v, want it unread with no deadline", expired.repository, expired.number, row)
+			if row := h.ciRow(expired.repository, expired.number); row.read != "" || !row.passedForGood() {
+				t.Fatalf("the expired head %s#%d after the mark is %+v, want it unread with its deadline passed for good", expired.repository, expired.number, row)
 			}
 		}
 		if row := h.ciRow(gitHubRepository, 1700); !row.expiresWithin(55*time.Minute, 65*time.Minute) {
@@ -1914,13 +2171,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 	})
 
-	// A pass checks at most UnreadPerPass heads whose deadline has passed, the deadline longest
-	// passed first, and each one it checks leaves the due heads: a look that fails moves the
-	// deadline an Interval on, and marks the issue of a head whose deadline had passed, and a
-	// record that lives on moves it to that record's expiry. So 501 such heads delay the expired
-	// one behind them by one pass and no more. The control is a failed look that leaves the
-	// deadline as it was, under which the same 500 heads fill every pass and the expired head is
-	// never reached.
 	for _, row := range []struct {
 		name    string
 		failing bool
@@ -1962,6 +2212,13 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 
 			if got := moved(); got != UnreadPerPass {
 				t.Fatalf("the first pass moved on %d deadlines, want %d", got, UnreadPerPass)
+			}
+			read := UnreadPerPass
+			if row.failing {
+				read = 0
+			}
+			if got := h.github.byRoute()[checkRunsRoute]; got != read {
+				t.Fatalf("the first pass read the check runs of %d heads, want %d: a head whose record lives on past its deadline is read whole", got, read)
 			}
 			if asked := h.github.sincePath(0, runsOf(behind)); len(asked) != 0 {
 				t.Fatalf("the first pass read the head behind the due heads %d times, want none yet", len(asked))

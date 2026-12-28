@@ -49,9 +49,6 @@ test("jsonText writes what JSON.stringify writes, with no indent", () => {
   }
 });
 
-// `JSON.stringify` recurses once a level, so it is called on a string, a number, a boolean or
-// null alone; a list or an object is written by the loop, its keys through `JSON.stringify` so
-// their escapes are its own.
 test("jsonText gives JSON.stringify no list and no object", () => {
   const stringify = spyOn(JSON, "stringify");
   try {
@@ -64,10 +61,6 @@ test("jsonText gives JSON.stringify no list and no object", () => {
   }
 });
 
-// A walk that recursed once a level would overflow V8's call stack from about 4,500 levels; the
-// loop's own stack is a list on the heap. The server stores no body nested past 10,000 levels
-// (its JSON check refuses one), so 65,000 is far past any value the page reads, and this value's
-// text, 260,001 characters, stays under the server's 262,144-byte cap on a body.
 test("jsonText writes a value nested 65,000 deep", () => {
   const depth = 65_000;
   let value: unknown = 1;
@@ -87,10 +80,6 @@ test("handoffRows gives the rows handoffFields gives for each captured body", ()
   }
 });
 
-// A `proof` list, one row for each entry of whatever kind, or none for an empty one; a `proof`
-// that is no list; a key with `/` and `~`, whose pointer takes the escapes `~1` and `~0`; a
-// field named `proof.0` beside the first entry of `proof`; a key `__proto__`; integer keys; and
-// bodies that are no JSON object, which have no rows.
 const EDGE_BODIES: readonly string[] = [
   '{"summary": "s", "proof": ["a", {"command": "bun test", "exit": 0}, [2], 3, null, true]}',
   '{"proof": "see CI"}',
@@ -129,8 +118,6 @@ test("handoffRows numbers each entry of a proof list", () => {
   expect(handoffRows('{"proof": "see CI"}')?.map(({ entry }) => entry)).toEqual([undefined]);
 });
 
-// A list or an object is the value parsed once, and carries no text: the history draws it, and
-// its levels past the bound, from that value.
 test("handoffRows gives a list or an object as its value, with no text", () => {
   const rows = handoffRows('{"files": ["a.ts"], "ci": {"status": "green"}}');
   expect(rows).toEqual([
@@ -154,9 +141,6 @@ test("handoffRows gives a list or an object as its value, with no text", () => {
   expect(rows?.some((row) => Object.hasOwn(row, "text"))).toBe(false);
 });
 
-// The most the server takes, 10,000 levels counting the body's own object: the body is parsed
-// once, and no list or object of it is written as text, where `JSON.stringify` of the field would
-// throw the call stack's size in Chrome's engine.
 test("handoffRows reads a body nested as deep as the server takes, and writes none of it as text", () => {
   const stringify = spyOn(JSON, "stringify");
   try {

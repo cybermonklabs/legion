@@ -1,9 +1,9 @@
 diff --git a/parser/BUILD.bazel b/parser/BUILD.bazel
 new file mode 100644
-index 0000000..9c632eb
+index 0000000..53a3807
 --- /dev/null
 +++ b/parser/BUILD.bazel
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,50 @@
 +load("@io_bazel_rules_go//go:def.bzl", "go_library")
 +load("@rules_cc//cc:defs.bzl", "cc_library")
 +
@@ -34,7 +34,14 @@ index 0000000..9c632eb
 +        ],
 +        exclude = ["build_cgo.go"],
 +    ),
-+    cdeps = [":headers"],
++    # The release workflows cross-build with cgo off, so they compile none of this package's C.
++    # Bazel's rules_go does not resolve a C toolchain in that configuration; there must be
++    # no cdeps that need one. Builds with cgo enable the headers through the default branch.
++    # See the cgo_off constraint in the Go toolchain.
++    cdeps = select({
++        "@io_bazel_rules_go//go/toolchain:cgo_off": [],
++        "//conditions:default": [":headers"],
++    }),
 +    cgo = True,
 +    copts = [
 +        "-g",

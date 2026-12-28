@@ -6,11 +6,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RunMeaningVectorIndexBuild keeps discovering partitions, including projects created after the fill.
 func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store) {
 	c := clock.Real()
 	for ctx.Err() == nil {

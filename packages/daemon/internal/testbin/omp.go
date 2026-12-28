@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// OMPFrame is the part of an Oh My Pi RPC frame a real-binary test reads: the answer to a
-// `get_state` request names the session's model under `data`, and an assistant message names the
-// model that answered it under `message`. Every other member of a frame is one encoding/json
-// drops.
 type OMPFrame struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
@@ -30,9 +26,6 @@ type OMPFrame struct {
 	} `json:"message"`
 }
 
-// WriteOMPProfile writes the `legion` profile a real-binary test runs Oh My Pi under — models.yml
-// and config.yml, the two files the operator's ConfigMap holds in a pod
-// (deploy/kubernetes/operator-route) — and returns that profile's agent directory.
 func WriteOMPProfile(t *testing.T, home, models, config string) string {
 	t.Helper()
 	agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")
@@ -47,14 +40,10 @@ func WriteOMPProfile(t *testing.T, home, models, config string) string {
 	return agent
 }
 
-// OMPEnviron is the whole environment a real-binary test's Oh My Pi runs under: the test's own
-// home and profile and nothing of the machine's, so neither a PI_CONFIG_FILES an operator's pod
-// exports nor any credential it carries reaches the measurement.
 func OMPEnviron(home string) []string {
 	return []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
 }
 
-// StateModel is the model the answer to one `get_state` request names, as `<provider>/<id>`.
 func StateModel(t *testing.T, stdout string) string {
 	t.Helper()
 	for _, line := range strings.Split(stdout, "\n") {
@@ -68,12 +57,6 @@ func StateModel(t *testing.T, stdout string) string {
 	return ""
 }
 
-// SessionFiles are the session files under a profile's sessions directory, which Oh My Pi keeps
-// in a directory named for the working directory the session ran in: the regular files whose name
-// ends in `.jsonl`. On Linux the pinned build also keeps, beside each session file it has written,
-// a lock sidecar `.<session file>.lock.os` that it never removes (`#osGatePath` in
-// packages/coding-agent/src/session/session-storage.ts at the pinned tag: the lock is held on the
-// file's inode, so the file stays), and no other file of the directory is a session.
 func SessionFiles(t *testing.T, sessions string) []string {
 	t.Helper()
 	var files []string
@@ -92,8 +75,6 @@ func SessionFiles(t *testing.T, sessions string) []string {
 	return files
 }
 
-// ModelChanges are the models a session file's model-change records name, in the order the
-// session wrote them.
 func ModelChanges(t *testing.T, sessionFile string) []string {
 	t.Helper()
 	contents, err := os.ReadFile(sessionFile)

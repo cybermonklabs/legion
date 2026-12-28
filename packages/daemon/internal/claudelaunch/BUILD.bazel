@@ -8,17 +8,22 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
     ],
 )
 
 go_test(
     name = "claudelaunch_test",
+    size = "small",
     srcs = [
         "claudelaunch_test.go",
-        "role_profile_test.go",
+        "route_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":claudelaunch"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/claim"],
+    tools = ["claude"],  # keep
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/testwait",
+    ],
 )

@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -91,7 +92,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	load := h.Evaluator.Load
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := load(ctx, repo, now)
-		s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+		s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
 		return s, err
 	}
 	h.Pass()

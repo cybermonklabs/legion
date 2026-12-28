@@ -1,4 +1,3 @@
-// Package verdict reads checker output without running checkers or printing reports.
 package verdict
 
 import (
@@ -6,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -35,12 +35,12 @@ func Unavailable(out checker.Output, detail string) Verdict {
 }
 
 var (
-	fetch       = regexp.MustCompile(`(?m)^\s*(?:Fetching (Rust evaluator)|Downloading (Apalache))\b`)
-	quintFailed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* failed\s*$`)
-	quintPassed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* passing \([0-9]+ms\)`)
+	fetch            = regexp.MustCompile(`(?m)^\s*(?:Fetching (Rust evaluator)|Downloading (Apalache))\b`)
+	quintFailed      = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* failed\s*$`)
+	quintPassed      = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* passing \([0-9]+ms\)`)
+	quintTestFailure = regexp.MustCompile(`(?m)^\s*[1-9][0-9]*\) (` + manifest.Ident + `) failed after `)
 )
 
-// Fetched names the tool a Quint command tried to download, or "" when it fetched none.
 func Fetched(out checker.Output) string {
 	if m := fetch.FindStringSubmatch(manifest.NormalizeLines(out.Text) + manifest.NormalizeLines(out.Stderr)); m != nil {
 		return m[1] + m[2]
@@ -74,7 +74,7 @@ func Typecheck(out checker.Output, resultPath string) Verdict {
 			encoder := json.NewEncoder(&trace)
 			encoder.SetEscapeHTML(false)
 			encoder.SetIndent("", "  ")
-			_ = encoder.Encode(result.Errors) // The raw messages were validated by Unmarshal.
+			_ = encoder.Encode(result.Errors)
 			return Verdict{Status: Fail, Detail: "Quint reported errors", Trace: strings.TrimSuffix(trace.String(), "\n")}
 		}
 		if result.Stage == "typechecking" && len(result.Modules) != 0 && len(result.Types) != 0 {
@@ -96,4 +96,26 @@ func QuintTest(out checker.Output) Verdict {
 		return Verdict{Status: Pass, Detail: "Quint tests passed"}
 	}
 	return Unavailable(out, "Quint reported no completed tests")
+}
+
+// TestFault reads quint test on a fault's patched model, run for its named tests: the fault is
+// caught when one of them failed, and escaped when the run passed.
+func TestFault(out checker.Output, tests []string) Verdict {
+	v := QuintTest(out)
+	switch v.Status {
+	case Pass:
+		return Verdict{Status: Fail, Detail: "fault escaped: " + strings.Join(tests, ", ") + " passed"}
+	case Fail:
+		var failed []string
+		for _, m := range quintTestFailure.FindAllStringSubmatch(manifest.NormalizeLines(out.Text), -1) {
+			if slices.Contains(tests, m[1]) && !slices.Contains(failed, m[1]) {
+				failed = append(failed, m[1])
+			}
+		}
+		if len(failed) == 0 {
+			return Verdict{Status: NoResult, Detail: "Quint tests failed, but none of " + strings.Join(tests, ", "), Trace: out.Text}
+		}
+		return Verdict{Status: Pass, Detail: "caught: " + strings.Join(failed, ", ") + " failed", Trace: out.Text}
+	}
+	return v
 }

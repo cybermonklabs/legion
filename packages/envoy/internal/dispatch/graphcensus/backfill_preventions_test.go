@@ -17,29 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// The three risks seedEndedPreventions writes, each prevented by one check: one of a document a
-// process of the release before retired, one that process's version dropped, and one that stands.
 const (
 	retiredCheckRisk = "risk-of-a-check-of-a-retired-document"
 	goneCheckRisk    = "risk-of-a-check-a-version-dropped"
 	keptCheckRisk    = "risk-of-a-check-that-stands"
 )
 
-// endedPreventions is what seedEndedPreventions wrote: the issue the documents stand under and the
-// address of each check.
 type endedPreventions struct {
 	issue                              string
 	retiredCheck, goneCheck, keptCheck string
 }
 
-// seedEndedPreventions writes, under project PREV and its issue PREV-1, what a process of the
-// release before leaves of the prevented_by tuples this build wrote, during a roll or after a
-// rollback. This build wrote a risk prevented by a check of the document verification and two
-// risks prevented by the checks dropped and kept of the document notes, before the roll. The
-// process of the release before then retired verification and dropped the check dropped from
-// notes, as it does both: it set the document's retired_at, stated the dropped block's node gone,
-// and retracted neither prevented_by. Each of those rows is written by SQL as that process leaves
-// it; the nodes are this build's, written through the store's writer.
 func seedEndedPreventions(t *testing.T, database *store.Store) endedPreventions {
 	t.Helper()
 	const project = "PREV"
@@ -105,7 +93,6 @@ func seedEndedPreventions(t *testing.T, database *store.Store) endedPreventions 
 	return seed
 }
 
-// preventedBy is the far end of each prevented_by risk states now.
 func preventedBy(t *testing.T, database *store.Store, risk string) []string {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), database.Pool, graphstore.KindRisk, risk, []string{graphstore.TuplePreventedBy})
@@ -119,7 +106,6 @@ func preventedBy(t *testing.T, database *store.Store, risk string) []string {
 	return ends
 }
 
-// retractedPreventions counts the prevented_by retractions the store holds, of every risk.
 func retractedPreventions(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var retracted int64
@@ -131,11 +117,6 @@ func retractedPreventions(t *testing.T, database *store.Store) int64 {
 	return retracted
 }
 
-// TestTheBackfillRetractsThePreventedByOfChecksNobodyRuns holds the backfill to what this build
-// retracts and a process of the release before does not: a prevented_by at a check of a document
-// it retired, and one at a check its version dropped (seedEndedPreventions). The backfill retracts
-// both, signed by the run and caused by no event, and leaves the prevented_by at the check that
-// stands. A second backfill finds nothing more to retract and retracts nothing.
 func TestTheBackfillRetractsThePreventedByOfChecksNobodyRuns(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -193,14 +174,6 @@ func TestTheBackfillRetractsThePreventedByOfChecksNobodyRuns(t *testing.T) {
 	}
 }
 
-// requireTheEndedPreventionsLockOrder holds writeEndedPreventions to its steps. The checks of both
-// documents stand under issue PREV-1, whose owner lock is the owner lock of each: the batch takes
-// it first, as the index pass that drops a check and the retirement of its document take it, and
-// while it waits there it has read nothing of the store and appended nothing. It then appends the
-// retractions through the store's writer, which takes no node row, so it never queues behind the
-// rows of the risks or of their checks, held `for update` for the whole run, and it appends no
-// event. The test follows the pass alone (backfillEndedPreventions), so a lock another pass of
-// Backfill takes is not read as this batch's.
 func requireTheEndedPreventionsLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	seed := seedEndedPreventions(t, database)

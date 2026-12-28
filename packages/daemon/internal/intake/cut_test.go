@@ -12,22 +12,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon's boot waits out a NATS cut while it opens its consumers. Every daemon connection
-// keeps no reconnect buffer (natsauth.Connect), so a request OpenConsumers makes while its
-// connection is cut fails at once with nats.ErrReconnectBufExceeded. The boot's probe retries what
-// natsauth.Unreachable calls transient and exits on anything else. The connection is cut after the
-// server's version is read, as OpenConsumers asks for the stream (cutOnStream). The cut's error is
-// transient, and the same OpenConsumers completes once the connection is back. The control is
-// natsauth.Unreachable before this row, which did not count the empty buffer's refusal, so the boot
-// exited on a cut.
 func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
 	t.Parallel()
 	r := newCutRig(t)
 	cutting := &cutOnStream{JetStream: r.js, cut: r.cut}
-	if _, err := OpenConsumers(context.Background(), cutting, countedFixturePool(r.pool), r.spec); err == nil {
+	if _, err := OpenConsumers(context.Background(), cutting, testpg.ForProject(r.pool), r.spec); err == nil {
 		t.Fatal("OpenConsumers on a cut connection opened the consumers")
 	} else if !natsauth.Unreachable(err) {
 		t.Fatalf("OpenConsumers while cut = %v, which natsauth.Unreachable does not call transient: the boot would exit rather than wait", err)
@@ -38,19 +31,12 @@ func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
 	r.restoreAndOpen(t)
 }
 
-// The same holds for a cut just before OpenConsumers reads the server's version, its first call on
-// the connection: the read waits for the connection to report a version, and at its deadline
-// answers that the connection is not connected (natsversion.ErrNotConnected). natsauth.Unreachable
-// calls that transient, so the boot waits rather than exits, and the same OpenConsumers completes
-// once the connection is back. The attempt here is bounded at 5 seconds, as the boot's own attempt
-// is bounded. The control is the code before this row, whose bare deadline error Unreachable
-// refused.
 func TestABootWaitsOutACutBeforeItReadsTheServersVersion(t *testing.T) {
 	t.Parallel()
 	r := newCutRig(t)
 	r.cut()
 	attempt, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_, err := OpenConsumers(attempt, r.js, countedFixturePool(r.pool), r.spec)
+	_, err := OpenConsumers(attempt, r.js, testpg.ForProject(r.pool), r.spec)
 	cancel()
 	if err == nil {
 		t.Fatal("OpenConsumers on a cut connection opened the consumers")
@@ -61,16 +47,13 @@ func TestABootWaitsOutACutBeforeItReadsTheServersVersion(t *testing.T) {
 	r.restoreAndOpen(t)
 }
 
-// cutRig is a daemon's NATS connection through a proxy the row can cut (testnats.NewCutProxy), the
-// rig's Postgres, and a spec on the fixed names.
 type cutRig struct {
 	pool *pgxpool.Pool
 	conn *nats.Conn
 	js   jetstream.JetStream
 	p    *testnats.CutProxy
 	spec ConsumerSpec
-	// cut cuts the proxy and waits for the connection to see it.
-	cut func()
+	cut  func()
 }
 
 func newCutRig(t *testing.T) *cutRig {
@@ -96,20 +79,17 @@ func newCutRig(t *testing.T) *cutRig {
 	return r
 }
 
-// restoreAndOpen restores the proxy, waits for the reconnect, and opens the consumers on the same
-// connection, failing t when they do not open.
 func (r *cutRig) restoreAndOpen(t *testing.T) {
 	t.Helper()
 	r.p.Restore()
 	testwait.Eventually(t, "the reconnect", r.conn.IsConnected)
-	consumers, err := OpenConsumers(context.Background(), r.js, countedFixturePool(r.pool), r.spec)
+	consumers, err := OpenConsumers(context.Background(), r.js, testpg.ForProject(r.pool), r.spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers after the reconnect: %v", err)
 	}
 	consumers.Close()
 }
 
-// cutOnStream is js, which runs cut once, at the first stream lookup, before it asks the server.
 type cutOnStream struct {
 	jetstream.JetStream
 	cut  func()

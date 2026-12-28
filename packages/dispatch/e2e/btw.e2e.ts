@@ -104,7 +104,6 @@ test("an unsupported selected mode warns but does not prevent Send", async ({ br
 test("/btw with nothing after it keeps an agent's direct composer from sending, and Send says why on screen", async ({
   browser,
 }) => {
-  // No `last_seen`: the fixture stamps one, so the session lists as live rather than inactive.
   const worker: FakeSession = {
     capabilities: ["aside", "btw", "steer"],
     dir: "/w/legion",
@@ -134,21 +133,15 @@ test("/btw with nothing after it keeps an agent's direct composer from sending, 
     const send = card.getByRole("button", { exact: true, name: "Send" });
     const reason = card.getByText("Type the message after /btw.", { exact: true });
 
-    // The box holds text, and the command strips to an empty message: Send refuses, and says why.
     await field.fill("/btw ");
     await expect(send).toBeDisabled();
     await expect(send).toHaveAccessibleDescription("Type the message after /btw.");
     await expect(send).toHaveAttribute("title", "Type the message after /btw.");
-    // The reason is on screen, under Send, for a reader with no pointer to hover Send with.
-    // `toBeVisible` passes for an `sr-only` line, a 1 px box, so its height is the check.
     await expect(reason).toBeVisible();
     expect((await reason.boundingBox())?.height ?? 0).toBeGreaterThan(8);
-    // A keyboard reaches it, so the reason does too: Tab from the message lands on Send.
     await field.press("Tab");
     await expect(send).toBeFocused();
     await send.click({ force: true });
-    // A forced press lands on whatever the page leaves at that point, so it is read where it
-    // landed: a refused Send that holds the focus is the Send that was pressed.
     await expect(send).toBeFocused();
     await field.press("Control+Enter");
 
@@ -157,10 +150,6 @@ test("/btw with nothing after it keeps an agent's direct composer from sending, 
     await expect(send).not.toHaveAttribute("aria-describedby");
     await expect(reason).toHaveCount(0);
 
-    // Neither the forced click nor Ctrl+Enter may send while `/btw ` strips to an empty message,
-    // and a send that never happens marks nothing to wait on. A POST would leave the page in the
-    // task of the gesture that made it, and `page.on` above records each as it goes, so the
-    // send this Send makes is the later fact they are read after: it is the only POST there is.
     const sent = page.waitForRequest(
       (request) => request.method() === "POST" && request.url().includes("/api/v1/agents/")
     );

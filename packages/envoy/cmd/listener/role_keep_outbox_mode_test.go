@@ -1,18 +1,7 @@
-// What a walk tells Dispatch when the role's live holder does not take the delivery mode of a copy
-// Dispatch's outbox kept.
-
 package main
 
 import "testing"
 
-// A copy Dispatch's outbox kept whose delivery mode the role's live holder does not take is
-// dropped inside its hour and told to Dispatch, as the end of its hour tells it: one expiry notice
-// on the role's expiry subject naming the event, the role, the copy's attempt, its key and its
-// stream sequence, and no dead letter, so Dispatch's outbox keeps the event again or records it
-// undelivered (rule 6 of judgeKeptRoleCopy). Beside it, in the same walk: a copy of Dispatch's
-// delivery of a post is told to Dispatch the same way, a copy that names its sender gets a dead
-// letter and no notice, a copy that names no source session gets neither, and no copy is counted
-// on envoy_role_kept_expired_total, since each ended inside its hour.
 func TestAnOutboxCopyALiveHolderDoesNotTakeIsToldToDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -20,8 +9,6 @@ func TestAnOutboxCopyALiveHolderDoesNotTakeIsToldToDispatch(t *testing.T) {
 	unanswered, session, outbox, delivery := keptCopyOfEachKind(role)
 	before := rig.now()
 	held := dropForDeliveryMode(rig, role, unanswered, session, outbox, delivery)
-	// The walk ends the copies in lane order, each with its notice stored before its cursor moves
-	// on, so the delivery copy's notice line, the last copy's, comes after the outbox copy's notice.
 	rig.waitReported(role, expiryNoticeLine, 1)
 	droppedBy := rig.now()
 	noticesOf := func(eventID string) []storedNotice {

@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "report",
-    srcs = ["report.go"],
+    srcs = [
+        "cases.go",
+        "report.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/models/internal/report",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
@@ -14,13 +17,13 @@ go_library(
 
 go_test(
     name = "report_test",
+    size = "small",  # keep
     srcs = [
-        "explored_test.go",
+        "cases_test.go",
         "go_test.go",
         "report_test.go",
-        "spans_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":report"],
     deps = [
         "//tools/models/internal/manifest",

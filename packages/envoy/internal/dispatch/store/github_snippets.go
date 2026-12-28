@@ -13,64 +13,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 )
 
-// GitHubSnippets is the shared byte cache, authority records and finite read leases. No method
-// calls GitHub. A claimant releases its database connection before it starts HTTP.
 type GitHubSnippets struct{ Pool *Pool }
 
-// The bounds of the snippet's caches. Each process keeps hot copies of the files and of the
-// answers of links at a branch or a tag (the api package's gitHubSnippetFiles), and
-// github_snippet_files and github_snippet_refs keep the copies every process shares; each bound
-// holds for both.
 const (
-	// GitHubSnippetFilesBytes bounds what the kept files are charged together: in each process, and
-	// in github_snippet_files. Each is charged its bytes, its key's and GitHubSnippetEntryBytes; the
-	// least recently read leaves first. A file is at most notes.MaxFileSize, 1 MiB, so at least 32
-	// of the largest files fit, and a few hundred of the tens of kilobytes a source file usually
-	// holds.
-	GitHubSnippetFilesBytes = 32 << 20
-	// GitHubSnippetUndrawableBytes bounds the keys of the paths kept as holding no lines to draw at
-	// their commit, each charged its key's bytes and GitHubSnippetEntryBytes: some two thousand.
+	GitHubSnippetFilesBytes      = 32 << 20
 	GitHubSnippetUndrawableBytes = 256 << 10
-	// GitHubSnippetEntryBytes is what one kept entry is charged beside its key and its bytes: in a
-	// process, the cache's list element, its entry and its map slot; in github_snippet_files, the
-	// row's hashed key and its other columns.
-	GitHubSnippetEntryBytes = 128
-	// GitHubSnippetBranchFresh is how long the commit and path a link at a branch or a tag was read
-	// at stand for that link: fifteen seconds, as long as the GitHub proxy takes a pull request's
-	// answer as fresh (githubapi's proxyFreshWindow). Draws within the window reuse the resolved
-	// commit even after the shared read finishes. The first draw after the window resolves the
-	// branch again.
-	GitHubSnippetBranchFresh = 15 * time.Second
-	// GitHubSnippetBranchesMax bounds the answers kept of links at a branch or a tag: a key, a
-	// commit, a path and a time each. The limit counts entries, not bytes. At capacity, a process
-	// first drops every expired answer, then one fresh answer if needed; github_snippet_refs keeps
-	// the most recently resolved. Evicting a fresh answer costs that link one more read.
-	GitHubSnippetBranchesMax = 4096
+	GitHubSnippetEntryBytes      = 128
+	GitHubSnippetBranchFresh     = 15 * time.Second
+	GitHubSnippetBranchesMax     = 4096
 )
 
-// The bounds of one shared read of GitHub: how long the read runs in its process, and how long its
-// claim keeps every other process from starting the same read.
 const (
-	// GitHubSnippetReadTimeout ends a shared read whatever its waiters do, since no one waiter's
-	// cancellation ends it: thirty seconds, the web app's request deadline, past the client's own
-	// bound on each GitHub call (githubapp.RequestTimeout), as the GitHub proxy's shared reads end
-	// (githubapi's proxySharedReadTimeout).
 	GitHubSnippetReadTimeout = 30 * time.Second
-	// gitHubSnippetClaimLease is how long a read claim holds its key (github_read_claims'
-	// lease_until): GitHubSnippetReadTimeout and five seconds more. A claim is taken inside the
-	// shared read it is for, so its Publish checks the lease before that read's timeout ends; the
-	// five seconds are a margin for the trips to the database. So a live read's claim never lapses,
-	// and no other process starts the same read beside it.
-	gitHubSnippetClaimLease = GitHubSnippetReadTimeout + 5*time.Second
+	gitHubSnippetClaimLease  = GitHubSnippetReadTimeout + 5*time.Second
 )
 
-// GitHubAuthority contains current durable evidence. Now is the database's clock.
 type GitHubAuthority struct {
 	githubauthority.State
 	RepositoryID int64
 }
 
-// Authority reads the current generation, visibility and the exact reader's proof in one snapshot.
 func (s GitHubSnippets) Authority(ctx context.Context, repository string, reader githubauthority.Reader) (GitHubAuthority, error) {
 	var a GitHubAuthority
 	a.Reader = reader
@@ -100,14 +62,11 @@ func (s GitHubSnippets) Authority(ctx context.Context, repository string, reader
 	return a, nil
 }
 
-// GitHubReadClaim identifies one lease. Its random id prevents a dead claimant from publishing
-// after another process replaces it. StartedAt bounds every decision made with this claim.
 type GitHubReadClaim struct {
 	Key, Repository, ID string
 	StartedAt           time.Time
 }
 
-// GitHubCacheKey hashes a length-delimited key. It also bounds a database index's key size.
 func GitHubCacheKey(parts ...string) string {
 	h := sha256.New()
 	for _, part := range parts {
@@ -116,8 +75,6 @@ func GitHubCacheKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Claim attempts one finite lease, gitHubSnippetClaimLease long.
-// No renewal or transaction survives this call. Expired leases can be replaced immediately.
 func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitHubReadClaim, bool, error) {
 	c := GitHubReadClaim{Key: key, Repository: repository, ID: uuid.NewString()}
 	_, err := s.Pool.Exec(ctx, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository)
@@ -139,7 +96,6 @@ func (s GitHubSnippets) Release(ctx context.Context, c GitHubReadClaim) error {
 	return err
 }
 
-// GitHubFile is immutable bytes or an immutable missing-file fact. Neither grants read access.
 type GitHubFile struct {
 	Commit, Path, Content string
 	Undrawable            bool
@@ -174,8 +130,6 @@ func (s GitHubSnippets) Ref(ctx context.Context, repository, blob string, now ti
 	return file, at, held, err
 }
 
-// GitHubPublication is the result of one claimed read. Decision is nil for transient failures or
-// a user's denied read, which must not replace another reader's repository visibility.
 type GitHubPublication struct {
 	Generation   int64
 	RepositoryID int64
@@ -187,8 +141,6 @@ type GitHubPublication struct {
 	ResolvedAt   time.Time
 }
 
-// Publish conditionally commits the result and releases the claim. The generation and connection
-// locks last only for this transaction, after HTTP. A stale result cannot restore authority.
 func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result GitHubPublication) (bool, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -219,9 +171,6 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 			if err != nil {
 				return false, err
 			}
-			// An answer that named no repository id (an App's definitive absence) leaves the id
-			// unknown, so an event that names repositories by id alone moves this generation too
-			// (EndGitHubAuthority).
 			_, err = tx.Exec(ctx, `update github_repository_generations set repository_id = nullif($2::bigint, 0) where repository = $1`, c.Repository, result.RepositoryID)
 			if err != nil {
 				return false, err
@@ -237,12 +186,6 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 				return false, err
 			}
 			if current {
-				// A proof at older generations of this reader and repository decides no read any
-				// more, nor does any proof past its lifetime, so each is deleted before the new
-				// proof is written. The lifetime's delete skips a row another transaction holds
-				// rather than wait for it, so it joins no deadlock with another publication, an
-				// unlink or a revocation that takes the same rows in another order: the holder
-				// deletes or rewrites the row, and a later publication deletes one a rollback leaves.
 				_, err = tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2 and repository = $3
 					and (connection_generation, token_generation, repository_generation) < ($4, $5, $6)`,
 					k.Issuer, k.Subject, c.Repository, k.ConnectionGeneration, k.TokenGeneration, generation)
@@ -267,8 +210,7 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 		}
 	}
 	if len(result.Files) > 0 {
-		// Serialize only cache publication and pruning, never an HTTP read or a cache hit.
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`); err != nil {
+		if err := lockSnippetCachePublication(ctx, tx); err != nil {
 			return false, err
 		}
 		for _, f := range result.Files {
@@ -307,4 +249,8 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 		return false, err
 	}
 	return true, tx.Commit(ctx)
+}
+
+func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {
+	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`)
 }

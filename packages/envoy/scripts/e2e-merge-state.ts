@@ -1,20 +1,3 @@
-// The three programs e2e-merge-state.sh runs beside the listener and Dispatch, each from its
-// environment:
-//
-//   bun e2e-merge-state.ts github
-//     The GitHub stand-in Dispatch's App client calls (DISPATCH_GITHUB_API_BASE): the App's
-//     installation lookups and token mints under an App JWT it verifies against the run's
-//     throwaway public key, the installation's repository list, and the GraphQL merge-state query
-//     under a token it minted. It answers one pull request, whose head, base, `mergeable` and state
-//     the run sets through PUT /__e2e/pull, and appends each request it answered to
-//     E2E_GITHUB_REQUESTS_FILE as one JSON line.
-//   bun e2e-merge-state.ts session
-//     A session that takes its messages from its own durable consumer, as every shipped plugin
-//     does: it answers each relay frame on notifications.envoy.deliver.<session id> `received`,
-//     writes it, then answers `done`, which acks it.
-//   bun e2e-merge-state.ts stream
-//     Prints, as one JSON line, the session's consumer on ENVOY_NOTIFICATIONS and the stored
-//     message of each sequence E2E_SEQS names.
 import { createPublicKey, type KeyObject, verify } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { connect, StringCodec } from "nats";
@@ -32,7 +15,6 @@ function setting(name: string): string {
   return value;
 }
 
-/** The member name of a decoded JSON object, or undefined for anything else. */
 function field(value: unknown, name: string): unknown {
   if (typeof value !== "object" || value === null || !(name in value)) return undefined;
   return (value as Record<string, unknown>)[name];
@@ -48,7 +30,6 @@ interface Pull {
 const mergeables = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
 const pullStates = ["OPEN", "CLOSED", "MERGED"];
 
-/** current with each field of change laid on it, or an Error naming the first field it refuses. */
 function changedPull(current: Pull, change: unknown): Pull | Error {
   if (typeof change !== "object" || change === null) return new Error("the body is no object");
   const next = { ...current };
@@ -76,7 +57,6 @@ function same(a: unknown, b: string): boolean {
   return typeof a === "string" && a.toLowerCase() === b.toLowerCase();
 }
 
-/** Why GitHub would refuse this App JWT, or undefined where it takes it. */
 function appJWTRefusal(request: Request, key: KeyObject, clientID: string): string | undefined {
   const bearer = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (bearer === undefined) return "no bearer";
@@ -101,7 +81,6 @@ function appJWTRefusal(request: Request, key: KeyObject, clientID: string): stri
   const exp = field(claims, "exp");
   if (field(claims, "iss") !== clientID) return "an iss other than the App's client ID";
   if (typeof iat !== "number" || iat > now + 60) return "an iat in the future";
-  // GitHub refuses an exp more than ten minutes ahead.
   if (typeof exp !== "number" || exp <= now || exp > now + 600) {
     return "an exp outside the next ten minutes";
   }
@@ -353,8 +332,6 @@ async function session(): Promise<void> {
   const subscription = connection.subscribe(`notifications.envoy.deliver.${sessionID}`);
   await connection.flush();
   process.stdout.write("ready\n");
-  // A frame offered again carries the sequence it had, so only a higher sequence is a frame the
-  // session writes; a second store of one event has a sequence of its own and is written again.
   const written = new Map<string, number>();
   for await (const message of subscription) {
     if (message.headers?.get("Envoy-Probe") === "1") {

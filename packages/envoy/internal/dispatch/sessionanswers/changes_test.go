@@ -63,7 +63,7 @@ func (f *answersFixture) position(t *testing.T) Position {
 // read renders.
 func (f *answersFixture) changesSince(t *testing.T, session string, after Position) Change {
 	t.Helper()
-	change, err := Changes(context.Background(), f.database.Pool, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+	change, err := Changes(context.Background(), f.database.Pool, *model.ServerViewer, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
 	if err != nil {
 		t.Fatalf("read %s's answers after %+v: %v", session, after, err)
 	}
@@ -74,7 +74,7 @@ func (f *answersFixture) changesSince(t *testing.T, session string, after Positi
 // id: what an after read must name an item it touched as.
 func (f *answersFixture) rendered(t *testing.T, session string) map[model.SessionAnswerRef]model.SessionAnswer {
 	t.Helper()
-	items, err := List(context.Background(), f.database.Pool, session, time.Now().Add(-7*24*time.Hour), false)
+	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, session, time.Now().Add(-7*24*time.Hour), false)
 	if err != nil {
 		t.Fatalf("list %s's answers: %v", session, err)
 	}
@@ -240,36 +240,42 @@ func TestAChangeForAnotherSessionIsNotTouched(t *testing.T) {
 // reader's topic after it: its destinations grow until the outbox settles it. The position keeps
 // the time of the oldest such event (Position.Unsettled), and the next after read reads the
 // reader's events from that time again, so a comment whose publication reached the reader after
-// the cursor, below the cursor's event, is named changed.
+// the cursor, below the cursor's event, is named changed, whether the publication reached the
+// session's topic or Dispatch's form of its copy.
 func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
 	t.Parallel()
-	f := afterReadFixture(t)
-	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: time.Now()})
-	f.commentCreated(comment)
-	f.exec(`
-		update events set published_at = null, published_destinations = '{}'
-		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID)
-	f.send()
-	cursor := f.position(t)
-	if cursor.Unsettled.IsZero() {
-		t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
-	}
-	if listed := f.rendered(t, answersReader); len(listed) == 0 {
-		t.Fatal("the reader's list is empty")
-	} else if _, ok := listed[model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}]; ok {
-		t.Fatal("the reader's list holds the comment before its publication reached the reader")
-	}
-	f.exec(`
-		update events set published_at = now(), published_destinations = array[$2, $3]
-		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID, comment.owner.topicStem+"comment.created", agentTopic(answersReader))
-	f.send()
+	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
+		t.Run(topic, func(t *testing.T) {
+			t.Parallel()
+			f := afterReadFixture(t)
+			comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: time.Now()})
+			f.commentCreated(comment)
+			f.exec(`
+				update events set published_at = null, published_destinations = '{}'
+				where type = 'comment.created' and payload->>'id' = $1
+			`, comment.ID)
+			f.send()
+			cursor := f.position(t)
+			if cursor.Unsettled.IsZero() {
+				t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
+			}
+			if listed := f.rendered(t, answersReader); len(listed) == 0 {
+				t.Fatal("the reader's list is empty")
+			} else if _, ok := listed[model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}]; ok {
+				t.Fatal("the reader's list holds the comment before its publication reached the reader")
+			}
+			f.exec(`
+				update events set published_at = now(), published_destinations = array[$2, $3]
+				where type = 'comment.created' and payload->>'id' = $1
+			`, comment.ID, comment.owner.topicStem+"comment.created", topic)
+			f.send()
 
-	change := f.changesSince(t, answersReader, cursor)
-	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
-	if !change.Next.Unsettled.IsZero() {
-		t.Fatalf("the next position %+v names an unsettled publication, want none once the outbox settled the comment", change.Next)
+			change := f.changesSince(t, answersReader, cursor)
+			f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+			if !change.Next.Unsettled.IsZero() {
+				t.Fatalf("the next position %+v names an unsettled publication, want none once the outbox settled the comment", change.Next)
+			}
+		})
 	}
 }
 
@@ -480,9 +486,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 				subject, node, touchedItemIndexes, plan)
 		}
 	}
-	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
-	}
+	requireKeyedAnswersPlan(t, plan, subject)
 }
 
 // An after read renders the items it touched by their ids, so its cost follows what changed
@@ -502,13 +506,18 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 	defer connection.Release()
 	since := time.Now().Add(-7 * 24 * time.Hour)
+	forms, err := readDispatchForms(ctx, f.database.Pool, answersReader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
 	touched := []any{
 		answersReader, since, agentTopic(answersReader),
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
+		serverVisibility, forms,
 	}
-	full := []any{answersReader, since, agentTopic(answersReader)}
+	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
@@ -555,7 +564,7 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	f.editComment(f.items.onIssue, "The queue needs two indexes.", time.Now(), agentTopic(answersReader))
 	f.send()
 	for read := range 2 {
-		change, err := Changes(ctx, single.Pool, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+		change, err := Changes(ctx, single.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
 		if err != nil {
 			t.Fatalf("after read %d: %v", read+1, err)
 		}
@@ -597,11 +606,11 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 		f.send()
 	}
 	sparse(cursor.ID+100, maxAfterEvents)
-	if _, err := Changes(ctx, f.database.Pool, answersReader, cursor, f.newest(t), since, false); err != nil {
+	if _, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false); err != nil {
 		t.Fatalf("an after read with %d events after its cursor: %v, want it read", maxAfterEvents, err)
 	}
 	sparse(f.newest(t)+100, 1)
-	_, err := Changes(ctx, f.database.Pool, answersReader, cursor, f.newest(t), since, false)
+	_, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false)
 	if !errors.Is(err, ErrCursorStale) {
 		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
 	}

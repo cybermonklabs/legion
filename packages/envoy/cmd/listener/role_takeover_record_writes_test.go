@@ -6,17 +6,6 @@ import (
 	"time"
 )
 
-// A takeover record whose previous holder's subject has nothing new is written again only once
-// its last write is takeoverRecordRefresh old, however many listeners' sweeps run its passes: two
-// listeners, each sweeping every roleWakeInterval for an hour, write it 60m / 15m = 4 times, not
-// once per pass (2 listeners x 12 sweeps = 24, which every pass writing gives). Each listener's
-// pass reads the record as the other last wrote it, as a sweep lists it from the stream, with the
-// write's time on the row's clock (runTakeoverPass's own), since the stream stamps a record with the
-// server's clock and the row's clock is moved.
-//
-// The control is a pass that copies: a forward stored on the previous holder's subject after the
-// last write is copied by the next pass, which writes the record at once with the sequence it
-// reached, young as the last write is.
 func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
@@ -50,9 +39,6 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 		latest = result.record
 	}
 
-	// The control runs first, while the record is inside its hour. The row below crosses the hour,
-	// and its last pass finishes the record; a finished record is one no listener runs a pass of
-	// (runTakeoverPasses), so a control after it would show a pass no sweep makes.
 	t.Run("control: a pass that copies writes the record at once", func(t *testing.T) {
 		before, at := writes.Load(), latest.Record.Next
 		rig.lateForward(a, role, "stored after the record's last write")

@@ -1,6 +1,14 @@
 {
   "properties": {
+    "approval_summary_units": {
+      "description": "Maximum length in UTF-16 code units of a summary submitted to an approval request endpoint.",
+      "type": "integer"
+    },
     "ask_options": {
+      "type": "integer"
+    },
+    "ask_question_units": {
+      "description": "Maximum length in UTF-16 code units of a question submitted to an ask creation endpoint.",
       "type": "integer"
     },
     "ask_units": {
@@ -31,6 +39,8 @@
     "item_blocks",
     "ask_options",
     "ask_units",
+    "ask_question_units",
+    "approval_summary_units",
     "event_body_units",
     "request_bytes",
     "document_bytes",

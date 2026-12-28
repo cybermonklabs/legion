@@ -1,8 +1,3 @@
-// profilescheck_load_test.go holds `profiles check --secrets-json` to the policy load itself: for
-// each refusal the load makes of a name behind Cipher's proxy, a store and a profiles file where
-// the load makes it, run once through the load and once through the check with the store's tags
-// as gcloud lists them, and the check must refuse with the load's reason and detail. So the check
-// cannot pass a file the load refuses for a fault of its kinds, its profiles or its proxy tags.
 package main
 
 import (
@@ -21,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// faultKinds is the kinds part of each file the fault rows below write: github takes a stored
-// value and a minted token, slack a stored value alone, gcp a minted token alone, capped caps a
-// grant at an hour, and narrow allows GET under /v1/ alone.
 const faultKinds = `[
   {"name": "github", "hosts": ["api.github.com", "github.com"], "ways": ["swap", "mint"]},
   {"name": "slack", "hosts": ["slack.com"], "ways": ["swap"]},
@@ -32,43 +24,31 @@ const faultKinds = `[
   {"name": "narrow", "hosts": ["narrow.example.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/v1/"}]}
 ]`
 
-// faultOwner owns every stored secret of the fault rows.
 const faultOwner = "ada@example.com"
 
-// stored is the agent-tier stored secret name, holding a value of no type, with tags beside its
-// owner and tier.
 func stored(name string, tags map[string]string) memory.Secret {
 	s := policytest.Secret(name, faultOwner, policy.TierAgent, "value")
 	maps.Copy(s.Tags, tags)
 	return s
 }
 
-// app is the github-app secret name, which a profile's github block cuts to the account acme.
 func app(name string, tags map[string]string) memory.Secret {
 	s := policytest.TypeSecret(name, faultOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	maps.Copy(s.Tags, tags)
 	return s
 }
 
-// dottedApp is the github-app secret github.legion behind the kind github, in Legion's own
-// namespace, which shared owns.
 func dottedApp() memory.Secret {
 	return policytest.Proxied(policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent,
 		policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
 }
 
-// deleted is s scheduled for deletion, as `agent-secrets secret delete` leaves a secret on Secret
-// Manager: the memory store's deleted form, which its List leaves out as the load's list does, and
-// which gcloudList writes as the secret's expireTime.
 func deleted(s memory.Secret) memory.Secret {
 	at := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
 	s.DeletedAt = &at
 	return s
 }
 
-// gcloudList is store's secrets as `gcloud secrets list --format='json(name,annotations,expireTime)'`
-// lists them, each under the project's secret name for its id, with the expireTime of one
-// scheduled for deletion (memory.Secret.DeletedAt), written to a file of t's own.
 func gcloudList(t *testing.T, store []memory.Secret) string {
 	t.Helper()
 	type entry struct {
@@ -91,13 +71,6 @@ func gcloudList(t *testing.T, store []memory.Secret) string {
 	return path
 }
 
-// loadRow is one refusal of the policy load that the check must make in the load's words, which
-// both tables below hold it to. file is the profiles file the check reads and the load serves, and
-// against the file in force the check compares it with, "" for none; store is what both read.
-// profile is the refused profile's name, or "" for a stored secret refused by its own name,
-// secret; reason is the load's reason for it, "" for the control, which the load serves. also is
-// the reasons the check reports for the subject after reason, in its order: a second fault of the
-// same subject, which the load, refusing for the first, does not name.
 type loadRow struct {
 	file, against           string
 	store                   []memory.Secret
@@ -105,11 +78,6 @@ type loadRow struct {
 	also                    []string
 }
 
-// holds runs the row through the load first, so the row is the refusal it names, then through the
-// check with the store's tags as gcloud lists them: the check must exit 1 with no report, naming
-// the subject with the load's reason and the load's detail and with the reasons the row names, and
-// no other, or, for the control, exit 0 with nothing on stderr. A row compared against a file in
-// force gives the check its file at generation 1, the change of that file, which writes none.
 func (r loadRow) holds(t *testing.T) {
 	t.Helper()
 	set := policytest.ProfiledCurrent(t, memory.New(r.store...), r.file).Get()
@@ -161,42 +129,17 @@ func (r loadRow) holds(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy runs each refusal the policy load
-// makes of a name behind Cipher's proxy through the load and through the check. Each row names the
-// subject the load refuses (a profile, or a stored secret served by its own name) and the reason;
-// the row first holds the load to that refusal, then the check, given the same file and the
-// store's tags, to exit 1 naming the subject, the load's reason and the load's detail, and no
-// other reason for the subject. The Slack profile's block fails both the source type and the
-// kind's ways, so the check reports a second fault of the same reason. The rows of a profile
-// whose source the load does not serve are one for each state of that source the store's tags
-// show (Profiles.SourceMissingFault): refused, a profile, and absent; the fourth, a source
-// waiting for its value, is
-// TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. Three rows are of a dotted name, whose
-// id in the store's list holds an underscore for the name's dot (readStoreTags): a stored secret
-// and a profile of it owned by the person their namespace names, and a profile of Legion's own
-// namespace, which each row's file declares, owned by shared, whose first label is not the kind its
-// source's proxy tag names; the stored secret of that shape is
-// TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule's. Three rows are of a GitHub profile
-// the load refuses for its name or its value alone: a profile named as one of its dotted App's
-// access words (name-is-access-word), a profile of a dotted App's own name (github-app-by-name),
-// and an app value on a github-installations source, which holds no App key
-// (profile-block-mismatch). The control, a narrowed profile within its kind, is served by the load
-// and passes the check.
 func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	narrowed := map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}
 	const appBlock = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
 	const googleBlock = `"google": {"scopes": ["devstorage.read_only"]}`
 	for _, c := range []struct {
-		name     string
-		profiles []string
-		store    []memory.Secret
-		// profile is the refused profile's name, or "" for a stored secret refused by its own
-		// name, secret; reason is the load's reason for it, "" for the control.
+		name                    string
+		profiles                []string
+		store                   []memory.Secret
 		profile, secret, reason string
-		// also is the reasons the check reports for the subject after reason, in its order: a
-		// second fault of the same subject, which the load, refusing for the first, does not name.
-		also []string
+		also                    []string
 	}{
 		{
 			"a proxy string naming another kind than its source's tag",
@@ -352,29 +295,12 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			// Each file declares legion, the deployment's own namespace, whose rows' secrets
-			// shared owns.
 			file := policytest.Declaring(policytest.KindsFileOf(faultKinds, c.profiles...), "legion")
 			loadRow{file: file, store: c.store, profile: c.profile, secret: c.secret, reason: c.reason, also: c.also}.holds(t)
 		})
 	}
 }
 
-// TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule runs each refusal the policy load makes
-// by the name, namespace and word rules through the load and through the check with the store's
-// tags: a stored secret in another person's namespace (namespace-owner-mismatch), a stored secret
-// of no person's in a namespace the file does not declare (namespace-undeclared), a stored secret
-// named as an access word whose App is not stored (name-is-access-word), a stored secret whose
-// first label is not the kind its proxy tag names (name-kind-mismatch), and a profile in a
-// namespace its source's owner does not hold. The last stored row is a change that removes a
-// namespace while a shared secret still stands in it: the check, given the file in force with
-// --against, exits 1 naming that secret, where the report alone would print the namespace as
-// removed and exit 0. Each row holds the load to the refusal first, then the check, which must
-// exit 1 naming the subject with the load's reason and detail, and no other reason for it
-// (loadRow). Two rows are controls the check must exit 0 for: each of those kinds of secret in a
-// namespace that fits its owner, and a shared secret in a namespace the file does not declare that
-// is scheduled for deletion, which the load's list leaves out and the check, reading its
-// expireTime, skips.
 func TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule(t *testing.T) {
 	t.Parallel()
 	const appBlock = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
@@ -439,13 +365,6 @@ func TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckReadsASourceWaitingForItsValueAsServed is the fourth state of a source the load
-// does not serve, which the check cannot see: a secret `agent-secrets secret create` made before
-// its value is waiting for it, and the load refuses a profile of it naming pending-value. The
-// store's list, gcloud's name and annotations, holds no version, so the check reads the source by
-// its tags as a served one and refuses nothing. This pins that limit, which the README states:
-// the check reads the store's tags and not its values. The control is the same source with its
-// value, which both the load and the check serve.
 func TestProfilesCheckReadsASourceWaitingForItsValueAsServed(t *testing.T) {
 	t.Parallel()
 	file := policytest.KindsFileOf(faultKinds, `{"name": "TOKEN_READ", "source": "TOKEN", "proxy": "github"}`)

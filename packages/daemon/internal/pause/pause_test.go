@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,10 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// pausedAt is where the tests' clock starts, and when their first pause begins.
 var pausedAt = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 
-// The two claims seedClaims writes that a pause asks to stop, in token order.
 const (
 	implementer claim.Token = "legion-legion-legion-208-implementer"
 	tester      claim.Token = "legion-legion-legion-209-tester"
@@ -40,7 +37,6 @@ var (
 	operator   = store.PauseActor{Kind: store.PauseByOperator}
 )
 
-// testClock is the daemon's clock, moved by the test alone.
 type testClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -58,7 +54,6 @@ func (c *testClock) Advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// pausedCall is one call of Effects.Paused, with the flag and the log as the call found them.
 type pausedCall struct {
 	pause  store.Pause
 	asked  []store.PauseStopClaim
@@ -66,15 +61,12 @@ type pausedCall struct {
 	logged bool
 }
 
-// resumedCall is one call of Effects.Resumed, with the flag and the log as the call found them.
 type resumedCall struct {
 	ended   store.Pause
 	flagged bool
 	logged  bool
 }
 
-// fakeEffects stands in for the daemon's after-commit steps and records each call. While hold is
-// set, Paused marks entered and waits for hold to close.
 type fakeEffects struct {
 	svc *Service
 	log *testlog.Buffer
@@ -119,8 +111,6 @@ func (f *fakeEffects) resumedCalls() []resumedCall {
 	return slices.Clone(f.resumed)
 }
 
-// rig is one daemon's pause service over a database of its own, with a clock, a fake of the
-// after-commit steps and a JSON log the test reads.
 type rig struct {
 	t       *testing.T
 	st      *store.Store
@@ -132,7 +122,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	return rigOn(t, testpg.CloneStore(t, "legion_pause"), &testClock{at: pausedAt}, capable())
+	return rigOn(t, testpg.CloneStore(t, "legion_pause"), &testClock{at: pausedAt})
 }
 
 func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
@@ -149,12 +139,11 @@ func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
 	}
 }
 
-// rigOn is a daemon's pause service over st, built with cfg.
-func rigOn(t *testing.T, st *store.Store, clock *testClock, cfg config.Config) *rig {
+func rigOn(t *testing.T, st *store.Store, clock *testClock) *rig {
 	t.Helper()
 	r := &rig{t: t, st: st, clock: clock, log: &testlog.Buffer{}}
 	r.effects = &fakeEffects{log: r.log}
-	svc, err := New(Options{Store: st, Records: record.NewStore(), Project: "LEGION", Config: cfg, Effects: r.effects,
+	svc, err := New(Options{Store: st, Records: record.NewStore(), Project: "LEGION", Effects: r.effects,
 		Log: slog.New(slog.NewJSONHandler(r.log, nil)), Now: clock.Now})
 	if err != nil {
 		t.Fatalf("build the pause service: %v", err)
@@ -163,18 +152,6 @@ func rigOn(t *testing.T, st *store.Store, clock *testClock, cfg config.Config) *
 	return r
 }
 
-// capable is a configuration that can hold a pause: runtime: kubernetes with the idle release on
-// and a wake pacing of 8 a minute, as every production project runs.
-func capable() config.Config {
-	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
-}
-
-// seedClaims is project legion as a pause finds it, as the store's own test seeds it
-// (store's seedPauseClaims): an idle implementer of LEGION-208 and a working tester of LEGION-209,
-// which the pause stops; an architect an idle release left released, a failed reviewer and a
-// retired merger, which run nothing to stop; the project's controller, which the pause never
-// stops; and an idle implementer of another project on the same database.
 func seedClaims(t *testing.T, st *store.Store) {
 	t.Helper()
 	for _, c := range []supervise.Claim{
@@ -182,24 +159,20 @@ func seedClaims(t *testing.T, st *store.Store) {
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 		{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 			Role: claim.RoleTester, Generation: 2, State: supervise.StateWorking},
-		{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased},
 		{Token: "legion-legion-legion-210-reviewer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleReviewer, Generation: 1, State: supervise.StateFailed},
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
-			Role: claim.RoleMerger, Generation: 1, State: supervise.StateRetired},
+			Role: claim.RoleMerger, Generation: 1, State: supervise.StateQueued},
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: supervise.StateIdle},
 		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 	} {
-		if err := st.PutClaim(context.Background(), c); err != nil {
+		if _, err := st.PutClaim(context.Background(), c); err != nil {
 			t.Fatalf("seed claim %s: %v", c.Token, err)
 		}
 	}
 }
 
-// registerController registers session ses-controller as project legion's controller, as
-// `legion controller start` and the controller's registration record it.
 func registerController(t *testing.T, st *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -212,9 +185,6 @@ func registerController(t *testing.T, st *store.Store) {
 	}
 }
 
-// seedHeld queues, due at the pause, two rows the pause holds: a start of LEGION-208's
-// implementer, which names its claim, and a notice for LEGION-208's architect, which names none
-// (record.PauseHeldRow). It answers their ids in that order.
 func seedHeld(t *testing.T, st *store.Store) (start, notice int64) {
 	t.Helper()
 	records := record.NewStore()
@@ -240,7 +210,6 @@ func seedHeld(t *testing.T, st *store.Store) (start, notice int64) {
 	return start, notice
 }
 
-// count is the one number sql counts.
 func count(t *testing.T, st *store.Store, sql string, args ...any) int {
 	t.Helper()
 	var n int
@@ -250,7 +219,6 @@ func count(t *testing.T, st *store.Store, sql string, args ...any) int {
 	return n
 }
 
-// superviseRow reads the one supervise row the where clause finds and decodes its SuperviseRequest.
 func superviseRow(t *testing.T, st *store.Store, where string, args ...any) record.SuperviseRequest {
 	t.Helper()
 	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
@@ -265,7 +233,6 @@ func superviseRow(t *testing.T, st *store.Store, where string, args ...any) reco
 	return payload.(record.SuperviseRequest)
 }
 
-// actors is who paused pause and who ended it, as project_pauses holds them.
 func actors(t *testing.T, st *store.Store, pause int64) (by, ended store.PauseActor) {
 	t.Helper()
 	var byKind, endedKind string
@@ -277,8 +244,6 @@ func actors(t *testing.T, st *store.Store, pause int64) (by, ended store.PauseAc
 	return by, ended
 }
 
-// controllerNotices is every controller notice in the outbox, in the order it was queued, with
-// the issue each is queued on.
 func controllerNotices(t *testing.T, st *store.Store) ([]string, []record.ControllerNotice) {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select issue, payload from outbox where kind = $1 order by id`,
@@ -306,7 +271,6 @@ func controllerNotices(t *testing.T, st *store.Store) ([]string, []record.Contro
 	return issues, notices
 }
 
-// lines is every JSON line of buf whose message is msg.
 func lines(t *testing.T, buf *testlog.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -333,13 +297,6 @@ func tokens(stops []store.PauseStopClaim) []claim.Token {
 	return out
 }
 
-// The controller pauses and resumes the project. The pause's transaction writes one valid
-// pause_stop row for each live role but the controller's; the flag holds the pause from its commit
-// until the resume's; the daemon's after-commit steps get the pause with the claims it asked to
-// stop, after the flag is set and after the pause's line, which its commit writes, and then the
-// ended pause, after the flag is cleared and after the resume's line; and the store keeps the
-// controller's session as who paused and who resumed. The controller is a registered one, and no
-// notice tells it of its own acts.
 func TestTheControllersPauseAndResumeSetAndClearTheFlag(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
@@ -435,10 +392,6 @@ func TestTheControllersPauseAndResumeSetAndClearTheFlag(t *testing.T) {
 	}
 }
 
-// The operator's pause and resume each queue one notice to the controller naming who, when and
-// why, and only while a controller is registered: the rule of every wake of the controller
-// (admit.Admission.wakeController). The store keeps the operator, with no session, as who paused
-// and who resumed.
 func TestTheOperatorsActsTellTheControllerOnlyWhileOneIsRegistered(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
@@ -488,9 +441,6 @@ func TestTheOperatorsActsTellTheControllerOnlyWhileOneIsRegistered(t *testing.T)
 	}
 }
 
-// A second pause is refused with the store's own *store.AlreadyPausedError naming the pause that
-// stands, and changes nothing: no pause row, no stop, no after-commit step, no log line, and the
-// flag still holds the first pause.
 func TestASecondPauseIsRefusedWithThePauseThatStands(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
@@ -510,8 +460,8 @@ func TestASecondPauseIsRefusedWithThePauseThatStands(t *testing.T) {
 	if got := count(t, r.st, `select count(*) from project_pauses`); got != 1 {
 		t.Fatalf("pauses = %d after the refusal, want the one that stands", got)
 	}
-	if got := count(t, r.st, `select count(*) from project_pause_stops`); got != 2 {
-		t.Fatalf("stops = %d after the refusal, want the first pause's two", got)
+	if got := count(t, r.st, `select count(*) from project_pause_stops`); got != 3 {
+		t.Fatalf("stops = %d after the refusal, want the first pause's three, the controller's among them", got)
 	}
 	if calls := r.effects.pausedCalls(); len(calls) != 1 {
 		t.Fatalf("Effects.Paused ran %d times, want once, for the first pause", len(calls))
@@ -524,17 +474,12 @@ func TestASecondPauseIsRefusedWithThePauseThatStands(t *testing.T) {
 	}
 }
 
-// A live claim of another project's issue — one the operator's spawn makes under this project's
-// token — is a session this daemon runs, so the pause stops it as it stops every other live role:
-// Effects.Paused is handed it with the rest, its stop row names the pause's own project, and its
-// `pause_stop` row (StopRow) is keyed by the project, whose outbox runs it, naming the claim's
-// issue in its payload. A row of the project's own issue is keyed by that issue and names none.
 func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
 	seedClaims(t, r.st)
 	const foreign claim.Token = "legion-legion-infra-5-implementer"
-	if err := r.st.PutClaim(ctx, supervise.Claim{Token: foreign, Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
+	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: foreign, Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatalf("seed the claim of INFRA-5: %v", err)
 	}
@@ -544,7 +489,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 		t.Fatalf("pause with a live claim of another project's issue: %v", err)
 	}
 	calls := r.effects.pausedCalls()
-	if want := []claim.Token{foreign, implementer, tester}; len(calls) != 1 || !slices.Equal(tokens(calls[0].asked), want) {
+	if want := []claim.Token{claim.ControllerToken("legion"), foreign, implementer, tester}; len(calls) != 1 || !slices.Equal(tokens(calls[0].asked), want) {
 		t.Fatalf("Effects.Paused calls = %+v, want one asking %v", calls, want)
 	}
 	var project string
@@ -555,7 +500,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	if got := count(t, r.st, `select count(*) from outbox where issue = 'INFRA-5'`); got != 0 {
 		t.Fatalf("outbox rows keyed by INFRA-5 = %d, want none: the outbox runs only LEGION's keys", got)
 	}
-	if request := superviseRow(t, r.st, "issue = 'LEGION'"); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
+	if request := superviseRow(t, r.st, "issue = 'LEGION' and payload->>'issue' = 'INFRA-5'"); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
 		request.Role != claim.RoleImplementer || request.Pause != pause.ID {
 		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
 	}
@@ -569,17 +514,12 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	}
 }
 
-// A live claim whose token is not its role's own — `…-checker` on the tester's step, beside the
-// tester's own `…-tester` — gets a `pause_stop` row that names it (StopRow over
-// record.SuperviseClaimNamed), where a claim that is its role's own names no claim key. This checks
-// the row's shape; the daemon's TestAPauseStopEndsTheStopOfTheClaimItsRowNames runs pauseStop on
-// such a row. The control is StopRow without Claim, which leaves the keyed row naming none.
 func TestAPauseStopsAKeyedClaimNamesItInItsRow(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
 	seedClaims(t, r.st)
 	const keyed claim.Token = "legion-legion-legion-208-checker"
-	if err := r.st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleTester, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatalf("seed the keyed claim: %v", err)
 	}
@@ -595,8 +535,6 @@ func TestAPauseStopsAKeyedClaimNamesItInItsRow(t *testing.T) {
 	}
 }
 
-// A resume of a project that runs is refused with the store's own *store.NotPausedError, before
-// any pause and after one has ended, and runs no after-commit step and logs nothing.
 func TestAResumeOfARunningProjectIsRefused(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
@@ -628,8 +566,6 @@ func TestAResumeOfARunningProjectIsRefused(t *testing.T) {
 	}
 }
 
-// A pause with an empty or blank reason is refused with ErrReasonRequired and writes nothing; the
-// same service then pauses with a reason.
 func TestAPauseWithNoReasonIsRefused(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
@@ -661,79 +597,11 @@ func TestAPauseWithNoReasonIsRefused(t *testing.T) {
 	}
 }
 
-// A daemon under runtime: tmux, with the idle release off or with the wake pacing off refuses a
-// pause with an *UnavailableError naming the setting as legion.yaml spells it, and writes nothing.
-// Such a daemon still ends a pause another daemon of the project made.
-func TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting(t *testing.T) {
-	ctx := context.Background()
-	st := testpg.CloneStore(t, "legion_pause")
-	clock := &testClock{at: pausedAt}
-	seedClaims(t, st)
-
-	idleOff := capable()
-	idleOff.Runtime.Kubernetes = &config.Kubernetes{IdleRelease: config.IdleReleaseConfig{IdleMinutes: 0, BackstopMinutes: 60}}
-	pacingOff := capable()
-	pacingOff.WorkerWakesPerMinute = 0
-	var refusing []*rig
-	for _, tc := range []struct {
-		name string
-		cfg  config.Config
-		want Setting
-		yaml string
-	}{
-		{"tmux", config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerWakesPerMinute: 8}, SettingTmux, "runtime: tmux"},
-		{"the idle release off", idleOff, SettingIdleReleaseOff, "runtime.kubernetes.idle_release.idle_minutes: 0"},
-		{"the wake pacing off", pacingOff, SettingWakePacingOff, "worker_wakes_per_minute: 0"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if setting, unavailable := Unavailable(tc.cfg); !unavailable || setting != tc.want || string(setting) != tc.yaml {
-				t.Fatalf("Unavailable = %q, %t; want %q", setting, unavailable, tc.yaml)
-			}
-			r := rigOn(t, st, clock, tc.cfg)
-			_, err := r.svc.Pause(ctx, operator, "the model provider is down")
-			var refused *UnavailableError
-			if !errors.As(err, &refused) || refused.Setting != tc.want || !strings.Contains(err.Error(), tc.yaml) {
-				t.Fatalf("a pause under %s = %v, want an UnavailableError naming %q", tc.name, err, tc.yaml)
-			}
-			t.Logf("refused: %v", err)
-			if calls := r.effects.pausedCalls(); len(calls) != 0 {
-				t.Fatalf("Effects.Paused ran %d times, want never", len(calls))
-			}
-			refusing = append(refusing, r)
-		})
-	}
-	if got := count(t, st, `select count(*) from project_pauses`); got != 0 {
-		t.Fatalf("pauses = %d after the refusals, want none", got)
-	}
-	if setting, unavailable := Unavailable(capable()); unavailable {
-		t.Fatalf("Unavailable of a capable daemon = %q, want none", setting)
-	}
-
-	capableDaemon := rigOn(t, st, clock, capable())
-	pause, err := capableDaemon.svc.Pause(ctx, operator, "the model provider is down")
-	if err != nil {
-		t.Fatalf("a capable daemon's pause: %v", err)
-	}
-	if len(refusing) != 3 {
-		t.Fatalf("refusing daemons = %d, want 3", len(refusing))
-	}
-	ended, _, err := refusing[0].svc.Resume(ctx, operator)
-	if err != nil || ended.ID != pause.ID {
-		t.Fatalf("the tmux daemon's resume of pause %d = %+v, %v; want it ended", pause.ID, ended, err)
-	}
-}
-
-// Load at boot and Refresh at each sweep set the flag from the store, so a pause made or ended by
-// another daemon on the same database (a daemon of an earlier release during an upgrade, which
-// takes no project hold; the test's two services take none either) reaches this daemon's flag;
-// until this daemon reads it, its flag holds what it last read. A refusal reads the store too: a
-// pause refused because one stands sets the flag to it, and a resume refused because none is open
-// clears it.
 func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 	ctx := context.Background()
 	url := testpg.Clone(t, "legion_pause")
 	open := func() *store.Store {
-		st, err := store.Open(ctx, url)
+		st, err := testpg.OpenStore(ctx, url)
 		if err != nil {
 			t.Fatalf("open the database: %v", err)
 		}
@@ -741,7 +609,7 @@ func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 		return st
 	}
 	clock := &testClock{at: pausedAt}
-	first, second := rigOn(t, open(), clock, capable()), rigOn(t, open(), clock, capable())
+	first, second := rigOn(t, open(), clock), rigOn(t, open(), clock)
 	seedClaims(t, first.st)
 	flag := func(r *rig) int64 {
 		id, _ := r.svc.Paused()
@@ -764,7 +632,7 @@ func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 	if id, paused := second.svc.Paused(); !paused || id != pause.ID {
 		t.Fatalf("the second daemon's flag after Refresh = %d, %t; want pause %d", id, paused, pause.ID)
 	}
-	booted := rigOn(t, open(), clock, capable())
+	booted := rigOn(t, open(), clock)
 	loaded, found, err := booted.svc.Load(ctx)
 	if err != nil || !found || loaded.ID != pause.ID || loaded.Reason != pause.Reason || flag(booted) != pause.ID {
 		t.Fatalf("Load at a boot during the pause = %+v, %t, %v, flag %d; want pause %d", loaded, found, err, flag(booted), pause.ID)
@@ -814,17 +682,11 @@ func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 	}
 }
 
-// A pause and a resume another daemon made — a daemon of an earlier release during an upgrade,
-// which takes no project hold — are no acts of this one. Its Refresh, and its own acts the store
-// refuses for them, move its flag and run none of its Effects: the daemon that made each act runs
-// its own, and this daemon's machines meet the flag at their next decision.
-// Only an act of this daemon's own whose outcome the store could not say is owed its Effects
-// (TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork).
 func TestARefreshOfAnotherDaemonsPauseAndResumeRunsNoEffects(t *testing.T) {
 	ctx := context.Background()
 	url := testpg.Clone(t, "legion_pause")
 	open := func() *store.Store {
-		st, err := store.Open(ctx, url)
+		st, err := testpg.OpenStore(ctx, url)
 		if err != nil {
 			t.Fatalf("open the database: %v", err)
 		}
@@ -832,7 +694,7 @@ func TestARefreshOfAnotherDaemonsPauseAndResumeRunsNoEffects(t *testing.T) {
 		return st
 	}
 	clock := &testClock{at: pausedAt}
-	first, second := rigOn(t, open(), clock, capable()), rigOn(t, open(), clock, capable())
+	first, second := rigOn(t, open(), clock), rigOn(t, open(), clock)
 	seedClaims(t, first.st)
 	none := func(when string) {
 		t.Helper()
@@ -894,10 +756,6 @@ func TestARefreshOfAnotherDaemonsPauseAndResumeRunsNoEffects(t *testing.T) {
 	}
 }
 
-// The pause logs one line naming the pause, who made it, why, and how many roles and which claims
-// it asked to stop; the resume logs one line naming the pause, who ended it, who made it and how
-// many rows it held, then one line for each row it held, naming the row, its kind, its issue and
-// its claim, which is empty for a row that names none.
 func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
@@ -926,9 +784,9 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	line := paused[0]
 	claims, _ := line["claims"].([]any)
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "operator" || line["by_session"] != "" ||
-		line["reason"] != reason || line["stops"] != float64(2) ||
-		!slices.Equal(claims, []any{string(implementer), string(tester)}) || line["told_controller"] != true {
-		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking %s and %s to stop, with the controller told",
+		line["reason"] != reason || line["stops"] != float64(3) ||
+		!slices.Equal(claims, []any{string(claim.ControllerToken("legion")), string(implementer), string(tester)}) || line["told_controller"] != true {
+		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking the controller, %s and %s to stop, with the controller told",
 			line, pause.ID, reason, implementer, tester)
 	}
 
@@ -959,16 +817,11 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	}
 }
 
-// Refresh waits for a pause under way, its after-commit steps included, so it never writes a
-// reading taken before the pause's commit over the flag the pause set; the flag itself is read
-// without waiting, and already holds the pause while those steps run.
 func TestARefreshWaitsForAPauseUnderWay(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
 	seedClaims(t, r.st)
 	r.effects.hold = make(chan struct{})
-	// The pause's after-commit steps wait on hold, and so do the pause and the refresh behind
-	// them: a test that fails before it lets them go still lets them go when it ends.
 	release := sync.OnceFunc(func() { close(r.effects.hold) })
 	t.Cleanup(release)
 

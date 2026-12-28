@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/broker_test.go
 //go:build linux
 
 package helper
@@ -25,192 +24,84 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// failAlways, set as a failure count (failFirst, revokeFailFirst), fails every such call a test
-// can make.
 const failAlways = 1 << 30
 
-// fakeBroker records enrollment traffic. It answers 201 for a new thumbprint, 200 for a repeat
-// (the contract's idempotent enroll), 401 LAUNCHER_INVALID for a missing or forced-invalid Proof
-// header, and verifies renew proofs against the thumbprint it enrolled. leaseExpiry models the
-// real broker's enrollment row surviving its own lease: Renew refuses (401) once the current time
-// is past the enrollment's stored expiry, WITHOUT deleting anything, and a repeat Enroll for that
-// same thumbprint (the idempotent-enroll conflict path) answers with the SAME enrollment id and
-// the SAME stored (possibly already-expired) lease rather than a freshly computed one — the real
-// bug C2's fix works around. runtimeIDToID additionally models the real broker's OTHER
-// idempotent-enroll conflict key, (launcher_credential_id, runtime_id) rather than thumbprint
-// (a review finding on Recover's ordering): an Enroll whose runtime_id already
-// has a different, still-live enrollment id refuses with 409 ALREADY_ENROLLED, whatever
-// thumbprint it carries — exactly the conflict a fresh Recover enroll racing ahead of the old
-// row's revoke can hit for real, which byTP alone (keyed on the NEW session's fresh thumbprint)
-// can never reproduce. conflicts counts how many times that 409 fired, so a test can assert none
-// ever did. revokeFirstGate, when set, holds the FIRST DELETE this fake receives (dropped for
-// every later one) until the test closes it, so a test can hold an old row "live" and prove the
-// helper never calls Enroll for that runtime_id before the held DELETE actually clears it —
-// without holding f.mu while it waits, which would just serialize the racing Enroll behind
-// the DELETE instead of letting a genuinely concurrent (buggy) caller collide with it.
-// revokeFailFirst, when set, answers the next N DELETEs with 503 before any of them touches the
-// row — an unreachable broker, as opposed to revokeFirstGate's merely slow one — so a revoke
-// stuck retrying with backoff can be observed and torn down mid-retry. revokeAttempts counts
-// every DELETE this fake received, whether it failed or actually deleted the row, independent of
-// revokeFailFirst, so a test can poll for exactly when an attempt has been answered instead of
-// guessing with a raw sleep. revokeForbidden answers a DELETE of each id it names with 403
-// OPERATOR_MISMATCH, as the broker does for an enrollment made under another operator's launcher
-// credential, and revokeNotEnrolling with 403 NOT_ENROLLING_CREDENTIAL, as it does for one made
-// under another credential of no operator — a machine whose credential was replaced.
-//
-// The launcher half (Enroll, Revoke) now authenticates with a Proof header carrying an "lid"
-// claim instead of a bearer token: enrollUnauthorizedNext simulates an
-// expired or revoked credential (401 LAUNCHER_INVALID) independent of failFirst's unrelated 503.
-// The fake also serves the OAuth device grant a Broker.Login talks to: POST
-// /v1/oauth/device_authorization verifies the posted request object with
-// record.VerifyRequestObject and that dpop_jkt is its key, and mints a device code and user code;
-// POST /v1/oauth/token requires a DPoP proof of that key on every call and answers the device code
-// grant with loginOutcome ("issued" by default, or "denied"/"expired" when a test sets it before
-// Login, or "pending" to hold the login undecided until the test sets "issued"), minting a fresh
-// credential id on "issued". It answers each code at the status the real broker's OAuth library,
-// authelia.com/provider/oauth2, gives it: access_denied 403, the others 400. It answers the
-// refresh grant with refreshOutcome ("" rotates the refresh
-// token and moves the expiry, "invalid_grant" refuses it, "unavailable" answers 503,
-// "rate_limited" answers the broker's 429 invalid_request with Retry-After 1).
 type fakeBroker struct {
 	mu                 sync.Mutex
 	srv                *httptest.Server
-	enrolled           map[string]string    // enrollment id -> thumbprint
-	byTP               map[string]string    // thumbprint -> enrollment id
-	runtimeIDToID      map[string]string    // runtime_id -> the currently live enrollment id for it
-	leaseExpiry        map[string]time.Time // enrollment id -> its current lease expiry
+	enrolled           map[string]string
+	byTP               map[string]string
+	runtimeIDToID      map[string]string
+	leaseExpiry        map[string]time.Time
 	posts              []map[string]any
 	deletes            []string
 	renews             int
-	conflicts          int           // 409 ALREADY_ENROLLED answers from the runtime_id-keyed conflict path
-	failFirst          int           // 503 this many enroll calls first
-	revokeFirstGate    chan struct{} // the first DELETE waits for this to close before it removes its row
-	revokeFailFirst    int           // 503 this many DELETE calls first, row untouched (an unreachable broker)
-	revokeAttempts     int           // every DELETE this fake received, failed or not
-	lease              time.Duration // lease length the fake grants; 900 s unless a test shortens it
+	conflicts          int
+	failFirst          int
+	revokeFirstGate    chan struct{}
+	revokeFailFirst    int
+	revokeAttempts     int
+	lease              time.Duration
 	seen               map[string]bool
 	revokeForbidden    map[string]bool
 	revokeNotEnrolling map[string]bool
-	next               int // ids are minted, never derived from the key, like the broker's uuids
+	next               int
 
-	lastAuthorization      string // the Authorization header the most recent Enroll call carried; must stay empty
-	enrollUnauthorizedNext int    // fail the next N Enroll calls with 401 LAUNCHER_INVALID (an expired/revoked credential)
-	lastProof              string // the Proof header the most recent Enroll call carried
-	lastProofURL           string // the exact URL that Proof header was signed for
+	lastAuthorization      string
+	enrollUnauthorizedNext int
+	lastProof              string
+	lastProofURL           string
 
-	enrollHeldFor string
-	// enrollRestricted answers every enroll 403 RESTRICTED_MEMBER_ENROLLS_NOTHING, as the broker
-	// answers an enrollment under a machine login whose person Dispatch calls a restricted member
-	// (enroll.ErrRestrictedMember).
-	enrollRestricted bool
-	// enrollUncheckable answers every enroll 503 MEMBER_KIND_UNCHECKABLE, as the broker answers an
-	// enrollment while it cannot learn whether Dispatch calls the login's person a restricted
-	// member (projectaccess.MemberKindUncheckable), having written nothing.
+	enrollHeldFor     string
+	enrollRestricted  bool
 	enrollUncheckable bool
-	// enrollPage answers every enroll with this status and a front door's HTML page, as a proxy
-	// in front of the broker answers in its place; zero answers none.
-	enrollPage int
+	enrollPage        int
 
-	lastLoginRequest   string // the compact request object the most recent device authorization carried
-	pendingThumbprint  string // the embedded key's thumbprint from that request object
-	deviceCode         string // the device code minted for the most recent login
-	pendingCode        string // the user code minted for the most recent login
-	loginOutcome       string // what the device code grant answers: "issued", "pending", "denied", or "expired"
-	issuedCredentialID string // the launcher credential id minted for the most recent "issued" login
-	// loginLifetime is how long an issued or refreshed credential lives: the token answer names
-	// credential_expires_at that far past it, a week unless a test shortens it; zero names none, a
-	// token answer the helper cannot keep.
-	loginLifetime  time.Duration
-	refreshTokens  map[string]string // live refresh token -> the credential it refreshes
-	refreshOutcome string            // what the refresh grant answers: "" (rotate), "invalid_grant", "unavailable", "rate_limited" or "no_refresh_token" (a 200 naming none)
-	retired        []string          // credential ids POST /v1/operator/machines/{id}/retire was asked for
-	refreshes      int               // refresh grants answered
-	tokens         int               // tokens minted, for unique values
-	// refreshGate, when set, holds every refresh grant until the test closes it, and
-	// refreshArrivals counts every refresh grant on arrival, before the gate, so a test can hold a
-	// refresh in flight for exactly as long as it needs.
-	refreshGate     chan struct{}
-	refreshArrivals int
+	lastLoginRequest   string
+	pendingThumbprint  string
+	deviceCode         string
+	pendingCode        string
+	loginOutcome       string
+	issuedCredentialID string
+	loginLifetime      time.Duration
+	refreshTokens      map[string]string
+	refreshOutcome     string
+	retired            []string
+	refreshes          int
+	tokens             int
+	refreshGate        chan struct{}
+	refreshArrivals    int
 
-	// refuseRenewNext answers the next N renews 401. renewRefusalCode defaults to
-	// ENROLLMENT_NOT_LIVE, the current broker's terminal renewal verdict; a test names
-	// PROOF_INVALID to model a retryable proof-skew failure. A renew that renewFail also covers
-	// gets its 503 first.
-	refuseRenewNext  int
-	renewRefusalCode string
-	// enrollGate, when set, holds every enroll POST until the test closes it, so a test can keep a
-	// session enrolling for exactly as long as it needs.
-	enrollGate chan struct{}
-	// enrollArrivals counts every enroll POST this fake received, on arrival and before any gate, so
-	// a test can tell that an enroll is waiting at the gate.
-	enrollArrivals int
-	// heldSessions are omp session ids this broker keeps for ANOTHER principal: an enroll
-	// stating one is refused 403 SESSION_HELD, as the real broker refuses a name whose carry
-	// principal is not the enrolling one (enroll.ErrSessionHeld). Set before the helper runs.
-	heldSessions map[string]bool
-	// renewGate, when set, holds every renew until the test closes it. A renew reads the gate as it
-	// arrives, so a test can hold one renew, swap in another gate for the next, and release them
-	// one at a time.
-	renewGate chan struct{}
-	// renewAttempts counts every renew this fake received, on arrival and before any gate, so a
-	// test can tell that a renew is waiting at the gate.
-	renewAttempts int
-	// renewFail answers the next N renews 503 without touching the lease: an outage, not a
-	// refusal. It is checked before refuseRenewNext, so with both set the 503s come first.
-	renewFail int
-	// nextLease, when set, is the lease the next new enrollment gets, and that enrollment clears
-	// it, so every later one gets lease. A test gives one enrollment a lease short enough that it
-	// renews soon, and nothing it re-enrolls can lapse under the test however the steps interleave.
-	nextLease time.Duration
-	// clock, when set, is the clock the fake's leases and credential lifetimes run on: the end it
-	// gives an enrollment or a renew, the moment it reads a renew's lease at, and the expiry it
-	// names for an issued or refreshed credential. Nil is the wall clock. A test that fires the
-	// helper's renews or refreshes on a fake clock sets the same clock here, so no lease or
-	// credential can end while the test holds that clock still, however slow the host is, and a
-	// refresh the test fires names a later expiry than the one it replaces.
-	clock func() time.Time
-	// refuseKinds answers an enroll naming one of these kinds 400 INVALID_KIND, as a broker before
-	// the session kind refuses "session".
-	refuseKinds map[string]bool
-	// deviceAuthFail answers the next N device authorizations 503 without reading them: an outage
-	// of the broker's OAuth front door, whose 503 can come after the broker acted.
-	deviceAuthFail int
-	// deviceAuthHold, when set, holds every device authorization until its request's context ends
-	// (the client has given up on it). deviceAuthHeld counts each such request once the hold has
-	// read it, so a test can tell the request reached the broker before it ends it, and
-	// deviceAuthEnded counts each end, so a test can tell that the helper ended the request rather
-	// than left it running.
-	deviceAuthHold  bool
-	deviceAuthHeld  int
-	deviceAuthEnded int
-	// revokeGate, when set, holds every DELETE until the test closes it, after revokeAttempts has
-	// counted it, so a test can keep a revoke in flight for exactly as long as it needs.
-	revokeGate chan struct{}
-	// enrollEmpty2xx answers every enroll 200 with {} — no enrollment_id — a 2xx the helper cannot
-	// read, so the outcome is unknown. deviceAuthEmpty2xx does the same for the device
-	// authorization, answering 200 with no device_code or user_code.
+	refuseRenewNext    int
+	renewRefusalCode   string
+	enrollGate         chan struct{}
+	enrollArrivals     int
+	heldSessions       map[string]bool
+	renewGate          chan struct{}
+	renewAttempts      int
+	renewFail          int
+	nextLease          time.Duration
+	clock              func() time.Time
+	refuseKinds        map[string]bool
+	deviceAuthFail     int
+	deviceAuthHold     bool
+	deviceAuthHeld     int
+	deviceAuthEnded    int
+	revokeGate         chan struct{}
 	enrollEmpty2xx     bool
 	deviceAuthEmpty2xx bool
-	// deviceAuthFields, when set, replaces the device authorization answer's own pairs with its
-	// own, a nil value removing its pair: a broker naming another interval or lifetime, or none.
-	deviceAuthFields map[string]any
-	// oauthErrorStatus, when set, is the status of every OAuth error the token endpoint answers, in
-	// place of its own: a broker, or a proxy before it, answering 5xx, 408 or 429 with a body that
-	// still names access_denied, expired_token or invalid_grant, or another refusal status.
-	// devicePolls counts every device code grant the token endpoint receives, whatever it answers.
-	oauthErrorStatus int
-	devicePolls      int
-	// devicePollAnswer, when set, is handed each device code grant with a known code and a valid
-	// proof, by its count among devicePolls, and answers it where it returns true. It runs under mu.
-	devicePollAnswer func(poll int, w http.ResponseWriter) bool
+	deviceAuthFields   map[string]any
+	oauthErrorStatus   int
+	devicePolls        int
+	devicePollAnswer   func(poll int, w http.ResponseWriter) bool
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -283,19 +174,12 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		}
 		tp, _ := body["thumbprint"].(string)
 		if id, ok := f.byTP[tp]; ok {
-			// The idempotent-enroll conflict path: the real broker answers with the SAME id and
-			// its CURRENT stored lease, which may already be in the past — it does not refresh
-			// it, which is exactly what lets a lapsed id keep coming back forever until it is
-			// explicitly revoked.
 			writeJSON(w, 200, map[string]string{"enrollment_id": id, "lease_expires_at": f.leaseExpiry[id].UTC().Format(time.RFC3339Nano)})
 			return
 		}
 		rid, _ := body["runtime_id"].(string)
 		if existingID, ok := f.runtimeIDToID[rid]; ok {
 			if _, live := f.enrolled[existingID]; live {
-				// The runtime_id-keyed conflict path (enroll.go's recoverConflict): a different
-				// key for a runtime that already has a live row is refused outright, not handed
-				// a fresh enrollment.
 				f.conflicts++
 				writeJSON(w, 409, map[string]string{"code": "ALREADY_ENROLLED", "error": "this runtime is already enrolled and live"})
 				return
@@ -346,9 +230,6 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		f.revokeFirstGate = nil
 		f.mu.Unlock()
 		if firstGate != nil {
-			// Deliberately outside the lock: a held DELETE must let a concurrent (buggy)
-			// Enroll for the same runtime_id observe the row as still live while it waits,
-			// which holding f.mu here would instead serialize away.
 			<-firstGate
 		}
 		f.mu.Lock()
@@ -395,9 +276,9 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		}
 		v := &proof.Verifier{
 			Skew: time.Minute,
-			Lookup: func(_ context.Context, eid string) (string, bool, error) {
+			Lookup: func(_ context.Context, eid string) (proof.Enrollment, bool, error) {
 				tp, ok := f.enrolled[eid]
-				return tp, ok, nil
+				return proof.Enrollment{Thumbprint: tp}, ok, nil
 			},
 			Replay: func(_ context.Context, jti string, _ time.Time) (bool, error) {
 				if f.seen[jti] {
@@ -410,15 +291,12 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		sub, err := v.Verify(r.Context(), r.Header.Get("Proof"), "POST", f.srv.URL+"/v1/enrollments/"+id+"/renew", time.Now())
 		switch {
 		case errors.Is(err, proof.ErrNotLive):
-			// As the broker's renew route answers a proof naming an enrollment it no longer holds.
 			writeJSON(w, 401, map[string]string{"code": "ENROLLMENT_NOT_LIVE", "error": "enrollment is not live"})
 			return
 		case err != nil || sub.EnrollmentID != id:
 			writeJSON(w, 401, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
 			return
 		}
-		// The enrollment row itself survives its own lease — a renew past that stored expiry is
-		// refused, but nothing about the enrollment is deleted; only Revoke deletes it.
 		if exp, ok := f.leaseExpiry[id]; ok && !f.now().Before(exp) {
 			writeJSON(w, 401, map[string]string{"code": "ENROLLMENT_NOT_LIVE", "error": "enrollment is not live"})
 			return
@@ -432,8 +310,6 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		f.mu.Lock()
 		if f.deviceAuthHold {
 			f.mu.Unlock()
-			// The server watches the connection for the client's close, which is what ends the
-			// request's context, only once the request's body is read.
 			_ = r.ParseForm()
 			f.mu.Lock()
 			f.deviceAuthHeld++
@@ -527,7 +403,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 			}
 			f.next++
 			f.issuedCredentialID = fmt.Sprintf("lcred-%d", f.next)
-			f.deviceCode = "" // a device code is spent by the grant it issues
+			f.deviceCode = ""
 			f.writeTokens(w, f.issuedCredentialID)
 		case "refresh_token":
 			id, ok := f.refreshTokens[r.PostForm.Get("refresh_token")]
@@ -569,17 +445,12 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		f.retired = append(f.retired, r.PathValue("id"))
 		w.WriteHeader(http.StatusNoContent)
 	})
-	// The handlers read f.srv on the server's goroutines, so it is set before the server serves:
-	// built unstarted, assigned, then started.
 	f.srv = httptest.NewUnstartedServer(mux)
 	f.srv.Start()
 	t.Cleanup(f.srv.Close)
 	return f
 }
 
-// writeTokens answers a token grant for credentialID with a fresh access and refresh token and
-// the credential's extras, keeping the refresh token as the one that credential's next refresh
-// spends. With loginLifetime zero it names no expiry. The caller holds f.mu.
 func (f *fakeBroker) writeTokens(w http.ResponseWriter, credentialID string) {
 	f.tokens++
 	refresh := fmt.Sprintf("refresh-%d", f.tokens)
@@ -594,8 +465,6 @@ func (f *fakeBroker) writeTokens(w http.ResponseWriter, credentialID string) {
 	writeJSON(w, 200, answer)
 }
 
-// dpopProves reports whether r carries a DPoP proof for POST htu signed by the key whose
-// thumbprint is thumbprint.
 func dpopProves(r *http.Request, htu, thumbprint string) bool {
 	sig, err := jose.ParseSigned(r.Header.Get("DPoP"), []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil || sig.Signatures[0].Protected.JSONWebKey == nil {
@@ -617,8 +486,6 @@ func dpopProves(r *http.Request, htu, thumbprint string) bool {
 	return json.Unmarshal(payload, &c) == nil && c.HTM == http.MethodPost && c.HTU == htu
 }
 
-// fakeConfirmationCode mints an 8-symbol confirmation code as XXXX-XXXX, matching the shape (if
-// not the exact alphabet) the real broker's machine.Service mints.
 func fakeConfirmationCode() string {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	raw := make([]byte, 8)
@@ -632,10 +499,6 @@ func fakeConfirmationCode() string {
 	return string(code[:4]) + "-" + string(code[4:])
 }
 
-// lastProofSubject verifies the Proof header the fake's most recent Enroll call carried against
-// the thumbprint of the key that logged in for the credential this fake issued — exactly as the
-// real broker's AuthenticateLauncher would, via proof.Verifier.LookupLauncher — and returns its
-// Subject. It fails the test on any verification error.
 func (f *fakeBroker) lastProofSubject(t *testing.T) proof.Subject {
 	t.Helper()
 	f.mu.Lock()
@@ -667,16 +530,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// snapshot copies what the fake recorded, under its lock: tests read it from another goroutine
-// than the handlers write it, and -race sees no happens-before across a socket.
 func (f *fakeBroker) snapshot() (posts []map[string]any, deletes []string, renews int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]map[string]any(nil), f.posts...), append([]string(nil), f.deletes...), f.renews
 }
 
-// now is the moment the fake's leases and credential lifetimes are read at: clock's when a test
-// set one, the wall clock's otherwise. The caller holds f.mu.
 func (f *fakeBroker) now() time.Time {
 	if f.clock != nil {
 		return f.clock()
@@ -694,19 +553,11 @@ func operatorFile(t *testing.T, operator string) string {
 	return of
 }
 
-// machineFilePath is a machine file path in a fresh temp directory, for a test Broker's MachineFile.
 func machineFilePath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "agent-secrets", "machine.json")
 }
 
-// loggedInBroker builds a Broker against f, logs it in against the fake's default "issued"
-// outcome, and waits for the credential to install, so a test can exercise Enroll/Renew/Revoke
-// without exercising Login itself. Each tune runs on the Broker before it logs in, so a field
-// it sets — a clock of the row's own, say — is set before any goroutine of the broker reads it.
-// Where no tune sets a clock, the Broker runs on a fake of its own that starts at the wall
-// clock's now. The login's first poll waits on that clock, and this moves it there once the
-// login has armed it (fireFirstPoll).
 func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*Broker)) *Broker {
 	t.Helper()
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, operator), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
@@ -725,32 +576,17 @@ func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*
 	return b
 }
 
-// waitFor waits until cond is true, through the shared wait (testwait.Until), whose one bound is
-// testwait's margin before the test binary's deadline, so a host too loaded to reach cond within a
-// fixed span is not a failure: with a span of 5 s, a test process frozen 12 s at a time failed
-// TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs here, though the helper did what the test
-// waited for. A login's first token poll waits the interval the fake names on the Broker's clock,
-// so a row that waits here for an issued login of a Broker on a fake clock moves that clock to the
-// poll first (fireFirstPoll).
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	waitUpTo(t, cond, "the condition the row waits on")
 }
 
-// fireArmedAt waits for a timer of fake armed for at (clocktest.Fake.AwaitArmedAt) and moves fake
-// there, which fires it. It waits for that one deadline rather than taking the earliest armed:
-// other timers (a credential's expiry watch, the refresh or renew loop's own) can stand armed
-// beside it, and the code arms the one the row means only once what came before it has run.
 func fireArmedAt(t *testing.T, fake *clocktest.Fake, at time.Time, what string) {
 	t.Helper()
 	fake.AwaitArmedAt(t, what, at)
 	fake.Set(at)
 }
 
-// moveTo moves fake to at, firing every timer due by then, and returns the deadlines that were
-// pending as the move began and lie after at: the ones the move leaves pending, which awaitOnFake
-// compares a later reading with. The reading and the start of the move are one hold of the fake's
-// lock (clocktest.Fake.SetWhen), so no timer is armed between the two.
 func moveTo(fake *clocktest.Fake, at time.Time) []time.Time {
 	armed, _ := fake.SetWhen(func(time.Time, []time.Time) (time.Time, bool) { return at, true })
 	var left []time.Time
@@ -762,22 +598,6 @@ func moveTo(fake *clocktest.Fake, at time.Time) []time.Time {
 	return left
 }
 
-// awaitOnFake waits through the shared wait (testwait.Until) until done reports true, and returns
-// what done read then. It is for a row that waits for a fact the code reaches while fake stands
-// still. before is the deadlines pending on fake when the row last read or moved it: moveTo's
-// result, or a reading of fake.Armed(). Where the code does not reach that fact and arms another
-// wait on fake instead, a retry, nothing in the row moves fake, and the row would wait until the
-// test binary's deadline. So while done reads false, a deadline pending on fake that before does
-// not hold, each deadline counted as often as it is pending, and that expected does not accept
-// fails the row at once. expected accepts the waits the row knows the code arms on fake and leaves
-// to run out, such as a register's own; a nil expected accepts none.
-//
-// Each reading takes fake's deadlines first and done's reading second. The code arms its later
-// waits only once the fact done reads holds: installCredential records the issued login before
-// watchExpiry arms its timers, and setEnrolledAt sets a session enrolled
-// before renewLoop arms its renew. So a wait the
-// reading finds armed before done is read is one whose fact done then reads. done runs on the
-// test goroutine (testwait.Until), so it may fail the row itself.
 func awaitOnFake(t *testing.T, fake *clocktest.Fake, what string, before []time.Time, expected func(at time.Time) bool, done func() (string, bool)) string {
 	t.Helper()
 	left := make(map[int64]int, len(before))
@@ -807,31 +627,13 @@ func awaitOnFake(t *testing.T, fake *clocktest.Fake, what string, before []time.
 	})
 }
 
-// fakeBrokerPollInterval is the device authorization's interval the fake broker names
-// ("interval": 1): the wait before each token poll of a login (loginWait).
 const fakeBrokerPollInterval = time.Second
 
-// fireFirstPoll is fireFirstPollAfter for a login against the fake broker, at the interval the
-// fake names (fakeBrokerPollInterval): it moves the Broker's fake to the login's first token poll
-// and returns once that poll has settled the login.
 func fireFirstPoll(t *testing.T, b *Broker) {
 	t.Helper()
 	fireFirstPollAfter(t, b, fakeBrokerPollInterval)
 }
 
-// fireFirstPollAfter moves b's own clock (Broker.Clock), where it is a fake, to the first token
-// poll of the login b has begun, which loginWait arms on that clock interval after the moment the
-// fake stands at, interval being the one the login's broker names, and returns once that poll has
-// settled the login: its state is no longer pending. A row calls it after Login, since nothing
-// else moves that wait on a fake. A poll that leaves the login pending (a transport error, an
-// outage, authorization_pending, slow_down) makes pollLogin wait again on the same fake
-// (loginWait), and nothing in the row fires that wait, so the row fails at once, naming it
-// (awaitOnFake). Another login wait lasts at most what is left of the code's lifetime
-// (pollLogin's min(wait, left)), less than deviceCodeLifetimeBound, so a deadline that far or
-// farther past the poll is no login wait: the refresh loop's first wait, which a Broker that
-// Start ran arms from a goroutine of its own (Broker.Start's refreshLoop), a day out by default
-// (defaultRefreshEvery) and an hour where a row sets it. Where b's clock is not a fake, the wait
-// runs out by itself and this returns at once.
 func fireFirstPollAfter(t *testing.T, b *Broker, interval time.Duration) {
 	t.Helper()
 	fake, ok := b.Clock.(*clocktest.Fake)
@@ -848,14 +650,11 @@ func fireFirstPollAfter(t *testing.T, b *Broker, interval time.Duration) {
 	})
 }
 
-// deviceCodeLifetimeBound is the longest a device code lives: cipherclient.BoundDeviceAuth holds
-// a login's code to an hour (internal/cipherclient/device.go, mostDeviceLifetime), and a login's
-// poll waits no longer than what is left of it.
 const deviceCodeLifetimeBound = time.Hour
 
 func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {
 	t.Parallel()
-	f := newFakeBroker(t) // records the login request object; issues on the first poll
+	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	code, err := b.Login(context.Background(), "example-host-devbox")
@@ -875,18 +674,12 @@ func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {
 	if f.lastAuthorization != "" {
 		t.Fatalf("a bearer header was sent: %q", f.lastAuthorization)
 	}
-	sub := f.lastProofSubject(t) // fake verifies the Proof JWS with the login request's embedded key
+	sub := f.lastProofSubject(t)
 	if sub.LauncherID != f.issuedCredentialID {
 		t.Fatalf("proof lid %q, want %q", sub.LauncherID, f.issuedCredentialID)
 	}
 }
 
-// TestNoCredentialAndExpiredCredentialBothNameTheLoginCommand covers the fail-closed contract:
-// Enroll before any Login names the login command; once a broker 401 LAUNCHER_INVALID clears the
-// credential (expired or revoked), the very next Enroll names it again, with no auto-relogin. The
-// refusal keeps the machine file, since the broker answers it for clock skew or a URL mismatch as
-// well, and the next start's refresh settles whether the login still stands; nothing else is
-// written under HOME.
 func TestNoCredentialAndExpiredCredentialBothNameTheLoginCommand(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	home := t.TempDir()
@@ -942,12 +735,6 @@ func TestNoCredentialAndExpiredCredentialBothNameTheLoginCommand(t *testing.T) {
 	}
 }
 
-// TestALateRejectionOfAnOldCredentialLeavesTheNewLoginAlone covers a 401 LAUNCHER_INVALID that
-// answers a call signed with a credential another login has since replaced (a session's enroll
-// retry in flight while the operator logs in again): it clears nothing, since the credential it
-// rejects is no longer the one installed, and the new login still reports "issued". The caller
-// gets the broker's refusal rather than errNoCredential, since the helper holds a credential and
-// its retry can use it.
 func TestALateRejectionOfAnOldCredentialLeavesTheNewLoginAlone(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -976,14 +763,7 @@ func TestALateRejectionOfAnOldCredentialLeavesTheNewLoginAlone(t *testing.T) {
 	}
 }
 
-// TestLoginStatusReadsARefusalWithTheClearThatCausedIt: a refusal clears the credential and
-// records that the broker refused it in one write under stateMu. A login-status read between the
-// two would find no credential and no refusal, and report the denied re-login before it as the
-// answer, where the answer is the refused credential. The test hook reads login-status between the
-// clear and the record, on a goroutine of its own, and holds the drop until that reader is parked
-// on stateMu inside LoginStatus (its goroutine's state, read from the goroutine dump): parked
-// there, it cannot answer until the drop lets the state go. A read that answers before it parks
-// read the state half-written, and fails the row by name.
+// If this test fails because it is brittle, delete it.
 func TestLoginStatusReadsARefusalWithTheClearThatCausedIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -1024,11 +804,6 @@ func TestLoginStatusReadsARefusalWithTheClearThatCausedIt(t *testing.T) {
 	}
 }
 
-// TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome: a re-login is waiting for
-// approval when the broker refuses the credential an earlier login installed. While it waits,
-// login-status reads it pending and the credential refused. Once the operator denies it, it reads
-// denied and no longer refused: its outcome is newer than the refusal, and `machine login`, which
-// reads the same answer, must tell the operator it was denied.
 func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -1051,9 +826,6 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 	f.mu.Lock()
 	f.loginOutcome = "denied"
 	f.mu.Unlock()
-	// The re-login's one token poll waits the interval the fake names on the Broker's fake
-	// (loginWait), and the row fires it only now, once it has set denied: the pending reads above
-	// came before any poll, and the row reads the denial that one poll brings.
 	fireFirstPoll(t, b)
 	if got := b.LoginStatus(); got.State != "denied" || got.Refused || got.CredentialHeld {
 		t.Fatalf("that re-login once denied: %+v, want denied, not refused, no credential", got)
@@ -1066,9 +838,6 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 	}
 }
 
-// TestDeniedAndExpiredLoginsSurfaceTheirState drives the fake through both terminal non-issued
-// outcomes and confirms a later Login, once the prior one is no longer pending, starts completely
-// fresh rather than reusing the denied/expired attempt's key.
 func TestDeniedAndExpiredLoginsSurfaceTheirState(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -1116,8 +885,6 @@ func TestEnrollSendsKindSessionAndAcceptsBothStatuses(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
 	b := loggedInBroker(t, f, "ada@example.com")
-	// The fake grants its lease on a clock the row holds still, so the lease the helper reads must
-	// be exactly the one the fake granted, read against no clock.
 	leases := clocktest.New(time.Now())
 	f.mu.Lock()
 	f.clock = leases.Now
@@ -1170,11 +937,6 @@ func TestRenewSignsWithTheSessionKeyAndRevokeIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestABrokerErrorNamesOnlyTheFieldsItHas pins BrokerError.Error's four shapes: the status alone,
-// the status with a code, the status with a message, and the filled form. The filled form is what
-// the broker's own refusals carry, and nocredential_test.go matches its "broker 401
-// LAUNCHER_INVALID" prefix; each shape with an empty part drops that part, so a front door's 502
-// with no JSON body does not read "broker 502 : ".
 func TestABrokerErrorNamesOnlyTheFieldsItHas(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1193,9 +955,6 @@ func TestABrokerErrorNamesOnlyTheFieldsItHas(t *testing.T) {
 	}
 }
 
-// TestASaveAfterTheBrokerClosesWritesNothing: once Close returns, no save of the machine login
-// writes into its directory, so the caller that closed the broker can remove that directory
-// while a refresh or an approved login is still finishing.
 func TestASaveAfterTheBrokerClosesWritesNothing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -50,13 +50,13 @@ A token that may read a route may send `as_of` to it, a read-only token with no 
 It runs inside the read-only gate, and outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
 On a route of kind answers it reads the database's `now()` once, and refuses a cut later than that time.
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
-The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
+The route then runs its present statements under the cut (`asof.WithCut`), and the decorator that the server composes over its pool binds each statement to the cut (`asof.Decorate` and `asof.Bind`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
-The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
+Each statement that the decorator binds at a cut must be a read: `asof.Bind` refuses any other statement but one that begins with `set`, `show`, `savepoint`, `release` or `rollback`, which it passes unchanged unless its form can lead out of the read-only transaction (`pgmigrate.LeavesReadOnly`) or it fails a check every statement must pass (one statement, a text PostgreSQL's lexer takes, no `U&"..."` identifier), and the decorator refuses at a cut each connection that the pool hands out and each copy (`asof.RefusedAtCutError`).
+The database holds each of them to reading too: the decorator runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
-The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
-A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
+The pools beside the shared one either send through the same decorator or give no connection at a cut (`internal/dispatch/store/README.md`).
+A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason, or where `pg_partition_tree` gives it as a partition of a listed table, as `text_trees_v<N>` is of `text_trees`.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
@@ -68,8 +68,11 @@ Where that newest version stores no markdown, no bytes and no hash, its row name
 The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
 A version that stores the empty markdown reads as the empty document it is.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
+It keeps each recorded result but omits `not_counted` where qualification depends on the current deploy or on the issue's current workflow steps, selected plan or role holders.
+An absent-job result whose recorded role is empty or `acceptance` still gives its role-only reason for not counting, even when the same check block now reads the live deploy.
+With `results=standing` the read at a cut leaves out only results that are known not to count, and never the newest: it reads none of what decides which of the others stood.
 A [search at a cut](/legion/dispatch/server/search/) still stores its record.
-It removes the cut from the context for that write (`asof.WithoutCut`), since the shared pool refuses writes at a cut.
+It removes the cut from the context for that write (`asof.WithoutCut`), since the decorator refuses writes at a cut.
 The search record stores the cut as its `as_of` filter.
 
 **The headers of an answer at a cut.**
@@ -94,9 +97,9 @@ On a route of kind answers, Dispatch answers as of the token's cut, whatever `as
 It does not compare the token's cut with `now()`, because the broker refuses a cut later than the trade.
 `GET /api/v1/whoami` and `GET /api/v2/me` describe the token and name its cut.
 Caller-introspection routes answer with no cut.
-Each other read of the read class that holds no past answer (`asOfNoHistory`), and `GET /ws/live`, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
+Each other read of the read class that holds no past answer (`asOfNoHistory`), `GET /ws/live`, and `GET /ws/doc/{room}` for a broker-issued token, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
 The reads of several records, `GET /api/v1/reference-reads` and `GET /api/v2/reference-reads` (`asOfMemberReads`), refuse no such token themselves: each member read answers it as its single read does.
-The live socket checks the cut before it gives `READ_ONLY_TOKEN`.
+Each socket checks the cut before it gives `READ_ONLY_TOKEN`.
 A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it answers each read-only token, unless it is a caller-introspection route.
 
 ## Request refusals
@@ -111,7 +114,7 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
   A route of kind answers gives the same code for a filter that the records at the cut cannot evaluate, and names that filter: `route_status` and `pinned` on `GET /api/v1/issues`, whatever their value, and `at` on `GET /api/v1/issues/{key}/results`.
   `GET /api/v1/issues/{key}/asks`, `GET /api/v1/issues/{key}/comments` and `GET /api/v1/issues/{key}/messages` give it for `order`, whatever its value, because a page of threads (`?order=activity`) is answered at the present only (`refuseThreadPageAtCut`).
 
-- `403 AS_OF_TOKEN_NOT_SERVED`: a [read-only token with a cut](#read-only-tokens-with-a-cut), on `GET /ws/live` or on a read that holds no past answer other than the two identity reads and caller-introspection routes.
+- `403 AS_OF_TOKEN_NOT_SERVED`: a [read-only token with a cut](#read-only-tokens-with-a-cut), on `GET /ws/live`, on `GET /ws/doc/{room}` or on a read that holds no past answer other than the two identity reads and caller-introspection routes.
 
 - `409 AS_OF_SEARCH_NOT_FILLED` (`contracts.DispatchAsOfSearchNotFilled`): a [search at a cut](#search-at-a-cut) that the fill of the keyword table has not reached.
 

@@ -1,4 +1,3 @@
-// Package checker runs a checker in a separate process group and captures its output.
 package checker
 
 import (
@@ -23,30 +22,22 @@ type Output struct {
 	Elapsed               *time.Duration
 	Started               time.Time
 	Timeout               time.Duration
-	// The process's user and system CPU time, with that of each child it waited for (wait4's
-	// rusage); nil when it never started or the wait for it failed. A descendant the process did
-	// not wait for, as one a timeout's kill of the group ends, is not in it.
-	CPU *time.Duration
+	CPU                   *time.Duration
 }
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
 
-// TimedOutAfter is the problem of a command that its own timeout stopped.
 func TimedOutAfter(timeout time.Duration) string {
 	return fmt.Sprintf("timed out after %gs", timeout.Seconds())
 }
 
-// TimedOut reports a command that its own timeout stopped, not its context.
 func (o Output) TimedOut() bool { return o.Timeout > 0 }
 
 type Command struct {
-	Args    []string
-	Dir     string
-	Env     Env
-	Timeout time.Duration
-	// Deadline, when set, stops the command then, in place of Timeout after its start: the end of a
-	// bound that began before the command did. Timeout is then that bound, which a stopped command
-	// reports; a command whose deadline has passed does not start.
+	Args        []string
+	Dir         string
+	Env         Env
+	Timeout     time.Duration
 	Deadline    time.Time
 	SplitStderr bool
 }
@@ -72,7 +63,6 @@ func (env Env) PrependPath(dir string) {
 	env["PATH"] = dir + string(os.PathListSeparator) + path
 }
 
-// LookPath uses the child's PATH, including tools installed for just this run.
 func (env Env) LookPath(name string) (string, error) {
 	if env == nil || env["PATH"] == os.Getenv("PATH") || strings.ContainsRune(name, filepath.Separator) {
 		return exec.LookPath(name)
@@ -89,10 +79,6 @@ func (env Env) LookPath(name string) (string, error) {
 	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
 }
 
-// Interrupted is the Problem of a command the interrupt stopped or kept from
-// starting. A command whose exit Capture collected before the interrupt came
-// reports its own outcome, so a caller reads from the outcome, not from the
-// context, whether the interrupt cut the command short.
 const Interrupted = "interrupted"
 
 func stopReason(ctx context.Context) string {
@@ -103,10 +89,13 @@ func stopReason(ctx context.Context) string {
 }
 
 func Capture(ctx context.Context, command Command) Output {
+	return captureWithDeadline(ctx, command, context.WithDeadline)
+}
+
+func captureWithDeadline(ctx context.Context, command Command, withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)) Output {
 	if ctx.Err() != nil {
 		return Output{Code: -1, Problem: stopReason(ctx)}
 	}
-	// Files, not pipes: a descendant holding an output descriptor cannot delay Wait.
 	stdout, err := outputFile()
 	if err != nil {
 		return Output{Code: -1, Problem: err.Error()}
@@ -135,7 +124,7 @@ func Capture(ctx context.Context, command Command) Output {
 	if end.IsZero() {
 		end = time.Now().Add(timeout)
 	}
-	deadline, cancel := context.WithDeadline(ctx, end)
+	deadline, cancel := withDeadline(ctx, end)
 	defer cancel()
 	cmd := exec.CommandContext(deadline, path, command.Args[1:]...)
 	cmd.Args[0], cmd.Dir = command.Args[0], command.Dir
@@ -147,7 +136,6 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	// What stopped the command, and the command's own timeout where that is what stopped it.
 	type stopped struct {
 		problem string
 		timeout time.Duration
@@ -170,7 +158,7 @@ func Capture(ctx context.Context, command Command) Output {
 		switch {
 		case ctx.Err() != nil:
 			return Output{Code: -1, Problem: stopReason(ctx)}
-		case errors.Is(err, context.DeadlineExceeded): // Start refuses a command whose deadline has passed.
+		case errors.Is(err, context.DeadlineExceeded):
 			return Output{Code: -1, Problem: TimedOutAfter(timeout), Timeout: timeout}
 		}
 		return Output{Code: -1, Problem: err.Error()}
@@ -178,7 +166,7 @@ func Capture(ctx context.Context, command Command) Output {
 	err = cmd.Wait()
 	elapsed := time.Since(started)
 	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
-	if state := cmd.ProcessState; state != nil { // A wait that failed left none; its error is the problem.
+	if state := cmd.ProcessState; state != nil {
 		cpu := state.UserTime() + state.SystemTime()
 		out.CPU = &cpu
 	}
@@ -221,7 +209,6 @@ func readOutput(file *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Read only what was written by the time the checker exited.
 	var data strings.Builder
 	data.Grow(int(info.Size()))
 	if _, err := io.CopyN(&data, io.NewSectionReader(file, 0, info.Size()), info.Size()); err != nil {

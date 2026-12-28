@@ -121,7 +121,7 @@ type retryPostingDispatch struct {
 	failed bool
 }
 
-func (d *retryPostingDispatch) PostMessage(ctx context.Context, issue, body, idempotencyKey string) error {
+func (d *retryPostingDispatch) PostComment(ctx context.Context, issue, body, idempotencyKey string) error {
 	d.mu.Lock()
 	if issue == "LEGION-1" && !d.failed {
 		d.failed = true
@@ -129,7 +129,7 @@ func (d *retryPostingDispatch) PostMessage(ctx context.Context, issue, body, ide
 		return errors.New("temporary failure")
 	}
 	d.mu.Unlock()
-	return d.postingDispatch.PostMessage(ctx, issue, body, idempotencyKey)
+	return d.postingDispatch.PostComment(ctx, issue, body, idempotencyKey)
 }
 
 func TestALaneThatWaitsHoldsNoPermit(t *testing.T) {
@@ -272,11 +272,6 @@ func TestParkedLanesQueueInWakeOrder(t *testing.T) {
 	}
 }
 
-// TestRunGrantedReleasesItsPermitOnEveryExit drives the granted segment's early exit (ctx ended
-// before the drain) and checks the permit returns. runGranted releases through one deferred owner,
-// so this covers the path a hand-written release is most likely to miss; the Postgres lane suite
-// (TestRunningLanesStayWithinTheirBound, TestRunReturnsWhileLanesWaitForAPermit) covers the normal
-// and waiting exits.
 func TestRunGrantedReleasesItsPermitOnEveryExit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "safedeletehooks",
+    srcs = ["hooks.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/safedeletehooks",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "safedeletehooks_test",
+    size = "small",
+    srcs = ["hooks_test.go"],
+    embed = [":safedeletehooks"],
+    deps = ["//packages/envoy/internal/testwait"],
+)

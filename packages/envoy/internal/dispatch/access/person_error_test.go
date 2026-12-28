@@ -55,6 +55,24 @@ func (tx *failAtTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
+// SendBatch counts a batch as one statement: where it is the one that fails, each of its results
+// answers the failure as it is read, as a database that stopped answering mid-batch does.
+func (tx *failAtTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if tx.fails() {
+		return failingBatch{}
+	}
+	return tx.Tx.SendBatch(ctx, batch)
+}
+
+// failingBatch is the results of a batch the database did not answer. It embeds the interface for
+// the methods no read of a batch calls.
+type failingBatch struct{ pgx.BatchResults }
+
+func (failingBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, errDatabaseGone }
+func (failingBatch) Query() (pgx.Rows, error)         { return nil, errDatabaseGone }
+func (failingBatch) QueryRow() pgx.Row                { return failingRow{} }
+func (failingBatch) Close() error                     { return errDatabaseGone }
+
 // The person every read and write below is about, a full member. Each part of the address is
 // distinctive, so a part that reached an error is found whichever part it is.
 const (
@@ -77,7 +95,7 @@ func namesThePerson(text string) string {
 // is run once for each statement it makes, with that statement failing as a database that
 // stopped answering fails it. Each failure answers an error that wraps the database's and names
 // no part of the person's email: every caller knows whom it asked, and a caller that logs an error
-// (the API's failed-handler line, once a later slice's routes call this package) would otherwise
+// (the API's failed-handler line, which the access routes write through) would otherwise
 // write the address (CodeQL go/clear-text-logging, alert #143). The person is named wherever a
 // read or a write takes one: the login read, the listed person, the owner given, the group's owner
 // and member, and the actor of each write.
@@ -165,6 +183,22 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		{"store.RecordMachineLoginRevocation", func(tx pgx.Tx) error { return store.RecordMachineLoginRevocation(ctx, tx, hiddenEmail) }},
 		{"store.HoldMachineLoginApprovals", func(tx pgx.Tx) error {
 			_, err := store.HoldMachineLoginApprovals(ctx, tx, hiddenEmail)
+			return err
+		}},
+		{"ListMembers", func(tx pgx.Tx) error { _, _, err := ListMembers(ctx, tx, 10, 0); return err }},
+		// A change of the person's kind to restricted, which reads every project they see as a full
+		// member, holds their row and records what they lost, and back to full.
+		{"SetMemberKind to restricted", func(tx pgx.Tx) error {
+			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberRestricted)
+			return err
+		}},
+		{"SetMemberKind to full", func(tx pgx.Tx) error {
+			// The person is made restricted on the real transaction, so this step's counted
+			// statements are SetMemberKind's alone.
+			if _, err := tx.(*failAtTx).Tx.Exec(ctx, `update people set member_kind = 'restricted' where email = $1`, hiddenEmail); err != nil {
+				t.Fatalf("make the person restricted: %v", err)
+			}
+			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberFull)
 			return err
 		}},
 		// A removal's read before its locks, and the approval lock of the person it takes off, which

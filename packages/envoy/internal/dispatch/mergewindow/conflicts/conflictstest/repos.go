@@ -1,4 +1,3 @@
-// Package conflictstest holds inputs shared by the merge window's two configuration tests.
 package conflictstest
 
 import (
@@ -6,8 +5,6 @@ import (
 	"testing"
 )
 
-// RepositoryRule checks each configured repository and its expected lowercase name.
-// An empty expected name means the caller must refuse the entry.
 func RepositoryRule(t *testing.T, check func(t *testing.T, repo, want string)) {
 	t.Helper()
 	owner := strings.Repeat("a", 39)
@@ -23,7 +20,6 @@ func RepositoryRule(t *testing.T, check func(t *testing.T, repo, want string)) {
 		{"empty after suffix trim", "acme/.GIT", ""},
 		{"parent after suffix trim", "acme/...git", ""},
 		{"extra path segment", "acme/widgets/extra", ""},
-		// Dispatch lowercases config entries. The component must check the same name.
 		{"ASCII after lowercasing", "acme/Kit", "acme/kit"},
 	} {
 		t.Run(row.label, func(t *testing.T) { check(t, row.repo, row.want) })

@@ -81,6 +81,32 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 	}
 }
 
+// A pull request of a fork's parent, which Dispatch keeps under the parent's own repository and
+// reads through the fork (read_via), adds no repository to the project of the issue it is
+// attributed to: the App is installed on the parent nowhere, and the broker holds a credential's
+// repositories to this list, so listing the parent would let a role ask for a token of a
+// repository its project does not own. The issue's own repository, the fork, is listed as before.
+// The control is the same row with no read_via, a pull request of a repository its issue's project
+// holds a row of, which is listed.
+func TestProjectRepositoriesLeaveOutAParentsPullRequestReadThroughAFork(t *testing.T) {
+	t.Parallel()
+	database := newProjectRepositoriesGround(t,
+		`insert into issues (key, project_key, number, title, status, repo, created_by, rank) values
+			('WID-1', 'WID', 1, 'Upstream work', 'todo', 'acme/fork', '{"kind":"user","id":"alice"}', '00000001')`,
+		`insert into pull_request_heads (repo, number, head_sha, state, issue_key, read_via) values
+			('Upstream/Widgets', 22415, '1111111111111111111111111111111111111111', 'open', 'WID-1', 'acme/fork'),
+			('acme/attributed', 7, '2222222222222222222222222222222222222222', 'open', 'WID-1', null)`)
+
+	got, err := ProjectRepositories(context.Background(), database.Pool, "WID")
+	if err != nil {
+		t.Fatalf("read WID's repositories: %v", err)
+	}
+	want := []string{"acme/attributed", "acme/fork"}
+	if !slices.Equal(got, want) {
+		t.Errorf("WID's repositories are %q, want %q: a parent's pull request read through a fork names no repository of the project", got, want)
+	}
+}
+
 // A project none of whose issues resolves to a repository answers an empty list, never nil: one
 // with no issues, one whose issues name none and whose project has no default, and a key no
 // project has, which holds no issue either (whether Dispatch holds the project is its caller's
