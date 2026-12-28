@@ -142,6 +142,7 @@ func TestTheCleanupLeavesWhatNoRunMade(t *testing.T) {
 // commas and reads a double quote as a quoting mark, so a run whose own directory's path holds
 // either, or is too long for a socket, puts its socket under the short base.
 func TestTheSocketDirectoryIsOneThatPostgresReadsAsOne(t *testing.T) {
+	t.Parallel()
 	short := filepath.Join(repackSocketBase, repackSocketPrefix+"0123")
 	for temporary, want := range map[string]string{
 		"/scratch":                               "/scratch/" + repackRunPrefix + "0123/socket",
