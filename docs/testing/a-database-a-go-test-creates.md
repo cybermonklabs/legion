@@ -91,8 +91,8 @@ When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the te
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).
-The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause and the held time a BM25 counts fill batch answers.
-On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key and the time a BM25 counts fill batch answers it held the shared lock (`fillBM25CountsBatch`).
+The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause and the held time that a BM25 counts fill batch and a search items worker batch answer.
+On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key and the time that a BM25 counts fill batch and a search items worker batch answer they held the shared lock (`fillBM25CountsBatch`, `drainSearchItemsQueueBatch`).
 No test waits out the key's pauses on the real clock.
 Where several runners wait for the key at once, the test moves the fake past their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the restore of a failed concurrent build's settings runs on the same clock, and a move past it ends the restore and fails the boot; a migration that succeeded restores with no bound.
 The store's runner runs under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up, keeps production's 5 s.
@@ -121,8 +121,11 @@ Each binary writes one line to stderr for the template: `storetest: Open's templ
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
 A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
 The listener's `TestMain` requests lazy templates so parts that open no database build no template.
-The multi-process target sets `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
+The multi-process target and the live-server targets (`_LIVE_TESTS` in `cmd/dispatch/BUILD.bazel`) set `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
+
+Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
+There a run that finds no template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never makes one; `go test -list` skips the check.
 
 A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.

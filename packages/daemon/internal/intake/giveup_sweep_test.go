@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -182,24 +183,28 @@ func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
 
 func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	spec.NakDelay = time.Second
-	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
+	for _, scoped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoped_nats_intake=%t", scoped), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			js := testnats.JetStream(t)
+			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+			spec := consumerSpec(&lockedBuffer{})
+			spec.NakDelay = time.Second
+			spec.Scoped = scoped
+			consumers := openIntake(t, js, pool, spec)
+			defer runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))()
+			sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
+			github := githubConsumerName(spec.Project)
+			waitOpenFailures(t, pool, github, sent.Sequence)
+			if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}); err != nil {
+				t.Fatalf("SetRepositories: %v", err)
+			}
+			assertAcknowledgedThrough(t, stream, github, sent)
+			testwait.Eventually(t, "the open failure deleted", func() bool {
+				_, found := intakeRecordOf(t, pool, github, sent.Sequence)
+				return !found
+			})
+		})
 	}
-	defer runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))()
-	sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
-	github := githubConsumerName(spec.Project)
-	waitOpenFailures(t, pool, github, sent.Sequence)
-	if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}); err != nil {
-		t.Fatalf("SetRepositories: %v", err)
-	}
-	assertAcknowledgedThrough(t, stream, github, sent)
-	testwait.Eventually(t, "the open failure deleted", func() bool {
-		_, found := intakeRecordOf(t, pool, github, sent.Sequence)
-		return !found
-	})
 }

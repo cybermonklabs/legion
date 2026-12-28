@@ -16,13 +16,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// referencesAccessConcurrentReads is how many of the comparison's read pairs are in flight at once:
-// each pair is two independent GETs, and sent one at a time they hold the test past a case's
-// 60-second cap (docs/testing/running-tests-with-bazel.md, "Case time caps").
 const referencesAccessConcurrentReads = 4
 
 type referencesAccessClient struct{ handler http.Handler }
@@ -60,37 +56,34 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // not read, and each is sent its own world's whole reads, paired by name: every form of a read as the
 // second reader, one form for each node as the first, and those of X as the third. Each answer
 // of the second reader, normalized by its world, must be the same on both databases; the third
-// reader's answers 403 on both; and a read must not err alike on both. The first reader may read every row, so her
-// answers on the two databases differ: the comparison of hers must fail, or the normalizer erases a
-// difference.
+// reader's answers 403 on both; and a read must not err alike on both. The first reader may read
+// every row, so her answers on the two databases differ: the comparison of hers must fail, or the
+// normalizer erases a difference. To stay within the 60 s of a small target, four reads go at a time
+// and each connection keeps the plan of a statement (planCacheStore), except that of a read of more
+// than 100 blocks.
 //
-//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+//nolint:paralleltest // its pairs of reads already run side by side (referencesAccessConcurrentReads) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
 	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool {
-		return read.Readable && !read.Backlinks && comparedOrOneControlForm(read, "X")
+		return read.Readable && !read.Backlinks
 	})
 	referencesAccessTimestampSwap(t, full.world, full.client)
 }
 
 // TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead is Part 1 of
-// c-access with a private project, over the backlinks read of each issue in each of its forms. Each
-// answer of the second reader and of the third must be the same on both databases, and the second
-// reader's reads must hold every readable row.
+// c-access with a private project, over the backlinks read of each issue: whole and by relation, and
+// of each but Y by its counts and by windows of one row too, a request for each offset. Each answer
+// of the second reader and of the third must be the same on both databases, and the second reader's
+// reads must hold every readable row.
 //
-//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+//nolint:paralleltest // its pairs of reads already run side by side (referencesAccessConcurrentReads) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
-	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool {
-		return read.Backlinks && comparedOrOneControlForm(read, "")
-	})
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
+	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Backlinks })
 	requireReadableRows(t, full)
 }
 
-// requireReadableRows holds the second reader's whole read and backlinks read of X, and of Y, to
-// every row that links to the issue and that this reader may read. The comparison cannot tell a row
-// that both databases leave out. The whole read names a comment, an ask or a message by its block and
-// the backlinks read by itself, and the label stands in both.
 func requireReadableRows(t *testing.T, full referencesAccessArm) {
 	t.Helper()
 	reads := map[string]apitest.ReferencesAccessRead{}
@@ -124,12 +117,10 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 // form for each node as the first reader shows that the seed holds it, and the reads of one node as
 // the third show the refusal, which the route answers before it looks for a node.
 //
-//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+//nolint:paralleltest // its pairs of reads already run side by side (referencesAccessConcurrentReads) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
-	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool {
-		return !read.Readable && comparedOrOneControlForm(read, "P3")
-	})
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
+	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return !read.Readable })
 }
 
 // TestEachReferencesAnswerIsItsAnswerWithoutTheItemsAnotherReserved is Part 1 of c-access with no
@@ -137,23 +128,10 @@ func TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds(t *tes
 // reservation decides: one database holds her reserved constraint, lens and finding and the other
 // does not, and each answer of the second reader must be the same on both.
 //
-//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+//nolint:paralleltest // its pairs of reads already run side by side (referencesAccessConcurrentReads) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestEachReferencesAnswerIsItsAnswerWithoutTheItemsAnotherReserved(t *testing.T) {
 	full, without := referencesAccessArms(t, apitest.SeedReferencesAuthorHalf, apitest.SeedReferencesAuthorHalfWithout)
-	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return comparedOrOneControlForm(read, "") })
-}
-
-func comparedOrOneControlForm(read apitest.ReferencesAccessRead, refusedNode string) bool {
-	oneFormOfANode := read.Header == nil && strings.HasPrefix(read.Path, "/api/v1/references?to=")
-	oneFormOfAnIssue := read.Header == nil && strings.HasSuffix(read.Path, "/references")
-	refusedBeforeItsNodeIsRead := read.Login == apitest.ReferencesAccessThirdReader && !read.Backlinks
-	switch {
-	case read.Login == apitest.ReferencesAccessFirstReader:
-		return oneFormOfANode || oneFormOfAnIssue
-	case refusedBeforeItsNodeIsRead:
-		return strings.Contains(read.Name, "="+refusedNode+" as ")
-	}
-	return true
+	compareReferencesAccess(t, full, without, func(apitest.ReferencesAccessRead) bool { return true })
 }
 
 func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccessWorld, client apitest.Client) {
@@ -221,13 +199,6 @@ func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccess
 	t.Fatal("the X read has no spec attachment for the timestamp substitution")
 }
 
-func seedReferencesAccessWithout(
-	t testing.TB, client apitest.Client, database apitest.ReferencesAccessDatabase, full *apitest.ReferencesAccessWorld,
-) *apitest.ReferencesAccessWorld {
-	t.Helper()
-	return apitest.SeedReferencesAccessWithout(t, client, database, full, graphstore.Write)
-}
-
 type referencesAccessArm struct {
 	world  *apitest.ReferencesAccessWorld
 	client referencesAccessClient
@@ -247,9 +218,8 @@ func referencesAccessArms(
 	return full, without
 }
 
-// referencesAccessServer serves a database over connections that keep the plan of each statement. A
-// read sends about 20 statements, and on a seed of a few rows PostgreSQL spends the read's time
-// planning them. An answer does not depend on the plan.
+// Each connection plans each statement for itself, so the pool holds two, the fewest that serve
+// every caller (store's pool.go).
 func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, referencesAccessClient) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -268,10 +238,15 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 	}
 	type readPair struct{ full, without apitest.ReferencesAccessRead }
 	var pairs []readPair
+	sent := map[string]bool{apitest.ReferencesAccessFirstReader: false, apitest.ReferencesAccessSecondReader: false}
+	controlled := map[string]bool{}
 	for _, read := range full.world.Reads() {
-		if !compares(read) {
+		compared := compares(read)
+		sent[read.Login] = sent[read.Login] || compared
+		if !compared {
 			continue
 		}
+		controlled[read.Of] = controlled[read.Of] || read.Login == apitest.ReferencesAccessFirstReader
 		other, ok := paired[read.Name]
 		if !ok {
 			t.Errorf("%s: the world without the second reader's rows sends no read of that name", read.Name)
@@ -280,12 +255,26 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 		delete(paired, read.Name)
 		pairs = append(pairs, readPair{read, other})
 	}
+	for _, reader := range slices.Sorted(maps.Keys(sent)) {
+		if !sent[reader] {
+			t.Errorf("%s sends none of the reads compared here", reader)
+		}
+	}
+	for _, of := range slices.Sorted(maps.Keys(controlled)) {
+		if !controlled[of] {
+			t.Errorf("the first reader sends no read of %s, so a wrong address would answer alike on both databases", of)
+		}
+	}
 	type answers struct {
 		fullStatus, withoutStatus int
 		fullAnswer, withoutAnswer []byte
 	}
 	answered := make([]answers, len(pairs))
-	next := make(chan int)
+	next := make(chan int, len(pairs))
+	for index := range pairs {
+		next <- index
+	}
+	close(next)
 	var readers sync.WaitGroup
 	for range referencesAccessConcurrentReads {
 		readers.Go(func() {
@@ -297,11 +286,10 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 			}
 		})
 	}
-	for index := range pairs {
-		next <- index
-	}
-	close(next)
 	readers.Wait()
+	if slices.ContainsFunc(answered, func(pair answers) bool { return pair.fullStatus == 0 || pair.withoutStatus == 0 }) {
+		t.Fatal("a read failed before its answer, so the two databases are not compared")
+	}
 	differs, firstReaderReads, firstReaderDiffers := map[string]string{}, 0, 0
 	for index, pair := range pairs {
 		read := pair.full

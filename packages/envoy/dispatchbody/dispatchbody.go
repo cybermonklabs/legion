@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
@@ -33,8 +32,4 @@ const MaxBlockIDBytes = text.MaxBlockIDBytes
 
 func BlockIDHoldsControl(id string) bool {
 	return strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || r >= 0x7f && r <= 0x9f })
-}
-
-func LineFeeds(body string) string {
-	return pmdoc.LineFeeds(body)
 }

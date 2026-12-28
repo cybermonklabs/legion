@@ -28,6 +28,7 @@ tool_harness_test(
         "lib/daemon-release-gate-read-developer-box.sh",
         "lib/daemon-release-gate-read-image-clients.sh",
         "lib/daemon-release-gate-read-vm-hub.sh",
+        "scoped-daemon-proof.py",
     ],
     tags = ["block-network"],
     tools = [
@@ -828,6 +829,25 @@ sh_binary(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+tool_harness_test(
+    name = "release_source_test",
+    size = "small",
+    src = "release-source.test.sh",
+    data = [
+        "release-install-tar.sh",
+        "release-source.sh",
+        "//bazel/bun:check-optional-packages.mjs",
+        "//bazel/bun:testdata/registry.mjs",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "git",
+        "tar",
+    ],
+)
+
 filegroup(
     name = "dispatch_release_recipe",
     srcs = DISPATCH_RELEASE_RECIPE_FILES.values(),
@@ -837,6 +857,9 @@ filegroup(
 [
     dispatch_release_build(
         name = "dispatch_%s_release" % build,
+        # That release compiles go-pgquery's parser from WebAssembly at each start, for about 1.5 s of
+        # CPU; with this tag the same module links the C parser.
+        cgo_gotags = ["pgquery_cgo"] if build == "base" else [],
         commit = PINS[pin],
         recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,
@@ -900,7 +923,7 @@ sh_binary(
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
-        "//packages/envoy/internal/dispatch/inbox:__pkg__",
+        "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
