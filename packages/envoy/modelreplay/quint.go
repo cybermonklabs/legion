@@ -237,6 +237,11 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 		t.Fatalf("model replay unavailable: invalid Quint run options: %+v", opts)
 	}
 	q.env = q.environment()
+	if names, set := os.LookupEnv(TraceArchivesEnv); set {
+		if traces, found := q.archived(t, names, opts); found {
+			return traces
+		}
+	}
 	if cache := os.Getenv(TraceCacheEnv); cache != "" {
 		return q.cached(t, cache, opts)
 	}

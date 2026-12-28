@@ -2,8 +2,57 @@ load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//packages/envoy/modelreplay:traces.bzl", "quint_trace_archive")  # keep
 
 workspace_sources(name = "tree")
+
+_MODEL = "tests/models/role-epoch/role_epoch.qnt"
+
+# keep
+filegroup(
+    name = "model_traces",
+    testonly = True,
+    srcs = [
+        quint_trace_archive(
+            name = "model_traces_replay_" + seed,
+            srcs = ["//tests/models:role-epoch/role_epoch.qnt"],
+            main = _MODEL,
+            samples = 25,
+            seed = seed,
+            steps = 30,
+            traces = 25,
+        )
+        for seed in [
+            "0x7348",
+            "0x6722",
+        ]
+    ] + [
+        quint_trace_archive(
+            name = "model_traces_%s_%s" % (
+                fault or "model",
+                seed,
+            ),
+            srcs = ["//tests/models:role-epoch/role_epoch.qnt"],
+            main = _MODEL,
+            patch = "//tests/models:role-epoch/faults/%s.patch" % fault if fault else None,
+            samples = 200,
+            seed = seed,
+            steps = 30,
+            traces = 200,
+        )
+        for fault in [
+            None,
+            "destination-keeps-stale-epoch",
+            "destination-skips-check",
+            "restore-without-raise",
+        ]
+        for seed in [
+            "0x7348",
+            "0x6722",
+            "0x7055",
+        ]
+    ],
+)
 
 go_test(
     name = "roleepoch_test",
@@ -13,6 +62,7 @@ go_test(
         "role_epoch_replay_test.go",
     ],
     data = [
+        ":model_traces",  # keep
         "//:bazel_pins",  # keep
         "//tests/models:manifest.json",  # keep
         "//tests/models:role-epoch/README.md",  # keep
@@ -21,6 +71,7 @@ go_test(
         "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
         "//tests/models:role-epoch/role_epoch.qnt",  # keep
     ],
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)"},  # keep
     shards = 2,  # keep
     shared_inner = True,  # keep
     tools = ["quint"],  # keep
@@ -59,6 +110,7 @@ with_tools_test(
         "role-epoch",
     ],
     data = _REPLAY.data + [
+        ":model_traces",
         ":roleepoch_test_inner",
         ":test_files",
         "//:bazel_pins",
@@ -73,14 +125,17 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    env = _REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
-        "binary": "$(rlocationpath :roleepoch_test_inner)",
-        "import_path": "github.com/sjawhar/envoy/modelreplay/roleepoch",
-        "model": "role-epoch",
-        "module": "packages/envoy",
-        "package": "./modelreplay/roleepoch",
-        "test2json": "$(rlocationpath //bazel/go:test2json)",
-    })},
+    env = _REPLAY.env | {
+        "LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)",
+        "MODELS_GO_TEST_BINARY": json.encode({
+            "binary": "$(rlocationpath :roleepoch_test_inner)",
+            "import_path": "github.com/sjawhar/envoy/modelreplay/roleepoch",
+            "model": "role-epoch",
+            "module": "packages/envoy",
+            "package": "./modelreplay/roleepoch",
+            "test2json": "$(rlocationpath //bazel/go:test2json)",
+        }),
+    },
     tags = [
         "block-network",
         "cpu:16",

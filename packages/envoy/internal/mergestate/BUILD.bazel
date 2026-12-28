@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//packages/envoy/modelreplay:traces.bzl", "quint_trace_archive")  # keep
 
 go_library(
     name = "mergestate",
@@ -174,6 +175,38 @@ with_tools_test(
     ],
 )
 
+_CHECKS = "tests/models/stall-notice-envoy/stall_notice_envoy_checks.qnt"
+
+_NAMESPACE = "tests/models/stall-notice-envoy/namespace_replay.qnt"
+
+# keep
+filegroup(
+    name = "model_traces",
+    testonly = True,
+    srcs = [
+        quint_trace_archive(
+            name = "model_traces_" + module,
+            srcs = ["//tests/models:stall_notice_envoy"],
+            main = main,
+            module = module,
+            samples = samples,
+            seed = "0x51a7",
+            steps = steps,
+            traces = traces,
+        )
+        for module, main, traces, samples, steps in [
+            ("stall_notice_envoy_delivery_replay", _CHECKS, 1, 1, 27),
+            ("stall_notice_envoy_lifetime_replay", _CHECKS, 1, 1, 28),
+            ("stall_notice_envoy_compacted_confirmation_replay", _CHECKS, 1, 1, 23),
+            ("stall_notice_envoy_unread_expiry_replay", _CHECKS, 1, 1, 17),
+            ("stall_notice_envoy_conformance", _CHECKS, 4, 40, 80),
+            ("stall_notice_envoy_claim_clock_replay", _CHECKS, 1, 1, 6),
+            ("stall_notice_envoy_namespace_single", _NAMESPACE, 1, 1, 10),
+            ("stall_notice_envoy_namespace_ambiguous", _NAMESPACE, 1, 1, 10),
+        ]
+    ],
+)
+
 _GO_REPLAY = model_go_case_cap(
     "formal_model_stall_notice_envoy_go_tests",
     "//bazel/casecap/fragments:packages/envoy/internal/mergestate/formal_model_stall_notice_envoy_go_tests.tsv",
@@ -193,6 +226,7 @@ with_tools_test(
     ],
     data = _GO_REPLAY.data + [
         ":mergestate_test_inner",
+        ":model_traces",
         ":test_files",
         "//bazel/go:test2json",
         "//tests/models:model_reads",
@@ -200,15 +234,18 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 300,
-    env = _GO_REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
-        "binary": "$(rlocationpath :mergestate_test_inner)",
-        "import_path": "github.com/sjawhar/envoy/internal/mergestate",
-        "model": "stall-notice-envoy",
-        "module": "packages/envoy",
-        "package": "./internal/mergestate",
-        "run": anchored(MODEL_TESTS),
-        "test2json": "$(rlocationpath //bazel/go:test2json)",
-    })},
+    env = _GO_REPLAY.env | {
+        "LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)",
+        "MODELS_GO_TEST_BINARY": json.encode({
+            "binary": "$(rlocationpath :mergestate_test_inner)",
+            "import_path": "github.com/sjawhar/envoy/internal/mergestate",
+            "model": "stall-notice-envoy",
+            "module": "packages/envoy",
+            "package": "./internal/mergestate",
+            "run": anchored(MODEL_TESTS),
+            "test2json": "$(rlocationpath //bazel/go:test2json)",
+        }),
+    },
     tags = [
         "block-network",
         "cpu:16",
