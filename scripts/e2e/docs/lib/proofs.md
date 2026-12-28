@@ -14,7 +14,7 @@ The target hands the script each of these instead, so the run builds nothing and
 
 | input | how the target hands it |
 | :--- | :--- |
-| the driver | `//packages/daemon/internal/daemon:rig_binary`, in `LEGION_E2E_DRIVER` |
+| the driver | `//packages/daemon/internal/daemon:rig_binary`, in `LEGION_E2E_DRIVER`; it is linked with an order of the API contract entries: those of `owner_order.txt` in the order `main` merged them, then the others by id (`packages/daemon/internal/daemon/owner_order.bzl`) |
 | the broker | `nats-server` 2.15.4, the release `packages/envoy` pins (`//bazel/tools:nats_server_2_15_4`), in `LEGION_E2E_NATS_BIN` |
 | the broker's address | `//packages/envoy/internal/testnats/cmd/loopbackhost`, in `LEGION_E2E_LOOPBACKHOST` |
 | the Envoy commands its driver starts | Bazel's test builds of only the commands that proof's driver starts (`_DAEMON_PROOF_ENVOY`: Dispatch, the listener, fixturebuckets), in testbuild's `LEGION_TEST_BUILD_*`; testbuild refuses any other it starts |

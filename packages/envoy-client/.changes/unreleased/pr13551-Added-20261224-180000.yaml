@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  EnvoyClientConfig.retryDelayMs sets the window of a failed listener call's retry wait in place of
+  LISTENER_CALL_RETRY_DELAY_MS, so a test that does not measure that wait can shorten it. A client
+  that leaves it unset still waits 125–250 ms before its second attempt.
+time: 2026-12-24T18:00:00Z
+custom:
+  Issue: pr13551
