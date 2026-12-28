@@ -2,14 +2,19 @@ kind: Added
 body: |-
   Claude Code and Codex sessions send their to-do list and their subagents to the live agent view,
   as a whole `plan` frame and a whole `subagents` frame on each change, and both again after each
-  replay the session answers. A Claude Code session's list comes from its task tools or TodoWrite,
-  and shows only when Claude Code gives the model a to-do tool: on older models, or when
-  `CLAUDE_CODE_ENABLE_TODO_TOOLS` is set. A Codex session's list comes from `update_plan`. Codex
-  runs its current models in Code Mode, the default model included, where `update_plan` runs only
-  inside the script, so most Codex sessions show their subagents and no to-do list; only a session
-  outside Code Mode shows one. A subagent that a host saw start before the host started shows as
-  incomplete until its end is recorded; an interrupted or denied subagent, and one still running
-  when the host stops, shows as incomplete. A subagent that SendMessage resumes runs again.
+  replay the session answers. With default settings, a Codex session and a Claude Code session on a
+  model newer than Opus 4.7 show their subagents and no to-do list: Codex 0.174.0 offers
+  `update_plan` only with `[tools.update_plan] enabled = true`, which Legion does not set, and in
+  Code Mode a plan leaves no structured record; Claude Code offers its task tools only on Opus 4.7,
+  Sonnet 4.6, Haiku 4.5 and earlier models, or when `CLAUDE_CODE_ENABLE_TODO_TOOLS` is set. Where a
+  list shows, a Claude Code session's comes from its task tools or TodoWrite, and a task that a
+  Claude Code subagent creates or closes does not show until the main agent reads the list again
+  with TaskList; a Codex session's comes from `update_plan`. A subagent that a host saw start before
+  the host started shows as incomplete until its end is recorded; an interrupted or denied
+  subagent, and one still running when the host stops, shows as incomplete; a Codex subagent whose
+  turn errors shows as failed. A subagent that SendMessage, resume_agent or followup_task gives more
+  work runs again, except a Codex follow-up in Code Mode, which the rollout does not tell apart from
+  a message. A local command such as /context starts no turn.
 time: 2026-12-28T22:48:12Z
 custom:
   Issue: LINUX-2501
