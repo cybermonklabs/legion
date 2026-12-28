@@ -262,14 +262,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
-// fallback copies behind an earlier event. These
-// gauges omit owner labels because owner keys are private and unbounded.
-//
-// A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
-// its owner, the earlier event and its publish_error. Each failed attempt to publish that earlier
-// event logs dispatch outbox: publish event at ERROR.
+// A mention waits behind an earlier event of its owner that its recipient may take first, until
+// model.IntentMaxRetryAge at the latest. Each failed attempt to publish that earlier event logs
+// dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
 // readable documents made without a version guard. Dispatch accepts them until every deployed
@@ -306,6 +301,17 @@
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
+//
+// envoy_dispatch_priorities_request_duration_seconds{api, form, code} is a histogram of the
+// server's time for each priorities read, from the route taking the request to the end of its
+// answer's last write, or to its handler's return where it wrote nothing. api is v1 or v2, the
+// version whose route served the read. form is summary or full, the read the handler chose before
+// it read: summary for GET /api/v1/priorities?summary=true and for GET /api/v2/priorities with
+// limit=0 and no include=fault_issues, full for every other. code is the status class of the
+// answer: 4xx for a request its client closed, 5xx for a handler that panicked. A read that fails
+// is timed under the form it tried. A request whose handler noted no form, which is every other
+// route and a priorities read refused before it chose one, adds nothing. Its bounds are
+// metrics.LimitBuckets, from 5 ms to 60 s, with 300 ms among them.
 //
 // envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
 // caller kind: person, session, token or address. It has no series for an individual caller.
