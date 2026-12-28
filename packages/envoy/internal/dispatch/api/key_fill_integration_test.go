@@ -71,20 +71,20 @@ func setKeyFillPace(t *testing.T, database *store.Store, pace FillPacing) {
 	seedExec(t, database, "the key fill's pace", `update key_fill_control set duty = $1, wal_bytes_per_second = $2`, pace.Duty, pace.WALBytesPerSecond)
 }
 
-func pauseAfterFirstHandoffs(t *testing.T, database *store.Store) {
+func stopAfterFirstHandoffs(t *testing.T, database *store.Store, control string) {
 	t.Helper()
-	seedExec(t, database, "a pause that commits with the first batch of handoffs", `
+	seedExec(t, database, "a change of the control that commits with the first batch of handoffs", `
 		create table key_fill_batches (place bigint generated always as identity, next_block bigint not null, filled bigint not null);
-		create function pause_after_first_batch() returns trigger language plpgsql as $$
+		create function stop_after_first_batch() returns trigger language plpgsql as $$
 		begin
 			insert into public.key_fill_batches (next_block, filled) values (new.next_block, new.filled);
 			if (select count(*) from public.key_fill_batches) = 1 then
-				update public.key_fill_control set paused = true;
+				update public.key_fill_control set `+control+`;
 			end if;
 			return null;
 		end $$;
-		create trigger pause_after_first_batch after update on key_fills
-			for each row when (new.table_name = 'handoffs') execute function pause_after_first_batch()`)
+		create trigger stop_after_first_batch after update on key_fills
+			for each row when (new.table_name = 'handoffs') execute function stop_after_first_batch()`)
 }
 
 func plantUnkeyedHandoffs(t *testing.T, database *store.Store) {
@@ -183,7 +183,7 @@ func TestAKeyFillPausedPartWayStopsAtItsBatchAndGoesOnFromThere(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	plantUnkeyedHandoffs(t, database)
-	pauseAfterFirstHandoffs(t, database)
+	stopAfterFirstHandoffs(t, database, `paused = true`)
 	setKeyFillPace(t, database, unpacedKeyFill)
 	fake := clocktest.New(fillClockStart)
 	returned, _ := startKeyFill(t, database, fake)
@@ -220,6 +220,51 @@ func TestAKeyFillPausedPartWayStopsAtItsBatchAndGoesOnFromThere(t *testing.T) {
 		t.Errorf("the resumed fill counted %d handoffs and keyed %d, done=%t; want each of the %d once", filled, keyed, done, unkeyedHandoffs)
 	}
 	requireKeyFillsDone(t, database, "after the resumed fill finished", true)
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAKeyFillWhoseWatchEndsStopsAtItsBatchUntilItIsWatchedAgain(t *testing.T) {
+	database := storetest.Open(t)
+	plantUnkeyedHandoffs(t, database)
+	setKeyFillPace(t, database, unpacedKeyFill)
+	watch := func(until string) {
+		t.Helper()
+		seedExec(t, database, "the key fill's watch", `update key_fill_control set watched_until = `+until)
+	}
+	watch(`now() + interval '30 minutes'`)
+	stopAfterFirstHandoffs(t, database, `watched_until = now() - interval '1 second'`)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(fillClockStart)
+	returned, _ := startKeyFill(t, database, fake)
+	for try := range 3 {
+		if try != 0 {
+			fake.Set(fake.Armed()[0])
+		}
+		ended := keyFillReturned(t, "the fill whose watch ended to return, or to wait before it reads the control again", fake, returned)
+		if batches := countRows(t, database, `select count(*) from key_fill_batches`); ended || batches != 1 {
+			t.Fatalf("the background fill committed %d batches of handoffs, where its watch ended with the first, and returned=%t; want it to stop after the first", batches, ended)
+		}
+	}
+	said := 0
+	for _, record := range records.Records() {
+		if strings.Contains(record.Message, "its watch has ended") {
+			said++
+		}
+	}
+	if said != 1 {
+		t.Errorf("over three reads of the control the fill has said %d times that its watch has ended, want once", said)
+	}
+	requireKeyFillsDone(t, database, "part way through the fill", false)
+
+	watch(`now() + interval '30 minutes'`)
+	fake.MoveAtEachArm(t)
+	testwait.Receive(t, "the fill to finish once it is watched again", returned)
+	if keyed := keyedHandoffs(t, database); keyed != unkeyedHandoffs {
+		t.Errorf("the fill gave %d handoffs their key once it was watched again, want %d", keyed, unkeyedHandoffs)
+	}
+	watch(`now() - interval '1 second'`)
+	requireKeyFillsDone(t, database, "after the watch of the finished fill has ended", true)
 }
 
 func keyFillsFirstWait(t *testing.T, database *store.Store, fake *clocktest.Fake, returned <-chan struct{}) time.Duration {
@@ -310,7 +355,7 @@ func TestTheKeyFillWaitsForTheWriteAheadLogItsBatchWrote(t *testing.T) {
 func TestAPausedKeyFillSaysSoOnceForEachPause(t *testing.T) {
 	database := storetest.Open(t)
 	plantUnkeyedHandoffs(t, database)
-	pauseAfterFirstHandoffs(t, database)
+	stopAfterFirstHandoffs(t, database, `paused = true`)
 	setKeyFillPaused(t, database, true)
 	setKeyFillPace(t, database, unpacedKeyFill)
 	records := &logtest.Recorder{}

@@ -81,6 +81,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 			slices.Sort(added)
 			for _, column := range []string{
 				"key_fill_control.paused", "key_fill_control.duty", "key_fill_control.wal_bytes_per_second",
+				"key_fill_control.watched_until", "key_fill_control.first_started_at", "key_fill_control.size_at_first_start",
 				"key_fills.table_name", "agent_sessions.id", "agent_sessions.seen_before", "search_records.maker_key",
 				"search_opened_hits.filter_projects_truncated", "session_titles.writer_actor",
 				"message_deliveries.error_author", "comment_deliveries.error_author",

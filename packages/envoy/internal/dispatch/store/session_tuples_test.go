@@ -477,23 +477,33 @@ func TestTheSessionWorkerWaitsForTheKeyFillWhileEverythingIsPublic(t *testing.T)
 		{"while the fill is at another table", `insert into key_fills (table_name, started_at) values ('messages', now())`},
 		{"while the fill is paused at graph_tuples", `with reached as (insert into key_fills (table_name, started_at) values ('graph_tuples', now()))
 			update key_fill_control set paused = true`},
+		{"while the watch of the fill has ended at graph_tuples", `update key_fill_control set paused = false, watched_until = now() - interval '1 second'`},
 	} {
 		changeRow(t, database, each.change)
 		if steps := drain(); steps != 0 || !sessionTupleMarked(t, database, "waits") || links() != stored {
 			t.Errorf("%s the worker took %d steps, the mark is there: %t, and the links are as stored: %t; want no step, the mark and no link written", each.when, steps, sessionTupleMarked(t, database, "waits"), links() == stored)
 		}
 	}
-	changeRow(t, database, `update key_fill_control set paused = false`)
+	changeRow(t, database, `update key_fill_control set watched_until = now() + interval '30 minutes'`)
 	if steps := drain(); steps == 0 || sessionTupleMarked(t, database, "waits") {
-		t.Errorf("once the fill is at graph_tuples the worker took %d steps and the mark is there: %t, want it gone", steps, sessionTupleMarked(t, database, "waits"))
+		t.Errorf("once the fill is watched at graph_tuples the worker took %d steps and the mark is there: %t, want it gone", steps, sessionTupleMarked(t, database, "waits"))
 	}
 	requireSessionTupleProject(t, database, "waits", "ALPHA")
 
 	changeRow(t, database, `update key_fills set done_at = now()`)
+	changeRow(t, database, `update key_fill_control set watched_until = now() - interval '1 second'`)
 	sessionTupleSeed(t, database, "later", 201, 0, 0)
 	sessionTupleUse(t, database, "later", "ALPHA")
+	if steps := drain(); steps != 0 || !sessionTupleMarked(t, database, "later") {
+		t.Errorf("with another fill left to do and its watch ended the worker took %d steps and the later mark is there: %t, want no step and the mark", steps, sessionTupleMarked(t, database, "later"))
+	}
+	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step
+		on conflict (table_name) do nothing`, keyFillSteps())
 	if steps := drain(); steps == 0 || sessionTupleMarked(t, database, "later") {
-		t.Errorf("after the end of the fill the worker took %d steps and the later mark is there: %t, want it gone", steps, sessionTupleMarked(t, database, "later"))
+		t.Errorf("after the end of every fill and of the watch the worker took %d steps and the later mark is there: %t, want it gone", steps, sessionTupleMarked(t, database, "later"))
+	}
+	if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
+		t.Errorf("KeyFillsDone answers %t (%v) after the end of every fill and of the watch, want true", done, err)
 	}
 }
 

@@ -32,7 +32,11 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 		fill: func(ctx context.Context) (int64, error) {
 			err := database.FillKeysInBackground(ctx, slog.Default(), c, wait)
 			if errors.Is(err, store.ErrKeyFillPaused) && !saidPaused {
-				slog.Info("dispatch: the key fill is paused; it runs once key_fill_control.paused is false")
+				if errors.Is(err, store.ErrKeyFillUnwatched) {
+					slog.Warn("dispatch: the key fill is paused because its watch has ended; it runs once key_fill_control.watched_until is null or in the future")
+				} else {
+					slog.Info("dispatch: the key fill is paused; it runs once key_fill_control.paused is false")
+				}
 				saidPaused = true
 			}
 			return 0, err
