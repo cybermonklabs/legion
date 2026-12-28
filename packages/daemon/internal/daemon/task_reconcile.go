@@ -870,6 +870,15 @@ func taskLifecycleStops(snapshot dispatch.WorkflowSnapshot, change intake.TaskIs
 	return change.RemovedLabel && !snapshot.Labeled || change.Parked && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage")
 }
 
+// missedEventSnapshot is the issue's snapshot as Dispatch showed it at one of its missed lifecycle
+// events: the event's status and whether it carried the legion label. The issue worker judges a
+// missed stop there (R36), not against a later snapshot that a direct return to work, or a relabel
+// with no todo, has moved on: neither resumes a stop.
+func missedEventSnapshot(snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) dispatch.WorkflowSnapshot {
+	snapshot.Status, snapshot.Labeled = fact.Status, fact.HandedOver
+	return snapshot
+}
+
 func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
 	local, err := store.ReadOnly(ctx, q.work.pool, "read the bound child before recovering its reopen", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, snapshot.Issue)
@@ -893,10 +902,10 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 // after that todo must hold it. Each missed event applies as its delivery would have applied it. It
 // reads the issue's log after the record's cursor through `through` and takes each event there at
 // its own event, in log order (R36):
-//   - the issue's own stop, a park or label removal the snapshot still shows, while no stop holds the
-//     issue, through the lifecycle at that event. Its mark, receipt and walk carry the source's own
-//     sequence, so a descendant that took that stop from its own notice and has resumed since keeps
-//     its run (stopNotTakenYet and the receipts);
+//   - the issue's own stop, a park or label removal judged on Dispatch's status and label at that
+//     event (missedEventSnapshot), while no stop holds the issue, through the lifecycle at that event.
+//     Its mark, receipt and walk carry the source's own sequence, so a descendant that took that stop
+//     from its own notice and has resumed since keeps its run (stopNotTakenYet and the receipts);
 //   - each issue.stopped notice another issue's stop wrote on it, as a delivered notice applies: only
 //     a readmission the daemon proved after the stop outdates it (settleStopReached). A stored move
 //     to todo proves no run, so it erases no notice before it;
@@ -961,10 +970,10 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 				return err
 			}
 			took = false
-		case !held && taskLifecycleStops(snapshot, life.Change):
+		case !held && taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
 			q.work.log.Info("issue worker: a stop the worker missed is taken at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
-			if _, err := q.applyLifecycleEvent(ctx, snapshot, life.Hint, life.Change, life.Issue); err != nil {
+			if _, err := q.applyLifecycleEvent(ctx, missedEventSnapshot(snapshot, life.Issue), life.Hint, life.Change, life.Issue); err != nil {
 				return err
 			}
 			if err := settle(); err != nil {
