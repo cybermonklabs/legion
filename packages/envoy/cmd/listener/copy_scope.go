@@ -47,6 +47,9 @@ func scopeDecides(stored bus.SessionMessage, scope string) bool {
 
 func (s copyScope) ownDirectMessage() (bool, error) {
 	named, err := directMessageSession(s.text.Event, s.text.Delivery)
+	if err == nil && named == "" {
+		named, err = directPostSession(s.text.Event, s.text.Delivery)
+	}
 	if err != nil || named == "" {
 		return false, err
 	}
