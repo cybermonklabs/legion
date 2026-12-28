@@ -87,7 +87,6 @@ func readCapturedAnswer(t *testing.T, dir, name string) capturedAnswer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// curl prints HTTP/2 without a minor version. Normalize only the parser's input.
 	if rest, ok := bytes.CutPrefix(capture, []byte("HTTP/2 ")); ok {
 		capture = append([]byte("HTTP/2.0 "), rest...)
 	}
@@ -144,8 +143,8 @@ func githubStandInOptions(t *testing.T, handle http.HandlerFunc) testServerOptio
 	}
 }
 
+//nolint:paralleltest // captureDefaultLog swaps the default logger (logtest.SetDefault).
 func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	const installation = "/api/v1/github/app-installation/acme/widgets"
 	t.Run("installation lookup without an App key", func(t *testing.T) {
 		handler := newTestHandler(t)
@@ -189,8 +188,6 @@ func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
 			plantedCheckRunRead(t, row.mint, row.upstreamStatus, row.status, row.code)
 		})
 	}
-	// These three captures are served as GitHub sent them, with no canary put into them: GitHub's
-	// own words are what no refusal and no log line may repeat.
 	for _, row := range []struct {
 		name, fixture string
 		words         []string
@@ -342,8 +339,6 @@ func plantedSourceAccess(t *testing.T) {
 	bootstrap, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, bootstrap, project)
 
-	// GitHub's client drops the body's message when it builds these sentinels, so the test injects
-	// the wrapped error at the transport.
 	base, err := url.Parse(options.githubAPIBase)
 	if err != nil {
 		t.Fatal(err)
@@ -425,8 +420,8 @@ func servePlantedListenerOutage(w http.ResponseWriter) {
 	fmt.Fprintf(w, `{"error":%q}`, plantedUpstreamText)
 }
 
+//nolint:paralleltest // captureDefaultLog swaps the default logger (logtest.SetDefault).
 func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	t.Run("broadcast recipient lookup", func(t *testing.T) {
 		var asked atomic.Bool
 		listener, _ := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
@@ -468,8 +463,6 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
 		message := refusalWithoutPlantedText(t, response, logged, http.StatusBadGateway, "ENVOY_UNSUBSCRIBE_FAILED")
-		// The listener client drops a non-200 unsubscribe body, and its own diagnostic is not the
-		// API's message either.
 		if strings.Contains(message, "POST /v1/interests/unsubscribe returned") {
 			t.Errorf("unsubscribe repeated the listener client's error: %q", message)
 		}
@@ -590,8 +583,8 @@ func (plantedShortBody) Read([]byte) (int, error) {
 	return 0, fmt.Errorf("%s: %w", plantedUpstreamText, io.ErrUnexpectedEOF)
 }
 
+//nolint:paralleltest // captureDefaultLog swaps the default logger (logtest.SetDefault).
 func TestAnUnreadableRequestBodyAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "BODY", "Read a body that cannot be read", "Before.\n")
 	uploads := "/api/v2/issues/" + issue.Key + "/artifacts"
@@ -754,8 +747,8 @@ func plantedListenerReplyRefusals(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // captureDefaultLog swaps the default logger (logtest.SetDefault).
 func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	const decideV1 = "/api/v1/credential-requests/rec1/approve"
 	const decideV2 = "/api/v2/credential-requests/rec1/state"
 	const listV1 = "/api/v1/credential-requests?approver=me"
@@ -840,7 +833,6 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 				t.Errorf("broker refusal message = %q, want %q", message, row.message)
 			}
 			body := decodeBody[map[string]any](t, response)
-			// A /api/v2 refusal is a problem: its four members of RFC 9457 come before code and error.
 			header := 0
 			if response.Header().Get("Content-Type") == apirefusal.ProblemContentType {
 				header = 4
@@ -884,8 +876,9 @@ func (s *failingHookLoad) Load(ctx context.Context, room string) (persistence.Lo
 
 // A test hook whose read of the document store fails answers one body whatever the store's error
 // said, and neither that body nor a log line holds the error's text.
+//
+//nolint:paralleltest // captureDefaultLog swaps the default logger (logtest.SetDefault).
 func TestATestHookFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	failing := &failingHookLoad{}
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		failing.VersionedStore = docs.NewPgVersioned(database)
@@ -909,8 +902,8 @@ func TestATestHookFailureAnswersAFixedMessage(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // captureDefaultLog swaps the default logger (logtest.SetDefault).
 func TestAnExternalLinkTakenNamesNoDatabaseText(t *testing.T) {
-	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	key := createTestIssue(t, handler, "TEST", "Add a link")
 	const requested = "https://github.com/acme/widgets/pull/9"
@@ -937,8 +930,8 @@ func TestAnExternalLinkTakenNamesNoDatabaseText(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // captureDefaultLog swaps the default logger (logtest.SetDefault).
 func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
-	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	t.Run("architecture source token mint", func(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /repos/acme/widgets/installation", serveInstallation77)
@@ -967,7 +960,6 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 			}
 			asked.Store(true)
 			w.Header().Set("Content-Type", "application/json")
-			// time's parse error quotes the value it could not parse.
 			fmt.Fprintf(w, `{"grants":[{"grant_id":"grant1","granted":"approval","names":["DB"],"created_at":%q}]}`, *createdAt.Load())
 		}))
 		testcleanup.Add(t, broker.Close)

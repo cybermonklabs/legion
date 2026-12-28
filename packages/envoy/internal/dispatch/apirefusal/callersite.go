@@ -7,10 +7,6 @@ import (
 	"strings"
 )
 
-// forwarders are the functions of other packages that write a refusal, or answer or log an error,
-// on behalf of their caller (Forwards), by the whole name the runtime gives each: its package's
-// path, its receiver and its name, so a function of another package or receiver that shares a
-// forwarder's short name is no forwarder.
 var forwarders = map[string]bool{}
 
 // Forwards registers fns, functions of the calling package that write a refusal, or answer or log
@@ -24,7 +20,6 @@ func Forwards(fns ...any) {
 	}
 }
 
-// packagePrefix starts the name of each function of this package, as the runtime names it.
 var packagePrefix = reflect.TypeFor[Form]().PkgPath() + "."
 
 // CallerFrame is the frame of the first caller outside this package and the forwarders: the

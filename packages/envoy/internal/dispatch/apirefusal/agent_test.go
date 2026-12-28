@@ -82,6 +82,7 @@ func TestAgentFrameBoundsTheEncodedEnvelope(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // each of its subtests swaps the default logger (recordLogs, logtest.SetDefault).
 func TestAgentRefusalRejectsCodesWithNoAgentName(t *testing.T) {
 	const canary = "credential-from-invalid-agent-refusal"
 	for _, row := range []struct {

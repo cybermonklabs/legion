@@ -1,6 +1,4 @@
 #!/usr/bin/env bun
-// Writes dispatch/reference/problems.md from the problem types envoy-dispatch prints: one heading
-// per code /api/v2 answers, the entry the `type` of a refusal under that code names.
 import { repoPaths } from "../repo-paths.ts";
 import { inline, writePage } from "./lib/markdown.ts";
 import { readTable } from "./lib/reference.ts";
@@ -15,10 +13,6 @@ const problemTypes = readTable(
   fields
 ) as ProblemType[];
 
-// A type is in the server's answers and in no page the link validator reads, so a type that named
-// another page or heading than its code's would build and send a reader nowhere. The heading's
-// anchor is its code in lower case: Starlight's slugger lowers a code's letters and keeps its
-// digits and underscores.
 const page = `${repoPaths.docs_site}${repoPaths.docs_base}/dispatch/reference/problems/`;
 const misnamed = problemTypes.flatMap(({ code, type }) => {
   const want = `${page}#${code.toLowerCase()}`;

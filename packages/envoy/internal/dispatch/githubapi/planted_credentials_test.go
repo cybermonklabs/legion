@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
+//nolint:paralleltest // captureProxyLog swaps the default logger (logtest.SetDefault).
 func TestATokenMintFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: captureProxyLog swaps the default logger (logtest.SetDefault).
 	const canary = "ghs_PLANTED00canary0123456789abcdef"
 	const path = Prefix + "repos/acme/web/pulls/711"
 	client, fake := newProxyRig(t)

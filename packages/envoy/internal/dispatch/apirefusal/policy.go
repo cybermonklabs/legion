@@ -16,8 +16,6 @@ const (
 	// ScopeLayer is a write by a layer outside the route's handler: a gate, the decoder, the keyed
 	// layer or the drain. It is the scope of a request that carries no handler mark.
 	ScopeLayer Scope = iota
-	// ScopeHandler is a write made inside the route's own handler call, by the handler or any
-	// helper it calls (WithHandlerScope).
 	ScopeHandler
 )
 
@@ -62,8 +60,6 @@ type RoutePolicy struct {
 	Report func(Violation)
 }
 
-// policyKey, handlerScopeKey and violationReportKey are the request-context keys of the route's
-// policy, of the mark of the handler's scope and of the request's own receiver of violations.
 type (
 	policyKey          struct{}
 	handlerScopeKey    struct{}
@@ -96,7 +92,6 @@ func InHandlerScope(ctx context.Context) bool {
 	return marked
 }
 
-// policyOfRequest is the policy r's context carries, or nil for no request or no policy.
 func policyOfRequest(r *http.Request) *RoutePolicy {
 	if r == nil {
 		return nil
@@ -105,7 +100,6 @@ func policyOfRequest(r *http.Request) *RoutePolicy {
 	return policy
 }
 
-// scopeOfRequest is the scope a write for r is made in.
 func scopeOfRequest(r *http.Request) Scope {
 	if r != nil && InHandlerScope(r.Context()) {
 		return ScopeHandler
@@ -113,8 +107,6 @@ func scopeOfRequest(r *http.Request) Scope {
 	return ScopeLayer
 }
 
-// checkDeclared holds the code written for r to the set of its route's policy for the scope the
-// write is made in, and reports one outside it. It changes nothing the writer answers.
 func checkDeclared(r *http.Request, code apicode.Code) {
 	policy := policyOfRequest(r)
 	if policy == nil {
@@ -138,8 +130,6 @@ func checkDeclared(r *http.Request, code apicode.Code) {
 		"route", policy.Route, "scope", scope.String(), "code", code.String())
 }
 
-// report hands violation to the receiver r's context carries (WithViolationReport) and to
-// policy's Report, and reports whether policy has a Report, which takes the place of the log line.
 func report(r *http.Request, policy *RoutePolicy, violation Violation) bool {
 	if receive, _ := r.Context().Value(violationReportKey{}).(func(Violation)); receive != nil {
 		receive(violation)

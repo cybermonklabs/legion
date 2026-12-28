@@ -94,7 +94,6 @@ func TestIsValidCodeShape(t *testing.T) {
 		{`ABC"`, false},
 		{"ÀBC", false},
 		{"ABÇ", false},
-		// KELVIN SIGN folds to a k, but is no upper-case ASCII letter.
 		{"\u212a", false},
 		{strings.Repeat("É", 32), false},
 		{strings.Repeat("A", 62) + "É", false},

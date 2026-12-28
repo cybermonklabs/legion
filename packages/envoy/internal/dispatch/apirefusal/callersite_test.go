@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-// writeError is a forwarder of this package's, which it registers (Forwards), so the walk passes
-// it when it names the site of a refusal.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code) {
 	apirefusal.Write(w, r, apirefusal.V1, code, "m")
 }
@@ -26,9 +24,6 @@ func Error(w http.ResponseWriter, r *http.Request, code apicode.Code) (line int)
 	return line + 1
 }
 
-// frameWriter keeps the frame the walk answers when a status is written to it. Its WriteHeader is
-// a forwarder this package registers, so that frame is the one the walk answers for whatever wrote
-// the status.
 type frameWriter struct {
 	http.ResponseWriter
 	frame runtime.Frame
@@ -43,8 +38,9 @@ func init() { apirefusal.Forwards(writeError, http.Error, (*frameWriter).WriteHe
 
 // A refusal's site is the caller of a forwarder its package registered, and the line of a function
 // that only shares a registered forwarder's short name, in another package.
+//
+//nolint:paralleltest // it swaps the default logger (recordLogs, logtest.SetDefault).
 func TestARefusalsSiteIsTheCallerOutsideTheWriters(t *testing.T) {
-	// Not parallel: it swaps the default logger (recordLogs, logtest.SetDefault).
 	records := recordLogs(t)
 	_, file, line, _ := runtime.Caller(0)
 	writeError(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), apicode.NoRoute)
@@ -76,9 +72,8 @@ func TestARefusalsSiteIsTheCallerOutsideTheWriters(t *testing.T) {
 func TestARegisteredFunctionIsAForwarder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		kind  string
-		write func(http.ResponseWriter, *http.Request)
-		// answered is the function whose frame the walk answers, nil where it is write's own.
+		kind     string
+		write    func(http.ResponseWriter, *http.Request)
 		answered any
 	}{
 		{"a function of this package it registered", func(w http.ResponseWriter, r *http.Request) { writeError(w, r, apicode.NotFound) }, nil},

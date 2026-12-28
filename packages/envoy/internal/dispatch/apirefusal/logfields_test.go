@@ -20,21 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// loop is an error that wraps another, which a test can make wrap itself.
 type loop struct{ next error }
 
 func (e *loop) Error() string { return "loop" }
 func (e *loop) Unwrap() error { return e.next }
 
-// sliceError is an error whose value cannot be compared or used as a map key.
 type sliceError struct{ parts []string }
 
 func (e sliceError) Error() string { return strings.Join(e.parts, ",") }
 func (e sliceError) Unwrap() error { return io.ErrUnexpectedEOF }
 
-// ownFields is an error type of the test's own that gives fields of its own
-// (apirefusal.RefusalLogFielder) beside text it was given, as a type of a package that calls
-// another system does.
 type ownFields struct {
 	text  string
 	pairs []any
@@ -45,7 +40,6 @@ func (e *ownFields) Error() string           { return e.text }
 func (e *ownFields) Unwrap() error           { return e.next }
 func (e *ownFields) RefusalLogFields() []any { return e.pairs }
 
-// fieldsOf is the pairs LogFields gives, by key.
 func fieldsOf(t *testing.T, fields []any) map[string]any {
 	t.Helper()
 	if len(fields)%2 != 0 {

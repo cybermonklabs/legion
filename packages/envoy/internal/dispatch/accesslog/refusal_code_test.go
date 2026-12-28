@@ -18,8 +18,9 @@ import (
 // layer that unwraps to the request's writer, and a note on a writer whose answer is not the
 // request's - a part of it, a buffer - names nothing; a holder of the answer is handed the name.
 // The line stays one line and the answer is the handler's own.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capture).
 func TestARefusalLineNamesItsCode(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through capture).
 	t.Run("the field follows the timings and the optional fields before it", func(t *testing.T) {
 		logged := capture(t)
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/NOPE-1", nil)
@@ -164,8 +165,6 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 	})
 }
 
-// answerPart is a member of the answer of the request whose writer is request (Part), which unwraps
-// to that writer too, so only its being a part keeps its notes off the request's line.
 type answerPart struct {
 	http.ResponseWriter
 	request http.ResponseWriter
@@ -174,8 +173,6 @@ type answerPart struct {
 func (p *answerPart) PartOf() http.ResponseWriter { return p.request }
 func (p *answerPart) Unwrap() http.ResponseWriter { return p.request }
 
-// answerHolder holds the answer of the request whose writer it wraps (RefusalHolder), which it
-// unwraps to too, so only its holding keeps a note it is handed off the request's line.
 type answerHolder struct {
 	http.ResponseWriter
 	held string

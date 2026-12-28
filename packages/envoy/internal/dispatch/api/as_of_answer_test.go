@@ -324,8 +324,9 @@ func progressTasks(read map[string]any) string {
 // A past-time answer refused for a member it may not leave out is logged by its route and the class
 // of its error, and never by the error's text, which can name a member of the answer
 // (logMisnamedAbsent).
+//
+//nolint:paralleltest // captureDefaultLog swaps the default logger (logtest.SetDefault).
 func TestAMisnamedPastTimeAnswerLogsNoErrorText(t *testing.T) {
-	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	logged := captureDefaultLog(t)
 	logMisnamedAbsent("GET /api/v1/issues/{key}", fmt.Errorf("member %s: %w", plantedCredential, context.Canceled))
 	logs := logged.String()

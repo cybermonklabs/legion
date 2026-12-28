@@ -55,13 +55,6 @@ type planted struct {
 	fired func(*testing.T) bool
 }
 
-// A results read whose read or write of Dispatch's database or read of GitHub fails logs that
-// failure by its error's fields (apirefusal.LogFields) and never by its text: each row plants a
-// marker in the text of the error one read or write of the results read meets, and the marker
-// reaches no log line and no answer, while that read's own line holds the error's fields. Each
-// plant also records that it fired, so a plant that no statement or request of the read meets
-// fails the row as a plant that did not fire, and not as a log line that is missing.
-//
 //nolint:paralleltest // it swaps the default logger (captureDefaultLog, logtest.SetDefault).
 func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 	for _, row := range []struct {

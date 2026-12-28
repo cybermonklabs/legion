@@ -29,8 +29,9 @@ var lineCode = regexp.MustCompile(` code=(\S+)(?: |$)`)
 // 413 replaces a refusal, a status change's refusal, INTERNAL for an as-of read the writer refuses
 // at its cut, and the name a peer's failed test hook answers. A success names none, and nor does a
 // read of several records answered 200 some of whose members their single reads refused.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rule := newRuleRig(t, true)
 	handler := rule.handler
 	parent := rule.file(t, "A parent the status change refuses", "in_progress", "")

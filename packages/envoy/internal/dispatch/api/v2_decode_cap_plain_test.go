@@ -47,17 +47,6 @@ var decodeCapRefusals = map[string][]tourRefusal{
 	},
 }
 
-// A write of an /api/v2 row into a live document whose history the write would carry past the
-// items ygo decodes in one update answers the refusal its row declares (documentPastSizeBoundRefusal).
-// Each step of decodeCapRefusals is the first route tour step of its row with a Change that fills
-// the document the row writes to the decode cap, and its one answer is held to what the route
-// tour's refusals are held to: the code and its listing in the operation's x-refusal-codes and
-// responses (holdRefusalAnswer), and no refusal written with a code the row does not declare
-// (sendHeld). It runs apart from the route tour, alone and without the race detector, and closes
-// each step's room when the step ends. An edit's step holds its document's room open in a
-// browser's socket: with no room open, an edit past the decode cap rebuilds the document's history
-// and is answered 200.
-//
 //nolint:paralleltest // each step's document holds about a million CRDT items, in its room and in the write's fork.
 func TestAV2WritePastTheDecodeCapAnswersTheRefusalItsRowDeclares(t *testing.T) {
 	tour := newRouteTour(t)
