@@ -254,7 +254,7 @@ func TestTheKeepsOfARoleInOneBatchShareOneWalkAndItsBound(t *testing.T) {
 		defer cancel()
 		holder := &movingHolder{heldRoles: heldRoles{Windows: roles.Windows{Now: time.Now}}, session: "ses_kept_shared_bound"}
 		sender := &sentForwards{}
-		walk := &stuckWalk{stuck: 4}
+		walk := &stuckWalk{stuck: 2}
 		deps := Deps{KeptLanes: walk, RoleClaims: holder, Sessions: holder}
 		handed := newKeptHandovers()
 		began := time.Now()

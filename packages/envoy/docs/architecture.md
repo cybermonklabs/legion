@@ -1999,7 +1999,7 @@ each slice of the outbox's. The handover behind a keep goes on, slice after slic
 crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
 messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
 slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
-at `keptHandoverBound`, 20 seconds, and the listener's sweep hands the copy over. The search for an
+at `keptHandoverBound`, 5 seconds, and the listener's sweep hands the copy over. The search for an
 expiry notice goes on in the outbox's next pass.
 
 A stored-message read whose request goes unanswered is sent again while its caller waits, since a

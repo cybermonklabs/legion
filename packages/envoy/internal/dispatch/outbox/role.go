@@ -1048,7 +1048,10 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 	return nil
 }
 
-const keptHandoverBound = 20 * time.Second
+// keptHandoverBound is short because a batch stays open for its handovers, and once an event of
+// another batch is blocked, no owner's events are read until every open batch has ended. A copy that
+// it leaves waits for the listener's walk of the lane.
+const keptHandoverBound = 5 * time.Second
 
 // handOverKeptCopy is the handover's reads and its forward, whose failure handOverKept judges:
 // one judgement for all of them, since what each costs the copy is the same and the batch's own
