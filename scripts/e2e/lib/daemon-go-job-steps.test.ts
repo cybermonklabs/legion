@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { comparisonRef, createRunJobSteps, stepPrograms } from "./daemon-go-job-steps-fixture";
 

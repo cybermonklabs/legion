@@ -899,11 +899,13 @@ every third-party package they inline, written from Bun's metafile by
 `scripts/third-party-notices.ts` at the repository root.
 
 - The published tarball carries the bundles and `legion/`; nothing commits them, and `.gitignore`
-  names both. `release.yaml`'s `claude_envoy_build` builds them after each merge whose commits
-  touch one of the `claude_envoy` paths in `.github/release-version-args.json` (a merge that
-  touches none releases nothing and leaves the newest release standing), packs them
-  into the tarball with the rest of the package, and the `publish` job uploads that tarball to
-  npm with provenance, tags the release `claude-envoy-v<version>` and creates its GitHub release.
+  names both. `release.yaml` first tags the release `claude-envoy-v<version>`, when a commit since
+  the newest release touches one of the `claude_envoy` paths in `.github/release-version-args.json`;
+  commits outside them release nothing and leave the newest release standing. A run that finds an
+  unfinished run of a newer push releases nothing and leaves its commits to that run. Then
+  `claude_envoy_build` builds the bundles and packs them into the tarball with the rest of the
+  package, and the `publish` job uploads that tarball to npm with provenance and creates the GitHub
+  release.
   Nothing is pushed to `main`, so a release resets no merge queue. The hand-written plugin files
   (`hooks/hooks.json`, `.mcp.json`, `bin/` and `.claude-plugin/`) are packed from the same tree
   as the build beside them, so a change that makes one of them name a new or renamed bundle ships
@@ -1253,8 +1255,8 @@ from this tree refuses a registration from a bundle that old outright. `BASE_REV
 revision that commits `dist/envoy-channel.js`. It needs `bun`, `curl`, `jq`, `go`, `git` and `jj`:
 it builds the nats-server `packages/envoy` links into its temp directory, from that module's go.mod
 and go.sum (`scripts/e2e/lib/nats-server.sh`'s `build_nats_server`), runs both NATS servers from
-that build, and stops where the listener would refuse that server (below v2.11.12, v2.12.4 or
-v2.14.0). It needs no Claude authentication: the two hook payloads are written by the script, and
+that build, and stops where the listener would refuse that server (any but v2.12.5 or later in 2.12,
+or v2.14.0 and later). It needs no Claude authentication: the two hook payloads are written by the script, and
 that the field arrives at all rests on Claude Code's documentation. A host without `/proc/net/tcp`
 also needs `lsof`, which reads the port the base listener bound. Claude Code is not installed in an
 issue pod's image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version>
