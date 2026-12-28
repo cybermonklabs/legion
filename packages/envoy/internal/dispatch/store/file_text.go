@@ -259,7 +259,7 @@ const oweFileSearchItemsMissingQuery = `
 
 // OweFileSearchItemsMissing owes the backlog lane the item of every file in state text that the
 // search table lacks, and answers how many it owed. Those are the files whose text was written
-// before migration 20261227205657's trigger, and the files whose item a release before this one
+// before migration 20261228085507's trigger, and the files whose item a release before this one
 // deleted: its search items worker reads no file, so during a roll it deletes the item of a file
 // whose queue row it takes, which the trigger does not queue again. api's RunFileTextExtractor runs
 // it at its start and after each change of the live processes, once none of another build serves. A
@@ -284,7 +284,7 @@ const (
 const FileTextBacklogPausePerMiB = 30 * time.Second
 
 // RunFileTextBacklogTurn runs one batch of the backlog lane in the turn that the backlog lanes of
-// every process share (file_text_backlog_turn, migration 20261227205657): it takes the turn where its
+// every process share (file_text_backlog_turn, migration 20261228085507): it takes the turn where its
 // time has come, runs the batch, and ends the turn. It answers what the batch did, and an empty
 // result where another lane holds the turn or its pause has not passed. So two app pods' lanes run
 // their batches one after another, paced together, as one process's does. A lane calls it only once

@@ -640,7 +640,7 @@ func TestSeedOnTheSchemaBeforeTheFileText(t *testing.T) {
 		drop function artifact_versions_file_text();
 		drop table file_text_backlog_turn, file_text_search_owed, file_text;
 		drop function file_text_search_items_queue()`); err != nil {
-		t.Fatalf("drop what 20261224024523, 20261224024627 and 20261227205657 made: %v", err)
+		t.Fatalf("drop what 20261224024523, 20261224024627 and 20261228085507 made: %v", err)
 	}
 	runs := seedAtOnce(t, oldSchemaScale, database)
 	if runs[0].fileText {

@@ -8,7 +8,7 @@ body: |-
   each newest first. One batch of the search worker writes at most 1 MiB of file text, and other
   writes pass the files that wait. The file text extractor no longer looks for work every second: the
   write that owes a file's text wakes it, and an event that owes it nothing costs each of its two
-  lanes one read. Migration `20261227205657` adds the trigger and two small tables.
+  lanes one read. Migration `20261228085507` adds the trigger and two small tables.
 time: 2026-12-18T20:28:44.838636262Z
 custom:
     Issue: pr10535
