@@ -420,7 +420,7 @@ The header of `cmd/listener/project_scope.go` holds its rules and names the func
 `readyzHandler` (`cmd/listener/starting_gate.go`) serves `/readyz`.
 `proofReleasingWriter` (`cmd/listener/brokerauth.go`) handles the DPoP proof a `503` gives back.
 `cmd/listener/relay_socket.go` holds the relay socket's protocol and limits.
-The deployment constraints and address-limit caveat below remain outside those code rules:
+That code does not show these limits, which the deployment sets:
 
 - `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.
   The edge's load balancer health check reads `/readyz`, and the deployment's health-check policy for the edge names that path.
