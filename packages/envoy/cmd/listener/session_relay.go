@@ -1592,7 +1592,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	listed := run.listed
 	run.listed = nil
-	if listed != nil && (listed.NumWaiting == 0 || !m.mayMeetOwnRequest(run)) {
+	if listed != nil && !m.mayMeetOwnRequest(run) {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.relock(m.clk().Now())
