@@ -1443,6 +1443,32 @@ fn an_output_that_can_not_be_put_back_fails_its_unit_and_no_other() {
     assert_eq!(scratch.read("out/bad"), "a file where the directory was");
 }
 
+/// The same through the command line, where `ci` and scripts read only what it printed and its exit code: it says which unit
+/// failed and why, and ends with 1, as where a unit failed.
+#[test]
+fn a_run_in_which_an_output_can_not_be_put_back_says_so_and_ends_with_1() {
+    // With its load the plug-in's answers hold in the second run, so the engine puts the output back.
+    let scratch = Scratch::new();
+    scratch.write("pipeline.txt", "a=one\n");
+    scratch.write("in/a.txt", " two");
+    let run = || {
+        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]);
+        engine.env_remove("INCREMENTAL_PROFILE").output().unwrap()
+    };
+    let first = run();
+    assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
+    fs::remove_dir_all(scratch.path("out")).unwrap();
+    scratch.write("out", "a file where the directory was");
+    let done = run();
+    let (said, errors) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    assert_eq!(done.status.code(), Some(1), "{said}{errors}");
+    let line = said.lines().find(|line| line.starts_with("failed    a: its output out can not be put back: "));
+    assert!(line.is_some_and(|line| line.contains("/out: ") && line.contains("os error")), "{said}");
+    assert_eq!(scratch.read("out"), "a file where the directory was");
+}
+
 #[test]
 fn a_run_does_not_get_the_outputs_of_a_record_that_was_withdrawn() {
     for withdrawn in [false, true] {
