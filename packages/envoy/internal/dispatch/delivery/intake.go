@@ -4,7 +4,7 @@
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
 // keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
-// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// pass itself reads the rows a write left unread (ListStalePullRequestHeads). A head row
 // write that did not land is handed back to NATS for a bounded number of redeliveries
 // (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
@@ -58,26 +58,6 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
 const IntakeCaller = "webhook_intake"
 
-// Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
-// before decoding which subjects it wants: notifications.github.<owner>.<repo>.pr.<n>,
-// .pr.<n>.checks, .workflow.<file>.<action>, .push.branch.<branch> and a GitHub authority event's
-// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review and
-// .stream.<n>.merge_conflict of a repository in the merge window alone; and .merge_group of one in
-// the window or in DISPATCH_MERGE_GROUP_CANCELS. Other subjects, including jobs and tag pushes,
-// are acknowledged without decode. The intake drops a renamed repository's duplicate envelope
-// if its subject and payload name different repositories.
-//
-// A PR runs under its subject's repository and number; a branch push runs under its subject's
-// repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
-// so an older GitHub read cannot overwrite a newer one. Other keys run concurrently within
-// intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed
-// without changing last_event_at or writing issue.deployed. A failed hand-off
-// (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
-// allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads the source once its latest successful sync is older than
-// architecture's syncCover.
-//
-// StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
 	pool              *store.Pool
 	github            *githubapp.Client

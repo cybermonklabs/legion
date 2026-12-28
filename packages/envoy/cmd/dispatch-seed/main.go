@@ -1,6 +1,7 @@
-// Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
-// By default it writes ten times production's row counts at --scale 1, and that shape times
-// --scale at any other. The expert-press profile uses a recent production census for six route
+// Command dispatch-seed fills an empty Dispatch database, which it first migrates unless
+// --no-migrate is given, with a deterministic data set.
+// By default it writes the row counts of sizes.go at --scale 1, and most of them times --scale at any
+// other. The expert-press profile uses a recent production census for six route
 // traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
 // base time and one fixed random seed. The block ids come from a counter each version's render
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
