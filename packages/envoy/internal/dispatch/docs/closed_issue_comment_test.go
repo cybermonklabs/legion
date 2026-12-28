@@ -379,6 +379,7 @@ func closedIssueRoomService(t *testing.T, database *store.Store, artifactID stri
 		Settle:   time.Hour,
 	})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
