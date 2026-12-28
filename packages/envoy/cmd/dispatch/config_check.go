@@ -111,7 +111,7 @@ func printConfigCheck(problems []settingProblem, stdout, stderr io.Writer) bool 
 		if problem.replacement != "" {
 			separator = "; "
 		}
-		if !printCommandOutput(stderr, "%s: %s%s%s\n", name, problem.Class, separator, problem.replacement) {
+		if !printCommandOutput(stderr, "%s = %s%s%s\n", name, problem.Class, separator, problem.replacement) {
 			break
 		}
 	}
