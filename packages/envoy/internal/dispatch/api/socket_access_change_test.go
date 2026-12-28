@@ -65,6 +65,45 @@ func TestAnAccessChangeAppliesFromTheNextRelayedBatch(t *testing.T) {
 	}
 }
 
+func TestAFeedWhoseReaderCannotBeReadOnceLosesNoEvent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	notices := newNoticeHub(database)
+	reads := &failedViewerReads{person: "bob"}
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub, tracer: reads, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	public := createPlainIssue(t, rig.handler, "OPEN")
+	hidden := createPlainIssue(t, rig.handler, "VAULT")
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	subscribeEvents(t, client, "events", nil)
+	notices.run(t)
+	seen := seedEvents(t, database, public, 1, 0)
+	if got := nextEventID(t, client, "events"); got != seen {
+		t.Fatalf("event while VAULT is public = %d, want %d", got, seen)
+	}
+	reads.armed.Store(true)
+	epoch := rig.served.socketAccess.Epoch()
+	hideSocketProject(t, rig)
+	testwait.Receive(t, "the access notice", epoch)
+	hiddenID := seedEvents(t, database, hidden, 1, 0)
+	unread := seedEvents(t, database, public, 1, 0)
+	if reason := client.endedAs(t, "events"); reason != liveEndedBehind {
+		t.Fatalf("the feed of an unread reader ended as %q, want %q", reason, liveEndedBehind)
+	}
+	if reads.reads.Load() == 0 {
+		t.Fatal("control: no read of bob's access failed")
+	}
+	reads.armed.Store(false)
+	if start := subscribeEventsStart(t, client, "events", &seen); !start.ReplayComplete {
+		t.Fatalf("the replay after the feed ended is incomplete: %+v", start)
+	}
+	if got := nextEventID(t, client, "events"); got != unread {
+		t.Fatalf("the first event of the new feed = %d, want %d; the hidden event is %d", got, unread, hiddenID)
+	}
+}
+
 func TestAnAccessChangeRecomputesAViewerSpecificView(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -239,11 +278,11 @@ func TestAnOpenSocketReadsNothingOfItsOwnWhileNothingIsPrivate(t *testing.T) {
 }
 
 type heldAccessReads struct {
-	armed          atomic.Bool
-	viewers, rooms atomic.Int32
-	reached        chan struct{}
-	released       chan struct{}
-	let            func()
+	armed                  atomic.Bool
+	viewers, rooms, inputs atomic.Int32
+	reached                chan struct{}
+	released               chan struct{}
+	let                    func()
 }
 
 func newHeldAccessReads() *heldAccessReads {
@@ -254,6 +293,9 @@ func newHeldAccessReads() *heldAccessReads {
 }
 
 func (h *heldAccessReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if query.SQL == deliveryInputsSQL {
+		h.inputs.Add(1)
+	}
 	if !h.armed.Load() {
 		return ctx
 	}
@@ -394,6 +436,9 @@ func testOpenSocketsKeepTheirViewer(t *testing.T, notice func(*testing.T, *notic
 	requireRoomOpen(t, "the document socket behind the held reads", reader)
 	if reads.viewers.Load() == 0 {
 		t.Error("no read of bob's viewer was held, so the sockets had nothing to go on without")
+	}
+	if n := reads.inputs.Load(); n != 0 {
+		t.Errorf("the hub read the inputs of a body %d times while nothing was private, want never", n)
 	}
 	if n := reads.rooms.Load(); n != 0 {
 		t.Errorf("the document socket read its room %d times after the notices, want none", n)

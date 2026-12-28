@@ -216,6 +216,10 @@ func TestLiveDeliveryFreshnessCountsOnlyVisibleUnfetchablePRsAndRedactsMeta(t *t
 	if !ok || verdict.Freshness.UnfetchableCount != 0 || verdict.Freshness.LastEventAt != nil || !equalStringPointers(verdict.Freshness.LastError, &fixed) {
 		t.Fatalf("new outsider freshness verdict = %+v, want unfetchable_count=0, last_event_at=nil, fixed error", verdictFrame)
 	}
+	// Measures name no pull request, so the mark below changes nothing in this body but its freshness.
+	measures := measuresRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")
+	bobFresh.send(t, deliverySubscribe("measures", measures))
+	bobFresh.snapshot(t, "measures")
 
 	if err := delivery.MarkPullRequestUnfetchable(t.Context(), database.Pool, publicPR.Repo, publicPR.Number, "gone"); err != nil {
 		t.Fatalf("mark public PR unfetchable: %v", err)
@@ -240,6 +244,14 @@ func TestLiveDeliveryFreshnessCountsOnlyVisibleUnfetchablePRsAndRedactsMeta(t *t
 				break
 			}
 		}
+	}
+	bobLater := rig.dialBuild(t, "dev", asUser("bob"))
+	bobLater.send(t, deliverySubscribe("measures", measures))
+	if err := json.Unmarshal(bobLater.snapshot(t, "measures").Body, &snapFresh); err != nil {
+		t.Fatalf("decode the freshness of bob's later measures: %v", err)
+	}
+	if snapFresh.Freshness.UnfetchableCount != 1 {
+		t.Fatalf("measures opened after the visible PR became unfetchable got unfetchable_count = %d, want 1", snapFresh.Freshness.UnfetchableCount)
 	}
 
 	if err := delivery.RecordReconcileSuccess(t.Context(), database.Pool, clock.Now()); err != nil {
@@ -331,8 +343,9 @@ func scopedDeliveryEpochEndInvalidatesViews(t *testing.T, noticeLost bool) {
 	pr2.IssueKey = &public
 	upsertPR(t, database, pr2)
 	hub.passQuiet(t)
-	waitUntil(t, "blocker write held on bob's socket", func() bool {
-		return held.waiting.Load() > 0
+	// Bob's view read after the next pull request would hold both, and nothing would be queued behind its one frame.
+	waitUntil(t, "a blocker write held on both sockets", func() bool {
+		return held.waiting.Load() == 2
 	})
 
 	pr3 := hubPR(3, clock.Now().Add(-2*time.Hour))
@@ -424,20 +437,20 @@ func scopedDeliveryEpochEndInvalidatesViews(t *testing.T, noticeLost bool) {
 	hub.settlePastQuiet(t)
 
 	refreshMark := hub.mark()
-	refreshStarted := time.Now()
-	timelineBegins := func(note deliveryHubNote) bool {
-		return note.what == "recompute begin" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
-	}
 	rig.served.socketAccess.Invalidate()
-	// The note of a recompute's end can come after the hub owes nothing, so an end past the mark can be of one begun before.
-	hub.waitFor(t, refreshMark, "single open timeline recompute on refresh", timelineBegins)
-	hub.settle(t)
-	refreshElapsed := time.Since(refreshStarted)
+	waitUntil(t, "the open timeline held for the new epoch", func() bool {
+		hub.hub.mu.Lock()
+		defer hub.hub.mu.Unlock()
+		for _, open := range hub.hub.generation.views {
+			if open.staleEpoch() {
+				return false
+			}
+		}
+		return true
+	})
 	hub.settlePastQuiet(t)
-	recomputes := hub.count(refreshMark, timelineBegins)
-	t.Logf("one open timeline view on access refresh: recomputes=%d duration=%s", recomputes, refreshElapsed)
-	if recomputes != 1 {
-		t.Fatalf("timeline recomputes on single access refresh = %d, want 1", recomputes)
+	if n := hub.count(refreshMark, recomputeBegin("")); n != 0 {
+		t.Fatalf("an access refresh at which nothing changed cost %d recomputes, want none", n)
 	}
 	sendMarker(t, bobNew)
 }

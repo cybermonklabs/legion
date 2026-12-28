@@ -1393,6 +1393,49 @@ func TestAFrameHoldsNoMoreThanItsReceiverMayRead(t *testing.T) {
 	}
 }
 
+// Dispatch judges a frame when the listener takes it and again before it goes out, so each of the two reads fails once.
+func TestAFrameWhoseReceiverCannotBeReadOnceArrivesWhole(t *testing.T) {
+	t.Parallel()
+	for failed, name := range map[int32]string{1: "as the listener takes it", 2: "before it goes out"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
+			database := seedPrivateItems(t)
+			var judged atomic.Int32
+			serveListenerAccess(t, rig.url, database, func(ctx context.Context, q dispatchstore.Queryer, actor model.Actor, item contracts.Envelope) (bool, error) {
+				attempt := judged.Add(1)
+				if attempt == failed+1 {
+					if _, err := database.Pool.Exec(ctx, `alter table people_away rename to people`); err != nil {
+						return false, err
+					}
+				}
+				allowed, err := withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope(ctx, q, actor, item)
+				if err != nil || !allowed || attempt != failed {
+					return allowed, err
+				}
+				// The item is allowed, and the read of its receiver that comes next finds no table.
+				_, err = database.Pool.Exec(ctx, `alter table people rename to people_away`)
+				return err == nil, err
+			})
+			useListenerAccess(t, rig, bus.PrivacyAnswerRestricted)
+			subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "issue.updated")
+			receiver := startSessionStandIn(t, rig.url, privOwner, answerDone)
+			token := listenerCredentialToken(t, rig, privOwner, "alice", "INFRA", "PRIV")
+			requireStatus(t, rig.subscribe(t, token, privOwner, subject), http.StatusOK, "the receiving registration")
+			awaitReceivingReports(t, rig)
+
+			item := listenerStoredEvent(t, database, "INFRA-1", "issue.updated", referencesBoth())
+			publishItem(t, rig, subject, item)
+			if got, want := receiver.noneBefore(t, item).msg.Data, marshalListenerEnvelope(t, item); !bytes.Equal(got, want) {
+				t.Errorf("the frame after a failed read of its receiver = %s, want the stored bytes %s", got, want)
+			}
+			if got := judged.Load(); got <= failed {
+				t.Errorf("Dispatch judged the frame %d times, want it judged again after the failed read", got)
+			}
+		})
+	}
+}
+
 func TestAFrameLosesTheInReplyToThatItsReceiverMayNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -50,6 +51,17 @@ func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.D
 		},
 	); err != nil {
 		return pipelinePopulation{}, err
+	}
+	if keepsDeliveryInputs(ctx) {
+		var heads []string
+		for _, number := range checkRunPulls(pop.checks) {
+			heads = append(heads, settings.DeployRepo+"#"+strconv.Itoa(int(number)))
+		}
+		inputs, err := s.readDeliveryInputs(ctx, nil, heads)
+		if err != nil {
+			return pipelinePopulation{}, err
+		}
+		pop.leadTimes.inputs.heads = inputs.heads
 	}
 	var err error
 	pop.checks, err = s.projectDeliveryCheckRuns(ctx, settings.DeployRepo, pop.checks)

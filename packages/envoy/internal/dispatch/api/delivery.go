@@ -187,6 +187,7 @@ type deliveryPopulation struct {
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
+	inputs        deliveryInputs
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -226,11 +227,13 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.unfetchable, err = s.countVisibleUnfetchablePullRequests(ctx)
+			pop.deployedRepos, err = delivery.ReadDeployedRepositories(ctx, pool)
 			return err
 		},
+	}
+	restingOnInputs := []func(ctx context.Context) error{
 		func(ctx context.Context) (err error) {
-			pop.deployedRepos, err = delivery.ReadDeployedRepositories(ctx, pool)
+			pop.unfetchable, err = s.countVisibleUnfetchablePullRequests(ctx)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -238,6 +241,10 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			pop.groups, err = delivery.ListSessionGroups(ctx, pool)
 			return err
 		},
+	}
+	keepsInputs := keepsDeliveryInputs(ctx)
+	if !keepsInputs {
+		independent = append(independent, restingOnInputs...)
 	}
 	if withMeasures {
 		independent = append(independent, func(ctx context.Context) error {
@@ -256,6 +263,16 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	}
 	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
+	}
+	if keepsInputs {
+		// Read before all that rests on them, so that a change in between differs from them at the next refresh.
+		var err error
+		if pop.inputs, err = s.readDeliveryInputs(ctx, pop.rowSessions(), nil); err != nil {
+			return deliveryPopulation{}, err
+		}
+		if err := poolguard.ReadSideBySide(ctx, restingOnInputs...); err != nil {
+			return deliveryPopulation{}, err
+		}
 	}
 	if err := s.projectDeliveryRows(ctx, &pop); err != nil {
 		return deliveryPopulation{}, err
