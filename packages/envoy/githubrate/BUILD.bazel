@@ -8,7 +8,6 @@ go_library(
         "graphql_quota.go",
         "limits.go",
         "native.go",
-        "native_reader.go",
         "process.go",
         "quota.go",
         "untagged.go",
