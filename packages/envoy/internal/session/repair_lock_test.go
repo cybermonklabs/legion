@@ -50,12 +50,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 			name: "a store whose watcher is open",
 			open: func(t *testing.T) (*KnownSessions, *nats.Conn) {
 				client := setupNATS(t)
-				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionRetry(time.Hour, time.Hour))...)
-				if err != nil {
-					t.Fatalf("open the known-session store: %v", err)
-				}
-				t.Cleanup(known.StopWatch)
-				cacheReady(t, "the known-session store's first servable read", known)
+				known := openKnownOn(t, client.Conn, time.Now, WithKnownSessionTimers(clocktest.New(time.Now())))
 				if known.watch() == nil {
 					t.Fatal("the store has no watcher; the case needs one open")
 				}
