@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -80,7 +81,7 @@ func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 	t.Parallel()
 	a := newSession(t, "ses_a", 15*time.Minute)
-	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
+	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant, Lists: listAnswer("a-list", nil, nil)}, nil, a.request(t, "nonce"))
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{Publish: []string{"native.fixture.ses_a.up"}, Subscribe: []string{"native.fixture.ses_a.down"}}, decision.Grant)
 	require.Equal(t, "session/ses_a", decision.Name)
@@ -152,7 +153,7 @@ func TestASessionIsRefusedUnlessItsPathIsKnown(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			a := newSession(t, "ses_a", 15*time.Minute)
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: row.paths, NativeGrant: row.native}, nil, a.request(t, "nonce"))
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: row.paths, NativeGrant: row.native, Lists: listAnswer("a-list", nil, nil)}, nil, a.request(t, "nonce"))
 			refused := requirePathRefusal(t, err, "ses_a", row.label)
 			require.Equal(t, Decision{}, decision)
 			if row.cause != nil {
@@ -224,25 +225,30 @@ func TestAPathIsAskedOnlyForASessionThatNothingElseRefuses(t *testing.T) {
 	}
 }
 
-func TestASessionsAnswerIsHeldToItsDeadlineAfterItsPath(t *testing.T) {
+func TestASessionsAnswerIsHeldToItsDeadlineAfterItsPathAndList(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name     string
-		read     time.Duration
-		admitted bool
+		name       string
+		path, list time.Duration
+		admitted   bool
 	}{
-		{"a path read a nanosecond before the deadline", time.Second - time.Nanosecond, true},
-		{"a path read at the deadline", time.Second, false},
+		{"both read a nanosecond before the deadline", time.Millisecond, 999*time.Millisecond - time.Nanosecond, true},
+		{"a path read at the deadline", time.Second, 0, false},
+		{"a list stored at the deadline", time.Millisecond, 999 * time.Millisecond, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSession(t, "ses_read", 15*time.Minute)
 			s.answer.ValidFor = new(int64(1))
 			clk := clocktest.New(time.Now())
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Clock: clk,
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Clock: clk, NativeGrant: fixtureNativeGrant,
 				Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-					clk.Advance(row.read)
-					return sessionpath.Admission{Path: sessionpath.Legacy}, nil, nil
+					clk.Advance(row.path)
+					return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
+				},
+				Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
+					clk.Advance(row.list)
+					return "a-list", nil, nil
 				}}, nil, s.request(t, "nonce"))
 			if row.admitted {
 				require.NoError(t, err)
@@ -280,14 +286,12 @@ func (k notHeldKeeper) PersonStanding(context.Context, string) (store.Standing, 
 	return store.Standing{AsOf: k.asOf}, true, nil
 }
 
-func TestTheQuestionToDispatchLeavesTimeForTheHoldRowAndThePath(t *testing.T) {
+func TestTheQuestionToDispatchLeavesTimeForTheHoldRowThePathAndTheList(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		slow bool
-	}{
-		{"a path that is read at the end of its limit", false},
-		{"a path that is not read within its limit", true},
+	for _, row := range []struct{ name, slow string }{
+		{"a path and a list that are read at the end of their limits", ""},
+		{"a path that is not read within its limit", "path"},
+		{"a list that is not stored within its limit", "list"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -302,8 +306,9 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowAndThePath(t *testing.T) {
 			signer := newHoldSigner(t)
 			released := signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")
 			rowAsked, pathAsked, answerPath := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			listAsked, answerList := make(chan struct{}), make(chan struct{})
 			deps := Deps{
-				Clock: fake,
+				Clock: fake, NativeGrant: fixtureNativeGrant,
 				Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 					answer, err := base(ctx, token)
 					if err != nil {
@@ -324,7 +329,16 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowAndThePath(t *testing.T) {
 					case <-ctx.Done():
 						return sessionpath.Admission{}, nil, ctx.Err()
 					case <-answerPath:
-						return sessionpath.Admission{Path: sessionpath.Legacy}, nil, nil
+						return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
+					}
+				},
+				Lists: func(ctx context.Context, _ string, _ sessionlist.List, _ time.Duration) (string, []string, error) {
+					close(listAsked)
+					select {
+					case <-ctx.Done():
+						return "", nil, ctx.Err()
+					case <-answerList:
+						return "a-list", nil, nil
 					}
 				},
 			}
@@ -338,20 +352,28 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowAndThePath(t *testing.T) {
 			}()
 
 			testwait.Receive(t, "Dispatch to be asked whether it holds the person", dispatchAsked)
-			fake.AwaitArmedAt(t, "the end of the question to Dispatch", start.Add(800*time.Millisecond))
-			fake.Advance(800 * time.Millisecond)
+			fake.AwaitArmedAt(t, "the end of the question to Dispatch", start.Add(600*time.Millisecond))
+			fake.Advance(600 * time.Millisecond)
 			testwait.Receive(t, "the hold's row to be read", rowAsked)
 			fake.Advance(500*time.Millisecond - time.Nanosecond)
 			testwait.Receive(t, "the session's path to be asked", pathAsked)
-			if row.slow {
-				fake.Advance(200 * time.Millisecond)
-				refused := requirePathRefusal(t, testwait.Receive(t, "the decision", result), "ses_a", labelPathTryAgain)
-				require.ErrorIs(t, refused.Cause, context.DeadlineExceeded)
-				require.NoError(t, ctx.Err(), "the path's question ended with the decision's budget and not at its own limit")
-				return
+			for _, read := range []struct {
+				name   string
+				answer chan struct{}
+			}{{"path", answerPath}, {"list", answerList}} {
+				if read.name == "list" {
+					testwait.Receive(t, "the session's list to be stored", listAsked)
+				}
+				if row.slow == read.name {
+					fake.Advance(200 * time.Millisecond)
+					refused := requirePathRefusal(t, testwait.Receive(t, "the decision", result), "ses_a", labelPathTryAgain)
+					require.ErrorIs(t, refused.Cause, context.DeadlineExceeded)
+					require.NoError(t, ctx.Err(), "the question about the %s ended with the decision's budget and not at its own limit", read.name)
+					return
+				}
+				fake.Advance(200*time.Millisecond - time.Nanosecond)
+				close(read.answer)
 			}
-			fake.Advance(200*time.Millisecond - time.Nanosecond)
-			close(answerPath)
 			require.NoError(t, testwait.Receive(t, "the decision", result))
 		})
 	}
@@ -454,7 +476,7 @@ func TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken(t *testin
 	keys := testnats.NewCalloutKeys(t)
 	hub := testnats.StartWithCallout(t, keys)
 	registry := metrics.New()
-	startService(t, hub, keys, Deps{Introspect: introspector(actor), NativeGrant: fixtureNativeGrant, Metrics: NewMetrics(registry),
+	startService(t, hub, keys, Deps{Introspect: introspector(actor), NativeGrant: fixtureNativeGrant, Metrics: NewMetrics(registry), Lists: listAnswer("a-list", nil, nil),
 		Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 			return paths.Admit(ctx, offered, login)
 		}}, Decide)

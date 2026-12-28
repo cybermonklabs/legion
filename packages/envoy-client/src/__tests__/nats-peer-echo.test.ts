@@ -59,6 +59,7 @@ describe("a peer that is no nats-server", () => {
       tokenGeneration: () => 0,
       tokenSession: () => undefined,
       asksAgain: () => false,
+      listDiffers: () => undefined,
       awaitsAdmission: () => false,
       refused: () => undefined,
       admitted: () => {},

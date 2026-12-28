@@ -1,0 +1,14 @@
+# nats-session-list-held-without-the-reserve: a list is free at its login's end by the auth service's clock, when the hub can still hold the connection.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/one-login
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -86,7 +86,7 @@
+ 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+ 			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
+ 		where `+same+` or held.ends_at <= clock_timestamp()
+-		returning id`, session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
++		returning id`, session, newID(), l.Access, l.projects(), l.Identity, lasts).Scan(&id)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return "", nil
+ 	}

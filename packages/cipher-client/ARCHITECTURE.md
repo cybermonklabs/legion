@@ -56,6 +56,11 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - The hub refuses a token whose answer names the problem `try_again` for as long as the token lives, since the broker could not tell its session's mail path.
   So both clients trade again 30 seconds after such an answer, and 30 seconds after each trade that fails while such a token is in hand.
 
+- An answer with the problem `another_list` also says in which parts the token's list of projects differs from the one that another connection of its session holds (`envoy_list_differs`).
+  The hub admits that same token once the other list is free, so no client trades sooner for it, and a token file hands on both fields.
+
+- Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for the Go client and `@legion/envoy-client`, and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
+
 - Each trade names the sessions that its session replaces until the hub has admitted a connection of the session.
   This client opens no connection, so its host calls `admitted()`.
 

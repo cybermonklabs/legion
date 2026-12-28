@@ -33,6 +33,9 @@ const (
 	ProgramTooOld Problem = "program_too_old"
 	NotMoved      Problem = "not_moved"
 	TryAgain      Problem = "try_again"
+	// AnotherList is told where the session's connections hold another list of projects than the
+	// token's (internal/cipher/sessionlist). The token is admitted once that list is free.
+	AnotherList Problem = "another_list"
 )
 
 // Offer is whether the stack offers Native.

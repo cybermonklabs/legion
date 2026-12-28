@@ -1,10 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
-import { connect, ErrorCode, Events, type NatsConnection, NatsError, type Status } from "nats";
+import { connect, ErrorCode, Events, type NatsConnection, type Status } from "nats";
 import { z } from "zod";
 import { importDpopKey } from "../../packages/cipher-client/src/dpop";
 import { projectedToken } from "../../packages/cipher-client/src/projected-token";
-import { type BrokerToken, BrokerTokenClient } from "../../packages/cipher-client/src/token-client";
+import {
+  type BrokerToken,
+  BrokerTokenClient,
+  sleep,
+} from "../../packages/cipher-client/src/token-client";
+import { hasErrnoCode } from "../../packages/envoy-client/src/errors";
 import {
   brokerRedialDelays,
   connectNats,
@@ -26,6 +31,7 @@ const configSchema = z.object({
   keyFile: z.string(),
   identityFile: z.string(),
   nativeSubject: z.string(),
+  clockRate: z.number(),
   keepsRefusedToken: z.boolean(),
 });
 
@@ -33,10 +39,12 @@ type HostEvent = "connected" | "refused" | "reconnected" | "closed";
 
 interface Presented {
   readonly path: string;
+  readonly problem: string;
+  readonly listDiffers: string;
   readonly trade: number;
 }
 
-const NO_TOKEN: Presented = { path: "", trade: 0 };
+const NO_TOKEN: Presented = { path: "", problem: "", listDiffers: "", trade: 0 };
 
 function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
@@ -60,23 +68,34 @@ async function publishes(connection: NatsConnection, subject: string): Promise<b
 const file = process.argv[2];
 if (file === undefined) throw new Error("usage: session-path-host.ts <config file>");
 const config = configSchema.parse(JSON.parse(await readFile(file, "utf8")));
+const started = Date.now();
+const clientTime = (): number => started + (Date.now() - started) * config.clockRate;
+const realTime = (at: number): number => started + (at - started) / config.clockRate;
 const client = new BrokerTokenClient({
   brokerUrl: config.broker,
   key: await importDpopKey(await readFile(config.keyFile, "utf8"), "the session's key"),
   subject: projectedToken(config.identityFile, "identityFile"),
   session: config.session,
   paths: ["legacy", "native"],
+  now: clientTime,
+  sleep: (ms, signal, holdsProcess) => sleep(ms / config.clockRate, signal, holdsProcess),
 });
 const trades = new Map<string, Presented>();
 const given = (token: BrokerToken): NatsToken => {
   if (!trades.has(token.accessToken)) {
-    trades.set(token.accessToken, { path: token.path, trade: trades.size + 1 });
+    trades.set(token.accessToken, {
+      path: token.path,
+      problem: token.pathProblem,
+      listDiffers: token.listDiffers,
+      trade: trades.size + 1,
+    });
   }
+  const renewsAt = client.renewalOf(token);
   return {
-    token,
+    token: { ...token, expiresAt: new Date(realTime(token.expiresAt.getTime())) },
     key: client.key,
     session: config.session,
-    renewsAt: client.renewalOf(token),
+    renewsAt: renewsAt === undefined ? undefined : realTime(renewsAt),
   };
 };
 const tokens: NatsTokenFunctions = {
@@ -112,11 +131,12 @@ const connection = await connectNats(
     ...natsConnectionOptions({ servers: [config.hub], name: "session-path-host", credential }),
     reconnectDelayHandler: brokerRedialDelays(broker, () => 0),
   },
-  NATS_DIAL_PLAN,
+  { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
   {
     credential,
+    random: () => 0,
     onRetry: (error) => {
-      if (error instanceof NatsError && error.code === ErrorCode.AuthorizationViolation) {
+      if (hasErrnoCode(error, ErrorCode.AuthorizationViolation)) {
         tell("refused", presented);
       }
     },
@@ -145,5 +165,6 @@ for await (const status of statuses) {
 }
 await closed;
 client.close();
-tell("closed");
+const { problem, listDiffers } = presented;
+tell("closed", { problem, listDiffers });
 process.exit(0);
