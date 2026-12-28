@@ -38,6 +38,7 @@ import {
   putAgentState,
   putIssueState,
 } from "./api";
+import { clicksDelivered } from "./board-drag";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
@@ -1759,6 +1760,7 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
   const from = await centerOf(rowHandle(sheet, third));
   const to = await centerOf(openRow(sheet, first));
   await touchDrag(page, from, to, 200);
+  await clicksDelivered(page);
   await expectOrder(sheet, [third, first, second]);
   await expect(sheet.getByRole("button", { name: /to the side/ })).toHaveCount(0);
   await sheet.getByRole("button", { name: "Close open agents", exact: true }).tap();

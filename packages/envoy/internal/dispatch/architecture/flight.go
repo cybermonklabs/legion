@@ -220,9 +220,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if current && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
 		return i.touch(ctx, source, commit, mapWrite)
 	}
-	key := syncKey(project, repo)
-	if known := i.knownTreeFailure(key, source, archTreeSHA); known != nil {
-		return i.failed(ctx, parent, source, known, flight, mapWrite)
+	if source.LastError != nil && source.failedTree != nil && *source.failedTree == archTreeSHA {
+		recorded := &contentFailure{kind: source.failedKind, tree: archTreeSHA, err: errors.New(*source.LastError)}
+		return i.failed(ctx, parent, source, recorded, flight, mapWrite)
 	}
 	files := map[string][]byte{}
 	if archEntry != nil {
@@ -233,9 +233,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		}
 		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
 		if importErr != nil {
-			if errors.Is(importErr, notes.ErrFileTooLarge) || errors.Is(importErr, notes.ErrSetTooLarge) {
-				i.failedTrees.Store(key, treeFailure{treeSHA: archTreeSHA, err: importErr})
-			} else {
+			switch {
+			case errors.Is(importErr, notes.ErrFileTooLarge):
+				importErr = &contentFailure{kind: failedFileSize, tree: archTreeSHA, err: importErr}
+			case errors.Is(importErr, notes.ErrSetTooLarge):
+				importErr = &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: importErr}
+			default:
 				githubreads.NoteFailure(ctx, importErr)
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
@@ -243,13 +246,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
-		i.failedTrees.Store(key, treeFailure{treeSHA: archTreeSHA, err: importErr})
-		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
+		return i.failed(ctx, parent, source, &contentFailure{kind: failedParse, tree: archTreeSHA, err: importErr}, flight, mapWrite)
 	}
 	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite)
-	if importErr == nil {
-		i.failedTrees.Delete(key)
-	}
 	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
 		!errors.Is(importErr, errSuperseded) {
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
@@ -269,19 +268,18 @@ func (i *Importer) failed(ctx, parent context.Context, source loadedSource, impo
 	return updated, importErr
 }
 
-type treeFailure struct {
-	treeSHA string
-	err     error
+const (
+	failedParse    = "parse"
+	failedFileSize = "file_too_large"
+	failedSetSize  = "set_too_large"
+)
+
+type contentFailure struct {
+	kind string
+	tree string
+	err  error
 }
 
-func (i *Importer) knownTreeFailure(key string, source loadedSource, treeSHA string) error {
-	known, ok := i.failedTrees.Load(key)
-	if !ok || source.LastError == nil {
-		return nil
-	}
-	failure := known.(treeFailure)
-	if failure.treeSHA != treeSHA || *source.LastError != capFailureMessage(failure.err) {
-		return nil
-	}
-	return failure.err
-}
+func (f *contentFailure) Error() string { return f.err.Error() }
+
+func (f *contentFailure) Unwrap() error { return f.err }
