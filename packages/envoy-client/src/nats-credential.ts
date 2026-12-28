@@ -19,7 +19,7 @@ import {
 } from "@legion/cipher-client/token-errors";
 import { PATH_ANOTHER_LIST, PATH_TRY_AGAIN } from "@legion/cipher-client/wire";
 import { scrub } from "@legion/contracts/held-secrets";
-import type { Auth, ErrorCode, Events, NatsConnection, Status } from "nats";
+import type { Auth, NatsConnection, Status } from "@nats-io/nats-core";
 import {
   type BrokerSessionName,
   brokerTokenFor,
@@ -29,7 +29,14 @@ import {
   type TradedToken,
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
-import { LoggableError, messageFor, natsFailureReason } from "./errors";
+import {
+  LoggableError,
+  messageFor,
+  type NatsRefusal,
+  natsFailureReason,
+  natsRefusal,
+} from "./errors";
+import { RECONNECT_FLUSH_MS, reconnectAfterFlush } from "./nats-reconnect";
 import { tradeFailureReason } from "./trade-failure";
 
 export const NATS_AUTH_VAR = "NATS_AUTH";
@@ -52,7 +59,7 @@ export interface BrokerNatsCredential {
   asksAgain(): boolean;
   listDiffers(): string | undefined;
   awaitsAdmission(): boolean;
-  refused(code: string): BrokerTokenRefusal | undefined;
+  refused(error: unknown): BrokerTokenRefusal | undefined;
   admitted(dialedAt?: number): void;
   admissions(): NatsAdmissions;
 }
@@ -219,9 +226,8 @@ export function brokerNatsCredential(
   const tokenSession = (): string | undefined => held?.session;
   const asksAgain = (): boolean => held?.token.pathProblem === PATH_TRY_AGAIN;
   const listDiffers = (): string | undefined => {
-    const token = (held ?? presented)?.token;
     const admitted = presentedAdmitted && !needsReconnect();
-    return token?.pathProblem === PATH_ANOTHER_LIST && !admitted ? token.listDiffers : undefined;
+    return admitted ? undefined : anotherListOf((held ?? presented)?.token);
   };
   const refusedNow = (): boolean => asksAgain() || listDiffers() !== undefined;
   const awaitsAdmission = (): boolean => {
@@ -330,9 +336,7 @@ function tokenFileNatsCredential(
   let presentedAdmitted = false;
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
   const listDiffers = (): string | undefined =>
-    presented?.pathProblem === PATH_ANOTHER_LIST && !presentedAdmitted
-      ? presented.listDiffers
-      : undefined;
+    presentedAdmitted ? undefined : anotherListOf(presented);
   const ready = async ({ life, boundMs, waitForReady }: ReadyOptions = {}) => {
     const wait = life !== undefined || waitForReady === true;
     const signal =
@@ -399,9 +403,9 @@ function tokenFileNatsCredential(
       }
     },
     listDiffers,
-    refused: (code) => {
+    refused: (error) => {
       const differs = listDiffers();
-      return code === REFUSED_CODE && differs !== undefined
+      return natsRefusal(error) === REFUSAL_OF_THE_CREDENTIAL && differs !== undefined
         ? { droppedBefore: false, dropped: false, listDiffers: differs }
         : undefined;
     },
@@ -418,9 +422,7 @@ const RETRY_LAST_MS = 60_000;
 const RETRY_LEAST_MS = 1_000;
 const WARN_AGAIN_MS = 30 * 60_000;
 const REFUSALS_BEFORE_DROP = 2;
-const REFUSED_CODE: `${ErrorCode}` = "AUTHORIZATION_VIOLATION";
-const ERRORED: `${Events.Error}` = "error";
-const RECONNECTED: `${Events.Reconnect}` = "reconnect";
+const REFUSAL_OF_THE_CREDENTIAL: NatsRefusal = "Authorization Violation";
 
 export interface BrokerTokenRefusal {
   readonly droppedBefore: boolean;
@@ -439,25 +441,30 @@ export interface RefusalCountedToken {
   listDiffers(): string | undefined;
 }
 
+function anotherListOf(token: BrokerToken | undefined): string | undefined {
+  return token?.pathProblem === PATH_ANOTHER_LIST ? token.listDiffers : undefined;
+}
+
 export function anotherListHeld(listDiffers: string): string {
   return `another connection of this session holds another list of projects, which differs in: ${scrub(listDiffers.split(" ").join(", "))}`;
 }
 
-function listHeldWarning(code: string, listDiffers: string): string {
-  return `the NATS server refused the connection's broker token (${code}): ${anotherListHeld(listDiffers)}; the connection keeps redialling, and the server takes the token once that list is free`;
+function listHeldWarning(listDiffers: string): string {
+  return `the NATS server refused the connection's broker token (${REFUSAL_OF_THE_CREDENTIAL}): ${anotherListHeld(listDiffers)}; the connection keeps redialling, and the server takes the token once that list is free`;
 }
 
 export function brokerTokenRefusals(token: RefusalCountedToken): {
-  readonly refused: (code: string) => BrokerTokenRefusal | undefined;
+  readonly refused: (error: unknown) => BrokerTokenRefusal | undefined;
   readonly reset: () => void;
 } {
   let refusals = 0;
   let counting = token.tokenGeneration();
   const droppedFor = new Set<string>();
   return {
-    refused: (code) => {
+    refused: (error) => {
       const live = token.expiresAt().getTime() > Date.now();
-      if (code !== REFUSED_CODE || !live || token.needsReconnect()) return undefined;
+      const counts = natsRefusal(error) === REFUSAL_OF_THE_CREDENTIAL;
+      if (!counts || !live || token.needsReconnect()) return undefined;
       if (token.asksAgain()) {
         return { droppedBefore: false, dropped: false, asksAgain: true };
       }
@@ -514,7 +521,10 @@ function renewDelay(expiry: number, landed: number, now: number): number {
 }
 
 export function keepNatsCredential(
-  connection: Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status">,
+  connection: Pick<
+    NatsConnection,
+    "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats"
+  >,
   credential: SessionNatsCredential,
   warn: (text: string) => void
 ): () => void {
@@ -577,15 +587,22 @@ export function keepNatsCredential(
   const sameToken = (): boolean =>
     credential.expiresAt().getTime() === scheduledFor.expiry &&
     credential.tokenGeneration() === scheduledFor.generation;
+  const reconnectsNow = (): boolean =>
+    credential.needsReconnect() &&
+    !credential.asksAgain() &&
+    credential.listDiffers() === undefined;
   const renew = async () => {
     let landed = Date.now();
     try {
       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
       landed = Date.now();
       if (stopped) return;
-      const refusedNow = credential.asksAgain() || credential.listDiffers() !== undefined;
-      if (credential.needsReconnect() && !refusedNow) {
-        await connection.reconnect();
+      if (reconnectsNow()) {
+        await reconnectAfterFlush(
+          connection,
+          RECONNECT_FLUSH_MS,
+          () => !stopped && reconnectsNow()
+        );
       }
     } catch (error) {
       if (stopped) return;
@@ -632,26 +649,26 @@ export function keepNatsCredential(
       if (!renewing && credential.tokenGeneration() !== scheduledFor.generation) {
         scheduleInHand(Date.now());
       }
-      if (status.type === RECONNECTED) {
+      if (status.type === "reconnect") {
         credential.admitted();
         refusal.reset();
         listHeld.reset();
         continue;
       }
-      if (status.type !== ERRORED || typeof status.data !== "string") continue;
-      const counted = credential.refused(status.data);
+      if (status.type !== "error") continue;
+      const counted = credential.refused(status.error);
       if (counted === undefined) continue;
       if (counted.asksAgain === true) {
         refusal.warn(
-          `the NATS server refused the connection's broker token (${status.data}): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every ${PATH_ASK_EVERY_MS / 1_000} s until it can`
+          `the NATS server refused the connection's broker token (${natsRefusal(status.error)}): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every ${PATH_ASK_EVERY_MS / 1_000} s until it can`
         );
         continue;
       }
       if (counted.listDiffers !== undefined) {
-        listHeld.warn(listHeldWarning(status.data, counted.listDiffers));
+        listHeld.warn(listHeldWarning(counted.listDiffers));
       } else {
         refusal.warn(
-          `the NATS server refused the connection's live broker token (${status.data}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
+          `the NATS server refused the connection's live broker token (${natsRefusal(status.error)}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
             counted.droppedBefore
               ? "this session's token was dropped and another traded once already, so none is dropped again until the connection is back"
               : "at the second refusal the token is dropped and another traded"
@@ -679,19 +696,19 @@ function watchFileCredential(
   const listHeld = warnedEvery(warn, { newTextAtOnce: true });
   void (async () => {
     for await (const status of statuses) {
-      if (status.type === RECONNECTED) {
+      if (status.type === "reconnect") {
         credential.admitted();
         warned = false;
         listHeld.reset();
         continue;
       }
-      if (status.type !== ERRORED || typeof status.data !== "string") continue;
-      const listDiffers = credential.refused(status.data)?.listDiffers;
+      if (status.type !== "error") continue;
+      const listDiffers = credential.refused(status.error)?.listDiffers;
       if (listDiffers !== undefined) {
-        listHeld.warn(listHeldWarning(status.data, listDiffers));
-      } else if (status.data.startsWith(`${TOKEN_FILE_UNAVAILABLE}: `) && !warned) {
+        listHeld.warn(listHeldWarning(listDiffers));
+      } else if (status.error instanceof NatsTokenFileError && !warned) {
         warned = true;
-        warn(status.data.slice(TOKEN_FILE_UNAVAILABLE.length + 2));
+        warn(status.error.message);
       }
     }
   })().catch((error: unknown) => {
@@ -710,7 +727,7 @@ function seconds(ms: number): number {
 }
 
 export async function followNatsCredential(
-  connection: Pick<NatsConnection, "reconnect" | "status" | "closed">,
+  connection: Pick<NatsConnection, "reconnect" | "status" | "closed" | "flush" | "stats">,
   credential: SessionNatsCredential,
   boundMs: number = FOLLOW_DEADLINE_MS
 ): Promise<void> {
@@ -733,13 +750,21 @@ export async function followNatsCredential(
   if (!credential.awaitsAdmission()) return;
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, bound - (Date.now() - started)));
   const deadline = AbortSignal.timeout(reconnectMs);
+  const endsAt = Date.now() + reconnectMs;
+  let following = true;
+  const reconnect = () =>
+    reconnectAfterFlush(
+      connection,
+      Math.min(RECONNECT_FLUSH_MS, Math.max(0, endsAt - Date.now()) / 4),
+      () => following && credential.awaitsAdmission()
+    );
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
-      if (status.type !== RECONNECTED) continue;
+      if (status.type !== "reconnect") continue;
       if (credential.awaitsAdmission()) credential.admitted();
       if (!credential.awaitsAdmission()) return;
-      connection.reconnect().catch(() => {});
+      reconnect().catch(() => {});
     }
     throw new LoggableError(
       "the NATS connection's status ended before it came back as the new session"
@@ -757,14 +782,13 @@ export async function followNatsCredential(
     );
   if (deadline.aborted) expire();
   else deadline.addEventListener("abort", expire, { once: true });
+  const outcome = Promise.race([back, closed, late.promise]);
   try {
-    await connection.reconnect();
-    await Promise.race([back, closed, late.promise]);
+    await Promise.race([reconnect(), outcome]);
+    await outcome;
   } finally {
+    following = false;
     deadline.removeEventListener("abort", expire);
     statuses.stop?.();
-    back.catch(() => {});
-    closed.catch(() => {});
-    late.promise.catch(() => {});
   }
 }

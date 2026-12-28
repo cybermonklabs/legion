@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { recordTimers } from "@legion/test-fixtures/timer-record";
-import { connect, Events, type NatsConnection } from "nats";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { type AuthHub, startAuthHub } from "./__tests__/fake-nats-server";
-import { NATS_ROOT, natsUtilTimer } from "./__tests__/held-nats-timers";
+import { NATS_ROOTS, natsUtilTimer } from "./__tests__/held-nats-timers";
 import { brokerCredential, brokerRouteConfigured } from "./broker-credential";
 import { unhostedDispatch } from "./dispatch-commands/host-session";
 import { readEnvoyConfig } from "./envoy-config";
@@ -309,7 +310,7 @@ function onFileConnection(run: (rig: FileConnection) => Promise<void>): () => Pr
       };
       jest.useFakeTimers();
       try {
-        stopRecording = recordTimers([NATS_ROOT], (step) => {
+        stopRecording = recordTimers(NATS_ROOTS, (step) => {
           if ("timer" in step && step.from === redialTimer) sleepingRedial = step.timer;
           if ("fired" in step && step.fired === sleepingRedial) sleepingRedial = undefined;
         });
@@ -353,12 +354,13 @@ test(
     const resumed = (async () => {
       for await (const status of statuses) {
         if (
-          status.type === Events.Error &&
-          String(status.data).includes("NATS_TOKEN_FILE_UNAVAILABLE")
+          status.type === "error" &&
+          "code" in status.error &&
+          status.error.code === "NATS_TOKEN_FILE_UNAVAILABLE"
         ) {
           connectsAtRefusal.push(hub.connects());
         }
-        if (status.type === Events.Reconnect) {
+        if (status.type === "reconnect") {
           recovered = true;
           break;
         }
@@ -410,7 +412,7 @@ test(
       [2, true],
     ]);
     expect(warnings).toEqual([
-      "the NATS server refused the connection's broker token (AUTHORIZATION_VIOLATION): another connection of this session holds another list of projects, which differs in: projects, identity; the connection keeps redialling, and the server takes the token once that list is free",
+      "the NATS server refused the connection's broker token (Authorization Violation): another connection of this session holds another list of projects, which differs in: projects, identity; the connection keeps redialling, and the server takes the token once that list is free",
     ]);
     expect(credential.listDiffers()).toBeUndefined();
     hub.refuseAndDrop();

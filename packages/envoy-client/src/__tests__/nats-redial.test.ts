@@ -3,8 +3,9 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { recordTimers } from "@legion/test-fixtures/timer-record";
-import { type ConnectionOptions, connect, Events, type NatsConnection } from "nats";
-import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
+import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
+import { connect } from "@nats-io/transport-node";
 import { natsFailureReason } from "../errors";
 import {
   BROKER_REDIAL_CAP_MS,
@@ -27,7 +28,7 @@ import {
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 import { type AuthHub, startAuthHub } from "./fake-nats-server";
-import { NATS_ROOT, natsUtilTimer } from "./held-nats-timers";
+import { NATS_ROOTS, natsUtilTimer } from "./held-nats-timers";
 
 const { stubBroker, podEnvironment } = natsBrokerStandIns("nats-redial");
 
@@ -339,7 +340,9 @@ interface OutageClock {
   settle<T>(what: string, promise: Promise<T>): Promise<T>;
   watch(name: string, connection: NatsConnection): void;
   dropping(): void;
-  following(connection: NatsConnection): Pick<NatsConnection, "reconnect" | "status" | "closed">;
+  following(
+    connection: NatsConnection
+  ): Pick<NatsConnection, "reconnect" | "status" | "closed" | "flush" | "stats">;
   trading(credential: BrokerNatsCredential): BrokerNatsCredential;
   stop(): void;
 }
@@ -348,7 +351,7 @@ function outageClock(): OutageClock {
   const watched = new Map<NatsConnection, Watched>();
   let answered: Watched | undefined;
   let trades = 0;
-  const stop = recordTimers([NATS_ROOT], (step) => {
+  const stop = recordTimers(NATS_ROOTS, (step) => {
     const asked = answered;
     answered = undefined;
     if (asked !== undefined && "timer" in step && step.from === REDIAL_SLEEP) {
@@ -408,7 +411,7 @@ function outageClock(): OutageClock {
       };
       void (async () => {
         for await (const status of connection.status()) {
-          if (status.type === Events.Disconnect) one.owesDisconnect = false;
+          if (status.type === "disconnect") one.owesDisconnect = false;
         }
       })();
     },
@@ -425,6 +428,8 @@ function outageClock(): OutageClock {
         },
         status: () => connection.status(),
         closed: () => connection.closed(),
+        flush: () => connection.flush(),
+        stats: () => connection.stats(),
       };
     },
     trading: (credential) => ({
@@ -476,7 +481,7 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     const reconnected: number[] = [];
     void (async () => {
       for await (const status of connection.status()) {
-        if (status.type !== Events.Reconnect) continue;
+        if (status.type !== "reconnect") continue;
         reconnected.push(Date.now());
         credential.admitted();
       }
@@ -791,7 +796,8 @@ describe("a broker-token session's first dials refused by its hub", () => {
           (failed: unknown) => failed
         );
         failures.push(error);
-        return (error as { code?: unknown } | undefined)?.code;
+        const refused = error as { name?: unknown; message?: unknown } | undefined;
+        return [refused?.name, refused?.message];
       };
       let connection: NatsConnection | undefined;
       try {
@@ -800,8 +806,8 @@ describe("a broker-token session's first dials refused by its hub", () => {
         hub.admit();
         connection = await pass(1);
         const trace = JSON.stringify(hub.answered);
-        expect(first, trace).toBe("AUTHORIZATION_VIOLATION");
-        expect(second, trace).toBe("AUTHORIZATION_VIOLATION");
+        expect(first, trace).toEqual(["AuthorizationError", said]);
+        expect(second, trace).toEqual(["AuthorizationError", said]);
         expect(
           hub.answered.map((one) => one.token),
           trace
@@ -861,7 +867,7 @@ describe("a broker-token session's first dials refused by its hub", () => {
       expect(tokensAt(hub)).toEqual([1, 1, 2]);
       expect(run.waits).toEqual([2_000, 4_000]);
       expect(run.dropped).toEqual([
-        [2, expect.objectContaining({ code: "AUTHORIZATION_VIOLATION" })],
+        [2, expect.objectContaining({ message: "Authorization Violation" })],
       ]);
     } finally {
       hub.stop();
@@ -882,7 +888,7 @@ describe("a broker-token session's first dials refused by its hub", () => {
       ]);
       expect(run.waits).toEqual([2_000, 4_000]);
       expect(run.dropped).toEqual([
-        [1, expect.objectContaining({ code: "AUTHORIZATION_VIOLATION" })],
+        [1, expect.objectContaining({ message: "Authorization Violation" })],
       ]);
     } finally {
       for (const hub of hubs) hub.stop();

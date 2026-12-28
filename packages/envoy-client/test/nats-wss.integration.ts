@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
-import { connect, nkeys } from "nats";
 import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../src/nats-connection";
 import { awaitReady, stopProcess } from "./envoy-stack";
 import { type NatsWssRoute, startNatsWssRoute } from "./nats-wss-route";
@@ -417,8 +418,7 @@ describe("session NATS transports against nats-server", () => {
         { timeoutMs: 15_000, tailLines: 20 },
         async () => {
           const text = readFileSync(logPath, "utf8");
-          address =
-            text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1] ?? "";
+          address = text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1] ?? "";
           monitor = text.match(/Starting http monitor on (127\.0\.0\.1:\d+)/)?.[1] ?? "";
           return address !== "" && monitor !== "" && text.includes("Server is ready");
         }

@@ -6,14 +6,14 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { z } from "zod";
 import { brokerNatsCredential, keepNatsCredential } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
-import { fakeConnection, readerAtRest, tokenFunctionsOf } from "./nats-keeper-stand-ins";
+import { fakeConnection, readerAtRest, tokenFunctionsOf, VIOLATION } from "./nats-keeper-stand-ins";
 
 const REFUSAL_CASES = new URL("../../../envoy/natscred/testdata/refusals.json", import.meta.url);
 
 const PRESENTS_NOTHING = "nothing";
 
 const HUB_STATUSES = {
-  refuses: ["error", "AUTHORIZATION_VIOLATION"],
+  refuses: ["error", VIOLATION],
   admits: ["reconnect", ""],
   silent: ["disconnect", ""],
 } as const;

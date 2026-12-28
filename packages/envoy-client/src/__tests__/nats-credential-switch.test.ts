@@ -115,8 +115,10 @@ describe("followNatsCredential within a bound", () => {
     test(`a follow after one that failed waits for an admission of ${token} too`, async () => {
       const { broker, fake, following, failing } = await failedSwitch(problem);
       await failing();
+      const before = fake.reconnects.length;
       const admitted = await following();
       expect(admitted.outcome()).toBeUndefined();
+      expect(fake.reconnects.length).toBe(before + 1);
       fake.push("reconnect");
       await turnsUntil("the follow's end", () => admitted.outcome() !== undefined);
       expect(admitted.outcome()).toBe("followed");
