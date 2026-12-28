@@ -15,6 +15,7 @@ import {
   type StateInterval,
   type StateSet,
 } from "../model/time-split";
+import { envoyName, readEvalCell, reasons } from "./eval-envoy";
 
 export type SessionKey = { host: string; sessionId: string };
 
@@ -45,7 +46,6 @@ function time(ms: number) {
 
 const keptChars = 4000;
 const pathFirst = /^\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")/;
-const envoyName = /envoy_(?:un)?subscribe/;
 const subscriptionAddress = /xd:\/\/envoy_(?:un)?subscribe\b/;
 
 const ciRunLimit = 35 * 86_400_000;
@@ -405,11 +405,6 @@ const declareWaitArgs = z.object({
 const writeArgs = z.object({ path: z.string(), content: z.unknown() });
 const evalCell = z.object({ code: z.string(), language: z.string().optional() });
 const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const stringItem = String.raw`(?:'[^'\\\n]*'|"[^"\\\n]*")`;
-const stringList = new RegExp(String.raw`^\s*(?:${stringItem}(?:\s*,\s*${stringItem})*\s*,?)?\s*$`);
-const topicsArgument =
-  /^\s*(?:\{\s*(?:'topics'|"topics"|topics)\s*:\s*\[([^\]]*)\]\s*,?\s*\}|dict\(\s*topics\s*=\s*\[([^\]]*)\]\s*,?\s*\))\s*$/;
-const noArgument = /^\s*(?:\{\s*\}|dict\(\s*\))?\s*$/;
 const notifications = "notifications.";
 
 function json(text: string): unknown {
@@ -461,165 +456,17 @@ function envoyArguments(source: string, at: number, op: EnvoyCall["op"], content
   return envoy(at, op, topics);
 }
 
-type Lexed = {
-  code: string;
-  text: [number, number][];
-  hidden: { from: number; to: number; where: string }[];
-};
-
-function hideRest(lex: Lexed, from: number, where: string) {
-  lex.text.push([from, lex.code.length]);
-  lex.hidden.push({ from, to: lex.code.length, where });
-  return lex.code.length;
-}
-
-function isLineEnd(c: string) {
-  return c === "\n" || c === "\r";
-}
-
-function formatSpec(lex: Lexed, from: number): number {
-  for (let i = from; i < lex.code.length; i++) {
-    if (lex.code.charAt(i) === "}") return i;
-    if (lex.code.charAt(i) === "{") i = scanCode(lex, i + 1, true);
-  }
-  return lex.code.length;
-}
-
-function stringLiteral(lex: Lexed, from: number): number {
-  const { code } = lex;
-  const c = code.charAt(from);
-  const quote = code.startsWith(c.repeat(3), from) ? c.repeat(3) : c;
-  const braces = /(?:^|\W)(?:[fFtT][rR]?|[rR][fFtT])$/.test(
-    code.slice(Math.max(0, from - 3), from)
-  );
-  let first = -1;
-  let end = from + quote.length;
-  while (end < code.length && !code.startsWith(quote, end)) {
-    const d = code.charAt(end);
-    if (d === "\\") end += braces && code.charAt(end + 1) === "{" ? 1 : 2;
-    else if (quote.length === 1 && isLineEnd(d)) break;
-    else if (braces && code.startsWith("{{", end)) end += 2;
-    else if (braces && d === "{") {
-      if (first < 0) first = end;
-      end = scanCode(lex, end + 1, true) + 1;
-    } else end++;
-  }
-  if (!code.startsWith(quote, end)) return hideRest(lex, from, "in a string that does not close");
-  const close = end + quote.length;
-  lex.text.push([from, close]);
-  if (first >= 0) lex.hidden.push({ from: first, to: close, where: "in a string's interpolation" });
-  return close;
-}
-
-function scanCode(lex: Lexed, from: number, field: boolean): number {
-  const { code } = lex;
-  let depth = 0;
-  for (let i = from; i < code.length; ) {
-    const c = code.charAt(i);
-    if (c === "#") {
-      let end = i;
-      while (end < code.length && !isLineEnd(code.charAt(end))) end++;
-      lex.text.push([i, end]);
-      i = end;
-    } else if (c === "'" || c === '"') {
-      i = stringLiteral(lex, i);
-    } else if (field && depth === 0 && (c === "}" || c === ":")) {
-      return c === "}" ? i : formatSpec(lex, i + 1);
-    } else {
-      if ("([{".includes(c)) depth++;
-      else if (")]}".includes(c)) depth--;
-      i++;
-    }
-  }
-  return code.length;
-}
-
-function codeOnly(code: string) {
-  const lex: Lexed = { code, text: [], hidden: [] };
-  scanCode(lex, 0, false);
-  const bare = code.split("");
-  for (const [from, to] of lex.text)
-    for (let k = from; k < to; k++) if (bare[k] !== "\n") bare[k] = " ";
-  return { bare: bare.join(""), hidden: lex.hidden };
-}
-
-function callArguments(code: string, bare: string, open: number): string | null {
-  let depth = 1;
-  let i = open + 1;
-  for (; i < bare.length && depth > 0; i++) {
-    const c = bare.charAt(i);
-    if ("([{".includes(c)) depth++;
-    else if (")]}".includes(c)) depth--;
-  }
-  return depth > 0 ? null : code.slice(open + 1, i - 1);
-}
-
-function literalTopics(argument: string): string[] | null | undefined {
-  if (noArgument.test(argument)) return null;
-  const list = topicsArgument.exec(argument);
-  const items = list?.[1] ?? list?.[2];
-  if (items === undefined || !stringList.test(items)) return undefined;
-  return [...items.matchAll(/'([^']*)'|"([^"]*)"/g)].map((m) => m[1] ?? m[2] ?? "");
-}
-
-function outsideGate(code: string): string | undefined {
-  if (/[^\x20-\x7e\n\t]/.test(code)) return "a character other than printable ASCII, LF or tab";
-  if (/[%!]/.test(code)) return "% or !, which omp may rewrite";
-  return undefined;
-}
-
-function evalCall(at: number, code: string, python: boolean) {
-  if (!envoyName.test(code)) return null;
-  if (!python) return { unparsed: "eval cell that names an Envoy call and is not Python" };
-  if (subscriptionAddress.test(code))
-    return { unparsed: "eval cell that names a subscription address" };
-  const outside = outsideGate(code);
-  if (outside !== undefined)
-    return { unparsed: `eval cell outside the scanner's gate (${outside})` };
-  const { bare, hidden } = codeOnly(code);
-  const inHidden = hidden.find(({ from, to }) => envoyName.test(code.slice(from, to)));
-  if (inHidden !== undefined) return { unparsed: `eval call name ${inHidden.where}` };
-  const calls = { subscribe: [] as string[], unsubscribe: [] as string[] };
-  for (const name of bare.matchAll(new RegExp(envoyName.source, "g"))) {
-    const end = name.index + name[0].length;
-    const gap = /^[ \t]*\(/.exec(code.slice(end));
-    if (bare.charAt(name.index - 1) !== "." || gap === null)
-      return { unparsed: "eval call name that is not .envoy_subscribe( or .envoy_unsubscribe(" };
-    const args = callArguments(code, bare, end + gap[0].length - 1);
-    if (args === null) return { unparsed: "eval call does not close" };
-    calls[name[0] === "envoy_subscribe" ? "subscribe" : "unsubscribe"].push(args);
-  }
-  if (calls.subscribe.length === 0 && calls.unsubscribe.length === 0) return null;
-  if (calls.subscribe.length > 0 && calls.unsubscribe.length > 0)
-    return { unparsed: "eval subscribes and unsubscribes" };
-  const op = calls.subscribe.length > 0 ? "subscribe" : "unsubscribe";
-  const lists = calls[op].map(literalTopics);
-  if (lists.includes(undefined) || (op === "subscribe" && lists.includes(null)))
-    return { unparsed: "eval topics are not literal" };
-  return envoy(at, op, lists.includes(null) ? null : lists.flatMap((l) => l ?? []));
-}
-
 /**
  * One tool call as an Envoy call or a declared wait. A failed call gives nothing, except an omp
  * `eval` cell, which may have run an Envoy call before it raised: a failed cell cut at 4,000
  * characters reads as any cut cell, and a failed whole cell whose code gives an Envoy call, or an
- * unparsed one, is unparsed. A whole `eval` cell whose text names `envoy_subscribe` or
- * `envoy_unsubscribe` is unparsed unless its `language` is `py`, and a Python cell that names a
- * subscription address is unparsed in any form. Any other such cell is read only when it holds
- * printable ASCII, LF and tab alone and no `%` or `!` (omp rewrites a cell that holds either), so
- * a non-ASCII name, such as one that NFKC changes into an Envoy name, makes it unparsed. In it, a
- * `#` comment runs to LF and a call name in a plain string or a comment is text; a call name in a
- * string's interpolation (from its first `{` to the string's end) or in a string that does not
- * close is unparsed. A call is `.envoy_subscribe(` or `.envoy_unsubscribe(` with only spaces or
- * tabs before the `(`, and gives only the literal strings of its `topics` argument; any other
- * Envoy name in code (a bare name, a definition, an alias, a line end or a comment before the `(`)
- * makes the cell unparsed. The reader does not follow control flow, so a call in a function that
- * the cell never calls, or in a branch that does not run, reads as a call. `unparsed` names a call
- * whose topics or time the text does not give. A command of 4,000 characters that is not whole
- * JSON was cut, and may hold a call past the cut: one whose kept text (an eval cell's code, from
- * the partial JSON) names its Envoy call or `declare_wait` is unparsed; an eval cell, or a write
- * whose kept text gives no path, that names none is `cut`; a write that gives another path, such
- * as `xd://envoy_publish`, is no call. Under the cut, an eval cell whose arguments do not parse is
+ * unparsed one, is unparsed. A whole `eval` cell is read by `readEvalCell` of `eval-envoy.ts`, and
+ * a cell it refuses is unparsed with its rule's reason. `unparsed` names a call whose topics or
+ * time the text does not give. A command of 4,000 characters that is not whole JSON was cut, and
+ * may hold a call past the cut: one whose kept text (an eval cell's code, from the partial JSON)
+ * names its Envoy call or `declare_wait` is unparsed; an eval cell, or a write whose kept text
+ * gives no path, that names none is `cut`; a write that gives another path, such as
+ * `xd://envoy_publish`, is no call. Under the cut, an eval cell whose arguments do not parse is
  * unparsed.
  */
 export function callFromRow(
@@ -640,7 +487,7 @@ export function callFromRow(
       return subscriptionAddress.test(command) ? unparsed : { cut: { at, tool: "write" } };
     }
     if (tool === "eval")
-      return envoyName.test(cutCode(command)) ? unparsed : { cut: { at, tool: "eval" } };
+      return envoyName(cutCode(command)) ? unparsed : { cut: { at, tool: "eval" } };
     if (tool === "legion") return command.includes('"declare_wait"') ? unparsed : null;
     return unparsed;
   }
@@ -677,7 +524,13 @@ export function callFromRow(
   if (tool === "eval") {
     const cell = evalCell.safeParse(json(command));
     if (!cell.success) return { unparsed: "eval arguments do not parse" };
-    const call = evalCall(at, cell.data.code, cell.data.language === "py");
+    const answer = readEvalCell(cell.data.code, cell.data.language);
+    const call =
+      answer === null
+        ? null
+        : "refused" in answer
+          ? { unparsed: reasons[answer.refused] }
+          : envoy(at, answer.op, answer.topics);
     if (!isError || call === null) return call;
     const why = "unparsed" in call ? `; ${call.unparsed}` : "";
     return { unparsed: `eval cell raised, so its Envoy call may or may not have run${why}` };
