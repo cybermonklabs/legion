@@ -555,7 +555,7 @@ func (c *comparisonReader) storedHolds(ctx context.Context, repo, commit, merge 
 	case stale:
 		unknown.cause = c.notRecorded(key, fact, earlierReadErr(errStaleRefusal, unread))
 		return unknown
-	case held:
+	case held && fact.Repo == "":
 		unknown.cause = c.storedUnread(key, fact, unread)
 		return unknown
 	case !c.readsMisses:

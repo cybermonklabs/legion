@@ -154,7 +154,7 @@ type missAnswer struct {
 }
 
 func (m *CommitHoldMisses) read(ctx context.Context, hold *duty.Hold, attempt uuid.UUID, repo, commit, merge string) missAnswer {
-	if refused, err := storedPairRefusal(ctx, m.Pool, MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}); err != nil || refused.Refusal != "" {
+	if refused, err := storedPairRefusal(ctx, m.Pool, MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}); err != nil || refused.Refusal != "" && hold == nil {
 		m.ended(ctx, attempt, repo, commit, merge, hold.Release(ctx))
 		if err != nil {
 			return missAnswer{answer: HoldUnknown, err: err}
