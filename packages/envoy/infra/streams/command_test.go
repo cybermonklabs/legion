@@ -43,7 +43,7 @@ func serviceHub(t *testing.T, entry, token string, options ...testnatscallout.Op
 	require.NoError(t, keys.WriteSeeds(seeds))
 	services, err := config.ParseNATSServices(entry+"="+account, boot.Settings{})
 	require.NoError(t, err)
-	protected, err := calloutinventory.Of(services)
+	protected, err := calloutinventory.Of(services, nil)
 	require.NoError(t, err)
 	issued := time.Now()
 	deps := natscallout.Deps{StreamsOperatorMade: true, ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {

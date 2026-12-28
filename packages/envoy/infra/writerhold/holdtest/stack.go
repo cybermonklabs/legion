@@ -216,7 +216,7 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	if err != nil {
 		t.Fatalf("holdtest: the stack's services: %v", err)
 	}
-	protected, err := calloutinventory.Of(services)
+	protected, err := calloutinventory.Of(services, nil)
 	if err != nil {
 		t.Fatalf("holdtest: the stack's protected consumers: %v", err)
 	}
