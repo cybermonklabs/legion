@@ -107,6 +107,7 @@ sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
+import slow_tests  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
 from go_name_lists import (  # noqa: E402
@@ -269,14 +270,21 @@ if not problems:
     print("every Bun test target that installs holds the lock inputs")
 # The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
 # the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
-result = check_test_sizes(
-    graph, scratch, check_cases=check_test_cases,
-    base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
-)
-problems.extend(result.errors)
-for warning in result.warnings:
-    print(f"::warning::{warning}")
-if root_manifest[0] is None:
+# The ratchet runs while its lists are in the tree; the change that deletes them leaves the limits
+# to bazel/slow_tests.py below, so that this checker, replayed as the base's, does not judge a tree
+# without its lists.
+result = None
+if all(Path(path).is_file() for path in ("bazel/test-size-exceptions.tsv", "bazel/test-case-exceptions.tsv")):
+    result = check_test_sizes(
+        graph, scratch, check_cases=check_test_cases,
+        base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
+    )
+    problems.extend(result.errors)
+    for warning in result.warnings:
+        print(f"::warning::{warning}")
+else:
+    print("test size ratchet: its lists are not in this tree, so bazel/slow_tests.py alone judges the limits")
+if result is None or root_manifest[0] is None:
     # The root manifest is the run's one UNKNOWN, already reported; the Bun timeout ratchet reads
     # it too, so it cannot run, and it adds no second UNKNOWN of its own.
     pass
@@ -292,6 +300,20 @@ elif any("--junit" in graph.values(name, "args") for name in tests):
         problems.append("Bun timeout ratchet: " + "\n".join(bun_problems))
 else:
     problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
+base = os.environ.get("LEGION_BASE_SHA", "")
+if os.environ.get("GITHUB_ACTIONS") == "true" and not base:
+    problems.append("slow tests: comparison UNKNOWN: LEGION_BASE_SHA is required in GitHub Actions")
+try:
+    if result is not None and result.base_graph is not None:
+        base_graph = result.base_graph
+    elif base:
+        base_graph = RuleGraph.load(sys.argv[3]) if sys.argv[3] else slow_tests.base_graph_at(base, scratch)
+    else:
+        base_graph = None
+    problems.extend(f"slow tests: {problem}" for problem in
+                    slow_tests.check(graph, base_graph, slow_tests.Tree(), slow_tests.Tree(base) if base else None))
+except (QueryFailed, OSError, ValueError, subprocess.CalledProcessError) as error:
+    problems.append(f"slow tests: comparison UNKNOWN: {error}")
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)
@@ -304,7 +326,7 @@ if go_name_problems:
     problems.extend(f"Go test name lists: {name_list_field(problem)}" for problem in go_name_problems)
 else:
     print("the Go test name lists hold every rule of bazel/go/go_name_lists.py")
-if result.caps is not None:
+if result is not None and result.caps is not None:
     deadline_problems = []
     status = check_deadlines(graph, result.caps, deadline_problems)
     if status == 2:
