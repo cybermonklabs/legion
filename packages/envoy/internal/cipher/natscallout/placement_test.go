@@ -278,9 +278,9 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 }
 
 // undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
-// client of: the static users, which the hub's render places, and fan-out's and catch-up's kinds,
-// which it does not admit.
-var undecidedPlacements = []string{"static", "fanout", "catchup-store", "catchup-census", "catchup-answer"}
+// client of: the static users, which the hub's render places, and fan-out's kind and catch-up's
+// census kind, which it does not admit.
+var undecidedPlacements = []string{"static", "fanout", "catchup-census"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
 // placements (natslayout/reviewed, written apart from the declaration) says: each kind config
@@ -760,8 +760,8 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer,
-		natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
+		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupCensus, natslayout.KindSession,
+		natslayout.KindStatic,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))
