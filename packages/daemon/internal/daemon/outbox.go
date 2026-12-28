@@ -89,6 +89,7 @@ type outbox struct {
 	engine                  *workflow.Engine
 	log                     *slog.Logger
 	setupAlerts             *fleetalert.Writer
+	setupFaultsDropped      bool
 	alerts                  *alertline.Route
 	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	corePoint               func(ctx context.Context, issue string, point record.CorePoint) error
@@ -202,34 +203,31 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, m
 	if err != nil {
 		return notify.Published{}, err
 	}
-	published, _, err := r.sendPublication(ctx, row, topic, first, payload, keep, roles)
-	return published, err
+	return r.sendPublication(ctx, row, topic, first, payload, keep, roles)
 }
 
-// sendPublication sends row's publication. recorded says that the record of whom it reached is committed and names
-// that session: a superseded record names none, and one that the store did not take yet comes with the row's finish.
-func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (published notify.Published, recorded bool, err error) {
-	if before, recorded, sent := r.sentBefore(ctx, row); sent {
-		return before.published, recorded, nil
+func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
+	if before, sent := r.sentBefore(ctx, row); sent {
+		return before.published, nil
 	}
 	if row.Kind == record.OutboxKindUpdateAsk {
 		if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
-			return notify.Published{}, false, fmt.Errorf("keep the key of update ask %d before publishing: %w", row.ID, err)
+			return notify.Published{}, fmt.Errorf("keep the key of update ask %d before publishing: %w", row.ID, err)
 		}
 	}
 	publish := r.notices.Publish
 	if keep {
 		publish = r.notices.PublishKept
 	}
-	published, err = publish(ctx, topic, first.Message, payload, first.DedupeKey)
+	published, err := publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	if err == nil {
-		recorded = r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
+		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
 	}
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
 		r.logger().Warn("outbox message ended: it was kept for its role and no session read it; it is not sent again",
 			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "topic", topic, "reason", ended.Reason)
 	}
-	return published, recorded, r.noteRefusal(ctx, row, err)
+	return published, r.noteRefusal(ctx, row, err)
 }
 
 // unreadEnd says that the send behind an answer is over while no session has its message: the side keeps the
@@ -2225,9 +2223,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	taken, recorded, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
+	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
 	if published == nil && payload.OwnerStep != nil {
-		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken, recorded); err != nil {
+		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken); err != nil {
 			return err
 		}
 	}
@@ -2620,7 +2618,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 			}
-			taken, _, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
+			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
 		}
 	}
 	if outcome, over := unreadEnd(taken, err); over {

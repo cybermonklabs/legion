@@ -346,6 +346,7 @@ A fact passes through one pipeline:
 - An answer about an earlier holder of a role changes nothing.
   The daemon keeps the highest epoch that it has seen for each role in `role_epochs`, and compares and raises it in the transaction of each effect that says who holds a role: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
+  The daemon takes no epoch from the listener's own answers, so on a stack whose listener serves the roles this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal, and once after a take by another session; every other retry keeps the key.

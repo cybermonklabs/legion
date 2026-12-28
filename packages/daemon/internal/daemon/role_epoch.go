@@ -13,11 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const supersededRecordLine = "outbox: superseded: the answer to the send names an earlier holder of the role than one the daemon has seen, so whom the message reached is not recorded"
+const (
+	supersededRecordLine = "outbox: superseded: the answer to the send names an earlier holder of the role than one the daemon has seen, so whom the message reached is not recorded"
+	supersededMarkLine   = "outbox: superseded: the answer to the send names an earlier holder of the role than one the daemon has seen, so the owner step is not marked as told"
+)
 
-func (r *outbox) logSuperseded(ctx context.Context, row record.OutboxRow, superseded *supervise.SupersededError) {
+func (r *outbox) logSuperseded(ctx context.Context, row record.OutboxRow, line string, superseded *supervise.SupersededError) {
 	pg.OnCommit(ctx, func() {
-		r.logger().Warn(supersededRecordLine, "row", row.ID, "issue", row.Issue, "role", superseded.Role,
+		r.logger().Warn(line, "row", row.ID, "issue", row.Issue, "role", superseded.Role,
 			"epoch", superseded.Epoch, "highestEpoch", superseded.Highest)
 	})
 }

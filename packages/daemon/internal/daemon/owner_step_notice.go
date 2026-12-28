@@ -41,9 +41,7 @@ func ownerStepRunsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue
 	return err == nil && ran && run.Mark == record.RunOpen, err
 }
 
-// ownerStepTold marks whom the owner step reached. recorded is what sendPublication says of the notice's own record:
-// a superseded one has logged the epochs already, so the mark that is refused with it logs nothing.
-func (r *outbox) ownerStepTold(ctx context.Context, row record.OutboxRow, step record.NoticeStep, told supervise.Claim, owner claim.Token, taken notify.Published, recorded bool) error {
+func (r *outbox) ownerStepTold(ctx context.Context, row record.OutboxRow, step record.NoticeStep, told supervise.Claim, owner claim.Token, taken notify.Published) error {
 	mark, ok := ownerToldMark(told, taken.Holder)
 	if !ok || taken.Kept {
 		return nil
@@ -54,9 +52,7 @@ func (r *outbox) ownerStepTold(ctx context.Context, row record.OutboxRow, step r
 			return err
 		}
 		if superseded != nil {
-			if recorded {
-				r.logSuperseded(ctx, row, superseded)
-			}
+			r.logSuperseded(ctx, row, supersededMarkLine, superseded)
 			return nil
 		}
 		run, ok, err := r.records.RunOfNotice(ctx, tx, row.Issue, step)

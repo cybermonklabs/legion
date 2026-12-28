@@ -185,6 +185,35 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		}
 	})
 
+	t.Run("a clear that the store took, whose answer was lost, is not undone by the write that repairs it", func(t *testing.T) {
+		r := newClearRig(t, 7)
+		r.age()
+		r.store.lostAnswer = dialFailure(t)
+		if err := r.gone(); err == nil {
+			t.Fatal("the launch's write was answered, want its answer lost")
+		}
+		if stored := r.store.load(r.token); stored.Session != "" {
+			t.Fatalf("the store has not taken the clear: the claim records %q", stored.Session)
+		}
+		r.store.lostAnswer = nil
+		var repaired []Claim
+		r.store.onPut = func(c Claim) { repaired = append(repaired, c) }
+		r.holder.Epoch, r.unread = 0, errors.New("no answer says who holds the role")
+		if err := r.m.TakeReadmission(r.ctx, Readmission{Issue: "LEGION-208", Seq: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if len(repaired) == 0 || repaired[0].Session != "" || repaired[0].ClearedAtEpoch != 7 {
+			t.Fatalf("the repair wrote %+v, want the clear with epoch 7 first", repaired)
+		}
+		r.advance(testProbe)
+		if memory, stored := r.claim(), r.store.load(r.token); memory.Session == r.old || stored.Session == r.old || stored.Abandoned.Session != r.old {
+			t.Fatalf("the claim records %q in memory and %q in the store, abandoned %q; want %s left behind", memory.Session, stored.Session, stored.Abandoned.Session, r.old)
+		}
+		if lines := r.records.of(sessionAgedOutLine); len(lines) != 1 {
+			t.Fatalf("the log says %d times that a fresh session starts, want once", len(lines))
+		}
+	})
+
 	t.Run("a write of the clear that the store did not take is made again with the same number", func(t *testing.T) {
 		r := newClearRig(t, 7)
 		r.age()
@@ -314,6 +343,17 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
 		if stored := r.store.load(r.token); stored.Session != "" {
 			t.Fatalf("the clear that somebody asked for left %q, want it cleared: nobody holds the role", stored.Session)
+		}
+	})
+
+	t.Run("the role was released", func(t *testing.T) {
+		r := answering(t, notify.Holder{Epoch: 7, Side: notify.RoleService}, nil)
+		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+		if stored := r.store.load(r.token); stored.Session != "" {
+			t.Fatalf("the claim still records %q, want it cleared: nobody holds the role", stored.Session)
+		}
+		if got := r.store.epochs[string(r.token)]; got != 7 {
+			t.Fatalf("the epoch seen for the role is %d, want 7 from the released lease", got)
 		}
 	})
 

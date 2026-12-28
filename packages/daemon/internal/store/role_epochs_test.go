@@ -71,6 +71,74 @@ func TestAClearAtALowerEpochLeavesTheClaimAsItWas(t *testing.T) {
 	want("after the same clear again", "", 6)
 }
 
+// blockedBy waits until the backend waiter waits for a lock that the backend holder has.
+func blockedBy(t *testing.T, st *Store, what string, waiter, holder int32) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		var blocked bool
+		if err := st.Pool().QueryRow(context.Background(), `select $2 = any(pg_blocking_pids($1))`, waiter, holder).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	})
+}
+
+// begun runs effect in a transaction of its own, and gives the backend that runs it.
+func begun(t *testing.T, st *Store, what string, effect func(context.Context, pgx.Tx) error) (backend int32, ended chan error) {
+	t.Helper()
+	pids, ended := make(chan int32, 1), make(chan error, 1)
+	go func() {
+		ended <- Transact(context.Background(), st.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var pid int32
+			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				return err
+			}
+			pids <- pid
+			return effect(ctx, tx)
+		})
+	}()
+	return testwait.Receive(t, what+" to begin", pids), ended
+}
+
+func TestAnEpochIsRaisedPastAClearOnlyOnceTheClearIsCommitted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	held := tmuxClaim("legion-LEGION-209-implementer")
+	held.Session = "ses_old"
+	if _, err := st.PutClaim(ctx, held); err != nil {
+		t.Fatalf("seed the claim: %v", err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	blocker, blocked := begun(t, st, "the transaction that holds the claim's row", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select 1 from claims where token = $1 for update`, string(held.Token)); err != nil {
+			return err
+		}
+		close(locked)
+		<-release
+		return nil
+	})
+	testwait.Receive(t, "the claim's row to be held", locked)
+
+	clear, cleared := begun(t, st, "the clear at epoch 6", func(ctx context.Context, tx pgx.Tx) error {
+		c := held
+		c.Session, c.SessionFile, c.ClearedAtEpoch = "", "", 6
+		_, err := st.putClaim(ctx, tx, c)
+		return err
+	})
+	blockedBy(t, st, "the clear to wait for the claim's row, after its comparison", clear, blocker)
+	newer, raised := begun(t, st, "the raise to epoch 7", func(ctx context.Context, tx pgx.Tx) error {
+		return RaiseRoleEpoch(ctx, tx, string(held.Token), 7)
+	})
+	blockedBy(t, st, "the raise to epoch 7 to wait for the clear that was compared with a lower one", newer, clear)
+	close(release)
+	for what, ended := range map[string]chan error{"the row's holder": blocked, "the clear": cleared, "the raise": raised} {
+		if err := testwait.Receive(t, what+" to end", ended); err != nil {
+			t.Fatalf("%s = %v", what, err)
+		}
+	}
+}
+
 func TestAnEpochCommittedBeforeTheEffectsCommitRefusesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

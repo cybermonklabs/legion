@@ -1952,13 +1952,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if granted != nil {
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
-			if !l.sessionKept {
+			if !l.sessionKept && m.leaving == nil {
 				m.leaving = m.replacedSession(starting, l.exempt)
 				l.sessionKept = m.leaving == nil
 			}
 			var err error
 			token, err = m.writeTry(starting, l)
-			m.leaving = nil
+			if m.owedWrite == nil {
+				m.leaving = nil
+			}
 			if err != nil {
 				return err
 			}

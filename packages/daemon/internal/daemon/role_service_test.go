@@ -462,8 +462,8 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 			if told != tc.want {
 				t.Fatalf("the owner step counts as told to %q, want %q", told, tc.want)
 			}
-			if want := map[bool]int{true: 1, false: 0}[tc.want == ""]; len(lines) != want {
-				t.Fatalf("the log has %d superseded lines, want %d: %v", len(lines), want, lines)
+			if want := map[bool]int{true: 2, false: 0}[tc.want == ""]; len(lines) != want {
+				t.Fatalf("the log has %d superseded lines, want %d, one for each record that is left out: %v", len(lines), want, lines)
 			}
 		})
 	}

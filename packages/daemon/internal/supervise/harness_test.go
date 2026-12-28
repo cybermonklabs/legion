@@ -231,6 +231,8 @@ type memStore struct {
 	writes     []string
 	failures   map[string]error
 	onPut      func(Claim)
+	// lostAnswer is the error of a PutClaim that the store has committed.
+	lostAnswer error
 	holds      map[Hold]claim.Token
 	left       map[string]bool
 	stopIn     string
@@ -455,7 +457,7 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	}
 	s.claims[c.Token] = c
 	s.puts = append(s.puts, c)
-	return c.Over, nil
+	return c.Over, s.lostAnswer
 }
 
 func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {

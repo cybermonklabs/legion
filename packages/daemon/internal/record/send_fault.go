@@ -21,18 +21,29 @@ type WaitingFault struct {
 	Roles int
 }
 
-// SettleSendFault keeps on an outbox row the fault of the setup that its attempt met, nil for none. The row keeps
-// the time at which it first met a fault for as long as each attempt since then has met the same one.
+// SettleSendFault keeps on an outbox row the fault of the setup that its attempt met, and the role of that attempt,
+// nil for none. The row keeps the time at which it first met a fault for as long as each attempt since then has met
+// the same one.
 func (s *Postgres) SettleSendFault(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, met *SendFault) error {
 	var err error
 	if met == nil {
 		_, err = tx.Exec(ctx, `update outbox set send_fault = null where id = $1 and send_fault is not null and `+heldUnder("$2"), id, leaseToken)
 	} else {
-		_, err = tx.Exec(ctx, `update outbox set send_fault = jsonb_build_object('fault', $3::text, 'role', $4::text, 'since', $5::timestamptz)
-			where id = $1 and send_fault->>'fault' is distinct from $3 and `+heldUnder("$2"), id, leaseToken, met.Fault, met.Role, met.Since)
+		_, err = tx.Exec(ctx, `update outbox set send_fault = jsonb_build_object('fault', $3::text, 'role', $4::text,
+			'since', case when send_fault->>'fault' = $3 then send_fault->'since' else to_jsonb($5::timestamptz) end)
+			where id = $1 and (send_fault->>'fault', send_fault->>'role') is distinct from ($3::text, $4::text) and `+heldUnder("$2"),
+			id, leaseToken, met.Fault, met.Role, met.Since)
 	}
 	if err != nil {
 		return fmt.Errorf("keep the setup fault that outbox row %d met: %w", id, err)
+	}
+	return nil
+}
+
+// DropSendFaults takes the fault off each outbox row of project.
+func (s *Postgres) DropSendFaults(ctx context.Context, tx pgx.Tx, project string) error {
+	if _, err := tx.Exec(ctx, `update outbox set send_fault = null where project = $1 and send_fault is not null`, project); err != nil {
+		return fmt.Errorf("drop the setup faults that role messages of %s waited for: %w", project, err)
 	}
 	return nil
 }

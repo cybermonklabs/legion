@@ -28,9 +28,22 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 	return r.records.SettleSendFault(ctx, tx, row.ID, row.LeaseToken, met)
 }
 
+// watchSendFaults opens an alert for each fault that a message has waited an hour for, and closes the others. Only the
+// role service gives such a refusal. So a daemon that sends to the listener first drops the marks of an earlier start.
 func (r *outbox) watchSendFaults(ctx context.Context) {
-	if r.setupAlerts == nil {
+	if r.setupAlerts == nil || r.setupFaultsDropped {
 		return
+	}
+	if !r.notices.WaitsForAnswer() {
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.DropSendFaults(ctx, tx, r.dispatchProject)
+		}); err != nil {
+			if ctx.Err() == nil {
+				r.log.Error("outbox sweep could not drop the setup faults of the time with role_service; the next sweep tries again", "error", err)
+			}
+			return
+		}
+		r.setupFaultsDropped = true
 	}
 	waiting, err := store.ReadOnly(ctx, r.pool, "read the setup faults that role messages wait for", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
 		return r.records.SendFaults(ctx, tx, r.dispatchProject)

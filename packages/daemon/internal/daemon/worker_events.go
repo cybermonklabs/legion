@@ -52,25 +52,22 @@ type noticeHeader struct {
 }
 
 // recordRoleNotice records whom a send reached: the session on the worker lane, and the epoch of the role.
-// recorded says that the record is committed and names that session, so a superseded one is not recorded.
-func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, published notify.Published, payload any, roles []claim.Role) (recorded bool) {
+func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, published notify.Published, payload any, roles []claim.Role) {
 	token, roleTopic := strings.CutPrefix(topic, notify.RoleTopicPrefix)
 	if !roleTopic {
-		return false
+		return
 	}
 	notice := roleNotice{published: published, role: token, lease: row.LeaseToken, sent: first}
 	if r.queueWorkerEvent != nil && claim.IsIssueKey(row.Issue) {
 		r.describeRoleNotice(row, topic, payload, roles, &notice)
 	}
 	if notice.event.Kind == "" && published.Epoch == 0 {
-		return false
+		return
 	}
-	recorded, err := r.writeRoleNoticeAlone(ctx, row, notice)
-	if err != nil {
+	if err := r.writeRoleNoticeAlone(ctx, row, notice); err != nil {
 		r.oweNotice(row.ID, notice)
 		r.logger().Warn(roleNoticeOwedLine, "row", row.ID, "issue", row.Issue, "role", token, "error", err)
 	}
-	return recorded
 }
 
 const roleNoticeOwedLine = "outbox role notice not recorded on the worker lane yet: the row's finish, retry or end records it"
@@ -105,49 +102,43 @@ func (r *outbox) describeRoleNotice(row record.OutboxRow, topic string, payload 
 	}
 }
 
-func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) (recorded bool, err error) {
-	fresh, err := record.AcceptRoleNotice(ctx, tx, row)
-	if err != nil || !fresh {
-		return err == nil, err
-	}
+func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) error {
 	superseded, err := earlierHolder(ctx, tx, notice.role, notice.published)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if superseded != nil {
-		r.logSuperseded(ctx, row, superseded)
-		return false, nil
+		r.logSuperseded(ctx, row, supersededRecordLine, superseded)
+		return nil
 	}
-	if notice.event.Kind == "" {
-		return true, nil
+	fresh, err := record.AcceptRoleNotice(ctx, tx, row)
+	if err != nil || !fresh || notice.event.Kind == "" {
+		return err
 	}
 	if err := r.queueWorkerEvent(ctx, tx, notice.event); err != nil {
-		return false, err
+		return err
 	}
 	if notice.ownerStep == nil || notice.published.Kept {
-		return true, nil
+		return nil
 	}
 	back, err := record.TakeOwnerSendBack(ctx, tx, row.Issue, notice.ownerRole, *notice.ownerStep)
 	if err != nil || back.Kind == "" {
-		return err == nil, err
+		return err
 	}
 	back.TextSHA256 = workerevent.TextDigest(notice.task)
-	err = r.queueWorkerEvent(ctx, tx, back)
-	return err == nil, err
+	return r.queueWorkerEvent(ctx, tx, back)
 }
 
-func (r *outbox) writeRoleNoticeAlone(ctx context.Context, row record.OutboxRow, notice roleNotice) (recorded bool, err error) {
+func (r *outbox) writeRoleNoticeAlone(ctx context.Context, row record.OutboxRow, notice roleNotice) error {
 	bounded, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
-	err = store.Transact(bounded, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if recorded, err = r.writeRoleNotice(ctx, tx, row, notice); err != nil {
+	return store.Transact(bounded, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.writeRoleNotice(ctx, tx, row, notice); err != nil {
 			return err
 		}
 		pg.OnCommit(ctx, func() { r.forgetNotice(row.ID, notice) })
 		return nil
 	})
-	return recorded && err == nil, err
 }
 
 func (r *outbox) oweNotice(id int64, notice roleNotice) {
@@ -182,23 +173,22 @@ func (r *outbox) recordOwedNotice(ctx context.Context, tx pgx.Tx, row record.Out
 	if !ok {
 		return nil
 	}
-	if _, err := r.writeRoleNotice(ctx, tx, row, notice); err != nil {
+	if err := r.writeRoleNotice(ctx, tx, row, notice); err != nil {
 		return fmt.Errorf("record the role notice taken for outbox row %d: %w", row.ID, err)
 	}
 	pg.OnCommit(ctx, func() { r.forgetNotice(row.ID, notice) })
 	return nil
 }
 
-func (r *outbox) sentBefore(ctx context.Context, row record.OutboxRow) (notice roleNotice, recorded, sent bool) {
+func (r *outbox) sentBefore(ctx context.Context, row record.OutboxRow) (roleNotice, bool) {
 	notice, ok := r.owedNotice(row)
 	if !ok || notice.lease == row.LeaseToken {
-		return roleNotice{}, false, false
+		return roleNotice{}, false
 	}
-	recorded, err := r.writeRoleNoticeAlone(ctx, row, notice)
-	if err != nil {
+	if err := r.writeRoleNoticeAlone(ctx, row, notice); err != nil {
 		r.log.Warn(roleNoticeOwedLine, "row", row.ID, "issue", row.Issue, "error", err)
 	}
-	return notice, recorded, true
+	return notice, true
 }
 
 func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event workerevent.Event) error {
