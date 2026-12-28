@@ -26,6 +26,11 @@ A `go_control_run_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl) g
 Analysis refuses one whose tags, services or env differ from the test it runs; the end-to-end run tests also take their test's size and deadline (`E2E_SIZE`, `E2E_DEADLINE`).
 `//scripts:e2e_control_runs` holds every patch under `packages/daemon/internal/agentsession/e2e/controls/` to such a test: it fails for a patch with only an apply or compile test, and it fails unless it refuses a planted patch that no test runs.
 
+A control builds again only this repository's own packages.
+Third-party packages, the standard library and the build's own Go tools are the ones that a build without the control makes.
+`_MAIN_IMPORTPATHS` in [`rules_go-control-patch-config.patch`](../../../bazel/patches/rules_go-control-patch-config.patch) tells the two apart by import path, so a new Go module with another prefix needs a line there.
+Without it, a control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
+
 ## The controls with a test
 
 | Driver | Controls | Tests |
