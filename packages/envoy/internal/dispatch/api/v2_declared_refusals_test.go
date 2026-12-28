@@ -87,22 +87,12 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		}
 		return route
 	}
-	refuse := func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal) {
-		t.Helper()
-		want := refusal.Code
-		response := sendHeld(t, tour, route, request)
-		if code, _ := refusalOf(t, response); code != want.Name() || response.Code != want.Status() {
-			t.Errorf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
-		}
-	}
 
 	steps := slices.Concat(tourSteps(), infra979Steps())
 	first := map[string]tourStep{}
-	leads := make([]bool, len(steps))
-	for index, step := range steps {
+	for _, step := range steps {
 		if _, seen := first[step.route()]; !seen {
 			first[step.route()] = step
-			leads[index] = true
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(heldRefusals)) {
@@ -129,52 +119,59 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 			tour := newRouteTour(t)
 			for index := group; index < len(steps); index += heldGroups {
 				step := steps[index]
-				t.Run(step.name(), func(t *testing.T) {
-					route := rowOf(t, step)
-					tour, setup := step.setup(t, tour)
-					t.Run("its own request", func(t *testing.T) {
-						if response := sendHeld(t, tour, route, setup); response.Code != step.Status {
-							t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
-						}
-					})
-					if route.v2Bound() {
-						t.Run("an undeclared query key", func(t *testing.T) {
-							request := setup
-							request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-							sendHeld(t, tour, route, request)
-						})
-					}
-					for _, missing := range step.Missing {
-						t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-							request := setup
-							request.Path = maps.Clone(request.Path)
-							request.Path[missing.Param] = missing.Value
-							sendHeld(t, tour, route, request)
-						})
-					}
-					if !route.Caller.Kind.facts().noCredential {
-						t.Run("no credential", func(t *testing.T) {
-							request := setup
-							request.As = tourCaller{}
-							sendHeld(t, tour, route, request)
-						})
-					}
-					if !leads[index] {
-						return
-					}
-					for _, refusal := range heldRefusals[step.route()] {
-						t.Run(refusal.Name, func(t *testing.T) {
-							refuse(t, tour, route, refusal.Change(t, tour, setup), refusal)
-						})
-					}
-				})
+				t.Run(step.name(), func(t *testing.T) { holdStep(t, tour, rowOf(t, step), step) })
 			}
 			walk := map[string][]tourRefusal{}
 			for index := group; index < len(walked); index += heldGroups {
 				walk[walked[index]] = tourRefusals[walked[index]]
 			}
-			tour.walkRefusals(t, "tourRefusals", walk, first, rowOf, refuse)
+			tour.walkRefusals(t, "tourRefusals", walk, first, rowOf, refuseHeld)
 		})
+	}
+}
+
+func holdStep(t *testing.T, tour *routeTour, route apiRoute, step tourStep) {
+	tour, setup := step.setup(t, tour)
+	t.Run("its own request", func(t *testing.T) {
+		if response := sendHeld(t, tour, route, setup); response.Code != step.Status {
+			t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+		}
+	})
+	if route.v2Bound() {
+		t.Run("an undeclared query key", func(t *testing.T) {
+			request := setup
+			request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+			sendHeld(t, tour, route, request)
+		})
+	}
+	for _, missing := range step.Missing {
+		t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
+			request := setup
+			request.Path = maps.Clone(request.Path)
+			request.Path[missing.Param] = missing.Value
+			sendHeld(t, tour, route, request)
+		})
+	}
+	if !route.Caller.Kind.facts().noCredential {
+		t.Run("no credential", func(t *testing.T) {
+			request := setup
+			request.As = tourCaller{}
+			sendHeld(t, tour, route, request)
+		})
+	}
+	for _, refusal := range heldRefusals[step.route()] {
+		t.Run(refusal.Name, func(t *testing.T) {
+			refuseHeld(t, tour, route, refusal.Change(t, tour, setup), refusal)
+		})
+	}
+}
+
+func refuseHeld(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal) {
+	t.Helper()
+	want := refusal.Code
+	response := sendHeld(t, tour, route, request)
+	if code, _ := refusalOf(t, response); code != want.Name() || response.Code != want.Status() {
+		t.Errorf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
 	}
 }
 

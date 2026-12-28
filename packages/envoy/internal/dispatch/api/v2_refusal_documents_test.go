@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -20,7 +21,6 @@ import (
 
 var heldV2Refusals = struct {
 	sync.Mutex
-	held   int
 	bodies map[heldV2Refusal]int
 }{bodies: map[heldV2Refusal]int{}}
 
@@ -35,8 +35,6 @@ type v2RefusalMismatch struct {
 	count int
 	first string
 }
-
-var v2RefusalContract = sync.OnceValues(loadTourContract)
 
 func holdV2Answers(w http.ResponseWriter, r *http.Request, route apiRoute) (http.ResponseWriter, func()) {
 	if r.Method == http.MethodHead {
@@ -91,60 +89,78 @@ func holdV2RefusalBody(method, pattern string, status int, header http.Header, b
 	refusal := heldV2Refusal{method, pattern, status, header.Get("Content-Type"), header.Get("Content-Encoding"), string(body)}
 	heldV2Refusals.Lock()
 	defer heldV2Refusals.Unlock()
-	heldV2Refusals.held++
 	heldV2Refusals.bodies[refusal]++
 }
 
-func (refusal heldV2Refusal) holds(contract *tourContract) error {
+func (refusal heldV2Refusal) plain() ([]byte, error) {
+	body := []byte(refusal.body)
+	if refusal.encoding != compressedEncoding {
+		return body, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	body, err = io.ReadAll(reader)
+	if closed := reader.Close(); err == nil {
+		err = closed
+	}
+	return body, err
+}
+
+func (refusal heldV2Refusal) holds(contract *tourContract, body []byte) error {
 	if openAPIAt(contract.document, "paths", refusal.pattern, strings.ToLower(refusal.method)) == nil {
 		return nil
 	}
-	body := []byte(refusal.body)
-	if refusal.encoding == compressedEncoding {
-		reader, err := gzip.NewReader(bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		body, err = io.ReadAll(reader)
-		if closed := reader.Close(); err == nil {
-			err = closed
-		}
-		if err != nil {
-			return err
-		}
-	}
 	header := http.Header{"Content-Type": {refusal.contentType}}
 	return contract.answerHeld(refusal.method, refusal.pattern, refusal.status, header, body, true)
+}
+
+func (refusal heldV2Refusal) compare(other heldV2Refusal) int {
+	return cmp.Or(
+		strings.Compare(refusal.method, other.method), strings.Compare(refusal.pattern, other.pattern),
+		cmp.Compare(refusal.status, other.status), strings.Compare(refusal.contentType, other.contentType),
+		strings.Compare(refusal.encoding, other.encoding), strings.Compare(refusal.body, other.body),
+	)
 }
 
 func takeHeldV2Refusals() (report string, failed bool) {
 	heldV2Refusals.Lock()
 	defer heldV2Refusals.Unlock()
 	start := time.Now()
-	contract, loadErr := v2RefusalContract()
+	held := 0
+	for _, count := range heldV2Refusals.bodies {
+		held += count
+	}
 	mismatches := map[string]*v2RefusalMismatch{}
-	for refusal, count := range heldV2Refusals.bodies {
-		err := loadErr
-		if err == nil {
-			err = refusal.holds(contract)
+	if held > 0 {
+		contract, loadErr := loadTourContract()
+		for _, refusal := range slices.SortedFunc(maps.Keys(heldV2Refusals.bodies), heldV2Refusal.compare) {
+			body, err := refusal.plain()
+			if err == nil {
+				err = loadErr
+			}
+			if err == nil {
+				err = refusal.holds(contract, body)
+			}
+			if err == nil {
+				continue
+			}
+			var named struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(body, &named)
+			key := fmt.Sprintf("%s %s %d %s", refusal.method, refusal.pattern, refusal.status, named.Code)
+			if mismatch := mismatches[key]; mismatch != nil {
+				mismatch.count += heldV2Refusals.bodies[refusal]
+				continue
+			}
+			mismatches[key] = &v2RefusalMismatch{count: heldV2Refusals.bodies[refusal], first: err.Error()}
 		}
-		if err == nil {
-			continue
-		}
-		var named struct {
-			Code string `json:"code"`
-		}
-		_ = json.Unmarshal([]byte(refusal.body), &named)
-		key := fmt.Sprintf("%s %s %d %s", refusal.method, refusal.pattern, refusal.status, named.Code)
-		if mismatch := mismatches[key]; mismatch != nil {
-			mismatch.count += count
-			continue
-		}
-		mismatches[key] = &v2RefusalMismatch{count: count, first: err.Error()}
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "api: the /api/v2 refusal guard held %d refusal bodies, %d distinct, to their operations' documents in %s\n",
-		heldV2Refusals.held, len(heldV2Refusals.bodies), time.Since(start).Round(time.Millisecond))
+		held, len(heldV2Refusals.bodies), time.Since(start).Round(time.Millisecond))
 	if len(mismatches) == 0 {
 		return out.String(), false
 	}

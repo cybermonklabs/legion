@@ -21,6 +21,7 @@ func TestAllIsSortedByCode(t *testing.T) {
 }
 
 func TestAProblemsTitleDoesNotChangeWithTheCallsStatus(t *testing.T) {
+	t.Parallel()
 	title := AnswerNotKept.Title()
 	if title == "" {
 		t.Fatal("ANSWER_NOT_KEPT has no title of its own")
@@ -39,6 +40,7 @@ func TestAProblemsTitleDoesNotChangeWithTheCallsStatus(t *testing.T) {
 }
 
 func TestEachV2NameNamesItsCode(t *testing.T) {
+	t.Parallel()
 	for _, code := range All() {
 		if !code.InV2() {
 			continue
@@ -72,6 +74,7 @@ func v2NameClashes(codes []Code) []string {
 }
 
 func TestAV2NameHasOneStatus(t *testing.T) {
+	t.Parallel()
 	for _, clash := range v2NameClashes(All()) {
 		t.Error(clash)
 	}
