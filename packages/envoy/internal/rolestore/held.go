@@ -51,23 +51,24 @@ func (h *heldLeases) end() {
 }
 
 // All asks the leader how far the bucket is, so an answer has every write that was confirmed before the
-// call. The watch hears of no deletion, so a key that the leader does not list is gone. A watch that ended, or that follows nothing, on a connection that still works is started again, and
-// the next call has its copy. The watch does not say who wrote a value or a removal, so each new one is read
-// once by itself, which also repairs it. If that fails, its role has a value that nobody can decode, so that
-// one role does not hide the others.
+// call. The watch hears of no deletion, so a key that the leader does not list is gone. A watch that ended,
+// or that follows nothing, on a connection that still works is started again, and the next call has its
+// copy. The watch does not say who wrote a value or a removal, so each new one is read once by itself, which
+// also repairs it. If that fails, its role has a value that nobody can decode, so that one role does not
+// hide the others.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
 			return nil, err
 		}
 	}
-	seen, err := atLeader(ctx, func(ctx context.Context) (kvwatch.Observation, error) {
-		return h.watcher.Observe(ctx, leaderTry/2)
+	progress, err := atLeader(ctx, func(ctx context.Context) (kvwatch.Progress, error) {
+		return h.watcher.WaitCaughtUp(ctx, leaderTry/2)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errBehind, err)
 	}
-	if !seen.CaughtUp {
+	if !progress.CaughtUp || !h.watcher.Following() {
 		return nil, errBehind
 	}
 	stored, err := atLeader(ctx, func(ctx context.Context) ([]string, error) { return h.bucket.kv.StoredKeys(ctx, ">", 0) })
