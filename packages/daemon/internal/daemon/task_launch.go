@@ -411,6 +411,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		defer unpin()
 	}
+	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
+		return err
+	}
 	c := m.View().Claim
 	reviewTask := taskUsesReviewRange(attempt.Definition)
 	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
@@ -673,6 +676,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
 	return err
+}
+
+// takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move
+// of it or of its tree's root back to todo (spec R36), once, as the outbox's start of a re-admitted issue did
+// (supervise.Machine.TakeTaskReadmission): the worker's failed-launch hour starts over and a failed worker is
+// queued again. A run that was not re-admitted, or whose re-admission the worker took, starts nothing over.
+func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.Machine, issue string) error {
+	readmitted, err := w.bootStore.IssueReadmission(ctx, issue)
+	if err != nil || readmitted.Issue == "" {
+		return err
+	}
+	return m.TakeTaskReadmission(ctx, readmitted)
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
