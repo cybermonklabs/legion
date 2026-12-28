@@ -1,6 +1,11 @@
 package delivery
 
-import "github.com/sjawhar/envoy/internal/dispatch/refs"
+import (
+	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 func itemClaimMarksSQL() string {
 	return `create table public.pull_request_item_claim_marks (
@@ -53,6 +58,11 @@ begin
     end if;
     perform 1 from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
         order by h.repo for no key update;
+    perform pg_advisory_xact_lock(` + strconv.Itoa(store.ValueLockNamespace) + `, missing.key) from (
+` + newItemLockKeysSQL("select v_repo as repo, p_number as number", `select v_repo as repo, p_number as number, lower(w.head_sha) as head_sha, coalesce(w.head_ref, '') as head_ref,
+            regexp_replace(lower(coalesce(w.read_via, '')), '\.git$', '') as read_via
+        from jsonb_to_recordset(v_writes) w(head_sha text, head_ref text, read_via text) where w.head_sha <> ''`) + `
+    ) missing;
     perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
     perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
         order by d.repo for no key update;

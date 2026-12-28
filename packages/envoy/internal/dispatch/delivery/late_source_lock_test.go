@@ -56,6 +56,7 @@ func TestRowsThatNameAPullRequestAndItsFirstWriteAgree(t *testing.T) {
 					m.withoutRows()
 					if !locked {
 						executing(`drop trigger pull_request_items_value_lock on pull_request_items`)(m)
+						settlingWithoutLocks(m)
 					}
 					runCrossing(t, m.pool, order[0], committing, order[1])
 					if err := database.SettleItemClaimMarks(m.ctx, ""); err != nil {

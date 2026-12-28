@@ -92,6 +92,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
+		{Name: "a delivery's commit (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_item_heads", "number", 9), Wait: aheadOfDelivery},
 		{Name: "a delivery's head (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_heads", "number", 9), Wait: aheadOfDelivery},
 		{Name: "a delivery's item (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_items", "number", 9), Wait: aheadOfDelivery},
 		{Name: "a delivery's run (lockRowsAheadOfDeliveries)", Hold: heldRow("delivery_runs", "run_id", 90), Wait: aheadOfDelivery},

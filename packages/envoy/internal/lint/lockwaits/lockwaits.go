@@ -190,6 +190,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
+	"internal/dispatch/cievents/head_locks.go":                       {"batchCommitsLock", "lockHeadRows"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
 	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
 	"internal/dispatch/cievents/repair_receipts.go":                  {"lockReceiptObject"},
@@ -203,6 +204,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/delivery/stored_attribution.go":               {"lockStoredPullRequestHeads"},
 	"internal/dispatch/delivery/deploys.go":                          {"lockDeployProgram"},
 	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
+	"internal/dispatch/delivery/item_locks.go":                       {"commitsAheadOfDeliveries", "headsAheadOfDeliveries", "itemsAheadOfDeliveries", "queueRowsAheadOfDeliveries", "runsAheadOfDeliveries"},
 	"internal/dispatch/delivery/pull_request_heads.go":               {"lockHeadLinkReadOf"},
 	"internal/dispatch/delivery/window_facts.go":                     {"lockWindowBase"},
 	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks"},
@@ -322,6 +324,10 @@ var Exemptions = map[string]map[string][]exemption{
 		"storeCIGaps":             {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null order by id desc limit 1 for update", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/item_locks.go": {
+		"takeNewItemLocksSQL": {
+			{"unnest($3::text[], $4::text[]) named(head_sha, head_ref)", lockUnderABoundOfItsOwn},
+			{"unnest($1::text[], $2::int[]) given(repo, number)", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
 		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},

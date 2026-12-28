@@ -487,7 +487,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.AttributionComplete, head.CheckedAt = false, nil
 		}
 	}
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number, func(batch *pgx.Batch) { queueCommitsAheadOfHead(batch, head) })
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -510,7 +510,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
-		if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+		if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number, nil); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -593,7 +593,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 	} else if applied && head.AttributionComplete {
-		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
+		if err := followHeadIssue(ctx, tx, head); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -769,32 +769,51 @@ func writeHeadAttributionAndLinkRead(
 	return changes, nil
 }
 
-var followHeadIssue = `
-	with moved as materialized (
-		select stored.repo, stored.number
+var deliveriesToFollow = `select stored.repo, stored.number
 		from delivery_pull_requests stored
 		` + followedHeadJoin("stored") + `
 		where lower(stored.repo) = lower($1) and stored.number = $2 and h.repo = $1
-			and stored.issue_key is distinct from $3::text
-	)` + rowsAheadOfDeliveries + `
-	update delivery_pull_requests pr
-	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
-		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
-	from moved, (select count(*) from runs) held
-	where pr.repo = moved.repo and pr.number = moved.number and pr.issue_key is distinct from $3::text`
+			and stored.issue_key is distinct from $3::text`
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
-	var issue *string
-	err := tx.QueryRow(ctx, `
-		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
-	`, repoFull, number).Scan(&issue)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+func followHeadIssue(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	var follows bool
+	if err := tx.QueryRow(ctx, `select exists (`+deliveriesToFollow+`)`, head.Repo, head.Number, head.IssueKey).Scan(&follows); err != nil || !follows {
+		return err
 	}
-	if err != nil {
+	batch := &pgx.Batch{}
+	queueRowsAheadOfDeliveries(batch, []string{head.Repo}, []int{head.Number})
+	batch.Queue(`
+		update delivery_pull_requests pr
+		set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
+			updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
+		from (`+deliveriesToFollow+`) moved
+		where pr.repo = moved.repo and pr.number = moved.number and pr.issue_key is distinct from $3::text`, head.Repo, head.Number, head.IssueKey)
+	return tx.SendBatch(ctx, batch).Close()
+}
+
+// headIssueBefore locks the head row and reads its issue. queueNext, where it is given, takes the locks that come after
+// that row in the same round trip.
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int, queueNext func(*pgx.Batch)) (*string, bool, error) {
+	var issue *string
+	stored := true
+	batch := &pgx.Batch{}
+	batch.Queue(`
+		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
+	`, repoFull, number).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(&issue)
+		if errors.Is(err, pgx.ErrNoRows) {
+			stored = false
+			return nil
+		}
+		return err
+	})
+	if queueNext != nil {
+		queueNext(batch)
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
 	}
-	return issue, true, nil
+	return issue, stored, nil
 }
 
 type creditBefore struct {

@@ -70,6 +70,7 @@ func TestRowsOfACommitAndThePushThatBringsItAgree(t *testing.T) {
 				m.withoutRows()
 				if !locked {
 					executing(`drop trigger pull_request_item_heads_value_lock on pull_request_item_heads`)(m)
+					settlingWithoutLocks(m)
 				}
 				runCrossing(t, m.pool, order.first, committing, order.second)
 				if err := database.SettleItemClaimMarks(m.ctx, ""); err != nil {
@@ -87,80 +88,65 @@ func TestRowsOfACommitAndThePushThatBringsItAgree(t *testing.T) {
 	}
 }
 
-// A batch and a push that take the locks of two commits in opposite orders end in a deadlock. PostgreSQL stops one of
-// them, and the intake applies it again.
-func TestABatchAndAPushOfTheSameTwoCommitsBothEnd(t *testing.T) {
+// A batch takes the locks of its commits before its first row, and a push those of both its commits before its head.
+func TestABatchAndAPushOfTheSameTwoCommitsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const (
 		repo   = "octo-org/octo-repo"
 		number = 5
 		epoch  = 1
 	)
-	for _, batchGivesWay := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the batch gives way %t", batchGivesWay), func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			issue := seedHeadIssue(t, ctx, pool, 41)
-			if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(repo, number, issue, formerH0, formerHeadsAt(0))); err != nil {
-				t.Fatalf("seed the head: %v", err)
-			}
-			// The push replaces a commit that no write has stored yet.
-			replaced, pushed := formerCommit, pushedCommit
-			head := crossingHead(repo, number, issue, pushed, formerHeadsAt(20))
-			head.Before, head.FromEvent = replaced, true
-
-			stopped := map[string]int{}
-			untilItEnds := func(name string, apply func(context.Context, *store.Pool) error) crossingWriter {
-				return crossingWriter{name, func(ctx context.Context, pool *store.Pool) error {
-					err := apply(ctx, pool)
-					for ; isDeadlock(err); err = apply(ctx, pool) {
-						stopped[name]++
+	// The push replaces a commit that no write has stored yet.
+	const replaced, pushed = formerCommit, pushedCommit
+	for _, batchFirst := range []bool{true, false} {
+		for _, commits := range [][]string{{replaced, pushed}, {pushed, replaced}} {
+			t.Run(fmt.Sprintf("the batch first %t, its rows of %.4s then %.4s", batchFirst, commits[0], commits[1]), func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				issue := seedHeadIssue(t, ctx, pool, 41)
+				if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(repo, number, issue, formerH0, formerHeadsAt(0))); err != nil {
+					t.Fatalf("seed the head: %v", err)
+				}
+				push := crossingWriter{"the push", func(ctx context.Context, pool *store.Pool) error {
+					head := crossingHead(repo, number, issue, pushed, formerHeadsAt(20))
+					head.Before, head.FromEvent = replaced, true
+					return UpsertPullRequestHead(ctx, pool, events.NewBroker(), head)
+				}}
+				batch := crossingWriter{"the batch", func(ctx context.Context, pool *store.Pool) error {
+					var raws []cievents.Raw
+					for at, commit := range commits {
+						item := ciEnvelope(contracts.GithubCheckRun, "check-of-"+commit, crossingRunBody(int64(7001+at), commit, "completed", "success"))
+						data, err := json.Marshal(item)
+						if err != nil {
+							return err
+						}
+						raws = append(raws, cievents.Raw{Stream: bus.Stream, Subject: item.Topic, Data: data,
+							StreamEpoch: epoch, StreamSeq: uint64(at + 1), PublishedAt: parkedPublished(uint64(at + 1))})
 					}
+					_, err := crossingCIIntake(pool).commit(ctx, epoch, raws, false, 2, parkedPublished(2))
 					return err
 				}}
-			}
-			push := untilItEnds("the push", func(ctx context.Context, pool *store.Pool) error {
-				return UpsertPullRequestHead(ctx, pool, events.NewBroker(), head)
-			})
-			batch := untilItEnds("the batch", func(ctx context.Context, pool *store.Pool) error {
-				var raws []cievents.Raw
-				for at, commit := range []string{replaced, pushed} {
-					item := ciEnvelope(contracts.GithubCheckRun, "check-of-"+commit, crossingRunBody(int64(7001+at), commit, "completed", "success"))
-					data, err := json.Marshal(item)
-					if err != nil {
-						return err
+				// Each is held after it wrote about one commit and before it writes about the other.
+				if batchFirst {
+					runCrossing(t, pool, batch, func(sql string, args []any) bool {
+						return strings.Contains(sql, "insert into ci_check_runs (") && slices.Contains(args, any(commits[1]))
+					}, push)
+				} else {
+					runCrossing(t, pool, push, statementWith("insert into pull_request_former_heads"), batch)
+				}
+				for _, commit := range commits {
+					var targets []string
+					if err := pool.QueryRow(ctx, `select target_project_keys from ci_check_runs where head_sha = $1`, commit).Scan(&targets); err != nil ||
+						!slices.Equal(targets, []string{deliveryProject}) {
+						t.Errorf("the check of %.4s is for the projects %v, %v; want %s", commit, targets, err, deliveryProject)
 					}
-					raws = append(raws, cievents.Raw{Stream: bus.Stream, Subject: item.Topic, Data: data,
-						StreamEpoch: epoch, StreamSeq: uint64(at + 1), PublishedAt: parkedPublished(uint64(at + 1))})
 				}
-				_, err := crossingCIIntake(pool).commit(ctx, epoch, raws, false, 2, parkedPublished(2))
-				return err
+				var checks, applied int
+				if err := pool.QueryRow(ctx, `select (select count(*) from ci_check_runs),
+					(select count(*) from applied_deliveries where delivery_id like 'check-of-%')`).Scan(&checks, &applied); err != nil || checks != 2 || applied != 2 {
+					t.Errorf("after both: %d checks and %d applied deliveries, %v; want 2 of each", checks, applied, err)
+				}
 			})
-			// Each is held after it took one commit and before it takes the other. Only the held one ends a deadlock.
-			givesWay := "the push"
-			if batchGivesWay {
-				givesWay = "the batch"
-				runCrossing(t, pool, batch, func(sql string, args []any) bool {
-					return strings.Contains(sql, "insert into ci_check_runs (") && slices.Contains(args, any(pushed))
-				}, push)
-			} else {
-				runCrossing(t, pool, push, statementWith("insert into pull_request_former_heads"), batch)
-			}
-			if !maps.Equal(stopped, map[string]int{givesWay: 1}) {
-				t.Errorf("stopped by a deadlock: %v, want %s once", stopped, givesWay)
-			}
-			for _, commit := range []string{replaced, pushed} {
-				var targets []string
-				if err := pool.QueryRow(ctx, `select target_project_keys from ci_check_runs where head_sha = $1`, commit).Scan(&targets); err != nil ||
-					!slices.Equal(targets, []string{deliveryProject}) {
-					t.Errorf("the check of %.4s is for the projects %v, %v; want %s", commit, targets, err, deliveryProject)
-				}
-			}
-			var checks, applied int
-			if err := pool.QueryRow(ctx, `select (select count(*) from ci_check_runs),
-				(select count(*) from applied_deliveries where delivery_id like 'check-of-%')`).Scan(&checks, &applied); err != nil || checks != 2 || applied != 2 {
-				t.Errorf("after the batch came again: %d checks and %d applied deliveries, %v; want 2 of each", checks, applied, err)
-			}
-		})
+		}
 	}
 }

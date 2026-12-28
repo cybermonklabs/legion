@@ -105,6 +105,49 @@ begin
     end if;
     perform 1 from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
         order by h.repo for no key update;
+    perform pg_advisory_xact_lock(1397052244, missing.key) from (
+with items as materialized (select v_repo as repo, p_number as number), given as materialized (select v_repo as repo, p_number as number, lower(w.head_sha) as head_sha, coalesce(w.head_ref, '') as head_ref,
+            regexp_replace(lower(coalesce(w.read_via, '')), '\.git$', '') as read_via
+        from jsonb_to_recordset(v_writes) w(head_sha text, head_ref text, read_via text) where w.head_sha <> ''), vias as materialized (
+		select repo, number, read_via from given where read_via <> ''
+		union
+		select items.repo, items.number, regexp_replace(lower(h.read_via), '\.git$', '') from items
+		join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = items.repo and h.number = items.number
+		where coalesce(h.read_via, '') <> ''
+	), brought as (
+		select repo, number, head_sha, head_ref, read_via from given
+		union all
+		select stored.* from items cross join lateral (
+			select distinct items.repo, items.number, lower(stored.head_sha), coalesce(stored.head_ref, ''),
+        regexp_replace(lower(coalesce(stored.read_via, '')), '\.git$', '')
+    from (
+        select h.head_sha, h.head_ref, h.read_via
+        from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = items.repo and h.number = items.number
+        union all
+        select f.head_sha, null, (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)
+        from public.pull_request_former_heads f
+        where regexp_replace(lower(f.repo), '\.git$', '') = items.repo and f.number = items.number
+    ) stored
+    where stored.head_sha <> '' and (stored.head_ref is not null or not exists (
+        select from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = items.repo and h.number = items.number and lower(h.head_sha) = lower(stored.head_sha)))
+		) stored(repo, number, head_sha, head_ref, read_via)
+		where not exists (select from public.pull_request_items held where held.repo = items.repo and held.number = items.number)
+		union all
+		select held.repo, held.number, held.head_sha, held.head_ref, vias.read_via from vias
+		join public.pull_request_item_heads held on held.repo = vias.repo and held.number = vias.number
+	)
+	select distinct looked.place, looked.key from (
+		select 0 as place, hashtext('pull_request_items ' || nullif(items.repo || '#' || items.number, '')) as key from items
+		where not exists (select from public.pull_request_items held where held.repo = items.repo and held.number = items.number)
+		union all
+		select 1, hashtext('pull_request_item_heads ' || nullif(brought.head_sha, '')) from brought
+		where not exists (select from public.pull_request_item_heads held where held.repo = brought.repo and held.number = brought.number
+			and held.head_sha = brought.head_sha and held.read_via = brought.read_via and (brought.head_ref = '' or held.head_ref = brought.head_ref))
+	) looked where looked.key is not null order by looked.place, looked.key
+    ) missing;
     perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
     perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
         order by d.repo for no key update;
