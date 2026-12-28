@@ -7,7 +7,7 @@ tags:
   - claude-envoy
   - release-note
 date: 2026-10-28
-status: superseded in part by cybermonklabs/legion#15086 — CONTRIBUTING.md:58-59 asks for a fragment, in each changed package that .github/changelog-packages lists, only for a change worth a changelog line; checking each fragment's sentences against the diff at the head that merges stands
+status: superseded in part by cybermonklabs/legion#2816 and cybermonklabs/legion#15086 — cybermonklabs/legion#2816 (8683e788a7a) removed main's Rebuild Claude Envoy plugin workflow and the committed bundle that step 2 names, and the claude_envoy_build job in .github/workflows/release.yaml now builds the published copies from the main commit it releases; CONTRIBUTING.md:58-59 asks for a fragment, in each changed package that .github/changelog-packages lists, only for a change worth a changelog line; checking each fragment's sentences against the diff at the head that merges stands
 module: packages
 ---
 
@@ -19,11 +19,12 @@ Extends docs/solutions/legion/a-pull-request-never-commits-the-claude-envoy-buil
    request changes (`jj diff --from main@origin --to @- --name-only`), and give each one that has a
    `.changie.yaml` a fragment under its `.changes/unreleased/`.
 2. Check every sentence of a fragment against the diff at the head that merges.
-   - A pull request does not build claude-envoy's `dist/` or `legion/`, and nothing commits them:
-     the release workflow's `claude_envoy_build` job builds them from the main commit it releases.
-     A fragment that mentions them says the release builds them. Main's Rebuild Claude Envoy
-     plugin workflow and the committed bundle, which this step named before, were removed by
-     cybermonklabs/legion#2816 (commit 8683e788a7a).
+   - A pull request does not regenerate claude-envoy's `dist/` or `legion/`, so its note says
+     main's Rebuild Claude Envoy plugin workflow builds them from this commit's source after the
+     merge.
+   - When the contract changes, the note also says what runs until that rebuild lands: the
+     committed bundle is the previous contract's build, which the new daemon refuses at
+     registration.
 3. A fragment that moved from a `CHANGELOG.md` edit is still a claim. Read it again at every
    merge that changes what the pull request ships.
 
