@@ -1384,7 +1384,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	if sessionID := payloadString(event.Payload, "session_id"); item.asksUnfollow && sessionID != "" {
-		d.addSession(sessionID, "publish unsubscribe request to", sessionID)
+		d.addDirectSession(sessionID, "publish unsubscribe request to", sessionID)
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, err
