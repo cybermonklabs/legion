@@ -272,7 +272,8 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
 			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
 				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge &&
-					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
+					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion &&
+					!slices.Contains(openRoleRelease, version)
 			}); err != nil {
 				t.Fatal(err)
 			}
