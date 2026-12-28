@@ -251,21 +251,21 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 		st.Checks["slow"] = Check{Name: "slow", CheckRunID: 901, SuiteID: "1", AppID: contracts.GithubActionsAppID, Status: "in_progress"}
 	}
 	for _, row := range []struct {
-		name       string
-		webhook    bool
-		with       []func(*State)
-		verdictApp string
-		rerun      bool
-		short      map[string]string
+		name           string
+		webhook        bool
+		with           []func(*State)
+		verdictApp     string
+		lacking, rerun bool
+		short          map[string]string
 	}{
-		{"a whole re-run", true, []func(*State){suite("1", 2, 2, 2)}, app, false, nil},
-		{"a short re-run", true, []func(*State){suite("1", 2, 1, 2)}, app, true, map[string]string{"1": "91"}},
-		{"two short re-runs", true, []func(*State){suite("1", 2, 1, 2), suite("2", 3, 1, 3)}, app, true, map[string]string{"1": "91", "2": "92"}},
-		{"a short first attempt", true, []func(*State){suite("1", 1, 1, 2)}, app, false, map[string]string{}},
-		{"a short re-run beside a short first attempt", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 2)}, app, true, map[string]string{"1": "91"}},
-		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, false, map[string]string{}},
-		{"a short re-run with a run that has not ended", true, []func(*State){suite("1", 2, 1, 2), running}, app, false, nil},
-		{"a short re-run no webhook marked", false, []func(*State){suite("1", 2, 1, 2)}, app, false, map[string]string{"1": "91"}},
+		{"a whole re-run", true, []func(*State){suite("1", 2, 2, 2)}, app, false, false, nil},
+		{"a short re-run", true, []func(*State){suite("1", 2, 1, 2)}, app, true, true, map[string]string{"1": "91"}},
+		{"two short re-runs", true, []func(*State){suite("1", 2, 1, 2), suite("2", 3, 1, 3)}, app, true, true, map[string]string{"1": "91", "2": "92"}},
+		{"a short first attempt", true, []func(*State){suite("1", 1, 1, 2)}, app, true, false, map[string]string{}},
+		{"a short re-run beside a short first attempt", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 2)}, app, true, true, map[string]string{"1": "91"}},
+		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, true, false, map[string]string{}},
+		{"a short re-run with a run that has not ended", true, []func(*State){suite("1", 2, 1, 2), running}, app, false, false, nil},
+		{"a short re-run no webhook marked", false, []func(*State){suite("1", 2, 1, 2)}, app, false, false, map[string]string{"1": "91"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -274,8 +274,9 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 			for _, with := range row.with {
 				with(&st)
 			}
-			if got := cachedOf(st, 1, row.verdictApp).rerun; got != row.rerun {
-				t.Errorf("rerun %t, want %t", got, row.rerun)
+			cached := cachedOf(st, 1, row.verdictApp)
+			if cached.lacking != row.lacking || cached.rerun != row.rerun {
+				t.Errorf("lacking %t, rerun %t, want %t, %t", cached.lacking, cached.rerun, row.lacking, row.rerun)
 			}
 			if got := (HeadRecord{state: st}).ShortReruns(row.verdictApp); !maps.Equal(got, row.short) {
 				t.Errorf("short re-runs %v, want %v", got, row.short)
