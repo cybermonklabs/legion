@@ -896,34 +896,22 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	t.Helper()
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
-		select t.tablename, c.oid::bigint, c.relkind = 'r' and not c.relhassubclass from pg_tables t
-		join pg_class c on c.oid = format('%I.%I', t.schemaname, t.tablename)::regclass
-		where t.schemaname = 'public'
-		  and t.tablename not in ('duty_holds', 'duty_lease_generations')
+		select tablename from pg_tables
+		where schemaname = 'public'
+		  and tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
-	type fingerprinted struct {
-		name string
-		oid  int64
-		heap bool
-	}
-	listed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fingerprinted, error) {
-		var table fingerprinted
-		return table, row.Scan(&table.name, &table.oid, &table.heap)
-	})
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatalf("read table names: %v", err)
 	}
-	if len(listed) == 0 {
+	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
-	tables := make([]string, len(listed))
-	digests := make([]string, len(listed))
-	for index, listing := range listed {
-		table := listing.name
-		tables[index] = table
+	digests := make([]string, len(tables))
+	for index, table := range tables {
 		rows := pgx.Identifier{table}.Sanitize() + " t"
 		switch table {
 		case "events":
@@ -936,9 +924,6 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 				'next_attempt_at'] as written from delivery_intents i) t`
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
-		if listing.heap {
-			digests[index] = fmt.Sprintf(`case when pg_relation_size(%d::oid::regclass) = 0 then '0:0' else %s end`, listing.oid, digests[index])
-		}
 	}
 	var values []string
 	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
@@ -1015,31 +1000,6 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 		} else if after[table] != before[table] {
 			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
 		}
-	}
-
-	for _, statement := range []string{
-		`create table fingerprint_parent (id integer)`,
-		`create schema fingerprint_elsewhere`,
-		`create table fingerprint_elsewhere.fingerprint_child () inherits (public.fingerprint_parent)`,
-		`insert into fingerprint_elsewhere.fingerprint_child (id) values (1)`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	var parentBytes int64
-	var inherited string
-	if err := database.Pool.QueryRow(ctx, `
-		select pg_relation_size('public.fingerprint_parent'::regclass),
-		       (select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from public.fingerprint_parent t)
-	`).Scan(&parentBytes, &inherited); err != nil {
-		t.Fatalf("read the inheriting parent: %v", err)
-	}
-	if parentBytes != 0 || inherited == "0:0" {
-		t.Fatalf("the parent holds %d bytes and reads %q, want an empty main fork whose scan reads its child's row", parentBytes, inherited)
-	}
-	if got := databaseFingerprint(t, database)["fingerprint_parent"]; got != inherited {
-		t.Errorf("fingerprint of a parent with no page of its own and a child's row = %q, want %q, what a scan of it reads", got, inherited)
 	}
 }
 
