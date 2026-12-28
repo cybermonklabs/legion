@@ -1433,6 +1433,8 @@ var migratedTemplates = func() *templateLadder {
 // applying the history again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
+	profStart := time.Now()
+	defer func() { fmt.Fprintf(os.Stderr, "PROFOPEN %s version=%d took=%.3fs\n", t.Name(), version, time.Since(profStart).Seconds()) }()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
 	return openTemplateCopy(t, admin, template)

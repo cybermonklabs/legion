@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -520,7 +521,9 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 	return migrations, nil
 }
 
-func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) (profApplied []int, profErr error) {
+	profStart := time.Now()
+	defer func() { fmt.Fprintf(os.Stderr, "PROFAP steps=%d took=%.3fs\n", len(profApplied), time.Since(profStart).Seconds()) }()
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
