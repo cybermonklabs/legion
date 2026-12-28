@@ -1,0 +1,31 @@
+package api
+import("testing";"net/http";"time";"context";"strings";"encoding/json";"github.com/sjawhar/envoy/going/agentwire"; "github.com/sjawhar/envoy/clock")
+func witness55Client(t *testing.T,w commandWitness)agentwire.Client{listener,err:=w.server.listenAgentAtItsDirectory("");if err!=nil{t.Fatal(err)};t.Cleanup(func(){listener.Close(clock.Real(),time.Now().Add(time.Second))});return agentwire.Client{Path:listener.Path(),Secret:listener.Secret()}}
+func witness55Claim(t *testing.T,client agentwire.Client,id string)*agentwire.ClaimedRun{t.Helper();got,err:=client.Claim(t.Context(),agentwire.ClaimRequest{Instance:"observed"});if err!=nil||got.Run==nil||got.Run.ID!=id{t.Fatalf("claim: %v %v",got.Run!=nil,err)};return got.Run}
+func witness55Read(t *testing.T,client agentwire.Client,run *agentwire.ClaimedRun,issue string,step int)(int,string){t.Helper();args,_:=json.Marshal(map[string]string{"issue":issue});ans,err:=client.Call(t.Context(),agentwire.CallRequest{Run:run.ID,LeaseToken:run.LeaseToken,Step:step,Call:1,Kind:agentwire.KindRoute,Tool:agentwire.ReadProgress,Arguments:args});if err!=nil||ans.Cut{t.Fatalf("issue read did not return: %d %v",ans.Status,err)};return ans.Status,string(ans.Body)}
+func witness55Send(ctx context.Context,client agentwire.Client,run *agentwire.ClaimedRun,words string)error{data,_:=json.Marshal(map[string]string{"text":words});_,err:=client.Frames(ctx,agentwire.FramesRequest{Run:run.ID,LeaseToken:run.LeaseToken,Frames:[]agentwire.Frame{{Name:"text",Data:data}}});return err}
+func witness55Update(t *testing.T,w commandWitness,sql string,args ...any){t.Helper();tag,err:=w.db.Pool.Exec(t.Context(),sql,args...);if err!=nil||tag.RowsAffected()!=1{t.Fatalf("fixture change %v affected=%d",err,tag.RowsAffected())}}
+func witness55Check(t *testing.T,w commandWitness,id,marker string)bool{t.Helper();var saved bool;if err:=w.db.Pool.QueryRow(t.Context(),`select exists(select from going_run_events where run_id=$1 and strpos(data::text,$2)>0)`,id,marker).Scan(&saved);err!=nil{t.Fatal(err)};return saved}
+func witness55Refuse(t *testing.T,w commandWitness,run *agentwire.ClaimedRun,err error,marker string){t.Helper();stored:=witness55Check(t,w,run.ID,marker);t.Logf("outcome error=%v private_frame=%t",err,stored);if stored||err==nil{t.Fatal("released evidence after boundary")} }
+func TestWitness55Evidence(t *testing.T){for _,mode:=range []string{"live_takeover","takeover","replay"}{t.Run(mode,func(t *testing.T){
+ ctx,cancel:=context.WithTimeout(t.Context(),16*time.Second);defer cancel();w:=newCommandWitness(t);client:=witness55Client(t,w);const title="sensitive boarding matrix";key:=createTestIssue(t,w.alice,"VAULT",title);peer:=createTestIssue(t,w.bob,"BOAT","public sailings")
+ witness55Update(t,w,`update projects set visibility='public',owner=$1 where key='VAULT'`,commandWitnessAlice)
+ if strings.HasPrefix(mode,"related"){witness55Update(t,w,`update issues set parent_key=$2 where key=$1`,peer,key)}
+ revoke:=func(){witness55Update(t,w,`update projects set visibility='private',owner=$1 where key='VAULT'`,commandWitnessBob);res:=dispatchRequest(t,w.alice,"GET","/api/v2/issues/"+key,nil,"");if res.Code!=404{t.Fatalf("Alice expected 404 after withdrawal, got %d",res.Code)}}
+ id:=startCommandBarRun(t,w.alice,"");run:=witness55Claim(t,client,id);readKey:=key;want:=title;if strings.HasPrefix(mode,"related"){readKey=peer;want=key};var status int;var body string
+ if mode=="related_list"{ans,err:=client.Call(ctx,agentwire.CallRequest{Run:id,LeaseToken:run.LeaseToken,Step:1,Call:1,Kind:agentwire.KindRoute,Tool:agentwire.ReadProgress,Arguments:json.RawMessage(`{"project":"BOAT"}`)});if err!=nil||ans.Cut{t.Fatal("list read",err)};status,body=ans.Status,string(ans.Body)}else{status,body=witness55Read(t,client,run,readKey,1)};if status!=200||!strings.Contains(body,want){t.Fatalf("visible control absent: %d,%s",status,body)}
+ if err:=witness55Send(ctx,client,run,"visible control");err!=nil||!witness55Check(t,w,id,"visible control"){t.Fatalf("live publication failed: %v",err)}
+ switch mode{
+ case "related","related_list":
+ revoke();res:=dispatchRequest(t,w.alice,"GET","/api/v2/issues/"+peer,nil,"");if res.Code!=200||strings.Contains(res.Body.String(),key){t.Fatalf("bad parent control: %d %s",res.Code,res.Body)};witness55Refuse(t,w,run,witness55Send(ctx,client,run,"related "+key),"related "+key)
+ case "takeover","live_takeover":
+ if _,err:=client.Step(ctx,agentwire.StepRequest{Run:id,LeaseToken:run.LeaseToken,Step:1,Kind:agentwire.StepModel,Body:json.RawMessage(`{}`),Note:title});err!=nil{t.Fatal(err)};if mode=="takeover"{revoke()};witness55Update(t,w,`update going_runs set lease_ends_at=clock_timestamp()-interval '1 second' where id=$1`,id)
+ takeover,err:=client.Claim(ctx,agentwire.ClaimRequest{Instance:"observed"});seen:=takeover.Run!=nil&&len(takeover.Run.History)==1&&takeover.Run.History[0].Note==title;t.Logf("reclaimed=%t note=%t err=%v",takeover.Run!=nil,seen,err);if mode=="live_takeover"{if !seen||err!=nil{t.Fatal("live takeover lost its note")}}else if takeover.Run!=nil||err==nil{t.Fatal("takeover disclosed withdrawn note")}
+ case "replay":
+ if err:=witness55Send(ctx,client,run,title);err!=nil{t.Fatal(err)};if err:=client.End(ctx,agentwire.EndRequest{Run:id,LeaseToken:run.LeaseToken,State:agentwire.StateDone});err!=nil{t.Fatal(err)}
+ for _,withdrawn:=range []bool{false,true}{if withdrawn{revoke()};ans:=dispatchRequest(t,w.alice,"GET",commandBarRuns+"/"+id+"/events",nil,"");has:=strings.Contains(ans.Body.String(),title);t.Logf("withdrawn=%t events=%d title=%t refused=%t",withdrawn,ans.Code,has,strings.Contains(ans.Body.String(),"CALL_REFUSED"));if ans.Code!=200||has==withdrawn||withdrawn&&!strings.Contains(ans.Body.String(),"CALL_REFUSED"){t.Fatal("replay visibility mismatch")}}
+ case "cross_worker":
+ if ans:=dispatchRequest(t,w.bob,"GET","/api/v2/issues/"+key,nil,"");ans.Code!=http.StatusNotFound{t.Fatalf("Bob sees Alice fixture: %d",ans.Code)}
+ bid:=startCommandBarRun(t,w.bob,"");other:=witness55Claim(t,client,bid);if err:=witness55Send(ctx,client,other,"Bob control");err!=nil{t.Fatalf("ordinary second publication: %v",err)};witness55Refuse(t,w,other,witness55Send(ctx,client,other,title),title)
+ }
+ })}}
