@@ -192,6 +192,7 @@ type callerWorld struct {
 	listener                       *httptest.Server
 	signIns                        map[string]*callerWorld
 	registry                       *metrics.Registry
+	upgradeDone                    chan struct{}
 }
 
 var callerQuiet = slog.New(slog.DiscardHandler)
@@ -500,7 +501,11 @@ func callerAppKey(t *testing.T) string {
 func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *callerIAP) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
-	w.listener = httptest.NewServer(w.handler)
+	w.upgradeDone = make(chan struct{}, 1)
+	w.listener = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		defer func() { w.upgradeDone <- struct{}{} }()
+		w.handler.ServeHTTP(rw, r)
+	}))
 	testcleanup.Add(t, w.listener.Close)
 	if created := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": callerOtherProject, "name": "The other project",

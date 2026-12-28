@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -97,31 +98,11 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	if original.ArtifactID == "" {
 		return &filtered
 	}
-	defer authTimeOf(ctx).span()()
-	pool := s.deps.Store.Pool
-	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &original.ArtifactID)
+	names, err := s.participantsSeen(ctx, viewer, original)
 	if err != nil {
-		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
+		slog.Warn("dispatch: read whom a concurrent edit refusal may name", "error", err)
 		return &filtered
 	}
-	if project == "" || !viewerReads(viewer, project) {
-		return &filtered
-	}
-	candidates := make([]string, 0, len(original.Participants))
-	for _, participant := range original.Participants {
-		if login, ok := actorPerson(participant); ok {
-			candidates = append(candidates, login)
-		}
-	}
-	if len(candidates) == 0 {
-		return &filtered
-	}
-	names, err := projectNamedPeople(ctx, pool, viewer, project, candidates)
-	if err != nil {
-		slog.Warn("dispatch: read visible participants of a concurrent edit refusal", "error", err)
-		return &filtered
-	}
-	slices.Sort(names)
 	for _, participant := range original.Participants {
 		if login, ok := actorPerson(participant); ok {
 			if _, visible := slices.BinarySearch(names, login); visible {
@@ -130,6 +111,33 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		}
 	}
 	return &filtered
+}
+
+func (s *server) participantsSeen(ctx context.Context, viewer model.Viewer, lost *docs.ErrEditLost) ([]string, error) {
+	defer authTimeOf(ctx).span()()
+	pool := s.deps.Store.Pool
+	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &lost.ArtifactID)
+	if err != nil {
+		return nil, fmt.Errorf("read the project of its document: %w", err)
+	}
+	if project == "" || !viewerReads(viewer, project) {
+		return nil, nil
+	}
+	candidates := make([]string, 0, len(lost.Participants))
+	for _, participant := range lost.Participants {
+		if login, ok := actorPerson(participant); ok {
+			candidates = append(candidates, login)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	names, err := projectNamedPeople(ctx, pool, viewer, project, candidates)
+	if err != nil {
+		return nil, fmt.Errorf("read its visible participants: %w", err)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 func deletedPostError(kind refs.ItemKind) *apiError {

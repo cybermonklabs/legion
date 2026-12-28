@@ -579,7 +579,7 @@ func compareCallerPart(t *testing.T) {
 			run.answers(t, world, mount, requests[mount.name()](t, world, mount))
 		})
 	}
-	passes := []string{passBase, passObserved}
+	passes := []string{passBase}
 	if callerRuleChecks != nil {
 		passes = append(passes, callerRuleChecks.passes...)
 	}

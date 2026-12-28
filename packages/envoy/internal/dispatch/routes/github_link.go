@@ -91,12 +91,8 @@ func setNoStoreNoReferrer(header http.Header) {
 	header.Set("Referrer-Policy", "no-referrer")
 }
 
-func (r *router) nameCredential(req *http.Request) {
-	api.NameCredential(r.ctx.Identity, req, r.ctx.apiDeps.AgentTokens, r.ctx.apiDeps.OIDC != nil)
-}
-
 func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
-	r.nameCredential(req)
+	api.NameCredential(&r.ctx.apiDeps, req)
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential")
 		return
@@ -253,7 +249,7 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	setNoStoreNoReferrer(w.Header())
 	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
-	r.nameCredential(req)
+	api.NameCredential(&r.ctx.apiDeps, req)
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return

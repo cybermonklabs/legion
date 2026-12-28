@@ -264,9 +264,10 @@ type gateRow struct {
 // the server's edge, for what a layer answers itself. A request that sends no statement is not checked.
 //
 // Controls: each timer of a gate removed alone fails this test or a row of auth_series_test.go here
-// or in the routes package, but for the two of gateCallerScopes and the one of refuseLimitedToken,
-// which hold only a comparison of scopes in memory and what optionalActor's own timer holds.
-// requireAgentTokenV2 stopping its timer after its refusal fails the row of another person's token.
+// or in the routes package, but for the two of gateCallerScopes, the one of refuseLimitedToken and the
+// one of presentedCredential, which hold only work in memory and what optionalActor's own timer holds.
+// requireAgentTokenV2, refuseLimitedToken and gateCallerScopes stopping their timers after their
+// refusals each fail the row of a request they refuse.
 func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 	t.Parallel()
 	gates := &gateReads{timed: map[string]bool{}, untimed: map[string]string{}}
@@ -346,6 +347,8 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 	hidden := seedProject(t, rig, privateTestProject, "Hidden")
 	seedExec(t, rig.database, "one project made private", `update projects set owner = 'alice', visibility = 'private' where key = $1`, hidden.key)
 	seedPeople(t, rig.database, person)
+	seedExec(t, rig.database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
+	seedExec(t, rig.database, "a session of the project the person sees", `insert into session_projects (session_id, project_key) values ('ses-seen', $1)`, own.key)
 	rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", map[string]any{"body": "It is in dispatch://" + own.key + "/artifact/notes-md."})
 	parent := createdIssue(t, "file a parent", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.key, "title": "The parent", "spec": "# The parent\n\n:::requirement{#r1}\nIt opens.\n:::\n", "force": true})).Key
 	asController := &controllerAPIRig{brokerTokenRig: rig, caller: caller}
@@ -388,10 +391,16 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 	}
 	token := mintPersonalToken(t, rig.handler, person, "on the page", nil)
 	readOnly := mintPersonalToken(t, rig.handler, person, "that only reads", []string{model.ScopeRead})
+	unscoped := mintPersonalToken(t, rig.handler, person, "that holds no scope", []string{})
 	another := mintPersonalToken(t, rig.handler, "alice", "of another person", nil)
 	scopes := map[string]any{"scopes": []string{model.ScopePerson}}
 	byToken := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	byToken.Header.Set("Authorization", "Bearer "+token.Token)
+	byPersonal := func(token agentTokenResponse, method, path string, body any) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			return agentRequest(t, rig.handler, method, path, body, token.Token)
+		}
+	}
 	child := func(title string) map[string]any {
 		return map[string]any{"project": own.key, "title": title, "parent": parent, "blocked_by": []string{own.issue}, "force": true}
 	}
@@ -407,6 +416,8 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"a person's read of a deleted document's block", "api.hidesBlock", http.StatusGone, asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
 		{"a person's read of the search's coverage", "api.(*server).searchCoverage", http.StatusNotFound, asPerson(http.MethodGet, "/api/v1/search/coverage", nil)},
 		{"a person's read of the roster", "api.(*server).addOwnedPodSessions", http.StatusOK, asPerson(http.MethodGet, "/api/v1/agents", nil)},
+		{"a person's read of the pods of a session they see and of one their pod runs", "api.(*server).addOwnedPodSessions", http.StatusOK,
+			asPerson(http.MethodGet, "/api/v2/agents/pods?id=ses-seen&id=ses-of-a-pod", nil)},
 		{"a person's marks on a document", "api.(*server).hiddenFromCaller", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.document, "read_version": 1}}})},
 		{"a person's marks on an ask", "api.(*server).unseenAsks", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/marks",
@@ -435,6 +446,10 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"a controller's create of a P0 issue", "api.projectP0ControllerMatches", http.StatusCreated, by(controller, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": own.key, "title": "At once", "priority": 0, "force": true})},
 		{"a personal token's sign-in to the page", "api.(*server).lookUpPersonalToken", http.StatusOK, inside(byToken, func(context.Context) error { return nil })},
+		{"a read-only token's comment, which the limited-token gate refuses", "api.(*server).lookUpPersonalToken", http.StatusForbidden,
+			byPersonal(readOnly, http.MethodPost, issue+"/comments", map[string]any{"body": "It only reads."})},
+		{"a token's marks with no scope, which the scope gate refuses", "api.(*server).lookUpPersonalToken", http.StatusForbidden,
+			byPersonal(unscoped, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "document", "id": own.document, "read_version": 1}}})},
 		{"a person's change of their token's scopes", "api.(*server).requireAgentTokenV2", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
 		{"a person's revocation of another person's token", "api.(*server).requireAgentTokenV2", http.StatusNotFound, asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
 		{"a person's change of their read-only token's scopes", "api.(*server).updateAgentTokenScopesFrom", http.StatusBadRequest, asPerson(http.MethodPatch, "/api/v1/me/agent-tokens/"+readOnly.ID, scopes)},
@@ -584,7 +599,7 @@ func limitedMemberGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"their mention of another person", "api.visiblePersonMentions", http.StatusCreated, send(http.MethodPost, issue+"/comments",
 			map[string]any{"body": "The notes are ready.", "mentions": []map[string]string{{"target": "person:" + namedPersonAuthor}}})},
 		{"their read of an issue's events", "api.(*namedPeopleFilter).names", http.StatusOK, send(http.MethodGet, issue+"/events", nil)},
-		{"their edit beside another person's", "api.(*server).visibleLostEdit", http.StatusConflict, inside(func(context.Context) error {
+		{"their edit beside another person's", "api.(*server).participantsSeen", http.StatusConflict, inside(func(context.Context) error {
 			return &docs.ErrEditLost{ArtifactID: document, Participants: []model.Actor{{Kind: "user", ID: namedPersonAuthor}}}
 		})},
 		{"their read of a past ask", "api.(*server).leaveOutPastWaitingOn", http.StatusOK, inside(func(ctx context.Context) error {

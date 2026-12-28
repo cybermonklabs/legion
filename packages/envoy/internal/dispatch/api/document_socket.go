@@ -112,7 +112,7 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	}}, admit)
 	return func(w http.ResponseWriter, r *http.Request) {
-		kind, _ := s.credentialOf(r)
+		kind, _ := presentedCredential(&s.deps, r)
 		switch kind {
 		case credentialBrokerToken:
 			broker(w, r)

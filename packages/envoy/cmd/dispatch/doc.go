@@ -299,20 +299,23 @@
 // observed once per request on the API route table, on the /auth routes that resolve a caller (GET
 // /auth/whoami, POST /auth/logout, and a GitHub account link's start and completion), on the RUM
 // forward (POST /api/v2/rum/forward) and on the GitHub proxy (/api/github/rest/) as its access-log
-// line is written, and once per socket upgrade, and per stream of a definition, a Rewrite, an
-// answer or a command run's events, once it is admitted and before it is served. It leaves out the
-// handler's other work, rules on who may make one change to a record, waits on GitHub (the refresh
-// of a linked account's token, and the recheck of what GitHub lets a snippet's reader see, with
-// the recheck's own statements), reads and writes inside an agent's run, an open socket's later
-// checks, a stream's polls, and access conditions inside a statement that reads content, with the
-// grants that such a statement resolves itself (GET /api/v1/inbox, GET /api/v1/asks/open, and POST
-// /api/v2/me/push-subscriptions as it enrolls a first device). It observes no request whose route
-// resolves no caller and runs no access gate (/healthz, /livez, /readyz, /metrics, /auth/start,
-// /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1), and none refused before
-// its route for its address, its host or its origin (api/auth_series.go). credential is cookie,
-// iap, header, personal_token, broker_token, shared_token, service_token or none (a request that
-// presented no credential its route reads), and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05,
-// 0.1, 0.25, 0.5 and 1 second.
+// line is written, once per socket upgrade as its admission ends, whether it is admitted or
+// refused, and once per stream of a definition, a Rewrite, an answer or a command run's events
+// once it is admitted and before it is served. It leaves out the handler's other work, rules on
+// who may make one change to a record, waits on GitHub (the refresh of a linked account's token,
+// and the recheck of what GitHub lets a snippet's reader see, with the recheck's own statements),
+// reads and writes inside an agent's run, an open socket's later checks, a stream's polls, and
+// access conditions inside a statement that reads content, with the grants that such a statement
+// resolves itself (GET /api/v1/inbox, GET /api/v1/asks/open, and POST
+// /api/v2/me/push-subscriptions as it enrolls a first device). It observes no request that
+// resolves no credential and runs no access gate: one of /healthz, /livez, /readyz, /metrics,
+// /auth/start, /auth/callback, /auth/_dev/signin and POST /api/csp-reports, and one of an API
+// route that takes no credential, such as GET /api/v1, unless it presents a personal,
+// broker-issued or service-account token, which Dispatch resolves there too. Nor does it observe
+// one refused before its route for its address, its host or its origin (api/auth_series.go).
+// credential is cookie, iap, header, personal_token, broker_token, shared_token, service_token or
+// none (a request that presented no credential its route reads), and the buckets are 0.0025,
+// 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or

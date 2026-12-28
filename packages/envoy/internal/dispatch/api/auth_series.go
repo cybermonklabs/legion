@@ -207,12 +207,11 @@ func presentedAs(presented bool, credential authCredential) authCredential {
 	return credential
 }
 
-// NameCredential names the credential r presents on its timer, so that a refusal of its kind, before
-// anything resolves it, is observed. shared and verifiesServiceTokens are the deployment's
-// Deps.AgentTokens and whether it sets Deps.OIDC.
-func NameCredential(signIn identity.Identity, r *http.Request, shared *auth.SharedAgentTokens, verifiesServiceTokens bool) {
-	presented, _ := presentedCredential(r, shared, verifiesServiceTokens)
-	authTimeOf(r.Context()).name(presented, signIn, r)
+// NameCredential names the credential r presents to a server of deps on r's timer, with the time it
+// took to read its kind, so that a refusal of its kind, before anything resolves it, is observed.
+func NameCredential(deps *Deps, r *http.Request) {
+	presented, _ := presentedCredential(deps, r)
+	authTimeOf(r.Context()).name(presented, deps.Identity, r)
 }
 
 // TimePrincipal reads whether the browser sign-in of r still stands for email, and the account it

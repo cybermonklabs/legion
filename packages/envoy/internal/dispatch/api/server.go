@@ -1219,7 +1219,8 @@ type Background struct {
 	// /auth routes that resolve one, the RUM forward and the GitHub proxy) so each request carries
 	// an authentication-time accumulator observed once the handler
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
-	// request whose handler resolves no credential (TimeSignIn) records nothing.
+	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
+	// refuses (NameCredential) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
@@ -2405,7 +2406,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	timed := authTimeOf(r.Context())
 	timed.start()
 	defer timed.stop()
-	presented, token := s.credentialOf(r)
+	presented, token := presentedCredential(&s.deps, r)
 	timed.name(presented, s.deps.Identity, r)
 	switch presented {
 	case credentialBrokerToken:
@@ -2445,7 +2446,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
 }
 
-// credentialKind is the credential a request presents, as credentialOf names it.
+// credentialKind is the credential a request presents, as presentedCredential names it.
 type credentialKind int
 
 const (
@@ -2467,18 +2468,16 @@ const (
 	credentialPersonalToken
 )
 
-// credentialOf names the credential r presents, with the bearer token it carries where
-// optionalActor reads one, in the order optionalActor resolves them. It is the one place that
-// order is written: optionalActor resolves a request by it, and the read-only gate resolves a
-// personal token before the route does by it too (resolvePersonalToken), so the two cannot
-// disagree about which request presents one. It reads r's Authorization header and compares its
-// bearer with the shared token's values (auth.MatchesSharedAgentToken, which logs a value on its
-// way out), and asks no store, no sign-in and no verifier.
-func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
-	return presentedCredential(r, s.deps.AgentTokens, s.deps.OIDC != nil)
-}
-
-func presentedCredential(r *http.Request, shared *auth.SharedAgentTokens, verifiesServiceTokens bool) (credentialKind, string) {
+// presentedCredential names the credential r presents to a server of deps, with the bearer token it
+// carries where optionalActor reads one, in the order optionalActor resolves them, on r's timer. It
+// is the one place that order is written: optionalActor resolves a request by it, the read-only gate
+// resolves a personal token before the route does by it (resolvePersonalToken), and a refusal of a
+// credential's kind is observed by it (NameCredential), so none of them can disagree about which
+// credential a request presents. It reads r's Authorization header and compares its bearer with the
+// shared token's values (auth.MatchesSharedAgentToken, which logs a value on its way out), and asks
+// no store, no sign-in and no verifier.
+func presentedCredential(deps *Deps, r *http.Request) (credentialKind, string) {
+	defer authTimeOf(r.Context()).span()()
 	if _, presented := ciphertoken.Presented(r); presented {
 		return credentialBrokerToken, ""
 	}
@@ -2488,9 +2487,9 @@ func presentedCredential(r *http.Request, shared *auth.SharedAgentTokens, verifi
 		return credentialSignIn, ""
 	case token == "":
 		return credentialNoBearer, ""
-	case auth.MatchesSharedAgentToken(r, token, shared):
+	case auth.MatchesSharedAgentToken(r, token, deps.AgentTokens):
 		return credentialSharedToken, ""
-	case verifiesServiceTokens && oidc.LooksLikeJWT(token):
+	case deps.OIDC != nil && oidc.LooksLikeJWT(token):
 		return credentialServiceToken, token
 	}
 	return credentialPersonalToken, token
@@ -2964,7 +2963,7 @@ func cutText(cut time.Time) string {
 // resolvePersonalToken is r with its personal token resolved through optionalActor and carried on
 // its context (resolvedCallerKey), its refusal included, where nothing has decided r's caller yet,
 // the server has a store, and r presents a personal token as optionalActor reads it
-// (credentialOf); any other r is answered as it is. optionalActor answers a later call with what
+// (presentedCredential); any other r is answered as it is. optionalActor answers a later call with what
 // this carried, so the token is looked up once a request, as a DPoP proof is presented once. A
 // server with no store holds no personal token, so it resolves none here, and a row that takes no
 // credential answers as it did before the gate rather than reach for a store it lacks.
@@ -2979,7 +2978,7 @@ func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.Store == nil {
 		return r
 	}
-	if presented, _ := s.credentialOf(r); presented != credentialPersonalToken {
+	if presented, _ := presentedCredential(&s.deps, r); presented != credentialPersonalToken {
 		return r
 	}
 	return s.withResolvedCaller(r)

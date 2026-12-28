@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -20,14 +21,15 @@ import (
 )
 
 func init() {
-	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge,
-		witnesses: callerWitnesses, unreached: callerWitnessUnreached, passes: []string{passGate, passMalformed, passRuleTable}}
+	callerRuleChecks = &callerRuleCheck{decided: callerDecided, observed: callerObserved, judge: callerJudge,
+		witnesses: callerWitnesses, unreached: callerWitnessUnreached, passes: []string{passGate, passMalformed, passRuleTable, passObserved}}
 }
 
 const (
 	passGate      = "pass (b): each refusal is the router's, before the handler, or a listed check of a request value"
 	passMalformed = "pass (c): a caller the router refuses before reading its request is refused whatever its query, body and path ids"
 	passRuleTable = "pass (d): each route's rule admits and refuses each caller as callerRuleTable states"
+	passObserved  = "pass (e): a request that resolves a credential or runs an access gate is observed once, under the credential it presents, and no other is observed"
 )
 
 const (
@@ -86,6 +88,38 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		}
 	}
 	return "", callerReply{}, false
+}
+
+// callerObserved is pass (e): what kind's request to mount adds to
+// envoy_dispatch_auth_duration_seconds must be what the mount's caller rule and the kind's credential
+// say (observedAs).
+func callerObserved(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, send func() callerReply) callerReply {
+	t.Helper()
+	before := authCounts(t, w.registry)
+	reply := send()
+	want := w.observedAs(mount, kind)
+	if moved := authMoved(before, authCounts(t, w.registry)); !maps.Equal(moved, want) {
+		run.fail(passObserved, "%s sent as %s was observed %v, want %v", mount.name(), kind.id, moved, want)
+	} else {
+		run.count(passObserved, fmt.Sprintf("observed %v", want))
+	}
+	return reply
+}
+
+// observedAs is one observation under the credential of kind, or none. A route that takes no
+// credential resolves the kinds that can name a limited token all the same, to refuse that token
+// there: a personal token, a broker token and a service account's. The worlds' own sign-in reads
+// every kind of sign-in, so it is of no type the series names, and an IAP assertion it reads counts
+// as none: the rows of auth_series_test.go prove the label of an assertion and of a header sign-in.
+func (w *callerWorld) observedAs(mount callerMount, kind capturedCaller) map[authCredential]int64 {
+	credential := kind.credential
+	if !mount.socket && mount.route.Caller.Kind == callerNone && !slices.Contains([]authCredential{authPersonalToken, authBrokerToken, authServiceToken}, credential) {
+		return map[authCredential]int64{}
+	}
+	if _, behindProxy := w.deps.Identity.(identity.IAPIdentity); credential == authIAP && !behindProxy {
+		credential = authNone
+	}
+	return map[authCredential]int64{credential: 1}
 }
 
 func (reply callerReply) refusedAs(refusal callerReply) callerReply {

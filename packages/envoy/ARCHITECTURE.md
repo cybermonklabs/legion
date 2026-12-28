@@ -70,10 +70,11 @@ The three share one module, which pins their dependency versions, and one image;
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
   Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
 
-- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer, and nothing else does (`internal/dispatch/api/auth_series.go`).
+- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `cmd/dispatch/doc.go` leaves out.
+  No other work runs on it.
   Dispatch's limit on that time is judged from the series the timer feeds, `envoy_dispatch_auth_duration_seconds`, so a gate that is not timed, a wait that is, or a request nothing observes makes the judgement false.
   A timer stops before an answer is written, since the answer can wait for the client, and each request is observed once, under the credential the server acted on.
-  Other packages cannot import `api`, so the request's context carries the timer to them: `access.Resolve` runs on it, and `access.Span` opens it for a gate outside `api`.
+  The packages that `api` imports cannot import it, so the request's context carries the timer to them: `access.Resolve` runs on it, and `access.Span` opens it for a gate in one of them.
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.

@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -93,6 +95,12 @@ func requireAuthSeriesMoved(t *testing.T, registry *metrics.Registry, what strin
 	}
 }
 
+type noServiceToken struct{}
+
+func (noServiceToken) VerifyClaims(context.Context, string, ...any) (string, oidc.Claims, error) {
+	return "", oidc.Claims{}, errors.New("no service account's token is good here")
+}
+
 func startAuthSeriesGitHub(t *testing.T) (*auth.AppConfig, string) {
 	t.Helper()
 	const token = "ghs_auth_series_proxy_token"
@@ -140,6 +148,8 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 		options := rig.options
 		options.Metrics = registry
 		options.App = app
+		options.AgentTokens = sharedAgentTokens(t, "the-shared-token")
+		options.OIDC = noServiceToken{}
 		options.GitHubAPIBase = githubURL
 		ctx, err := BuildAppContext(withDocuments(t, options))
 		if err != nil {
@@ -201,15 +211,17 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			send(http.MethodPost, rumForwardPath, false, true, http.StatusUnauthorized)
 		})
 		for _, target := range []string{githubLinkStartPath, githubLinkCompletePath} {
-			requireAuthSeriesMoved(t, registry, "POST "+target+" with a bearer, which it refuses", map[string]int64{"personal_token": 1}, func() {
-				req := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+target, nil)
-				req.Header.Set("Authorization", "Bearer not-a-token")
-				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, req)
-				if response.Code != apicode.BrowserSignInRequired.Status() {
-					t.Errorf("POST %s with a bearer: status %d body=%s, want %d", target, response.Code, response.Body.String(), apicode.BrowserSignInRequired.Status())
-				}
-			})
+			for credential, bearer := range map[string]string{"personal_token": "not-a-token", "shared_token": "the-shared-token", "service_token": "header.payload.signature"} {
+				requireAuthSeriesMoved(t, registry, "POST "+target+" with a "+credential+", which it refuses", map[string]int64{credential: 1}, func() {
+					req := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+target, nil)
+					req.Header.Set("Authorization", "Bearer "+bearer)
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, req)
+					if response.Code != apicode.BrowserSignInRequired.Status() {
+						t.Errorf("POST %s with a %s: status %d body=%s, want %d", target, credential, response.Code, response.Body.String(), apicode.BrowserSignInRequired.Status())
+					}
+				})
+			}
 			requireAuthSeriesMoved(t, registry, "POST "+target+" with a sign-in cookie, where linking is not configured", map[string]int64{"cookie": 1}, func() {
 				send(http.MethodPost, target, true, true, http.StatusServiceUnavailable)
 			})

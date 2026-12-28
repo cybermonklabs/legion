@@ -119,20 +119,21 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
-	defer authTimeOf(r.Context()).span()()
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	reads, err := s.callerReadsRoom(r.Context(), reader, room)
+	if err != nil {
+		s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	}
-	if err == nil {
-		var reads bool
-		if reads, err = s.callerReads(r.Context(), reader, project); err == nil {
-			return reads
-		}
+	return reads
+}
+
+func (s *server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {
+	defer authTimeOf(ctx).span()()
+	project, _, err := artifactProject(ctx, s.deps.Store.Pool, room)
+	if err != nil || project == "" {
+		return err == nil, err
 	}
-	s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
-	return false
+	return s.callerReads(ctx, caller, project)
 }
 
 func canonicalUUID(value string) bool {
