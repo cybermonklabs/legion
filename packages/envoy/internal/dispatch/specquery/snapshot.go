@@ -29,7 +29,7 @@ const headSQL = `select revision,digest,definition from spec_query_heads where i
 // Before marking, a rollback build can add facts without advancing the head.
 // A current read accounts for these without writing. The next locked write
 // records the same adjustment before it takes a snapshot or changes a node.
-const visibleHeadSQL = `select h.revision+greatest(c.total-h.fact_count,0),
+const visibleHeadSQL = `select h.revision+greatest(c.total-h.fact_count,0)+c.pending,
 	case when c.total>h.fact_count then '' else h.digest end,h.definition
 	from spec_query_heads h cross join lateral (` + graphstore.SpecFactCounts + `) c
 	where h.issue_key=$1`
@@ -73,9 +73,7 @@ func Initialize(ctx context.Context, tx pgx.Tx, issue string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `update spec_query_heads h set digest=$2,revision=revision+greatest(c.total-h.fact_count,0),
-		fact_count=c.total from (`+graphstore.SpecFactCounts+`) c where h.issue_key=$1`, issue, Digest(Record(query)))
-	return err
+	return graphstore.RefreshSpecHead(ctx, tx, issue, query, false)
 }
 
 // Snapshot holds the same row as the writer until the surrounding approval
@@ -85,7 +83,7 @@ func Snapshot(ctx context.Context, tx pgx.Tx, issue string) (Snap, error) {
 	var head Snap
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select from spec_query_heads h cross join (`+graphstore.SpecFactCounts+`) c
-		where h.issue_key=$1 and c.total>h.fact_count)`, issue).Scan(&pending); err != nil {
+		where h.issue_key=$1 and (c.total>h.fact_count or c.pending>0))`, issue).Scan(&pending); err != nil {
 		return Snap{}, err
 	}
 	if pending {
@@ -107,12 +105,26 @@ func Snapshot(ctx context.Context, tx pgx.Tx, issue string) (Snap, error) {
 	} else if err != nil {
 		return Snap{}, err
 	}
-	if s, err := Stored(ctx, tx, issue, head.Revision); !errors.Is(err, pgx.ErrNoRows) {
-		return s, err
-	}
-	answer, record, err := build(ctx, tx, issue, head)
-	if err != nil {
-		return Snap{}, err
+	// A rollback writer on an unmarked ancestor does not take this lock.
+	// Only store a newly rendered answer if the displayed facts stayed put.
+	var answer Answer
+	var record []byte
+	for {
+		if s, err := Stored(ctx, tx, issue, head.Revision); !errors.Is(err, pgx.ErrNoRows) {
+			return s, err
+		}
+		answer, record, err = build(ctx, tx, issue, head)
+		if err != nil {
+			return Snap{}, err
+		}
+		var visible Snap
+		if err := tx.QueryRow(ctx, visibleHeadSQL, issue).Scan(&visible.Revision, &visible.Digest, &visible.Definition); err != nil {
+			return Snap{}, err
+		}
+		if visible.Revision == head.Revision {
+			break
+		}
+		head = visible
 	}
 	payload, err := json.Marshal(answer)
 	if err != nil {
@@ -120,7 +132,7 @@ func Snapshot(ctx context.Context, tx pgx.Tx, issue string) (Snap, error) {
 	}
 	if _, err := tx.Exec(ctx, `insert into spec_query_snapshots (issue_key,revision,digest,definition,record,payload,payload_version)
 		values ($1,$2,$3,$4,$5,$6::jsonb,$7) on conflict (issue_key,revision) do nothing`,
-		issue, head.Revision, head.Digest, Definition, record, payload, payloadVersion); err != nil {
+		issue, head.Revision, answer.Digest, Definition, record, payload, payloadVersion); err != nil {
 		return Snap{}, err
 	}
 	return Stored(ctx, tx, issue, head.Revision)

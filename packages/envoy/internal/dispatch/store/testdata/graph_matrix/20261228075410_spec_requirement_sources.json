@@ -1,0 +1,4 @@
+{
+  "basis": "The requirement source counters and both indexes are new. No existing relation is referenced or locked.",
+  "mode": "transactional"
+}

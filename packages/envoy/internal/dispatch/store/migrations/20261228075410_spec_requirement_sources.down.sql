@@ -1,0 +1,1 @@
+drop table public.spec_query_requirement_sources;

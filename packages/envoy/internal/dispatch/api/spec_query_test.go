@@ -283,3 +283,52 @@ func TestRequirementsReadAnOlderWritersUnmarkedEdit(t *testing.T) {
 		t.Fatalf("snapshot and current answer disagree after rollback: %+v", stored)
 	}
 }
+
+func TestSharedAncestorEditsAdvanceOnlyDependentIssues(t *testing.T) {
+	t.Parallel()
+	parent, child, address := crossingSpecIssues(t)
+	createConversationNode(t, child, child.asAlice, map[string]any{
+		"op": "create", "kind": "check", "under": conversationSource(t, child, true), "text": "Check the same ancestor twice",
+		"serves": []string{address}, "fields": map[string]any{"negative_control": "Drop a row"},
+	})
+	announceSpecWriter(t, child, "new")
+	addSpecWriter(t, child, "new", true)
+	markAs(t, child, child.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
+	before := takeSpecSnapshot(t, child)
+	edit := func(text string) {
+		createConversationNode(t, parent, parent.asAlice, map[string]any{"op": "text", "node": address, "text": text})
+	}
+	appendOld := func(text string) {
+		seedExec(t, parent.database, "append to the displayed ancestor", oldSpecAppend, strings.TrimPrefix(address, "dispatch://requirement/"), text)
+	}
+	check := func(want int64, text string) {
+		t.Helper()
+		live := currentSpecification(t, child)
+		if live.Revision != want || len(live.Checks) != 2 {
+			t.Fatalf("got revision %d and %d checks, want revision %d and two checks", live.Revision, len(live.Checks), want)
+		}
+		for _, c := range live.Checks {
+			if len(c.Targets) != 1 || c.Targets[0].Text != text {
+				t.Fatalf("edited requirement missing from %s: %+v", c.Ref, c.Targets)
+			}
+		}
+		saved := takeSpecSnapshot(t, child)
+		if saved.Revision != want || saved.Digest != before.Digest || bytes.Count(saved.Payload, []byte(text)) != 2 {
+			t.Fatalf("inconsistent saved revision for the shared target: %+v", saved)
+		}
+	}
+	edit("Current writer changed the shared target")
+	check(before.Revision+1, "Current writer changed the shared target")
+	appendOld("Old writer changed the shared target")
+	takeSpecSnapshot(t, parent)
+	check(before.Revision+2, "Old writer changed the shared target")
+	for _, c := range currentSpecification(t, child).Checks {
+		createConversationNode(t, child, child.asAlice, map[string]any{"op": "delete", "node": c.Ref})
+	}
+	unlinked := takeSpecSnapshot(t, child)
+	appendOld("No check still displays these words")
+	edit("No child should advance")
+	if got := currentSpecification(t, child); len(got.Checks) != 0 || got.Revision != unlinked.Revision {
+		t.Fatalf("an unrelated write advanced the child after the last link disappeared: %+v", got)
+	}
+}

@@ -15,12 +15,15 @@ import (
 // The of_issue tuple of a new node isn't visible yet. Existing nodes can be
 // changed with tuples alone, so resolve their owner from the current edge.
 func queueSpecHeadLocks(b *store.WriteBatch, keys []NodeKey, changes map[NodeKey]*conversationChange) {
-	var kinds, ids, owners []string
+	var kinds, ids, owners, requirements []string
 	for _, key := range keys {
 		if IsConversationNode(key.Kind) {
 			kinds = append(kinds, key.Kind)
 			ids = append(ids, key.ID)
 			owners = append(owners, changes[key].owner)
+			if key.Kind == KindRequirement {
+				requirements = append(requirements, key.ID)
+			}
 		}
 	}
 	if len(ids) == 0 {
@@ -28,14 +31,15 @@ func queueSpecHeadLocks(b *store.WriteBatch, keys []NodeKey, changes map[NodeKey
 	}
 	record := b.SpecWriter(finishSpecWrites)
 	b.Queue("lock the issue specification", `with incoming as (
-		select distinct coalesce(nullif(v.owner,''), (select to_id from (`+
+		select coalesce(nullif(v.owner,''), (select to_id from (`+
 		currentRelationshipSQL(`v.kind`, `v.id`, TupleOfIssue, KindIssue)+`) held)) as issue_key
 		from unnest($1::text[],$2::text[],$3::text[]) v(kind,id,owner)
+		union select issue_key from spec_query_requirement_sources where requirement_id=any($6::text[])
 	)
 	insert into spec_query_heads as h (issue_key,revision,digest,definition)
 	select issue_key,0,$4,$5 from incoming order by issue_key collate "C"
 	on conflict (issue_key) do update set revision=h.revision
-	returning issue_key`, kinds, ids, owners, SpecDigest(nil), SpecDefinition).Query(func(rows pgx.Rows) error {
+	returning issue_key`, kinds, ids, owners, SpecDigest(nil), SpecDefinition, requirements).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var issue string
 			if err := rows.Scan(&issue); err != nil {
@@ -79,14 +83,82 @@ func QueueSpecSources(b *store.WriteBatch, keys []NodeKey, shaped []string) {
 	update spec_query_heads h set revision=revision+1 from locked l where h.issue_key=l.issue_key`, kinds, ids, shaped)
 }
 
-// SpecFactCounts counts append-only facts, including facts of removed nodes.
-// A build without head support can append to an unmarked issue during a roll.
-// The count reserves those revisions without giving a tuple sequence to a reader.
-const SpecFactCounts = `select count(*) as total,
+// A legacy writer can still append to an unmarked issue during a roll. Its
+// requirement may also be displayed in a marked child. Each child needs its
+// own count because its parent can reconcile first and its links can change.
+const sourceFacts = `select count(*) as total,
 	count(*) filter (where t.xmin is distinct from pg_current_xact_id_if_assigned()::xid) as prior
+	from graph_tuples t where t.from_kind='requirement' and t.from_id=s.requirement_id`
+
+// SpecFactCounts includes removed members. An external requirement contributes
+// only facts added since the issue started displaying it, once per target.
+const SpecFactCounts = `select count(*) as total,
+	count(*) filter (where t.xmin is distinct from pg_current_xact_id_if_assigned()::xid) as prior,
+	coalesce((select sum(greatest(f.total-s.fact_count,0))::bigint from spec_query_requirement_sources s
+		cross join lateral (` + sourceFacts + `) f where s.issue_key=$1),0) as pending
 	from (select distinct from_kind,from_id from graph_tuples
 		where to_kind='issue' and to_id=$1 and kind='of_issue' and asserted and from_kind in ('check','requirement')) members
 	join graph_tuples t on t.from_kind=members.from_kind and t.from_id=members.from_id`
+
+func (q SpecQuery) externalRequirements() []string {
+	local := make(map[string]bool, len(q.Requirements))
+	for _, n := range q.Requirements {
+		local[n.ID] = true
+	}
+	var ids []string
+	for _, nodes := range [][]SpecNode{q.Requirements, q.Checks} {
+		for _, n := range nodes {
+			if n.ParentKind == KindRequirement && !local[n.ParentID] {
+				ids = append(ids, n.ParentID)
+			}
+			for _, target := range n.ServedKeys {
+				if target.Kind == KindRequirement && !local[target.ID] {
+					ids = append(ids, target.ID)
+				}
+			}
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// RefreshSpecHead holds the issue lock while replacing the displayed sources
+// and accounting for earlier writes. A writer advances once for its own facts.
+// Taking a snapshot alone only reconciles facts committed by older writers.
+func RefreshSpecHead(ctx context.Context, tx pgx.Tx, issue string, query SpecQuery, writing bool) error {
+	digest := SpecDigest(SpecRecord(query))
+	var changed bool
+	err := tx.QueryRow(ctx, `with prior_head as materialized (
+		select digest from spec_query_heads where issue_key=$1
+	), sources as materialized (
+		select requirement_id, f.total, f.prior, s.fact_count, s.keep from (
+			select requirement_id, fact_count, wanted.requirement_id is not null as keep
+			from (select requirement_id,fact_count from spec_query_requirement_sources where issue_key=$1) held
+			full join unnest($4::text[]) wanted(requirement_id) using (requirement_id)
+		) s cross join lateral (`+sourceFacts+`) f
+	), moved as (
+		insert into spec_query_requirement_sources (issue_key,requirement_id,fact_count)
+		select $1,requirement_id,total from sources where keep
+		on conflict (issue_key,requirement_id) do update set fact_count=excluded.fact_count
+		where spec_query_requirement_sources.fact_count<>excluded.fact_count
+	), removed as (
+		delete from spec_query_requirement_sources where issue_key=$1
+		and requirement_id in (select requirement_id from sources where not keep)
+	)
+	update spec_query_heads h set revision=h.revision+$5::boolean::int+greatest(c.prior-h.fact_count,0)
+		+coalesce((select sum(greatest(prior-fact_count,0))::bigint from sources where fact_count is not null),0),
+		fact_count=c.total,digest=$2,definition=$3
+		from (`+SpecFactCounts+`) c,prior_head p where h.issue_key=$1
+		returning p.digest<>$2 and `+RequirementsAsNodesSQL("h.issue_key"),
+		issue, digest, SpecDefinition, query.externalRequirements(), writing).Scan(&changed)
+	if err != nil {
+		return fmt.Errorf("update the locked specification of %s: %w", issue, err)
+	}
+	if writing && changed {
+		return appendSpecDigest(ctx, tx, issue, digest)
+	}
+	return nil
+}
 
 func finishSpecWrites(ctx context.Context, tx pgx.Tx, issues []string) error {
 	slices.Sort(issues)
@@ -95,22 +167,8 @@ func finishSpecWrites(ctx context.Context, tx pgx.Tx, issues []string) error {
 		if err != nil {
 			return err
 		}
-		digest := SpecDigest(SpecRecord(query))
-		var changed bool
-		err = tx.QueryRow(ctx, `with prior_head as materialized (
-			select digest from spec_query_heads where issue_key=$1
-		)
-		update spec_query_heads h set revision=h.revision+1+greatest(c.prior-h.fact_count,0),
-			fact_count=c.total,digest=$2,definition=$3
-			from (`+SpecFactCounts+`) c,prior_head p where h.issue_key=$1
-			returning p.digest<>$2 and `+RequirementsAsNodesSQL("h.issue_key"), issue, digest, SpecDefinition).Scan(&changed)
-		if err != nil {
-			return fmt.Errorf("update the locked specification of %s: %w", issue, err)
-		}
-		if changed {
-			if err := appendSpecDigest(ctx, tx, issue, digest); err != nil {
-				return err
-			}
+		if err := RefreshSpecHead(ctx, tx, issue, query, true); err != nil {
+			return err
 		}
 	}
 	return nil
