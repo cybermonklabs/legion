@@ -230,7 +230,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "envoy-infra buckets: --inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s or %s, with no wildcard and no white space\n%s", InboxPrefix, nats.InboxPrefix, usage)
 		return 2
 	}
-	options = slices.Concat([]bus.ConnectOption{bus.WithEnvironment(remoteAllowed(env))}, inbox, options)
+	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(remoteAllowed(env))}, inbox)
 	if len(buckets) == 0 {
 		buckets = bus.CopiedBuckets()
 	}
@@ -258,7 +258,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	f.run, f.http, f.pid, f.clock = run, client, os.Getpid(), clk
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithDialClock(clk)}, options...)...)
+	nc := connect(stderr, natsURL, append(options, bus.WithName(connectionName), bus.WithDialClock(clk))...)
 	if nc == nil {
 		return 1
 	}
@@ -338,7 +338,7 @@ func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 	if breakGlass {
 		name += "-break-glass"
 	}
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, options...)...)
+	nc := connect(stderr, natsURL, append(options, bus.WithName(name), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged())...)
 	if nc == nil {
 		return 1
 	}

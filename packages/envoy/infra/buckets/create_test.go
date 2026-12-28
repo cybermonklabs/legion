@@ -145,8 +145,9 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 				_, err := js.CreateKeyValue(&config)
 				return err
 			})
-			code, stdout, stderr := runCreateWith(t, testnats.SeedOnly(""), []bus.ConnectOption{bus.WithRequestWait(bustest.AnsweredWait(t))}, "create", "--nats", relay.url, "--bucket", bucket,
+			code, stdout, stderr := runCreateWith(t, testnats.SeedOnly(""), bustest.Answered(t), "create", "--nats", relay.url, "--bucket", bucket,
 				"--replicas", fmt.Sprint(row.copies))
+			relay.requireHeld(t)
 			<-r.done
 			if r.err != nil {
 				t.Fatalf("create the bucket while the command is held: %v; command = %d, stdout %q, stderr %q", r.err, code, stdout, stderr)
@@ -837,6 +838,8 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
 	}()
 	select {
 	case <-run.held.reached:
+	case code := <-run.done:
+		t.Fatalf("the create ended with %d and sent no %s\nstdout: %s\nstderr: %s", code, holds, run.stdout, run.stderr)
 	case <-testwait.Context(t).Done():
 		t.Fatalf("the create sent no %s before the test gave up\nstdout: %s\nstderr: %s", holds, run.stdout, run.stderr)
 	}

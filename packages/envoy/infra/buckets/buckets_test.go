@@ -582,10 +582,15 @@ func TestAUserGrantedOnlyTheCommandsInboxRunsIt(t *testing.T) {
 		t.Fatalf("control: the default inbox request returned %v, want the server's subscription refusal; cause: %v", err, cause)
 	}
 
-	var stdout, stderr bytes.Buffer
-	code := Command(t.Context(), []string{"create", "--nats", uri, "--bucket", bus.SessionBucket}, &stdout, &stderr)
-	if code != 0 || !strings.Contains(stdout.String(), "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix) {
-		t.Fatalf("create as a user granted only %s.> = %d\n%s%s", InboxPrefix, code, &stdout, &stderr)
+	code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.SessionBucket)
+	if code != 0 || !strings.Contains(stdout, "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix) {
+		t.Fatalf("create as a user granted only %s.> = %d\n%s%s", InboxPrefix, code, stdout, stderr)
+	}
+
+	var shippedOut, shippedErr bytes.Buffer
+	code = Command(t.Context(), []string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket}, &shippedOut, &shippedErr)
+	if code != 0 || !strings.Contains(shippedOut.String(), "created "+bus.KnownSessionBucket+" (1 copies)"+uncertainCreateSuffix) {
+		t.Fatalf("the shipped Command's create as that user = %d\n%s%s", code, &shippedOut, &shippedErr)
 	}
 }
 

@@ -9,7 +9,8 @@ A test that replaces the default logger or counts the process's goroutines (`cre
 The clock a test gives `command` times the command's own waits (each read's `bus.RequestTimeout`, the refusal retry, a proof call's minute) and its dials; its bus client keeps the wall clock.
 That client checks its connection every 10 s on its own clock, so a fake given to the client as well would hold a timer at the instant a read's `bus.RequestTimeout` ends, and `AwaitArmedAt` could find that check where the test waits for the read.
 A `STREAM.CREATE` the client sends waits `bus.RequestTimeout` on the wall clock whatever clock the client has, so a create whose answer is lost is sent again only after that real span or after a reconnect.
-A test that holds one of the command's requests until a racer is done lets each request wait until the test gives up (`bus.WithRequestWait(bustest.AnsweredWait(t))`), so the held request outlasts any racer that the test itself outlasts.
+A test that holds one of the command's requests until a racer is done gives the command `bustest.Answered(t)`: each request, and the 36 s guard of a bucket's whole create, then last until the test gives up.
+Under `-timeout 0` the test has no give-up, so the bus keeps its own limits.
 
 The package's servers keep their stores in memory: on Linux its `TestMain` points `TEST_TMPDIR`, where `testnats` makes each server's directory, at a directory of its own under `/dev/shm`.
 A leader election needs the votes of a majority of the members, each member writes its vote to its store before it answers, and on a busy disk one such write can take seconds.

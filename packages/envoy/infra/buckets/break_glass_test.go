@@ -198,6 +198,15 @@ type holdingRelay struct {
 	end      func()
 }
 
+func (r *holdingRelay) requireHeld(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.held:
+	default:
+		t.Fatalf("the run ended and sent nothing on %s", r.trigger)
+	}
+}
+
 func startHoldingRelay(t *testing.T, target, trigger string) *holdingRelay {
 	t.Helper()
 	server, err := url.Parse(target)
@@ -494,7 +503,8 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 				requests.take(t)
 				relay := startHoldingRelay(t, uri, c.trigger)
 				r := race(t, uri, relay, stream, c.makeBucket)
-				code, stdout, stderr, resends := runCommandRecordingResends(t, env, &world{}, []bus.ConnectOption{bus.WithRequestWait(bustest.AnsweredWait(t))}, append(args, "--nats", relay.url)...)
+				code, stdout, stderr, resends := runCommandRecordingResends(t, env, &world{}, bustest.Answered(t), append(args, "--nats", relay.url)...)
+				relay.requireHeld(t)
 				<-r.done
 				if r.err != nil || !strings.Contains(r.answer, c.answered) {
 					t.Fatalf("the racer: %v; the hub answered the run's request %q, want %q", r.err, r.answer, c.answered)
