@@ -80,7 +80,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	t.Parallel()
 	set := migrationLockSet{
 		migrations: versionFormMigrations,
-		after:      versionPassMigrations,
+		after:      slices.Concat(versionPassMigrations, migrationsFrom(t, readerGrantVersion)),
 		findings:   heldTableLockFindings,
 		controls:   []lockControl{addColumnControl("artifact_versions"), addColumnControl("server_processes")},
 	}
@@ -129,7 +129,18 @@ func TestTheLockReadAndTheRunnerRefuseATriggerCreatedOnArtifactVersions(t *testi
 func (set migrationLockSet) leftOut() []string {
 	leftOut := slices.Concat(set.migrations, set.after)
 	slices.Sort(leftOut)
-	return leftOut
+	return slices.Compact(leftOut)
+}
+
+func migrationsFrom(t *testing.T, version int) []string {
+	t.Helper()
+	var names []string
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version >= version {
+			names = append(names, migration.Name)
+		}
+	}
+	return names
 }
 
 func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet) {
