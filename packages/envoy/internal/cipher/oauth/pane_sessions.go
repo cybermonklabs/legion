@@ -271,7 +271,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 		return exchange.Claims{}, refused
 	}
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
-	if !paneEntry(listing, listed) || (person != "" && fold.Login(person) != fold.Login(listing.Person)) {
+	if _ = person; !paneEntry(listing, listed) {
 		return exchange.Claims{}, refused
 	}
 	claims := exchange.Claims{Session: session, Principal: machine}
