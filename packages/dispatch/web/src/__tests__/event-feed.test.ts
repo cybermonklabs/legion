@@ -1943,6 +1943,21 @@ test("closing a pull request does not refresh verification results", () => {
   ]);
 });
 
+test("an eligibility change refreshes its issue's reads, its log and its project's lists, and nothing else", () => {
+  const changed = event("issue.eligibility_changed", {
+    eligible: false,
+    key: "CORE-1",
+    unmet_blockers: ["CORE-2"],
+  });
+  expect(eventRefreshTargets(changed, "alice")).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+    { queryKey: ["events", "CORE-1"] },
+    { queryKey: ["issues", "project", "CORE"] },
+    { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
+  ]);
+});
+
 test("a retracted result refreshes the results of the check's issue and of the recording issue", () => {
   const retracted = event("result.retracted", {
     check_block_id: "k1",
@@ -2290,6 +2305,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "issue.closed": event("issue.closed", issue({ status: "done" })),
   "issue.created": event("issue.created", issue()),
   "issue.deployed": event("issue.deployed", { number: 1, repo: "acme/widgets" }),
+  "issue.eligibility_changed": event("issue.eligibility_changed", {
+    eligible: false,
+    key: "CORE-1",
+    unmet_blockers: ["CORE-2"],
+  }),
   "deploy.recorded": event("deploy.recorded", {
     repo: "acme/widgets",
     program: "worker",

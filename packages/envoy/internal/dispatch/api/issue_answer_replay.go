@@ -63,6 +63,7 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	type edit struct {
 		start, end  int
 		key         string
+		list        []string
 		replacement []byte
 	}
 	var edits []edit
@@ -78,9 +79,21 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			keys = append(keys, key)
 		}
 	}
+	list := func(object []byte, offset int, field string) {
+		start, end, found := topLevelMember(object, field)
+		if !found || object[start] != '[' {
+			return
+		}
+		var named []string
+		if json.Unmarshal(object[start:end], &named) == nil && len(named) != 0 {
+			edits = append(edits, edit{start: offset + start, end: offset + end, list: named})
+			keys = append(keys, named...)
+		}
+	}
 	issue := func(object []byte, offset int) {
 		member(object, offset, "parent")
 		member(object, offset, "priority_from")
+		list(object, offset, "unmet_blockers")
 	}
 	issueMember := func(object []byte, offset int) {
 		if start, end, found := topLevelMember(object, "issue"); found {
@@ -147,15 +160,25 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	projected := make([]byte, 0, len(body))
 	offset := 0
 	for _, edit := range edits {
-		if edit.replacement == nil && !hides(edit.key) {
-			continue
+		replacement := edit.replacement
+		switch {
+		case edit.list != nil:
+			if !slices.ContainsFunc(edit.list, hides) {
+				continue
+			}
+			encoded, encodeErr := json.Marshal(slices.DeleteFunc(edit.list, hides))
+			if encodeErr != nil {
+				return nil, false, encodeErr
+			}
+			replacement = encoded
+		case replacement == nil:
+			if !hides(edit.key) {
+				continue
+			}
+			replacement = []byte("null")
 		}
 		projected = append(projected, body[offset:edit.start]...)
-		if edit.replacement == nil {
-			projected = append(projected, "null"...)
-		} else {
-			projected = append(projected, edit.replacement...)
-		}
+		projected = append(projected, replacement...)
 		offset = edit.end
 	}
 	return append(projected, body[offset:]...), true, nil

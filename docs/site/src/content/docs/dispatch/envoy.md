@@ -426,6 +426,34 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
+Each `issue.created`, `issue.updated` and `issue.closed` payload, each issue read
+(`GET /api/v1/issues/<KEY>`, `GET /api/v2/issues/<KEY>`), each row of the issue lists, the answer
+of an issue write, its replay included, and the answer of a status change carry `unmet_blockers`,
+the sorted keys of the issue's `blocked_by` issues that do not meet it yet (`[]` when none), and
+`eligible`, which is true exactly when no blocker is unmet. Dispatch computes both with one
+PostgreSQL function, `issue_unmet_blockers`, in the statement that writes the event or answers the
+read, so an event carries them as they stand after the write it reports, and a change of the
+issue's own `blocked_by` moves them in its own `issue.updated`. While the planned-delivery gate
+(`issue_planned_blocker_delivery_enabled()`) is off, as it is in this release, a blocker is met
+when its status is `done`, and one closed short of `done`, as a child cancelled without delivery
+is, still blocks. Once the cutover turns the gate on, a blocker is also met while its issue is open
+when every planned merge of its selected plan has reached its repository's protected base, and a
+blocker with no planned merge, or one that the waiting issue delegates as its own child, is met only
+by a close that Dispatch recorded as verified. A blocker key of a project that the reader cannot
+see is not in the `unmet_blockers` it receives, and `eligible` still weighs every blocker. An event
+written before these fields existed carries neither.
+
+Dispatch appends one `issue.eligibility_changed` `{key, eligible, unmet_blockers}` on each issue
+that is not `done` and waits on a blocker, on that issue's topic, in the transaction of a write that
+can move the blocker's standing: a move of the blocker to or from `done`, the reopen of a closed
+issue above a reopened one included, and a change of the blocker's selected plan, written by
+Dispatch's actor `{system, issue-eligibility}`, and a protected finalization of a pull request of
+the blocker, written by `{system, pull-request-finalized}`. The actor is never the writer, whose
+project a reader of the waiting issue may not see. A notice carries the values as they stand after
+the write, which can be the ones before it: while the gate is off, a plan change or a finalization
+moves no blocker. The event is quiet, as the quiet `issue.updated` above is, and the stream keeps it
+for the Legion daemon.
+
 Dispatch appends one `check.state_changed` on an issue each time the state of one of its
 `before_merge` checks at a head changes or the failed CI runs to report change. The optional
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the

@@ -118,6 +118,160 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 	}
 }
 
+// A blocker closed short of done, as a child cancelled without delivery is, still blocks: the
+// dependent's read, its row of the issue list and its row of a priority's list keep it ineligible
+// with that blocker unmet. Under the done rule Dispatch serves while the planned-delivery gate is
+// off, the same blocker's status at done frees it. Dispatch refuses writes to a closed issue, so
+// the test sets both states in the store.
+func TestABlockerClosedShortOfDoneStillBlocks(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	blocker, dependent, priority := waiterOnABlocker(t, handler)
+	seedExec(t, database, "close "+blocker+" short of done", `update issues set closed_at = now() where key = $1`, blocker)
+	requireWaiterEligibility(t, handler, dependent, priority, "with "+blocker+" closed short of done", false, []string{blocker})
+
+	seedExec(t, database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
+	requireWaiterEligibility(t, handler, dependent, priority, "with "+blocker+" done", true, []string{})
+}
+
+func waiterOnABlocker(t *testing.T, handler http.Handler) (blocker, dependent, priority string) {
+	t.Helper()
+	keys := createListedIssues(t, handler, "CORE", 2)
+	blocker, dependent = keys[0], keys[1]
+	priority = createTestPriority(t, handler, map[string]any{
+		"id": "ship-the-dependent", "title": "Ship the dependent", "owner": "alice",
+	}, "alice").ID
+	setBlockerLinks(t, handler, dependent, blocker)
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{
+		"advances": []string{priority},
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("make %s advance %s: status=%d body=%s", dependent, priority, response.Code, response.Body.String())
+	}
+	return blocker, dependent, priority
+}
+
+func requireWaiterEligibility(t *testing.T, handler http.Handler, dependent, priority, what string, eligible bool, unmet []string) {
+	t.Helper()
+	for read, got := range map[string]model.IssueEligibility{
+		"the read":                readTestIssue(t, handler, dependent).IssueEligibility,
+		"the issue list's row":    listedIssue(t, handler, "/api/v1/issues?project=CORE", dependent).IssueEligibility,
+		"the priority list's row": listedIssue(t, handler, "/api/v1/issues?advances="+priority, dependent).IssueEligibility,
+	} {
+		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
+			said := "no eligible"
+			if got.Eligible != nil {
+				said = fmt.Sprintf("eligible %t", *got.Eligible)
+			}
+			t.Errorf("%s, %s of %s says %s and unmet_blockers %#v, want eligible %t and %#v",
+				what, read, dependent, said, got.UnmetBlockers, eligible, unmet)
+		}
+	}
+}
+
+type eligibilityNotice struct {
+	Type    string
+	Payload struct {
+		Key           string   `json:"key"`
+		Eligible      *bool    `json:"eligible"`
+		UnmetBlockers []string `json:"unmet_blockers"`
+	}
+	Notify bool
+	Xmin   string
+}
+
+func eventsAfterSeq(t *testing.T, database *store.Store, key string, seq int) []eligibilityNotice {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select type, payload, notify, xmin::text from events where issue_key = $1 and seq > $2 order by seq
+	`, key, seq)
+	if err != nil {
+		t.Fatalf("read the events of %s after %d: %v", key, seq, err)
+	}
+	notices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (eligibilityNotice, error) {
+		var notice eligibilityNotice
+		err := row.Scan(&notice.Type, &notice.Payload, &notice.Notify, &notice.Xmin)
+		return notice, err
+	})
+	if err != nil {
+		t.Fatalf("read the events of %s after %d: %v", key, seq, err)
+	}
+	return notices
+}
+
+// A change of an issue's done-ness tells each issue it blocks that is not done, in the transaction
+// of that change, with one quiet issue.eligibility_changed on that issue: its key, eligible and its
+// unmet blockers after the change, as a read of it answers them. A done dependent is told nothing,
+// and a status move that leaves the blocker as done as it was tells nobody.
+func TestADoneMoveOfABlockerTellsEachOpenDependentItsEligibility(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := createListedIssues(t, handler, "CORE", 5)
+	blocker, other, alone, both, finished := keys[0], keys[1], keys[2], keys[3], keys[4]
+	setBlockerLinks(t, handler, alone, blocker)
+	setBlockerLinks(t, handler, both, blocker, other)
+	setBlockerLinks(t, handler, finished, blocker)
+	setIssueStatus(t, handler, finished, "done")
+
+	move := func(status string) (map[string]int, string) {
+		t.Helper()
+		seq := map[string]int{}
+		for _, key := range keys {
+			seq[key] = issueLastSeq(t, database, key)
+		}
+		setIssueStatus(t, handler, blocker, status)
+		written := eventsAfterSeq(t, database, blocker, seq[blocker])
+		if len(written) == 0 {
+			t.Fatalf("the move of %s to %s appended no event on it", blocker, status)
+		}
+		return seq, written[0].Xmin
+	}
+	requireNotice := func(what, key string, seq int, xmin string, eligible bool, unmet []string) {
+		t.Helper()
+		written := eventsAfterSeq(t, database, key, seq)
+		if len(written) != 1 || written[0].Type != "issue.eligibility_changed" {
+			t.Errorf("%s appended %+v on %s, want one issue.eligibility_changed", what, written, key)
+			return
+		}
+		notice := written[0]
+		if notice.Payload.Key != key || notice.Payload.Eligible == nil || *notice.Payload.Eligible != eligible ||
+			notice.Payload.UnmetBlockers == nil || !slices.Equal(notice.Payload.UnmetBlockers, unmet) {
+			t.Errorf("%s told %s %+v, want key %s, eligible %t and unmet_blockers %#v", what, key, notice.Payload, key, eligible, unmet)
+		}
+		if notice.Notify {
+			t.Errorf("%s told %s with a notice that notifies, want it quiet", what, key)
+		}
+		if notice.Xmin != xmin {
+			t.Errorf("%s told %s in transaction %s, and moved the blocker in %s: want one transaction", what, key, notice.Xmin, xmin)
+		}
+		read := readTestIssue(t, handler, key)
+		if read.Eligible == nil || *read.Eligible != eligible || !slices.Equal(read.UnmetBlockers, unmet) {
+			t.Errorf("after %s the read of %s says eligible %v and unmet_blockers %#v, want %t and %#v",
+				what, key, read.Eligible, read.UnmetBlockers, eligible, unmet)
+		}
+	}
+	requireSilent := func(what string, seq map[string]int, silent ...string) {
+		t.Helper()
+		for _, key := range silent {
+			if written := eventsAfterSeq(t, database, key, seq[key]); len(written) != 0 {
+				t.Errorf("%s appended %+v on %s, want nothing", what, written, key)
+			}
+		}
+	}
+
+	seq, xmin := move("done")
+	requireNotice("the close of "+blocker, alone, seq[alone], xmin, true, []string{})
+	requireNotice("the close of "+blocker, both, seq[both], xmin, false, []string{other})
+	requireSilent("the close of "+blocker, seq, finished, other)
+
+	seq, xmin = move("todo")
+	requireNotice("the reopen of "+blocker, alone, seq[alone], xmin, false, []string{blocker})
+	requireNotice("the reopen of "+blocker, both, seq[both], xmin, false, slices.Sorted(slices.Values([]string{blocker, other})))
+	requireSilent("the reopen of "+blocker, seq, finished, other)
+
+	seq, _ = move("in_progress")
+	requireSilent("a move of "+blocker+" from todo to in_progress", seq, alone, both, finished, other)
+}
+
 // A blocked_by dependency cannot make a child wait on its parent, a parent wait on its descendant,
 // or any issue wait on itself. One sibling may wait on another, and a blocker in another project
 // is a wait like any other: it is accepted, and a ring closed through it is refused as a ring

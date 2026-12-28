@@ -126,6 +126,13 @@ function describe(
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.eligibility_changed":
+      if (event.payload.eligible) {
+        return "found every blocker of the issue met";
+      }
+      return event.payload.unmet_blockers.length === 0
+        ? "left the issue waiting on a blocker"
+        : `left the issue waiting on ${event.payload.unmet_blockers.join(", ")}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "deploy.written":

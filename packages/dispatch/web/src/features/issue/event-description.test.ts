@@ -109,6 +109,29 @@ test("a recorded deploy names its program and build without claiming a check pas
   ]);
 });
 
+test("a change of eligibility reads as what Dispatch recorded", () => {
+  const eligibility = (eligible: boolean, unmet: string[]): DispatchEvent => ({
+    ...commentEvent("comment.edited"),
+    actor: { id: "issue-eligibility", kind: "system" },
+    type: "issue.eligibility_changed",
+    payload: { eligible, key: "CORE-1", unmet_blockers: unmet },
+  });
+  expect(eventDescription(eligibility(true, []))).toEqual(["Every blocker is met"]);
+  expect(activityDescription(eligibility(true, []))).toEqual([
+    "found every blocker of the issue met",
+  ]);
+  expect(eventDescription(eligibility(false, ["CORE-2", "CORE-3"]))).toEqual([
+    "Waiting on CORE-2, CORE-3",
+  ]);
+  expect(activityDescription(eligibility(false, ["CORE-2"]))).toEqual([
+    "left the issue waiting on CORE-2",
+  ]);
+  expect(eventDescription(eligibility(false, []))).toEqual(["Waiting on a blocker"]);
+  expect(activityDescription(eligibility(false, []))).toEqual([
+    "left the issue waiting on a blocker",
+  ]);
+});
+
 const closedPullRequest: Extract<DispatchEvent, { type: "issue.pull_request_closed" }> = {
   actor: { id: "pull-request-close", kind: "system" },
   created_at: "2026-09-19T00:00:00Z",
