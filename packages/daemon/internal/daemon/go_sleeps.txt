@@ -2,41 +2,19 @@
 approved_version_news_live_test.go 1 pending
 approved_version_news_part_one_steps_live_test.go 4 pending
 approved_version_news_sessions_live_test.go 1 pending
-approved_version_news_sessions_setup_live_test.go 1 pending
-automatic_upgrade_live_test.go 1 pending
-broker_boot_recovery_infra_live_test.go 1 pending
-broker_boot_recovery_live_test.go 2 pending
-busy_relaunch_live_test.go 4 pending
-check_states_live_ci_results_test.go 4 pending
-check_states_live_github_test.go 1 pending
-check_states_live_listener_test.go 1 pending
-claim_compaction_live_test.go 4 pending
-completion_rollback_live_test.go 3 pending
-controller_sweep_live_test.go 3 pending
+broker_boot_recovery_live_test.go 1 timing-as-subject bootRun.at: the recovery's timeline puts its faults and readings at fixed times after its start, over 32 minutes, and the sleep ends at the next of them.
+claim_compaction_live_test.go 1 timing-as-subject paneStandin.ServeHTTP: the stand-in's summary must outlast worker_rpc_timeout_seconds, 5 s by default, and the first rung of the retry ladder, 30 s, and that slowness is the case.
+completion_rollback_live_test.go 2 outside-process-or-server the earlier daemon, this head's pane: neither the earlier release's daemon nor the pane kept from this head says that nothing more will happen, so each sleep waits liveSettle before the proof reads that pane. No change to them can be shown: completion-rollback.sh, their only proof, stops at the boot of legion-v27.6.0, which refuses dispatch_token_broker under tmux.
+completion_rollback_live_test.go 1 timing-as-subject rollbackReleaseCompletion: a second answer to one completion must not come in the liveSettle after the first, from this head's daemon, before the rollback and after the return, or from the earlier release's in between. No change to it can be shown, as for the two above.
 delivery_rank_fleet_live_test.go 1 pending
-dispatch_broker_live_test.go 1 convertible INFRA-7828: the mention's settled delivery attempt: roleMention polls GET /api/v1/comments/<id> every 250 ms until the attempt leaves pending, so poll the same read with testwait.Until within its two-minute bound instead of the hand loop's sleep.
-dispatch_broker_live_test.go 2 pending
+dispatch_broker_live_test.go 2 timing-as-subject TestEveryClientRenewsAndStopsOnARefusal: each client writes at 0, 60, 300 and 450 s of a token's life of 420 s, and once more 5 s after the last token held has expired.
 first_message_reviewer_wait_live_test.go 1 pending
-gateway_class_live_test.go 7 convertible INFRA-7828: 7 waits: caseOverlap waits liveSettle for a mark line after the launch's release, so wait for the held launch's end and then read the lines; caseSuspended waits liveSettle for a pod, so wait for the Agent Sandbox controller's condition whose observedGeneration is the generation the template write made; caseRefused's demotion waits liveSettle before counting lines, so wait for the row's outcome line; caseRefused waits three liveSettle periods for a refusal after the gone line, so wait for the deleted Sandbox's row to leave the outbox; caseRefused waits liveSettle after the label lands, so wait for the landed row to leave the outbox before counting written lines; until sleeps 500 ms between polls, so use testwait.Holds with the same bound; unlabelledFor holds the pod for liveSettle, so wait for the policy's next refusal lines of its Sandbox instead.
-handoff_records_live_test.go 1 pending
-issue_branch_after_merge_live_test.go 1 pending
 issue_reads_test.go 1 timing-as-subject TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded: The GitHub stand-in holds the activity read 300 ms so the head follow takes real time; readIssuePullRequest stamps answeredAt with time.Now (issue_reads.go, no clock.Clock) and the test compares that wall-clock stamp with the handler's time.Now, over Postgres and HTTP, so neither a fake clock nor synctest reaches it.
 issue_reconcile_test.go 1 timing-as-subject droppingDispatch.EventsAfter: TestASlowLogReadDoesNotStarveTheReconcile makes the stand-in Dispatch answer its log read three times the 50 ms attempt bound late, and an answer slower than that bound, which context.WithTimeout holds on the wall clock, is the case.
-left_session_claims_live_test.go 1 pending
 listener_credential_test.go 1 timing-as-subject TestTheBootRefusesAListenerThatRefusesTheDaemonsToken: the broker's first token lives 1 s, and the stand-in listener holds its 503 for that second, so that the token lapses while the listener holds its answer and the next lookup must trade again.
-live_agent_proof_test.go 1 pending
 merge_state_batches_test.go 2 timing-as-subject TestTheInstallationsQueriesArePaced: The handler's 40 ms is the GraphQL stand-in's own query time, which queryGate.settle paces by, and the test's subject is the real gap between real HTTP queries (start - previous end ≥ took); queryGate reads time.Now and time.Since itself with no clock.Clock, and the Postgres pool rules out synctest.; TestAFollowerIsReadNoSoonerThanItIsDue: TestAFollowerIsReadNoSoonerThanItIsDue spaces two real-clock handovers by unit while workflowRuntime stamps due times with time.Now() over real HTTP and Postgres (real time-span subject).
-message_refused_live_test.go 1 pending
-omphome_linux_test.go 2 pending
 owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: Signal the daemon decision pass before checking settlementTold, standingWait and holdsNoSlot instead of using liveSettle as the time for an incorrect wake to appear.
 owner_steps_live_test.go 1 pending
 plan_roles_live_test.go 1 pending
-reconnect_watchdog_test.go 2 convertible INFRA-7828: 4 waits: TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected (synctest): reconnectWatchdogWith (workflow.go:3505) reads time.NewTicker, time.Now and time.Since itself and takes no clock.Clock, and the test drives only fakeConnStatus and a syncBuffer log, with no outside I/O.; TestReconnectWatchdogResetsAfterReconnecting (synctest): It is the same time-reading watchdog (no clock seam) over fakeConnStatus, and the connected span only has to outlast warnEvery on whatever clock the ticker uses.; TestReconnectWatchdogResetsAfterReconnecting (synctest): This negative window is decided by the watchdog's own time.Since(disconnectedSince) and ticker, both on the bubble's fake clock under synctest, with nothing outside the process.; TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery (synctest): This negative window is decided by `downtime < warnEvery`, computed from time.Since in reconnectWatchdogWith, which has no clock.Clock, and the test has no I/O.
-rig_smoke_live_test.go 1 pending
-role_holders_real_sessions_live_test.go 15 pending
-role_profile_live_test.go 10 pending
-round_read_full_checkout_live_test.go 1 convertible INFRA-7828: two sweeps of the restarted daemon: the live test sleeps two fullCheckoutSweep periods to see no adoption, refused adoption or relaunch of the pod in the daemon's log; check that the log holds none of those lines over the same span with testwait.Holds.
-shared_review_live_test.go 1 pending
 tasks_joined_live_test.go 2 pending
 tasks_live_test.go 2 pending
-two_tree_live_test.go 1 pending

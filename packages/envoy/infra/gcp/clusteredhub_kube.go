@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -67,7 +68,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	child := []pulumi.ResourceOption{pulumi.Parent(comp), pulumi.Provider(provider)}
 	chartOpts := []pulumi.ResourceOption{
 		pulumi.Parent(comp), pulumi.Providers(provider),
-		pulumi.Transforms([]pulumi.ResourceTransform{protectClusteredHubStatefulSet}),
 	}
 	var classRead []pulumi.Resource
 	if s.priorityClassName != "" {
@@ -132,6 +132,7 @@ func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pu
 	if err != nil {
 		return err
 	}
+	opts = append(opts, pulumi.Transforms([]pulumi.ResourceTransform{clusteredHubChartTransform(s.name)}))
 	_, err = helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
 		Chart:     pulumi.String(archivePath),
 		Name:      pulumi.String(s.name),
@@ -240,6 +241,54 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 	opts := args.Opts
 	opts.Protect = true
 	return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
+}
+
+func clusteredHubChartTransform(release string) pulumi.ResourceTransform {
+	configMapName := release + "-config"
+	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
+		if args.Type != "kubernetes:core/v1:ConfigMap" {
+			return protectClusteredHubStatefulSet(ctx, args)
+		}
+		if meta, ok := args.Props["metadata"].(pulumi.Map); ok {
+			if name, ok := meta["name"].(pulumi.String); ok && string(name) != configMapName {
+				return nil
+			}
+		}
+		metadata := pulumi.ToOutput(args.Props["metadata"])
+		props := maps.Clone(args.Props)
+		props["data"] = pulumi.All(metadata, args.Props["data"]).ApplyT(func(values []any) (any, error) {
+			name, ok := stringMapValue(values[0], "name")
+			if !ok || name != configMapName {
+				return values[1], nil
+			}
+			config, ok := stringMapValue(values[1], "nats.conf")
+			if !ok {
+				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no nats.conf text")}
+			}
+			auth, ok := stringMapValue(values[1], clusteredHubAuthConf)
+			if !ok {
+				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}
+			}
+			if err := core.RenderedHubConfigRefusal(config, map[string]string{clusteredHubAuthConf: auth}); err != nil {
+				return nil, err
+			}
+			return values[1], nil
+		})
+		return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+	}
+}
+
+func stringMapValue(raw any, key string) (string, bool) {
+	switch m := raw.(type) {
+	case map[string]any:
+		v, ok := m[key].(string)
+		return v, ok
+	case map[string]string:
+		v, ok := m[key]
+		return v, ok
+	default:
+		return "", false
+	}
 }
 
 func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
