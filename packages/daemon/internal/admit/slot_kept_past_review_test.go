@@ -105,3 +105,158 @@ func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, ke
 		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)
 	standsIn(t, pool, key, phase.Implementing, "the worker sent the task back to implementing")
 }
+
+// If this test fails because it is brittle, delete it.
+func TestSlotKeptFromApprovalToMerge(t *testing.T) {
+	t.Parallel()
+	const competitor = "LEGION-300"
+
+	t.Run("the approved issue keeps its slot through its acceptance, retro and merge", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		const approved = "LEGION-200"
+		kept := []record.Slot{slottedRoot(t, pool, approved, phase.Accepting, "needs_review", "B", 0)}
+		seedGate(t, pool, record.DesignGate{Issue: approved, ArtifactID: "spec-200", LatestVersion: 1, ApprovedVersion: new(1)})
+		competing(t, pool, competitor)
+
+		tick(t, pool, admission, "pass-in-accepting")
+		assertSlots(t, pool, kept)
+		heldWithNoSlot(t, pool, competitor)
+
+		by, generation, entry := rootArchitectsRead(t, pool, approved)
+		accepted(t, pool, "sign-off", intake.SignOff{Issue: approved, By: by, Generation: generation, Entry: entry},
+			admission.engine, admission)
+		standsIn(t, pool, approved, phase.Retro, "it walks the default steps, and the sign-off moves it from accepting to its retro")
+		assertSlots(t, pool, kept)
+		onItsSlot(t, pool, approved, claim.RoleImplementer, "the retro runs on the slot the issue kept")
+		heldWithNoSlot(t, pool, competitor)
+
+		runStart(t, pool, approved)
+		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
+			Generation: 1, Claim: roleToken(t, approved, claim.RoleImplementer), Commit: "retro-head"}, admission.engine, admission)
+		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
+		assertSlots(t, pool, kept)
+		onItsSlot(t, pool, approved, claim.RoleMerger, "the merger runs on the slot the issue kept")
+		heldWithNoSlot(t, pool, competitor)
+
+		closeTree(t, pool, admission, "closed", approved, "B")
+		if holdsSlot(t, pool, approved) {
+			t.Fatalf("slots = %#v, want %s holding none once it left the workflow", slots(t, pool), approved)
+		}
+		if !holdsSlot(t, pool, competitor) || !claimableStart(t, pool, competitor) {
+			t.Fatalf("the starts of %s = %+v on slots %#v, want its implementer's start claimable on the slot the close freed",
+				competitor, startsOf(t, pool, competitor), slots(t, pool))
+		}
+	})
+
+	t.Run("an architect's send-back starts the implementer on the slot the issue kept", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		const sentBack = "LEGION-400"
+		kept := []record.Slot{slottedRoot(t, pool, sentBack, phase.Accepting, "needs_review", "B", 0)}
+		competing(t, pool, competitor)
+
+		tick(t, pool, admission, "pass-in-accepting")
+		assertSlots(t, pool, kept)
+		heldWithNoSlot(t, pool, competitor)
+
+		by, generation, entry := rootArchitectsRead(t, pool, sentBack)
+		accepted(t, pool, "sent-back", intake.BackwardMove{Issue: sentBack, Requester: claim.RoleArchitect,
+			To: phase.Implementing, Reason: "the change needs work the acceptance found", By: by, Generation: generation, Entry: entry},
+			admission.engine)
+		standsIn(t, pool, sentBack, phase.Implementing, "the architect sent the work back to implementing")
+		assertSlots(t, pool, kept)
+		onItsSlot(t, pool, sentBack, claim.RoleImplementer, "the implementer's start waits for no new grant")
+		heldWithNoSlot(t, pool, competitor)
+
+		tick(t, pool, admission, "pass-after-the-send-back")
+		assertSlots(t, pool, kept)
+		onItsSlot(t, pool, sentBack, claim.RoleImplementer, "the pass after the send-back leaves the implementer on the same slot")
+		heldWithNoSlot(t, pool, competitor)
+	})
+
+	t.Run("an unfinished prerequisite takes no slot from work past its review", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		const merging, prerequisite = "LEGION-500", "LEGION-900"
+		kept := []record.Slot{slottedRoot(t, pool, merging, phase.Merging, "in_progress", "B", 0, prerequisite)}
+		seedMirror(t, pool, prerequisite, "in_progress")
+		oweMemberStart(t, pool, merging, merging, phase.Merging)
+		competing(t, pool, competitor)
+
+		tick(t, pool, admission, "pass-in-merging")
+		assertSlots(t, pool, kept)
+		onItsSlot(t, pool, merging, claim.RoleMerger, "a Dispatch prerequisite still open holds no merge on the slot")
+		heldWithNoSlot(t, pool, competitor)
+	})
+
+	t.Run("work past its review that holds no slot is not stopped", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		const holder, approved, merging = "LEGION-100", "LEGION-210", "LEGION-510"
+		kept := []record.Slot{slottedRoot(t, pool, holder, phase.Admitted, "in_progress", "A", 0)}
+		slotlessRoot(t, pool, approved, phase.Accepting, "needs_review", "D")
+		seedGate(t, pool, record.DesignGate{Issue: approved, ArtifactID: "spec-210", LatestVersion: 1, ApprovedVersion: new(1)})
+		slotlessRoot(t, pool, merging, phase.Merging, "in_progress", "E")
+		competing(t, pool, competitor)
+
+		tick(t, pool, admission, "pass-past-review")
+		assertSlots(t, pool, kept)
+		heldWithNoSlot(t, pool, competitor)
+
+		by, generation, entry := rootArchitectsRead(t, pool, approved)
+		accepted(t, pool, "sign-off", intake.SignOff{Issue: approved, By: by, Generation: generation, Entry: entry},
+			admission.engine, admission)
+		standsIn(t, pool, approved, phase.Retro, "the sign-off moves it to its retro")
+		claimableFor(t, pool, approved, claim.RoleImplementer, "the retro of work accepted before it held a slot is not stopped")
+		heldWithNoSlot(t, pool, competitor)
+
+		runStart(t, pool, approved)
+		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
+			Generation: 1, Claim: roleToken(t, approved, claim.RoleImplementer), Commit: "retro-head"}, admission.engine, admission)
+		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
+		claimableFor(t, pool, approved, claim.RoleMerger, "the merge of work accepted before it held a slot is not stopped")
+		heldWithNoSlot(t, pool, competitor)
+
+		startSlotless(t, pool, merging, phase.Merging, claim.RoleMerger, "Merge the change.")
+		tick(t, pool, admission, "pass-in-merging")
+		claimableFor(t, pool, merging, claim.RoleMerger, "the merge of work merging before it held a slot is not stopped")
+		heldWithNoSlot(t, pool, competitor)
+		if !holdsSlot(t, pool, holder) {
+			t.Fatalf("slots = %#v, want %s keeping its slot", slots(t, pool), holder)
+		}
+	})
+
+	t.Run("work that gave its slot back for a wait before its approval is not stopped past it", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		const released, prerequisite, control = "LEGION-220", "LEGION-920", "LEGION-310"
+		slottedRoot(t, pool, released, phase.Reviewing, "needs_review", "B", 0, prerequisite)
+		seedMirror(t, pool, prerequisite, "in_progress")
+		seedGate(t, pool, record.DesignGate{Issue: released, ArtifactID: "spec-220", LatestVersion: 1, ApprovedVersion: new(1)})
+		competing(t, pool, competitor)
+
+		tick(t, pool, admission, "pass-in-reviewing")
+		if got := issue(t, pool, released); holdsSlot(t, pool, released) || got.ReleasedForWaitAt == nil {
+			t.Fatalf("%s on slots %#v carries the release mark %v, want its slot given back for its wait on %s",
+				released, slots(t, pool), got.ReleasedForWaitAt, prerequisite)
+		}
+		if !holdsSlot(t, pool, competitor) {
+			t.Fatalf("slots = %#v, want %s holding the slot the wait gave back", slots(t, pool), competitor)
+		}
+
+		approvedRecord := issue(t, pool, released)
+		approvedRecord.Phase, approvedRecord.Status, approvedRecord.DispatchStatus = phase.Accepting, "needs_review", "needs_review"
+		putIssue(t, pool, approvedRecord)
+		competing(t, pool, control)
+		tick(t, pool, admission, "pass-in-accepting")
+		heldWithNoSlot(t, pool, control)
+
+		by, generation, entry := rootArchitectsRead(t, pool, released)
+		accepted(t, pool, "sign-off", intake.SignOff{Issue: released, By: by, Generation: generation, Entry: entry},
+			admission.engine, admission)
+		standsIn(t, pool, released, phase.Retro, "the sign-off moves it to its retro")
+		claimableFor(t, pool, released, claim.RoleImplementer, "the retro of work accepted while it held no slot is not stopped")
+		heldWithNoSlot(t, pool, control)
+	})
+}
