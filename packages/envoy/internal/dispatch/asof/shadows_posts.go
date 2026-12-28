@@ -269,6 +269,7 @@ func commentsShadow(cut string) string {
 //     read at a cut reads it from message_send_request_keys (CutReadTables). The shadow does not
 //     answer the old column of the key that a database which ran the first text of 20261204090404
 //     keeps, which nothing reads (20261206082611).
+//   - undelivered_role and undelivered_event_ids: the present values.
 func messagesShadow(cut string) string {
 	return `select m.id as id,
 		m.issue_key as issue_key,
@@ -285,7 +286,9 @@ func messagesShadow(cut string) string {
 		m.deleted_at as deleted_at,
 		m.deleted_by as deleted_by,
 		m.replies_to_quote as replies_to_quote,
-		m.replies_to_occurrence as replies_to_occurrence
+		m.replies_to_occurrence as replies_to_occurrence,
+		m.undelivered_role as undelivered_role,
+		m.undelivered_event_ids as undelivered_event_ids
 	from public.messages m
 	left join lateral (
 		select r.id, r.payload from (` + postEvents("m.id", messageStateList) + `) r
