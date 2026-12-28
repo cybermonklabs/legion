@@ -959,6 +959,7 @@ storeTest(
         run(repo, 8, 1, "pull_request", 62, w - 25 * H, w + H),
         run(repo, 9, 1, "pull_request", 63, w - 2 * D, null),
         run(repo, 10, 1, "pull_request", 63, w - 36 * D, null),
+        run(repo, 12, 1, "pull_request", 63, w - 34 * D - 12 * H, null),
         // A pull request the read does not name.
         run(repo, 11, 1, "pull_request", 64, w + H, null),
         // Still running.
@@ -983,6 +984,7 @@ storeTest(
     expect(rows.sort(by("run_id", "run_attempt"))).toEqual([
       { run_id: 1, run_attempt: 1, pull_request: 62, from_ms: w - 25 * H, to_ms: w - 24 * H },
       { run_id: 1, run_attempt: 2, pull_request: 62, from_ms: w - 23 * H, to_ms: w + H },
+      { run_id: 12, run_attempt: 1, pull_request: 63, from_ms: w - 34 * D - 12 * H, to_ms: null },
       { run_id: 2, run_attempt: 1, pull_request: 63, from_ms: w + 2 * H, to_ms: null },
       { run_id: 8, run_attempt: 1, pull_request: 62, from_ms: w - 25 * H, to_ms: w + H },
       { run_id: 9, run_attempt: 1, pull_request: 63, from_ms: w - 2 * D, to_ms: null },
@@ -1352,6 +1354,19 @@ test("a cut write whose partial JSON gives its whole path, after its content, is
   });
   const pathCut = JSON.stringify({ ...quoted, content: "x".repeat(4000), path: "notes.md" });
   expect(callFromRow(call("write", pathCut.slice(0, 4000), false, 1000, true))).toEqual({
+    cut: { at: 1000, tool: "write" },
+  });
+});
+
+test("a cut write whose kept text names a subscription address but gives no whole path is unparsed; one that names none keeps the cut", () => {
+  const cutWrite = (content: string) =>
+    call("write", JSON.stringify({ content, path: "notes.md" }).slice(0, 4000), false, 1000, true);
+  for (const address of ["xd://envoy_subscribe", "xd://envoy_unsubscribe"])
+    expect([address, callFromRow(cutWrite(`${address} ${"x".repeat(4000)}`))]).toEqual([
+      address,
+      { unparsed: expect.any(String) },
+    ]);
+  expect(callFromRow(cutWrite(`xd://envoy_publish ${"x".repeat(4000)}`))).toEqual({
     cut: { at: 1000, tool: "write" },
   });
 });

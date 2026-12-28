@@ -2708,6 +2708,46 @@ test("option 3: a session with no cut call carries neither note", () => {
   }
 });
 
+test("option 3: a read unsubscribe of all topics in the cut call's own millisecond does not end its note, since the hidden call may come after it", () => {
+  const wait = iv("parked", at(0), at(40));
+  const cutAt = (reset: number) =>
+    splitSession(
+      input([wait], {
+        kind: "worker",
+        legion: endedArchitect,
+        cutCalls: [{ at: at(12), tool: "eval" }],
+        envoyCalls: [{ at: at(reset), op: "unsubscribe", topics: null }],
+      }),
+      window
+    );
+  expect(cutAt(12).cutCallMs).toBe(28_000);
+  expect(cutAt(12.001).cutCallMs).toBe(1);
+});
+
+test("option 3: idle that a process exit decides carries no cut note: no subscription changes time the process was down", () => {
+  const wait = iv("message_wait", at(0), at(10));
+  const cutCalls = [{ at: at(2), tool: "eval" as const }];
+  const exited = splitSession(
+    input([wait], { cutCalls, messages: [error(wait.to, processExit)] }),
+    window
+  );
+  expect(members(exited)).toEqual({ idle: 10_000 });
+  expect(exited.cutCallMs).toBe(0);
+  expect(exited.mayInclude).toEqual([]);
+  const parked = iv("parked", at(0), at(600));
+  const turn: SessionMessage = { at: parked.to, role: "user", kind: "user", text: relaunch };
+  const relaunched = splitSession(
+    input([parked], { cutCalls: [{ at: at(100), tool: "eval" }], messages: [turn] }),
+    window
+  );
+  expect(members(relaunched)).toEqual({ idle: 600_000 });
+  expect(relaunched.cutCallMs).toBe(0);
+  expect(relaunched.mayInclude).toEqual([]);
+  const control = splitSession(input([wait], { cutCalls }), window);
+  expect(members(control)).toEqual({ cause_unknown: 10_000 });
+  expect(control.cutCallMs).toBe(8_000);
+});
+
 test("tools: two classes open through one second of tool work get 500 ms of work each", () => {
   const split = splitSession(
     input([iv("tool_work", at(0), at(1))], {
