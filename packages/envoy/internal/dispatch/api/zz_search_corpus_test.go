@@ -54,7 +54,13 @@ func zzBuildSearchCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	steps = append(steps, fmt.Sprintf("derivation %v", time.Since(started).Round(time.Millisecond)))
 
 	started = time.Now()
-	fillTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest)))
+	if _, err := database.Pool.Exec(ctx, `drop index public.search_text_versions_search`); err != nil {
+		t.Fatalf("drop the keyword index for the fill: %v", err)
+	}
+	fillOfflineTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest)))
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `create index search_text_versions_search on public.search_text_versions using gin (search) with (fastupdate = off)`); err != nil {
+		t.Fatalf("build the keyword index: %v", err)
+	}
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.search_text_versions`); err != nil {
 		t.Fatalf("vacuum the keyword table: %v", err)
 	}
