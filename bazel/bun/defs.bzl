@@ -63,8 +63,8 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-_INSTALL_STORE = "@bun_checkout//:store"
-_INSTALL_MEMBERS = "@bun_checkout//:members.txt"
+_INSTALL_STORE = "@bun_checkout//:%sstore"
+_INSTALL_MEMBERS = "@bun_checkout//:%smembers.txt"
 _INSTALL_ARCHIVE = "@bun_checkout//:install.tar"
 
 _MANIFESTS = {
@@ -257,12 +257,13 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
 
     # The manifest of the directory the command runs in, where it is one of the install's.
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
-    install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS
+    declared = run_directory + "/" if manifest and run_directory != "." else ""
+    install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS % declared
     install_data = []
     if install:
         install_data = [install_file, "//:bun_install_key"] + manifest
         if not store_in_copy:
-            install_data.append(_INSTALL_STORE)
+            install_data.append(_INSTALL_STORE % declared)
 
     named = {}
     case_data = ([_CASE_CHECKER, _CASE_PRELOAD, _CASE_TIMEOUT] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
