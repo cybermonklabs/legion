@@ -76,11 +76,15 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		return StoredMessage{}, searched, nats.ErrMsgNotFound
 	}
 	witness := KeptPosition{Sequence: newest.Sequence, Stored: newest.Time}
-	_, messages, last, err := c.subjectTotals(ctx, subject, 0)
+	info, err := c.filteredStreamInfo(ctx, subject, 0)
 	if err != nil {
 		return StoredMessage{}, searched, err
 	}
-	if messages == 1 && last >= witness.Sequence {
+	var messages uint64
+	for _, on := range info.State.Subjects {
+		messages += on
+	}
+	if messages == 1 && info.State.LastSeq >= witness.Sequence {
 		stored, stands, err := c.KeptMessageAt(ctx, witness)
 		if stands || err != nil {
 			return stored, searched, err
