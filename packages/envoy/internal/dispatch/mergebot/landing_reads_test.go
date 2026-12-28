@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -101,8 +102,53 @@ func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 		t.Fatalf("the group of %d did not land in one step: %d merges, staging=%+v calls=%v logs=%s", landingReadMembers, got, r.first(t), g.calls, r.logs.String())
 	}
 	reads, total := c.counted()
-	if reads["issue"] != landingReadMembers || reads["pull"] != landingReadMembers || total > 6*landingReadMembers {
-		t.Fatalf("landing a group of %d read %d times (%v), want %d issue reads, %d pull request reads and at most %d reads in all", landingReadMembers, total, reads, landingReadMembers, landingReadMembers, 6*landingReadMembers)
+	issue, other := reads["issue"], total-reads["issue"]
+	if issue > 2*landingReadMembers-1 || reads["pull"] != landingReadMembers || other > 5*landingReadMembers {
+		t.Fatalf("landing a group of %d read %v: %d issue reads (at most %d), %d pull request reads (want %d), %d other reads (at most %d)", landingReadMembers, reads, issue, 2*landingReadMembers-1, reads["pull"], landingReadMembers, other, 5*landingReadMembers)
+	}
+}
+
+func TestMergeBotRechecksEachMemberBeforeItsOwnMerge(t *testing.T) {
+	for _, source := range []string{"issue_result", "own_ci", "group_target"} {
+		t.Run(source, func(t *testing.T) {
+			r, g, _ := newIssueLandingRig(t, 3)
+			var firstMerged atomic.Bool
+			switch source {
+			case "issue_result":
+				r.b.Results = func(_ context.Context, _, _, _, _ string, number int) (mergebot.IssueResults, error) {
+					result := mergebot.IssueResults{Read: true}
+					if number == 2 && firstMerged.Load() {
+						result.Failing = []string{"before_merge"}
+					}
+					return result, nil
+				}
+			case "own_ci":
+				r.b.OwnCI = func(_ context.Context, _ string, number int, _, _ string) mergebot.OwnCI {
+					if number == 2 && firstMerged.Load() {
+						return mergebot.OwnCI{State: mergebot.OwnCINotPassed}
+					}
+					return mergebot.OwnCI{State: mergebot.OwnCIPassed}
+				}
+			case "group_target":
+				r.b.Results = func(_ context.Context, _, _, _, _ string, number int) (mergebot.IssueResults, error) {
+					result := mergebot.IssueResults{Read: true}
+					if number == 2 && firstMerged.Load() {
+						result.GroupTargets = []mergebot.GroupTargetCheck{{ID: "staged-test", Target: "//pkg:regression"}}
+					}
+					return result, nil
+				}
+			}
+			g.onMerge = func() { firstMerged.Store(true) }
+
+			r.step(t)
+
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+				t.Fatalf("merges = %v, want only #1 merged before #2 failed; calls=%v", got, g.calls)
+			}
+			if g.check("head-2") == "success" || g.check("head-3") == "success" {
+				t.Fatalf("an unmerged member still holds a successful merge check; calls=%v", g.calls)
+			}
+		})
 	}
 }
 

@@ -339,31 +339,33 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
+	membersToCheck := unit
 	if !l.restReady {
-		wait := false
-		var targets []memberGroupTargets
-		for _, m := range rest {
-			checks, err := l.b.landingMemberReady(ctx, l.s, seen, m)
-			if err != nil {
-				if errors.Is(err, errPeerReadPending) {
-					wait = true
-					continue
-				}
-				return false, "", l.failFor(ctx, m, err.Error())
-			}
-			targets = append(targets, memberGroupTargets{member: m, checks: checks})
-		}
-		if wait {
-			return false, "", nil
-		}
-		if l.s.Tester == TesterBuild {
-			ok, err := l.bindGroupTargets(ctx, targets, first)
-			if err != nil || !ok {
-				return false, "", err
-			}
-		}
-		l.restReady = true
+		membersToCheck = rest
 	}
+	wait := false
+	targets := make([]memberGroupTargets, 0, len(membersToCheck))
+	for _, m := range membersToCheck {
+		checks, err := l.b.landingMemberReady(ctx, l.s, seen, m)
+		if errors.Is(err, errPeerReadPending) {
+			wait = true
+			continue
+		}
+		if err != nil {
+			return false, "", l.failFor(ctx, m, err.Error())
+		}
+		targets = append(targets, memberGroupTargets{member: m, checks: checks})
+	}
+	if wait {
+		return false, "", nil
+	}
+	if l.s.Tester == TesterBuild {
+		ok, err := l.bindGroupTargets(ctx, targets, first)
+		if err != nil || !ok {
+			return false, "", err
+		}
+	}
+	l.restReady = true
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
 		return false, "", err
