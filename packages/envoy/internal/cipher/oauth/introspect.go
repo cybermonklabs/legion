@@ -19,15 +19,23 @@ import (
 )
 
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, false)
+	return p.introspectAs(ctx, token, reader, func(error) {}, false)
 }
 
-func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, storedPath bool) (oauthwire.Introspection, error) {
+// IntrospectReading is IntrospectAs that says how the read of the token's record ended: read is
+// called with its error, ErrStoredClaimMalformed for a record that does not read, before the hold of
+// the token's person is asked for. It is not called for a token that no record can match.
+func (p *Provider) IntrospectReading(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, read, false)
+}
+
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), storedPath bool) (oauthwire.Introspection, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
+		read(err)
 		return oauthwire.Introspection{}, err
 	}
-	answer, err := p.introspect(ctx, token, reader)
+	answer, err := p.introspect(ctx, token, reader, read)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
@@ -74,24 +82,29 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}
 	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, oauthstore.NewExchangeSession())
 	if err != nil {
 		if notLive(err) {
+			read(nil)
 			return oauthwire.Introspection{}, nil
 		}
-		return oauthwire.Introspection{}, brokerFailure(err)
+		err = brokerFailure(err)
+		read(err)
+		return oauthwire.Introspection{}, err
 	}
 	if kind != oauth2.AccessToken {
+		read(nil)
 		return oauthwire.Introspection{}, nil
 	}
 	answer, person, elsewhere, err := introspectionAnswer(request, reader)
 	if elsewhere != nil {
 		elsewhere.log(1)
 	}
+	read(err)
 	if err != nil || !answer.Active {
 		return answer, err
 	}

@@ -77,6 +77,7 @@ var ItemRowWriters = map[string]map[string]string{
 		"storeWhereNone":     pathTableException,
 	},
 	"internal/cipher/sessionpath/store.go": {
+		"Sweep":      pathTableException,
 		"note":       pathTableException,
 		"storeFirst": pathTableException,
 	},
