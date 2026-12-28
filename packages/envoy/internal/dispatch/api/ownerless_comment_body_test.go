@@ -80,7 +80,7 @@ func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk *ownerlessWalk
 		}
 		for _, owner := range owners {
 			of := step.name + " of " + owner.name
-			limit, tooLarge := step.route.BodyLimit.Bytes, step.route.BodyLimit.TooLarge.code
+			limit, tooLarge := step.route.BodyLimit.Bytes, step.route.BodyLimit.Code
 			oversized := tour.request(t, step.route, owner.request, "")
 			oversized.Body = io.NopCloser(io.MultiReader(strings.NewReader(opening), endlessBody(limit+1-int64(len(opening)))))
 			oversized.ContentLength = -1
