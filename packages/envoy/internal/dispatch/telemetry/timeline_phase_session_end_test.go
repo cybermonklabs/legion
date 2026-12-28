@@ -39,8 +39,6 @@ func TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt(t *testing.T) {
 	f.handoff("TL-53", d("09:40"), "ses_a53", "architect")
 	f.send(store)
 
-	// One ordered read of every named issue a view, its rows split by issue, so the case plans the view
-	// once a read rather than once an issue.
 	read := func(keys ...string) map[string]string {
 		t.Helper()
 		rows := timelineRows(t, store, "SELECT issue_key, stage, visit, formatDateTime(started_at, '%H:%i'), start_record, formatDateTime(ended_at, '%H:%i'), "+

@@ -356,8 +356,8 @@ FROM (
                     -- the launch's first at or after its start), and its records: s, e and each later Stage
                     -- ended of the launch before the launch's next start (n), which a return's Record line
                     -- can name (the fill's later_ends). Of the Stage started comments of one launch and one
-                    -- session, the first makes the launch and the others are neither a launch nor its next
-                    -- start: a launch posted twice.
+                    -- session, the first makes the launch and the others are neither a launch nor any
+                    -- launch's next start (launch_starts): a launch posted twice.
                     arrayMap(s -> arrayMap((e, n) -> CAST((concat('comment/', s.id), s.stage, 'stage_started', s.at,
                             if(e.id = '', NULL, toNullable(e.at)), if(e.id = '', '', 'stage_ended'),
                             s.session, s.model, toUInt8OrNull(extract(s.launch, '-r([0-9]+)$')), s.launch, toInt32OrNull(e.exit),
@@ -367,9 +367,9 @@ FROM (
                             '', '', NULL),
                         start_row),
                         [arrayFirst(x -> x.kind = 'end' AND x.launch = s.launch AND x.at >= s.at, comment_list)],
-                        [arrayFirst(y -> y.kind = 'start' AND y.launch = s.launch AND y.at > s.at AND (s.session = '' OR y.session != s.session), comment_list)])[1],
+                        [arrayFirst(y -> y.launch = s.launch AND y.at > s.at AND (s.session = '' OR y.session != s.session), launch_starts)])[1],
                         arrayFilter((c, k) -> c.kind = 'start' AND (c.session = '' OR k = 1), comment_list,
-                            arrayEnumerateUniq(arrayMap(c -> (c.kind, c.launch, c.session), comment_list)))) AS launch_rows,
+                            arrayEnumerateUniq(arrayMap(c -> (c.kind, c.launch, c.session), comment_list))) AS launch_starts) AS launch_rows,
                     arraySort(x -> (x.started_at, x.vid), arrayMap(s -> CAST((concat('step/', s.id), s.stage, 'step', s.started_at, s.ended_at,
                             if(s.ended_at IS NULL, '', 'step'), s.session, s.model, s.attempt, '', NULL, [], s.id, s.result, s.returned_to),
                         start_row),
