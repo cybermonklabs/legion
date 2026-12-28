@@ -81,15 +81,15 @@
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
 // Without an App configuration, or where the process does not run `worker`, github is null.
-// Otherwise it lists webhook_redelivery, architecture_import, delivery_reconcile and ci_reconcile
-// in that order. Each entry has state, at and cause.
+// Otherwise it lists architecture_import, delivery_reconcile and ci_reconcile in that order. Each
+// entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
 // successful read, and off if the process does not run the loop.
 //
-// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
-// require NATS. CI reconcile is off when the CI lane serves the event-fed record.
+// All three loops are off without the App private key. CI reconcile also requires NATS, and is off
+// when the CI lane serves the event-fed record.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -119,8 +119,8 @@
 // Use delivery_reconcile to see whether an independent read of the same pull requests and runs
 // with the same App fails.
 //
-// One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
-// one import of every enabled source or one delivery reconcile.
+// One attempt covers one pass of the loop on the process that owns its lease. It covers one import
+// of every enabled source, one delivery reconcile or one CI reconcile pass.
 //
 // The attempt starts in the background pass, not in the reusable read. The architecture source
 // Refresh action and dispatch architecture-sync do not record attempts.
@@ -128,8 +128,8 @@
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
-// notes no failure also records nothing. Examples are a sweep before NATS connects or an import
-// without enabled sources.
+// notes no failure also records nothing. Examples are a CI reconcile pass before NATS connects or
+// an import without enabled sources.
 // This also includes delivery reconcile with no work in its head refresh or optional close step
 // and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
