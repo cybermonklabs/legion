@@ -488,6 +488,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	defer endBatches()
 	done := make(chan ranBatch, concurrentBatches)
 	var end scanEnd
+	var unansweredProbe <-chan error
 	inflight, due, stop, missed := 0, true, false, false
 	for {
 		if due && !stop && inflight < concurrentBatches {
@@ -512,6 +513,9 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				missed, due = false, true
 				continue
 			}
+			if end.failed && !end.natsLost && !end.fenced && !o.pastDeadline(hold) {
+				end.natsLost = probeFails(ctx, unansweredProbe)
+			}
 			if due {
 				o.signal()
 			}
@@ -523,6 +527,9 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 		case ran := <-done:
 			inflight--
 			batch := ran.batch
+			if batch.unansweredProbe != nil {
+				unansweredProbe = batch.unansweredProbe
+			}
 			if batch.sent > 0 {
 				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
 					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)

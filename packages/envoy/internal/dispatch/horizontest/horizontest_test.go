@@ -6,11 +6,9 @@ import (
 	"time"
 )
 
-// TestSilenceEndsNoWaitOnTheHorizon: a horizon that says nothing ends no wait on it. Here the
-// horizon never warns and the watch has no probe, and the result comes only after a silence longer
-// than the soonest a held horizon can have said so - its stallAfter and its warnEvery (StallWarning
-// each) and the 2 s bound on the diagnosis warnStall runs before it logs - so any bound on silence
-// that leaves a held horizon time to say so fails the row by name. It needs no database.
+// TestSilenceEndsNoWaitOnTheHorizon: a horizon that says nothing for 4 s ends no wait on it. The
+// horizon never warns and the watch has no probe. A limit on silence that is shorter than 4 s fails
+// the test by name, and a longer one does not. It needs no database.
 func TestSilenceEndsNoWaitOnTheHorizon(t *testing.T) {
 	t.Parallel()
 	const silence = 4 * time.Second
