@@ -861,12 +861,13 @@ func TestWakeTrustKeepsProjectIntakeClosedUntilAMountGivesItsPrivacy(t *testing.
 	if err := stream.DeleteConsumer(ctx, "occupy-last-place"); err != nil {
 		t.Fatal(err)
 	}
+	deletedAt := time.Now()
 	last := publishWakeTestFact(t, js, wakeTestPrivate, "after-retry")
 	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
 		info := heldInfo(t, stream, wakeTestProject)
 		return info != nil && info.AckFloor.Stream == last.Sequence
 	}) {
-		t.Fatal("the project durable did not retry once the broker had a place for it")
+		t.Fatalf("the project durable did not retry once the broker had a place for it; deleted the occupier at %s; boot log:\n%s", deletedAt.Format("15:04:05.000"), bootLogs)
 	}
 	requireWakeTestFact(t, applied, "after-retry")
 }
