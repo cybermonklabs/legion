@@ -25,6 +25,11 @@ const replayDrainMax = 300 * time.Second
 
 const cgroupMaxGap = 30 * time.Second
 
+// cgroupSpan is the least span of the intervals that give a role's peak and its saturated share:
+// samples taken every second join until they span it, so both stay 5 s readings at either rate,
+// while a 5 s sample that its stream brought a little early still makes an interval of its own.
+const cgroupSpan = 4500 * time.Millisecond
+
 type cgroupSample struct {
 	At            time.Time  `json:"at"`
 	Role          string     `json:"role"`
@@ -286,13 +291,21 @@ func summarizeCgroupRole(rs *roleSamples, w roleSeries, ws, we time.Time) cgroup
 
 func intervalCores(good []cgroupSample, cut []bool, ws, we time.Time) []float64 {
 	var out []float64
+	from := 0
 	for i := 1; i < len(good); i++ {
-		a, b := &good[i-1], &good[i]
-		dt := b.At.Sub(a.At).Seconds()
-		if cut[i] || dt <= 0 || a.At.Before(ws) || b.At.After(we) {
+		if cut[i] {
+			from = i
 			continue
 		}
-		out = append(out, float64(*b.UsageUsec-*a.UsageUsec)/1e6/dt)
+		a, b := &good[from], &good[i]
+		dt := b.At.Sub(a.At)
+		if dt < cgroupSpan {
+			continue
+		}
+		if !a.At.Before(ws) && !b.At.After(we) {
+			out = append(out, float64(*b.UsageUsec-*a.UsageUsec)/1e6/dt.Seconds())
+		}
+		from = i
 	}
 	return out
 }

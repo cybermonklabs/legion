@@ -48,6 +48,29 @@ func TestCgroupMergeInterpolatesTheWindowsEnds(t *testing.T) {
 	}
 }
 
+// TestCgroupMergePeaksOverFiveSecondsAtASecondsSamples: an api pod's container sampled every
+// second at 2 cores, with one second at 10, peaks at the 5 s span that holds that second, 3.6
+// cores, not at the second's 10, and its mean takes that second's whole 8 core-seconds more.
+func TestCgroupMergePeaksOverFiveSecondsAtASecondsSamples(t *testing.T) {
+	var lines []string
+	usage := int64(5e9)
+	from, spike := curveCGStart.Add(-123*time.Second), curveCGStart.Add(101*time.Second)
+	for at := from; !at.After(curveCGEnd.Add(7 * time.Second)); at = at.Add(time.Second) {
+		if at.After(from) {
+			usage += 2e6
+		}
+		if at.Equal(spike) {
+			usage += 8e6
+		}
+		lines = append(lines, cgLine(at, "dispatch", "dispatch-0", usage, 1000, "1600000 100000", 3<<30, 1<<30))
+	}
+	cf, _ := mergeLines(t, lines)
+	d := cf.Roles["dispatch"]
+	if !cgNearPtr(d.CoresPeak5s, 3.6) || !cgNearPtr(d.CoresMean, 2+8.0/600) {
+		t.Errorf("cores_peak_5s %v, cores_mean %v; want 3.6 and %.4f", deref(d.CoresPeak5s), deref(d.CoresMean), 2+8.0/600)
+	}
+}
+
 // TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart: the container restarts mid
 // window, its usage falling to near 0 (same pod) or a new pod starting with a larger counter; the
 // series is split there, so the cores stay between 0 and the true 2.

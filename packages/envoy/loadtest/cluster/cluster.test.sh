@@ -757,7 +757,7 @@ case $verb in
         exit 1
       fi
       case $c in
-        "sh -c while :; do"*)
+        "sh -c u=; [ ! -r /proc/uptime ]"*)
           printf 'usage_usec 2000000\nthrottled_usec 0\ncpu_max 400000 100000\nmemory_current 1073741824\ninactive_file 4096\nmemory_max 8589934592\nend\n'
           while [ -d "$FAKE_DIR" ]; do
             read -r -t 1 || :
@@ -1075,11 +1075,14 @@ case $verb in
         [ -f "$FAKE_DIR/rank-clone-done" ]
         exit $?
         ;;
-      "sh -c while :; do"*)
+      "sh -c u=; [ ! -r /proc/uptime ]"*)
         if [ -n "${FAKE_SAMPLE:-}" ]; then
+          [[ " $* " =~ \ exec\ ([^ ]+)\ -c\ ([^ ]+)\  ]] && printf '%s %s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${cmd[4]:-}" >>"$FAKE_DIR/sample-every"
           sample=${cmd[2]//\/sys\/fs\/cgroup/$FAKE_DIR/cgroup}
           sample=${sample//\/proc\/diskstats/$FAKE_DIR/diskstats}
-          sh -c "${sample//sleep 5/exit 0}"
+          sample=${sample//\/proc\/uptime/$FAKE_DIR/uptime}
+          sample=${sample//\/proc\/cpuinfo/$FAKE_DIR/cpuinfo}
+          sh -c "${sample//sleep \"\$1\"/exit 0}"
         else
           # Keep the idle exec stream open on a read/write FIFO without a child.
           # sample_role_once sends TERM to this PID when parse_samples stops reading.
@@ -6705,6 +6708,9 @@ part_layout_samples() {
     ' 253       0 dm-0 9500 0 600000 4100 0 0 0 0 0 4100 4100 0 0 0 0 0 0' \
     '   1       0 ram0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0' \
     ' 252       0 zram0 40 0 320 1 77 0 616 2 0 3 3 0 0 0 0 0 0' >"$fake/diskstats"
+  printf '4321.50 9000.00\n' >"$fake/uptime"
+  printf 'processor\t: 0\nmodel name\t: Intel(R) Xeon(R) CPU @ 2.20GHz\nprocessor\t: 1\nmodel name\t: Intel(R) Xeon(R) CPU @ 2.20GHz\n' >"$fake/cpuinfo"
+  rm -f -- "$fake/sample-every"
   out=$RUN_DIR/cgroup.jsonl
   FAKE_SAMPLE=1 sample_dispatch_loop dispatch "$out" &
   loop=$!
@@ -6720,8 +6726,12 @@ part_layout_samples() {
     fail "a line of the worker pod names another Deployment"
   [ "$(jq -c 'select(.error == "") | .diskstats' "$out" | sort -u)" = '[{"device":"sda","writes":51234,"sectors_written":3022176},{"device":"nvme0n1","writes":880412,"sectors_written":7043296},{"device":"dm-0","writes":0,"sectors_written":0}]' ] ||
     fail "the sampler's lines do not hold the writes and sectors written of each whole disk of the node's /proc/diskstats alone, with no partition, loop or ram device: $(jq -c 'select(.error == "") | .diskstats' "$out" | sort -u)"
+  jq -s -e 'map(select(.error == "")) | length > 0 and all(.uptime_s == 4321.5 and .cpu_model == "Intel(R) Xeon(R) CPU @ 2.20GHz")' "$out" >/dev/null ||
+    fail "the sampler's lines do not hold the node's uptime and processor model: $(jq -c 'select(.error == "") | [.uptime_s, .cpu_model]' "$out" | sort -u)"
+  [ "$(sort -u "$fake/sample-every")" = "$(printf '%s\n' 'dispatch-a1 envoy-dispatch 1' 'dispatch-a2 envoy-dispatch 1' 'dispatch-worker-w1 envoy-dispatch 5')" ] ||
+    fail "the sampler does not read each api pod's envoy-dispatch every second and the worker's every 5 s: $(sort -u "$fake/sample-every" 2>/dev/null)"
 )
-pass "the sampler streams every Dispatch pod of every Deployment, the worker's among them, and each line names the pod's Deployment and holds the writes of each whole disk of the node"
+pass "the sampler streams every Dispatch pod of every Deployment, the worker's among them, each api pod's every second and the worker's every 5 s, and each line names the pod's Deployment and holds the node's uptime, processor model and writes of each whole disk"
 }
 
 part_layout_json() {
@@ -6730,6 +6740,7 @@ replay_mix_setup "$tmp/root-layout-json" --layout split --api-replicas 2 --api-c
   --api-pools DISPATCH_POOL_SIZE_SHARED=48 --worker-cpu 4 --worker-memory 8Gi
 split_pods
 printf '{"at":"2026-12-20T10:00:00.000000Z","role":"dispatch","deployment":"dispatch-worker","pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":1,"inactive_file":0,"memory_max":"max","error":""}\n' >>"$run_dir/cgroup.jsonl"
+printf '{"at":"2099-01-01T00:00:00.000000Z","role":"dispatch","deployment":"dispatch-worker","pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":7,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":1,"inactive_file":0,"memory_max":"max","error":""}\n' >>"$run_dir/cgroup.jsonl"
 FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" lj --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix on layout split exited $RC: $(cat "$tmp/out")"
 jq -e '. == {layout: "split",
@@ -6741,6 +6752,10 @@ jq -e '. == {layout: "split",
 cmp -s "$run_dir/steps/lj/layout.json" "$fake/runner/work/steps/lj/layout.json" || fail "layout.json did not reach the runner's step directory"
 grep -qF '"pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,' "$fake/runner/work/steps/lj/cgroup.jsonl" 2>/dev/null ||
   fail "the run's cgroup samples did not reach the runner's step directory"
+{ gzip -dc "$fake/runner/work/steps/lj/cgroup-step.jsonl.gz" >"$tmp/cgroup-step.jsonl" 2>/dev/null &&
+  grep -qF '"at":"2099-01-01T00:00:00.000000Z"' "$tmp/cgroup-step.jsonl" && ! grep -qF '"at":"2026-12-20T10:00:00.000000Z"' "$tmp/cgroup-step.jsonl"; } ||
+  fail "the runner's step directory does not hold the run's cgroup samples from the step's start on, and none before it, in cgroup-step.jsonl.gz"
+grep -qE 'job-files .* cgroup-step\.jsonl\.gz cgroup\.json ' "$fake/kubectl.log" || fail "job-files does not ship cgroup-step.jsonl.gz and cgroup.json"
 put=$(rline ':/work/steps/lj/layout.json'); judge=$(rline 'loadgen judge-input')
 { [ -n "$put" ] && [ -n "$judge" ] && ((put < judge)); } || fail "layout.json reached the runner after judge-input ran (put $put, judge-input $judge)"
 list=$(rline "get deployments,pods -l dispatch-loadtest/run=$run -L dispatch-loadtest/deployment,dispatch-loadtest/api -o wide")
@@ -6769,7 +6784,7 @@ run_cluster replay-mix --namespace "$ns" lf --mix "$replay_mix_file" --rate-mult
 [ ! -d "$run_dir/steps/lf" ] || fail "the refused --fleet made its step directory"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix on layout split exited $RC: $(cat "$tmp/out")"
-pass "replay-mix writes layout.json (the layout, each Deployment's roles, replicas, pod size and pool sizes, each pod's Deployment and roles), puts it and the cgroup samples in the runner's step directory before judge-input, logs the copy's Deployments, pods and endpoints at the window's start, stops each Deployment, and refuses --fleet on layout split"
+pass "replay-mix writes layout.json (the layout, each Deployment's roles, replicas, pod size and pool sizes, each pod's Deployment and roles), puts it and the cgroup samples in the runner's step directory before judge-input, ships the samples from the step's start on as cgroup-step.jsonl.gz, logs the copy's Deployments, pods and endpoints at the window's start, stops each Deployment, and refuses --fleet on layout split"
 }
 
 part_rollout_split() {

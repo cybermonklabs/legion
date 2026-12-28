@@ -468,9 +468,10 @@
 #       db-cpu.json, from the Postgres container's cgroup samples (loadgen pod-cpu; a database
 #       outside the pod has its CPU read from Cloud Monitoring by the judge), then runs loadgen
 #       judge-input and loadgen job-files in the runner so the judge's input, fleet.json, copy.json,
-#       db-cpu.json, layout.json, rollout.json, hub-store.json, the background counts and the final
-#       metrics lines reach the Job's log; layout.json, rollout.json, hub-store.json and the run's
-#       cgroup.jsonl go into the runner's step directory first, where judge-input reads them. The
+#       db-cpu.json, layout.json, rollout.json, hub-store.json, the background counts, the final
+#       metrics lines and cgroup-step.jsonl.gz (the run's cgroup samples from the step's start on)
+#       reach the Job's log; layout.json, rollout.json, hub-store.json and the run's cgroup.jsonl
+#       go into the runner's step directory first, where judge-input reads them. The
 #       judge is no cluster.sh command: loadgen judge, in the issue pod, reads that log and gives
 #       the verdict (-floors tenfold for the ten-times run). With --probe both|one it
 #       passes -probe to loadgen run (the access probe). --merges-per-day N runs loadgen run's
@@ -1175,11 +1176,14 @@
 # (pg_restore output), the reset records redeploy-<commit>-reset.json and tenfold --seed's
 # seed-reset.json, and each migrate Job's whole log, migrate-<deployment>.log.
 # rollout-<commit>.json is cluster.sh rollout's record, as replay-mix's rollout.json below.
-# cgroup.jsonl holds each container's samples every 5 s, every Dispatch pod's of every replica:
-# at, role, deployment (a Dispatch pod's Deployment, "" for any other), pod, container,
-# usage_usec, throttled_usec, cpu_max, memory_current, inactive_file, memory_max and diskstats
-# (device, writes and sectors_written of each whole disk in the node's /proc/diskstats, where the
-# container can read it; no partition, loop or ram device), or an error with no numbers.
+# cgroup.jsonl holds each container's samples every 5 s, and every second from the envoy-dispatch
+# container of an api pod, every Dispatch pod's of every replica: at, role, deployment (a Dispatch
+# pod's Deployment, "" for any other), pod, container, usage_usec, throttled_usec, cpu_max,
+# memory_current, inactive_file, memory_max, uptime_s and cpu_model (the node's /proc/uptime and
+# first model name of /proc/cpuinfo, read once as the exec stream starts; null and "" where they
+# were unread) and diskstats (device, writes and sectors_written of each whole disk in the node's
+# /proc/diskstats, where the container can read it; no partition, loop or ram device), or an
+# error with no numbers.
 # hub-store.jsonl holds each hub pod's data volume every 20 s: at, pod,
 # size_bytes and used_bytes, or an error with no number; hub-store-stop.txt, the store watch's stop
 # of the run, where it stopped it (The hub's data volumes, above).
@@ -2525,8 +2529,10 @@ cmd__heartbeat() {
 
 SAMPLER_GRACE_CHECKS=2
 
-# shellcheck disable=SC2016 # expanded by the container's sh
-SAMPLE_SCRIPT='while :; do
+# shellcheck disable=SC2016 # expanded by the container's sh; $1 is the seconds between samples
+SAMPLE_SCRIPT='u=; [ ! -r /proc/uptime ] || read -r u _ </proc/uptime; echo "uptime $u"
+m=; [ ! -r /proc/cpuinfo ] || m=$(grep -m 1 "^model name" /proc/cpuinfo); echo "cpu_model ${m#*: }"
+while :; do
   for f in cpu.stat cpu.max memory.current memory.stat memory.max; do [ -r "/sys/fs/cgroup/$f" ] || echo "error /sys/fs/cgroup/$f is not readable"; done
   grep -E "^(usage_usec|throttled_usec) " /sys/fs/cgroup/cpu.stat
   echo "cpu_max $(cat /sys/fs/cgroup/cpu.max)"
@@ -2535,7 +2541,7 @@ SAMPLE_SCRIPT='while :; do
   m=; read -r m </sys/fs/cgroup/memory.max; echo "memory_max $m"
   [ ! -r /proc/diskstats ] || { last=/; while read -r _ _ dev _ _ _ _ writes _ sectors _; do case $last in *[0-9]) part=${last}p ;; *) part=$last ;; esac; case $dev in loop* | ram* | zram* | "$part"[0-9]*) ;; *) last=$dev; echo "diskstat $dev $writes $sectors" ;; esac; done </proc/diskstats; }
   echo end
-  sleep 5
+  sleep "$1"
 done'
 
 role_target() {
@@ -2581,10 +2587,17 @@ emit_error() {
 }
 
 parse_samples() {
-  local role=$1 pod=$2 ctr=$3 out=$4 dep=${5:-} line usage="" thr="" cmax="" cur="" inact="" mmax="" disks="" err=""
+  local role=$1 pod=$2 ctr=$3 out=$4 dep=${5:-} line usage="" thr="" cmax="" cur="" inact="" mmax="" disks="" err="" uptime=null model=""
   local disk_re='^diskstat ([^"\[:space:][:cntrl:]]+) (0|[1-9][0-9]*) (0|[1-9][0-9]*)$'
   while IFS= read -r -t 30 line; do
     case $line in
+      "uptime "*) [[ ! ${line#* } =~ ^[0-9]+(\.[0-9]+)?$ ]] || uptime=${line#* } ;;
+      "cpu_model "*)
+        model=${line#* }
+        model=${model//\\/\\\\}
+        model=${model//\"/\\\"}
+        model=${model//[$'\001'-$'\037']/ }
+        ;;
       "usage_usec "*) usage=${line#* } ;;
       "throttled_usec "*) thr=${line#* } ;;
       "cpu_max "*) cmax=${line#* } ;;
@@ -2600,8 +2613,8 @@ parse_samples() {
         if [ -z "$err" ] && [[ $usage =~ ^[0-9]+$ && $thr =~ ^[0-9]+$ && $cur =~ ^[0-9]+$ && $inact =~ ^[0-9]+$ ]] &&
           [[ $cmax =~ ^(max|[0-9]+)\ [0-9]+$ && $mmax =~ ^(max|[0-9]+)$ ]]; then
           sample_at
-          printf '{"at":"%s","role":"%s","deployment":"%s","pod":"%s","container":"%s","usage_usec":%s,"throttled_usec":%s,"cpu_max":"%s","memory_current":%s,"inactive_file":%s,"memory_max":"%s","diskstats":[%s],"error":""}\n' \
-            "$AT" "$role" "$dep" "$pod" "$ctr" "$usage" "$thr" "$cmax" "$cur" "$inact" "$mmax" "$disks" >>"$out"
+          printf '{"at":"%s","role":"%s","deployment":"%s","pod":"%s","container":"%s","usage_usec":%s,"throttled_usec":%s,"cpu_max":"%s","memory_current":%s,"inactive_file":%s,"memory_max":"%s","uptime_s":%s,"cpu_model":"%s","diskstats":[%s],"error":""}\n' \
+            "$AT" "$role" "$dep" "$pod" "$ctr" "$usage" "$thr" "$cmax" "$cur" "$inact" "$mmax" "$uptime" "$model" "$disks" >>"$out"
         else
           emit_error "$role" "$pod" "$ctr" "incomplete read: ${err:-usage_usec=$usage throttled_usec=$thr cpu.max=$cmax memory.current=$cur inactive_file=$inact memory.max=$mmax}" "$out" "$dep"
         fi
@@ -2612,7 +2625,7 @@ parse_samples() {
 }
 
 sample_role_once() {
-  local role=$1 out=$2 pods pod dep="" errf kpid
+  local role=$1 out=$2 pods pod dep="" every=5 errf kpid
   role_target "$role"
   [ -z "${3:-}" ] || T_POD=$3
   errf=$(mktemp "$RUN_DIR/tmp/sampler.XXXXXX")
@@ -2621,9 +2634,13 @@ sample_role_once() {
   elif pod=$(running_pod "$pods" "$T_ROLE" "$T_POD") && [ -z "$pod" ]; then
     emit_error "$role" "" "$T_CONTAINER" "no running pod with labels $RUN_LABEL=$RUN,$ROLE_LABEL=$T_ROLE${T_POD:+ named $T_POD}" "$out"
   else
-    [ "$T_ROLE" != dispatch ] ||
+    if [ "$T_ROLE" = dispatch ]; then
       dep=$(jq -r --arg p "$pod" --arg l "$DEPLOYMENT_LABEL" '[.items[] | select(.metadata.name == $p) | .metadata.labels[$l] // ""][0] // ""' <<<"$pods")
-    parse_samples "$role" "$pod" "$T_CONTAINER" "$out" "$dep" < <(exec kubectl -n "$NS" exec "$pod" -c "$T_CONTAINER" -- sh -c "$SAMPLE_SCRIPT" 2>"$errf")
+      [ "$T_CONTAINER" != envoy-dispatch ] ||
+        [ "$(jq -r --arg p "$pod" --arg l "$API_LABEL" '[.items[] | select(.metadata.name == $p) | .metadata.labels[$l] // ""][0] // ""' <<<"$pods")" != true ] ||
+        every=1
+    fi
+    parse_samples "$role" "$pod" "$T_CONTAINER" "$out" "$dep" < <(exec kubectl -n "$NS" exec "$pod" -c "$T_CONTAINER" -- sh -c "$SAMPLE_SCRIPT" sh "$every" 2>"$errf")
     kpid=$!
     kill "$kpid" 2>/dev/null || true
     wait "$kpid" 2>/dev/null || true
@@ -7267,7 +7284,7 @@ replay_listing() {
 }
 
 replay_collect() {
-  local name=$1 dir=$2 logf base
+  local name=$1 dir=$2 since=$3 logf base
   for logf in "$dir"/final-metrics-*.log; do
     [ -e "$logf" ] || continue
     base=${logf##*/}
@@ -7289,6 +7306,9 @@ replay_collect() {
   if [ -f "$RUN_DIR/cgroup.jsonl" ]; then
     cp -- "$RUN_DIR/cgroup.jsonl" "$dir/cgroup.jsonl" || die "replay-mix $name: copying the run's cgroup samples failed"
     runner_put "$dir/cgroup.jsonl" "/work/steps/$name/cgroup.jsonl"
+    awk -v s="${since:0:19}" 'index($0, "{\"at\":\"") == 1 && substr($0, 8, 19) >= s && substr($0, length($0)) == "}"' "$dir/cgroup.jsonl" |
+      gzip -c >"$dir/cgroup-step.jsonl.gz" || die "replay-mix $name: cutting the step's cgroup samples from the run's failed"
+    runner_put "$dir/cgroup-step.jsonl.gz" "/work/steps/$name/cgroup-step.jsonl.gz"
   fi
   if [ -f "$RUN_DIR/replay-prepared.json" ]; then
     cp -- "$RUN_DIR/replay-prepared.json" "$dir/replay-prepared.json" || die "copying replay preparation record failed"
@@ -7309,7 +7329,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -8060,7 +8080,7 @@ replay_mix_run() {
   fi
 
   replay_pg_log "$name" "$dir" "$pg_log_since"
-  replay_collect "$name" "$dir"
+  replay_collect "$name" "$dir" "$pg_log_since"
   replay_db_cpu "$name" "$dir"
   copy_vectors_after "$name"
   replay_judge "$name" "/work/steps/$name/$base"
