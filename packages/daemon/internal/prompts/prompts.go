@@ -304,12 +304,19 @@ func architectReplacedParts() []string {
 	return slices.Concat([]string{architectOperationsPart}, replacedParts())
 }
 
-var stepParts = map[plan.Type]string{
-	plan.TypePlanning:       "planner.md",
-	plan.TypeImplementation: "implementer.md",
-	plan.TypeTesting:        "tester.md",
-	plan.TypeReview:         "reviewer.md",
-}
+var stepParts = func() map[plan.Type]string {
+	parts := make(map[plan.Type]string)
+	for _, role := range plan.BuiltinRolesInOrder() {
+		compose := compositions[claim.Role(role.Name)]
+		if compose == nil || role.Type == plan.TypeDesign {
+			continue
+		}
+		if own := compose(false); len(own) == 1 {
+			parts[role.Type] = own[0]
+		}
+	}
+	return parts
+}()
 
 func (c *Composer) ComposeStep(typ plan.Type, promptFile string) Parts {
 	paths := []string{c.Part(podPart)}

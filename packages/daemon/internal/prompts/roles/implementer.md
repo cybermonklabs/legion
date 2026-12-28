@@ -31,7 +31,10 @@ If you are the built-in implementer assigned only pull request preparation, use 
    - Run `skill://ce-simplify-code` once.
    - Give a fresh reader the spec, plan and whole diff at the first handoff. On returns, brief the reader under “Repeat checks”.
    - Fix findings the evidence supports. Give each fix to a new reader under “Repeat checks” until it passes.
-5. **Prove the change.** Exercise the real command, endpoint, page or job. Run the non-CI `before_merge` checks that your task assigns. Use the interface named in the issue's Verification document. Show that each check fails without the required behavior.
+5. **Prove the change.** Exercise the real command, endpoint, page or job.
+   As the built-in implementer, run each non-CI `before_merge` check. Use the interface named in the issue's Verification document.
+   For a custom implementation step, run the checks your task assigns.
+   Show that each check fails without the required behavior.
 
    If you hand off the pull request as the built-in implementer, record each applicable non-CI result at the handoff head, including reused passes. Confirm in Dispatch results that each pass stands at that commit.
 

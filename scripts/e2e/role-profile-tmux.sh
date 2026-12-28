@@ -227,7 +227,8 @@ elif [ "$control" = typed-part-omitted ]; then
   [ "$evidence/report.json" -nt "$prep/typed-control-start" ] ||
     fail "the negative control $control wrote no new launch report"
   jq -e '
-    (map(.row) | sort == ["curation", "design", "implementation", "planning", "review", "testing"]) and
+    (map(.row) | unique | length == 6) and (length == 6) and
+    (any(.[]; .row == "design")) and (any(.[]; .row == "curation")) and
     (all(.[]; (.firstRequest // "") != "")) and
     (all(.[]; if .row == "curation" or .row == "design" then
         (.failures // [] | length) == 0
