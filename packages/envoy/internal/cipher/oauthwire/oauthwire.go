@@ -506,6 +506,29 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
+	// Path is what the token names of its session's mail path, which the NATS auth service reads in
+	// the broker's own process. It is in no answer over HTTP.
+	Path SessionPath `json:"-"`
+	// Records are the records whose end ends the token's right, which the NATS auth service labels
+	// the session's connection with. They are in no answer over HTTP.
+	Records TokenRecords `json:"-"`
+}
+
+// SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the
+// path and the problem that its request was told, both "" where it was told neither, and what the
+// session's program can run, nil where the token request did not say.
+type SessionPath struct {
+	Path, Problem string
+	Programs      []string
+}
+
+// TokenRecords are the ids of the records whose end ends a token's right, each "" where the token
+// rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
+// sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
+// pod's registered session, by the pod's uid and its registrar, or a pane's, by its machine and
+// generation. Binding is an actor's.
+type TokenRecords struct {
+	Request, Credential, SignIn, Registration, Binding string
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST
