@@ -171,7 +171,7 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contra
 
 func (r *pacingLive) stale(n int, issue string) supervise.Claim {
 	r.t.Helper()
-	return r.idle(n, issue, supervise.PodUpdateContract-1)
+	return r.idle(n, issue, podUpdateContract-1)
 }
 
 func (r *pacingLive) owing(n int, c supervise.Claim) supervise.Claim {
