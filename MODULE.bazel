@@ -40,6 +40,7 @@ single_version_override(
         "//bazel/patches:rules_go-test-binary.patch",
         "//bazel/patches:rules_go-control-patch-config.patch",
         "//bazel/patches:rules_go-nogo-types-in-facts.patch",
+        "//bazel/patches:rules_go-own-tags.patch",
     ],
     version = "0.65.0",
 )
@@ -636,6 +637,10 @@ workspace_packages_repository(name = "legion_workspace_packages")
 vet_tags_repository = use_repo_rule("//bazel/go:vet_tags_repository.bzl", "vet_tags_repository")
 
 vet_tags_repository(name = "legion_vet_tags")
+
+go_tags_repository = use_repo_rule("//bazel/go:go_tags_repository.bzl", "go_tags_repository")
+
+go_tags_repository(name = "legion_go_tags")
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
