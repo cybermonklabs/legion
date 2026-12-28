@@ -55,7 +55,8 @@
 //     writes them.
 //   - A head the listener holds on a run whose end may be lost (Verify, read requests): the
 //     listener's summary loop asks for a read of a record a webhook marked that waits on a check
-//     run or a suite that has not finished, once it has had no event for ten minutes and again on a
+//     run or a suite that has not finished, or of any record that lacks a suite's end, a run the
+//     suite counts or its run count, once it has had no event for ten minutes and again on a
 //     doubling wait while it stays so (cistore's read requests), and the verify loop reads such a
 //     head whole.
 //   - A head whose settlement the listener holds until a GitHub read (Verify, verify requests,
@@ -64,7 +65,8 @@
 // No pass lists a repository's open pull requests: the open heads are Dispatch's own rows, kept
 // by the `pull_request` events, and a head is read only for one of the three reasons above. So two
 // losses past the redelivery window are not repaired. A run GitHub never delivered whole, on a head
-// other webhooks recorded, is absent from the record, and the head settles without it; with
+// other webhooks recorded, can be absent from the record, and the head can settle without it, unless
+// the record shows the gap and the listener asks for a read (read requests, above); with
 // ENVOY_CI_VERIFY on, the verify read before the settlement brings it only where GitHub created it
 // before that read. And a pull request whose `opened`, `synchronize` or `reopened` delivery was
 // lost, or one opened before the App was installed, has no row or no head move, so no pass takes
