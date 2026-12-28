@@ -13,13 +13,14 @@ Usage: e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin 
 Run the listener and envoy-dispatch with its merge-state reader against a NATS server, a database
 and a GitHub stand-in of the run's own, and prove that a session subscribed to a pull request's
 topics gets one conflict event per conflicting head, none for a mergeable head and none twice, and
-that one query reads the pull requests of two repositories, at the reader's pace.
+that one query reads the pull requests of two repositories, at the reader's pace, and that
+envoy-dispatch gives the reader's hold up when it stops.
 
   --out <dir>             evidence directory, which must not exist or must be empty
                           (default: a new directory under TMPDIR)
   --listener-bin <path>   run this listener instead of building ./cmd/listener
   --dispatch-bin <path>   run this envoy-dispatch instead of building ./cmd/dispatch
-  --until <step>          end the run with success after this step and query-pace. One of:
+  --until <step>          end the run with success after this step, shutdown and query-pace. One of:
                           first-read, two-repositories, mergeable-true, base-conflict, same-head,
                           new-head, durable-consumer, stand-in-auth
 
@@ -106,7 +107,7 @@ timeout_hook=""
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
 readonly confirm_wait=60 scan_interval=30 pass_interval=5 publish_interval=5
-readonly new_reader_wait=10 least_query_gap_ms=3000
+readonly new_reader_wait=10 least_query_gap_ms=3000 shutdown_bound=10
 readonly first_read_bound=$((scan_interval + 2 * pass_interval + 50 + new_reader_wait))
 readonly read_bound=$((2 * pass_interval + 20))
 readonly quiet_window=$((confirm_wait + pass_interval + publish_interval + 20))
@@ -420,7 +421,25 @@ phase() {
   phase_started=$SECONDS
 }
 
+dispatch_gone() { ! kill -0 "$dispatch_pid" 2>/dev/null; }
+
+stop_dispatch() {
+  begin shutdown
+  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log
+  kill -TERM "$dispatch_pid" || fail "envoy-dispatch was gone before the end of the run; see $log"
+  until_true "$shutdown_bound" "envoy-dispatch to exit after SIGTERM" dispatch_gone
+  wait "$dispatch_pid" || status=$?
+  dispatch_pid=""
+  [ "$status" = 0 ] || fail "envoy-dispatch exited $status after SIGTERM; see $log"
+  grep -E 'msg="merge state hold ended".* reason=shutdown$' "$log" ||
+    fail "envoy-dispatch exited and logged no end of the merge-state reader's hold for the shutdown; see $log"
+  ! grep -F 'merge state hold not released' "$log" || fail "the merge-state reader's hold was not released (above)"
+  note "envoy-dispatch exited $((SECONDS - stopped))s after SIGTERM"
+  pass
+}
+
 finish() {
+  stop_dispatch
   begin query-pace
   local nearest
   nearest=$(queries_after 0 | jq -s 'map(.at_ms) | sort | [.[1:], .[:-1]] | transpose | map(.[0] - .[1]) | min')
