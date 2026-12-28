@@ -1597,6 +1597,13 @@ func main() {
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,
 	}
+	for client.StreamsOperatorMade() && webhookCfg.GitHub != nil {
+		if _, err := client.JS().StreamInfo("KV_envoy_merge_state"); err == nil {
+			break
+		}
+		logger.Warn("scratch control: the start waits for KV_envoy_merge_state")
+		time.Sleep(time.Second)
+	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	observeBeforeBind(stopping)
