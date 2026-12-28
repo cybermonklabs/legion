@@ -78,3 +78,38 @@ func TestHiddenConversationInputsMatchMissingInputsBeforeBodyAndKeyHandling(t *t
 		})
 	}
 }
+
+func TestACommentOnAnIssueThatItsCallerCannotSeeIsRefusedInTheMissingIssuesWords(t *testing.T) {
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, privateTestProject, "Private comment target", nil)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	comment := func(version, issue, body, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := withPerson(brokerRequest(t, http.MethodPost, "/api/"+version+"/issues/"+issue+"/comments", map[string]any{"body": body}, "", ""), "bob")
+		request.Header.Set("Idempotency-Key", key)
+		return rig.serve(request)
+	}
+	for version, want := range map[string]int{"v1": http.StatusBadRequest, "v2": http.StatusNotFound} {
+		key := "sees-every-row-" + version
+		response := comment(version, missingIssue, "", key)
+		if named := response.Header().Get("Idempotency-Key"); response.Code != want || named != key {
+			t.Errorf("%s, a caller who sees every row: an empty comment on a missing issue answered %d %s naming the key %q, want the handler's %d naming %q",
+				version, response.Code, response.Body, named, want, key)
+		}
+	}
+	rig.makePrivate(t)
+	for _, target := range []string{issue, missingIssue} {
+		for version, want := range map[string][2]string{"v1": {"NOT_FOUND", "not found"}, "v2": {"ISSUE_NOT_FOUND", "no issue " + target}} {
+			for _, body := range []string{"", "A remark."} {
+				response := comment(version, target, body, "sees-some-rows-"+version+target+strconv.Itoa(len(body)))
+				code, text := refusalOf(t, response)
+				if response.Code != http.StatusNotFound || code != want[0] || text != want[1] {
+					t.Errorf("%s comment %q on %s answered %d %s, want 404 %s %q", version, body, target, response.Code, response.Body, want[0], want[1])
+				}
+				if key := response.Header().Get("Idempotency-Key"); key != "" {
+					t.Errorf("%s comment %q on %s claimed the key %q", version, body, target, key)
+				}
+			}
+		}
+	}
+}

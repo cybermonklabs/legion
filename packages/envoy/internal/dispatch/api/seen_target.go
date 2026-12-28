@@ -133,7 +133,11 @@ func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenRes
 
 func (s *server) missingSeenIssueAnswer(route apiRoute) http.HandlerFunc {
 	missing := func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, r, apicode.IssueNotFound, "issue not found")
+		if route.Version == apiV2 {
+			s.requireIssueV2(w, r, r.PathValue("key"))
+			return
+		}
+		writeError(w, r, apicode.NotFound, "not found")
 	}
 	held := s.withinProjectScope(route, missing)
 	return func(w http.ResponseWriter, r *http.Request) {

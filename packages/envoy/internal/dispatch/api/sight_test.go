@@ -35,6 +35,16 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 	return response.Code == forbidden && refusal.Code == restricted
 }
 
+func refusedAsACommentOnAMissingIssue(route apiRoute, issue string, response *httptest.ResponseRecorder) bool {
+	notFound, text := apicode.NotFound, "not found"
+	if route.Version == apiV2 {
+		notFound, text = apicode.IssueNotFound, "no issue "+issue
+	}
+	name, status, _ := codePair(route.Version, notFound)
+	refusal := gateRefusalOf(response)
+	return response.Code == status && refusal.Code == name && refusal.Error == text
+}
+
 func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
 	case sightProjectSettings:
@@ -148,7 +158,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == sightPath && route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
-						if runs != 0 || !refusedByTheGate(route, response) {
+						if runs != 0 || !refusedAsACommentOnAMissingIssue(route, hiddenValue, response) {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the direct missing-issue refusal",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
@@ -336,13 +346,19 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 		} {
 			route := tableRoute(t, write.method+" /api/"+version+"/issues/{key}"+write.suffix)
 			at := func(issue string) string { return "/api/" + version + "/issues/" + issue + write.suffix }
+			absent := sightHidden + "-1999999999"
+			refused := func(issue string, response *httptest.ResponseRecorder) bool {
+				if write.suffix == "/comments" {
+					return refusedAsACommentOnAMissingIssue(route, issue, response)
+				}
+				return refusedByTheGate(route, response)
+			}
 			for _, body := range []string{write.undecodable, "", "{"} {
 				key := uuid.NewString()
 				hidden := f.keyedWrite(write.method, at(f.hidden.issue), body, key, sightOutsider)
-				missing := f.keyedWrite(write.method, at(sightHidden+"-1999999999"), body, uuid.NewString(), sightOutsider)
-				gateCode, _, _ := codePair(route.Version, apicode.IssueNotFound)
-				if hidden.Code != http.StatusNotFound || gateRefusalOf(hidden).Code != gateCode ||
-					hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+				missing := f.keyedWrite(write.method, at(absent), body, uuid.NewString(), sightOutsider)
+				if !refused(f.hidden.issue, hidden) || !refused(absent, missing) ||
+					strings.ReplaceAll(hidden.Body.String(), f.hidden.issue, absent) != missing.Body.String() {
 					t.Errorf("%s %s with body %q on HIDDEN's issue as %s: %d %s, and on an issue nobody holds %d %s; want one 404",
 						version, write.name, body, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
 				}
