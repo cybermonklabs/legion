@@ -1,5 +1,5 @@
 def _resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 1500}
+    return {"cpu": 1, "memory": 1500}
 
 def _clickhouse_state_impl(ctx):
     if ctx.attr.before and not ctx.attr.before.isdigit():

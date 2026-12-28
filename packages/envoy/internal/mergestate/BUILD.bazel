@@ -135,6 +135,7 @@ with_tools_test(
         "model": "stall-notice-envoy",
         "module": "packages/envoy",
         "package": "./internal/mergestate",
+        "run": anchored(MODEL_TESTS),
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [

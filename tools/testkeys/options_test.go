@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +18,8 @@ const setupBazel = ".github/actions/setup-bazel/"
 // that write such lines, and the two workflows that run the command.
 var ciOptionFiles = []string{".bazelrc", setupBazel + "home-rc.sh", setupBazel + "remote-cache.sh", setupBazel + "sandbox.bazelrc", setupBazel + "sandbox-rc.sh",
 	setupBazel + "action.yml", ".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml"}
+
+var ciWorkflows = []string{".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml"}
 
 // words splits lines of options as Bazel and a shell both read them: quotes and backslashes go, a
 // backslash before the end of a line joins the next one, and # before a word starts a comment.
@@ -76,28 +79,41 @@ var (
 	expanded      = regexp.MustCompile(`\$\{[^}]*\}`)
 	flagsList     = regexp.MustCompile(`(?s)\n +bazel_flags=\((.*?)\)\n`)
 	patternsWord  = regexp.MustCompile(`\n +patterns=(.*)\n`)
-	testCommand   = regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`)
+	ciCommands    = map[string]*regexp.Regexp{
+		"build": regexp.MustCompile(`\n +bazel build ((?:.*\\\n)*.*)\n`),
+		"test":  regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
+	}
+	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
+	leavesAnalysis = regexp.MustCompile(`^(config|sandbox_base|test_output|test_timeout|test_size_filters|(build|test)_tag_filters|build_tests_only|` +
+		`build_event_json_file|execution_log_compact_file|experimental_ui_max_stdouterr_bytes)$`)
 )
 
-// ciOptions gives each option of the bazel test command of CI's jobs beside the file that holds it, and
-// what of these files it cannot read: an option that is written in such a form can be any option.
-func ciOptions(files map[string]string) (options [][2]string, unread []string) {
-	type option struct{ file, text string }
+// ciOptions gives each option of the bazel command, build or test, of CI's jobs beside the file that holds
+// it, and what of these files it cannot read: an option that is written in such a form can be any option.
+func ciOptions(files map[string]string, command string) (options [][2]string, unread []string) {
+	type option struct {
+		order      int
+		file, text string
+	}
+	order := []string{"always", "common", "build", "test", "the job"}
 	configs := map[string][]option{}
-	active := []string{"", "linux"}
-	// take reads the words after a command, or those of the job's own command where direct is set.
-	take := func(file, config string, texts []string, direct bool) {
+	var sandboxLines []string
+	// take reads the words after a command, or those of the job's own command where source is "the job".
+	take := func(file, source, config string, texts []string) {
 		for i, text := range texts {
 			switch before := texts[max(i-1, 0)]; {
 			case strings.HasPrefix(text, "--"):
-				configs[config] = append(configs[config], option{file, text})
-				if name, value, given := strings.Cut(text, "="); name == "--config" {
-					if !given && i+1 < len(texts) {
-						value = texts[i+1]
-					}
-					configs[config] = append(configs[config], option{file, "config " + value})
+				name, value, given := strings.Cut(text, "=")
+				if !given && i+1 < len(texts) && !strings.HasPrefix(texts[i+1], "-") {
+					value = texts[i+1]
+					text += "=" + value
 				}
-			case direct && (text == "$patterns" || text == "${bazel_flags[@]}"):
+				at := slices.Index(order, source)
+				configs[config] = append(configs[config], option{at, file, text})
+				if name == "--config" {
+					configs[config] = append(configs[config], option{at, file, "config " + value})
+				}
+			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}"):
 			case i > 0 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(text, "-"):
 			default:
 				unread = append(unread, fmt.Sprintf("%s: %s", file, text))
@@ -106,8 +122,13 @@ func ciOptions(files map[string]string) (options [][2]string, unread []string) {
 	}
 	rc := func(file, text string) {
 		for _, line := range words(text) {
+			if joined := strings.Join(line, " "); file != ".bazelrc" && strings.Contains(joined, "LEGION_TEST_SANDBOX") {
+				sandboxLines = append(sandboxLines, joined)
+			}
 			if m := rcCommand.FindStringSubmatch(line[0]); m != nil {
-				take(file, m[2], line[1:], false)
+				if m[1] != "test" || command == "test" {
+					take(file, m[1], m[2], line[1:])
+				}
 			} else if !otherCommand.MatchString(line[0]) {
 				unread = append(unread, fmt.Sprintf("%s: %s", file, strings.Join(line, " ")))
 			}
@@ -135,28 +156,39 @@ func ciOptions(files map[string]string) (options [][2]string, unread []string) {
 		if !strings.Contains(file, "/workflows/") {
 			continue
 		}
-		lists, tests := flagsList.FindAllStringSubmatch(text, -1), testCommand.FindAllStringSubmatch(text, -1)
-		for _, m := range slices.Concat(lists, patternsWord.FindAllStringSubmatch(text, -1), tests) {
+		if command == "build" && sandboxLine.MatchString(text) && strings.Count(text, "sandbox_line") == 3 && len(sandboxLines) == 1 {
+			if passed, ofTest := strings.CutPrefix(sandboxLines[0], "test "); ofTest {
+				text = strings.Replace(text, `"${sandbox_line#test }"`, passed, 1)
+			}
+		}
+		lists, calls := flagsList.FindAllStringSubmatch(text, -1), ciCommands[command].FindAllStringSubmatch(text, -1)
+		for _, m := range slices.Concat(lists, patternsWord.FindAllStringSubmatch(text, -1), calls) {
 			for _, line := range words(m[1]) {
-				take(file, "", line, true)
+				take(file, "the job", "", line)
 			}
 		}
-		if used := strings.Count(text, `"${bazel_flags[@]}"`); len(lists) != 1 || len(tests) != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
-			unread = append(unread, file+": the options of its bazel test command")
+		if used := strings.Count(text, `"${bazel_flags[@]}"`); len(lists) != 1 || len(calls) != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
+			unread = append(unread, file+": the options of its bazel "+command+" command")
 		}
 	}
-	for i := 0; i < len(active); i++ {
-		if _, defined := configs[active[i]]; !defined {
-			unread = append(unread, "--config="+active[i]+", which no file defines")
+	for _, held := range configs {
+		slices.SortStableFunc(held, func(a, b option) int { return a.order - b.order })
+	}
+	var expand func(config string)
+	expand = func(config string) {
+		if _, defined := configs[config]; !defined {
+			unread = append(unread, "--config="+config+", which no file defines")
 		}
-		for _, o := range configs[active[i]] {
-			if name, isConfig := strings.CutPrefix(o.text, "config "); !isConfig {
+		for _, o := range configs[config] {
+			if name, isConfig := strings.CutPrefix(o.text, "config "); isConfig {
+				expand(name)
+			} else {
 				options = append(options, [2]string{o.file, o.text})
-			} else if !slices.Contains(active, name) {
-				active = append(active, name)
 			}
 		}
 	}
+	expand("")
+	expand("linux")
 	return options, unread
 }
 
@@ -188,7 +220,7 @@ func unknownTo(options [][2]string) []string {
 // it is written: one that is not leaves every test of every target with no key, so the change that adds
 // it fails here. A --config that no job takes is not read.
 func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
-	options, unread := ciOptions(readCIFiles(t))
+	options, unread := ciOptions(readCIFiles(t), "test")
 	for _, form := range unread {
 		t.Errorf("this test cannot tell which option Bazel gets from %s", form)
 	}
@@ -202,6 +234,110 @@ func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
 	}
 	for _, o := range options {
 		t.Logf("%s: %s", o[0], o[1])
+	}
+}
+
+func optionValues(options [][2]string) map[string][]string {
+	values := map[string][]string{}
+	for _, o := range options {
+		name, value, given := strings.Cut(strings.TrimPrefix(o[1], "--"), "=")
+		replacesEarlier := name == "run_under"
+		switch {
+		case !given && strings.HasPrefix(name, "no"):
+			name, value, replacesEarlier = name[len("no"):], "false", true
+		case !given || value == "1" || value == "true":
+			value, replacesEarlier = "true", true
+		case value == "0" || value == "false":
+			value, replacesEarlier = "false", true
+		}
+		if replacesEarlier {
+			values[name] = nil
+		}
+		values[name] = append(values[name], value)
+	}
+	return values
+}
+
+func analysisDifferences(files map[string]string, workflow string) []string {
+	files = maps.Clone(files)
+	maps.DeleteFunc(files, func(name, _ string) bool { return strings.Contains(name, "/workflows/") && name != workflow })
+	var found []string
+	of := map[string]map[string][]string{}
+	names := map[string][]string{}
+	for command := range ciCommands {
+		options, unread := ciOptions(files, command)
+		for _, form := range unread {
+			found = append(found, fmt.Sprintf("this test cannot tell which option bazel %s gets from %s", command, form))
+		}
+		of[command] = optionValues(options)
+		maps.Copy(names, of[command])
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		if build, test := of["build"][name], of["test"][name]; !leavesAnalysis.MatchString(name) && !slices.Equal(build, test) {
+			found = append(found, fmt.Sprintf("%s: --%s is %q for bazel build and %q for bazel test, and Bazel discards the build's analysis at bazel test when an option of its configuration differs: "+
+				"give both the same, in a build: config that .bazelrc's test lines and the build step both name, or add the option to leavesAnalysis once a run shows that Bazel keeps the analysis",
+				workflow, name, build, test))
+		}
+	}
+	return found
+}
+
+func TestCIsBazelBuildHasTheAnalysisOptionsOfItsBazelTest(t *testing.T) {
+	for _, workflow := range ciWorkflows {
+		for _, difference := range analysisDifferences(readCIFiles(t), workflow) {
+			t.Error(difference)
+		}
+	}
+}
+
+func TestAnOptionThatBuildAndTestDoNotShareIsReported(t *testing.T) {
+	for name, c := range map[string]struct{ above, below, want string }{
+		"of bazel test alone":               {below: "test:ci --action_env=X=1\n", want: "--action_env is "},
+		"of CI, in another place":           {below: "build:ci --test_env=X=1\n", want: "--test_env is "},
+		"of every build, above the configs": {above: "build --test_env=X=1\n"},
+		"of every build, below the configs": {below: "build --test_env=X=1\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := readCIFiles(t)
+			files[".bazelrc"] = c.above + files[".bazelrc"] + c.below
+			found := strings.Join(analysisDifferences(files, ciWorkflows[0]), "\n")
+			if c.want == "" && found != "" || !strings.Contains(found, c.want) {
+				t.Errorf("the comparison reports %q, want %q", found, c.want)
+			}
+		})
+	}
+}
+
+func TestCIsBuildStepTakesOnlyTheLineThatSetupBazelWrites(t *testing.T) {
+	out, err := exec.Command("bash", filepath.Join("..", "..", filepath.FromSlash(setupBazel), "sandbox-rc.sh")).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := string(out)
+	line := regexp.MustCompile(`(?m)^.*LEGION_TEST_SANDBOX.*\n`).FindString(written)
+	files := readCIFiles(t)
+	for _, workflow := range ciWorkflows {
+		for name, c := range map[string]struct {
+			rc    string
+			taken bool
+		}{
+			"the line":      {written, true},
+			"no line":       {strings.Replace(written, line, "", 1), false},
+			"two lines":     {written + line, false},
+			"another value": {strings.Replace(written, "LEGION_TEST_SANDBOX=", "LEGION_TEST_SANDBOX=another-", 1), false},
+		} {
+			t.Run(filepath.Base(workflow)+", "+name, func(t *testing.T) {
+				home := t.TempDir()
+				if err := os.WriteFile(filepath.Join(home, ".bazelrc"), []byte(c.rc), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				step := exec.Command("bash", "-euo", "pipefail", "-c", sandboxLine.FindString(files[workflow]))
+				step.Env = append(os.Environ(), "HOME="+home)
+				if said, err := step.CombinedOutput(); (err == nil) != c.taken {
+					t.Errorf("the build step's check of a home rc with %s gives %v and says %q, want it to pass: %t", name, err, said, c.taken)
+				}
+			})
+		}
 	}
 }
 
@@ -257,8 +393,10 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			files := readCIFiles(t)
 			files[c.file] = c.plant(files[c.file])
-			options, unread := ciOptions(files)
-			if found := append(unknownTo(options), unread...); len(found) != 1 || !strings.Contains(found[0], c.want) {
+			options, unread := ciOptions(files, "test")
+			found := append(unknownTo(options), unread...)
+			slices.Sort(found)
+			if found = slices.Compact(found); len(found) != 1 || !strings.Contains(found[0], c.want) {
 				t.Errorf("the options that fail are %q, want one that holds %q", found, c.want)
 			}
 		})

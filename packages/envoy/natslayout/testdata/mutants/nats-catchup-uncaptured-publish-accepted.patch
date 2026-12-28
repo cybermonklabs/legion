@@ -1,0 +1,23 @@
+# nats-catchup-uncaptured-publish-accepted: a put or stored publish is declared whatever its target's stream captures, so envoy.catchup.census aimed at ENVOY_MAILBOXES crosses.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/census-publish
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/uncaptured-publish
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/another-buckets-put
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/a-put-on-a-stream
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/publish-another-stream-captures
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/requests-with-no-subjects
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/publish-with-no-capture-added
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-captures-added/ENVOY_CATCHUP_REQUESTS
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-captures-added/ENVOY_MAILBOXES
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-captures-added/ENVOY_NOTIFICATIONS
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -119,7 +119,7 @@
+ 			}
+ 			continue
+ 		}
+-		if target.durable != "" || !slices.ContainsFunc(captures[target.stream], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
++		if target.durable != "" {
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s lies in no capture of its target %s", c.Call, c.Target)
+ 		}
+ 	}

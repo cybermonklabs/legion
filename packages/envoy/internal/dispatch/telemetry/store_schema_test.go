@@ -579,20 +579,17 @@ func TestStoreIngestionAndSchemaLogin(t *testing.T) {
 	})
 }
 
-// The schema login holds no CREATE SETTINGS PROFILE, and the migrations apply as it
-// (migratedStore): Dispatch's read limits are the role legion_dispatch_reader's own settings,
-// which TestTheReaderRolesReadTheStoreUnderTheirLimits reads, and no settings profile holds them.
-// On ClickHouse 26.8 that grant alone would let a leaked schema password make a profile of
-// readonly = 1 TO ALL, which makes every login read-only, is kept in Keeper, and the default user
-// cannot drop; the login is refused a profile of its own. Control: the profile path restored, a
-// migration that makes the profile and a schema login that holds the grant, fails each check here,
-// and the migration alone, under the login's grants, fails to apply.
+// The schema login holds no CREATE SETTINGS PROFILE: Dispatch's read limits are the role
+// legion_dispatch_reader's own settings, which TestTheReaderRolesReadTheStoreUnderTheirLimits
+// reads, and no settings profile holds them. On ClickHouse 26.8 that grant alone would let a
+// leaked schema password make a profile of readonly = 1 TO ALL, which makes every login read-only,
+// is kept in Keeper, and the default user cannot drop. Under the current grants, building
+// //bazel/clickhouse:state_migrated (which applies the migrations as legion_schema) refuses a
+// migration that creates a settings profile with ACCESS_DENIED (497). The probe below catches a
+// wider right, such as ACCESS MANAGEMENT, whose text need not name settings profiles.
 func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
-	}
-	if profiles := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.settings_profiles WHERE name = 'legion_dispatch_reader'"); profiles != "0" {
-		t.Errorf("the migrations made %s settings profiles named legion_dispatch_reader, want none: the limits are the role's own settings", profiles)
 	}
 	t.Cleanup(func() {
 		if err := store.Client(telemetrytest.Admin).Exec(context.Background(), "DROP SETTINGS PROFILE IF EXISTS legion_schema_probe"); err != nil {
@@ -1047,20 +1044,15 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	telemetrytest.Direct(t, store, daemon.Publishes[0])
 	// The first insert takes 2.5 s, so the durable's 1 s wait expires and the
 	// durable delivers the same message again.
-	waited := time.Now()
-	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus, or three minutes", func() (int, bool) {
+	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus: the sleep view must hold the reader's acknowledgement past the durable's wait", func() (int, bool) {
 		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
-		return found, found >= 2 || time.Since(waited) >= 3*time.Minute
+		return found, found >= 2
 	})
-	if copies < 2 {
-		t.Errorf("%s: one publish under the sleep view on events.bus was inserted %d times in 3 min, want the stream's second delivery inserted too: the view does not hold the reader's acknowledgement", subject, copies)
-	} else {
-		store.Settle(t)
-		if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
-			t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
-		}
-		t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
+	store.Settle(t)
+	if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
+		t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
 	}
+	t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
 	release()
 
 	// The control: the same view with a definer that may read events.bus_in and may not insert

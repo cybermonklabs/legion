@@ -110,10 +110,9 @@ func TestAStageEndedWithNoExitCodeEndsItsVisit(t *testing.T) {
 		{"keeps no later Stage ended of a launch", "\tB6\t1\ts-33p",
 			[]string{"AND x.at >= e.at AND (n.id = '' OR x.at < n.at)", "AND 0"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		changedView(t, store, "stage_visits", control.replacements...)
 		if got := timelineRows(t, store, on(recordsQuery, "TL-33")); got == want || !strings.Contains(got, control.gives) {
 			t.Errorf("control: events.stage_visits that %s gives TL-33's visits as\n%s\nwant a change holding %q", control.what, got, control.gives)
 		}
-		restore()
 	}
 }
