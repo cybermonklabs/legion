@@ -51,8 +51,6 @@ import {
   type ModEventsBody,
   type ModRequestsBody,
   type ModResultsBody,
-  type ModRowAttribution,
-  type ModRowAttributionAnswer,
   RECOVERY_MARKER_PREFIX,
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
@@ -70,6 +68,7 @@ import {
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
 
@@ -133,10 +132,6 @@ let draft: PromptBox = { text: "", cursor: 0 }
 let stoppedCommand = false
 let holdNextAppend: PromiseWithResolvers<void> | undefined
 const store = new Map<string, string>()
-const storedPrompts: string[] = []
-let attributeRow = async (_row: ModRowAttribution): Promise<ModRowAttributionAnswer> => ({
-  saved: false,
-})
 
 let session: Session | undefined
 let scratch: string | undefined
@@ -146,8 +141,6 @@ interface HeldSleep {
   readonly ms: number
   readonly wake: () => void
 }
-
-const ASK_AGAIN_MS = 250
 
 function createHeldHostClock() {
   let now = 0
@@ -159,15 +152,7 @@ function createHeldHostClock() {
       const { promise, resolve } = Promise.withResolvers<void>()
       const due = now + ms
       const later = held.findIndex((sleep) => sleep.due > due)
-      const sleep: HeldSleep = { due, ms, wake: resolve }
-      held.splice(later === -1 ? held.length : later, 0, sleep)
-      if (ms <= ASK_AGAIN_MS) {
-        setTimeout(() => {
-          const at = held.indexOf(sleep)
-          if (at !== -1) held.splice(at, 1)
-          resolve()
-        }, ms)
-      }
+      held.splice(later === -1 ? held.length : later, 0, { due, ms, wake: resolve })
       return promise
     },
     step: async (ms: number): Promise<void> => {
@@ -328,15 +313,17 @@ function engineOn(directory: string): EngineInterface {
       id: async () => SESSION_ID,
       version: async () => ({ version: MOD_MIN_CLAUDE_VERSION }),
       model: async () => MODEL_WITH_EFFORT,
+      messages: async () => unused("session.messages with a row to read on from"),
       append: async (args) => {
         const heldAppend = holdNextAppend
         holdNextAppend = undefined
         if (heldAppend !== undefined) await heldAppend.promise
         const uuid = appendedRow(appends.length + 1)
         appends.push({ text: rowText(args.message.content), uuid })
-        return { message: { ...args.message, isMeta: true, role: "user" }, uuid }
+        return { message: { ...args.message, isMeta: true, role: "user" } as const, uuid }
       },
     },
+    turn: { abort: async () => unused("turn.abort") },
     prompt: {
       read: async () => draft,
       fill: async (box) => {
@@ -414,10 +401,7 @@ async function promptRowWritten(text: string, asUser: boolean): Promise<string> 
       origin: { kind: "plugin", name: "claude-envoy" },
       uuid,
     },
-    async (e) => {
-      storedPrompts.push(e.uuid)
-      return { message: e.message, uuid: e.uuid }
-    },
+    async (e) => ({ message: e.message, uuid: e.uuid }),
   )
   return uuid
 }
@@ -511,14 +495,12 @@ function message(
   text: string,
   eventId?: string,
   kind: "card" | "person" = "card",
-  attributionToken?: string,
 ): Promise<ModCallResults["session.message"]> {
   const { server } = started()
   return server.request("session.message", {
     content: [{ text, type: "text" }],
     message: kind === "card" ? { kind, text } : { kind, messageId: MESSAGE, text },
     ...(eventId === undefined ? {} : { eventId }),
-    ...(attributionToken === undefined ? {} : { attributionToken }),
   })
 }
 
@@ -557,7 +539,6 @@ beforeAll(async () => {
   const server = await startModLink({
     sessionId: SESSION_ID,
     env: { XDG_RUNTIME_DIR: directory },
-    attribute: (row) => attributeRow(row),
   })
   const hooks = new Map<string, unknown>()
   const collect: On = (pattern: string, ...rest: unknown[]) => {
@@ -641,7 +622,7 @@ test("a message handed to a running turn is a row, reported as the row this plug
   await runStep({ turnId: "turn-row", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
 
   const written = await message(card)
-  expect(written).toEqual({ as: "row", uuid: appendedRow(1) })
+  expect(written).toEqual({ as: "row", uuid: appendedRow(1), waits: true })
 
   const row = await rowReported(appendedRow(1))
   expect(row.at).toEqual(expect.any(Number))
@@ -952,9 +933,10 @@ test("session.state answers the interactive flag, current main-loop turn and unr
       turnId: "state-turn",
       unread: [],
     })
+    await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
     expect((await message("not yet read", undefined, "person")).as).toBe("row")
     expect((await server.request("session.state", undefined)).unread).toEqual([MESSAGE])
-    await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+    await runStep({ turnId: "state-turn", index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
     expect((await server.request("session.state", undefined)).unread).toEqual([])
   })
 })
@@ -969,11 +951,12 @@ async function armWithdrawal(turnId: string, token = turnId, waiting: readonly s
 }
 
 test("an aborted turn appends one note within turn.complete and retains the unread card until the person's next request", async () => {
-  const { engine, server, turnStart, turnComplete } = started()
+  const { engine, promptSubmit, server, turnStart, turnComplete } = started()
   const old = "withdraw-the-person"
   await turnStart(engine, { text: "go", turnId: old }, async (e) => ({ turnId: e.turnId }))
-  expect((await message("read before Esc", undefined, "person")).as).toBe("row")
   await runStep({ turnId: old, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  expect((await message("read before Esc", undefined, "person")).as).toBe("row")
+  await runStep({ turnId: old, index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
   const unread = "This row was stored after the request."
   expect((await message(unread, undefined, "person")).as).toBe("row")
   expect((await message("unread agent card")).as).toBe("row")
@@ -981,12 +964,11 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   const sent = submits.length
   expect(await armWithdrawal("another-turn")).toEqual({ armed: false })
   expect(await armWithdrawal(old)).toEqual({ armed: true })
-  dropNextPrompt = HOST_STOPPED
   await turnComplete(
     engine,
     { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId: old },
     async (e) => {
-      expect(appends.length).toBe(stored + 1)
+      expect(appends[stored]?.text).toContain("The person withdrew 1 message")
       return { text: e.answer }
     },
   )
@@ -996,14 +978,15 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   expect(
     (await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === old)).at(-1),
   ).toMatchObject({ stop: { token: old, withdrawn: [MESSAGE] } })
-  expect(dropNextPrompt).toBeUndefined()
+  expect(appends).toHaveLength(stored + 1)
   expect(submits.length).toBe(sent)
   expect((await server.request("session.state", undefined)).unread).toEqual([])
-  await turn("person-resumed", 0)
-  expect(submits).toHaveLength(sent + 1)
-  expect(submits[sent]?.text).toContain("unread agent card")
-  expect(submits[sent]?.text).not.toContain(unread)
-  await turn("person-reads-card", 1)
+  await promptSubmit(engine, { text: "Go on.", origin: { kind: "composer" } }, async (e) => ({
+    text: e.text,
+  }))
+  expect(appends.slice(stored + 1).map(({ text }) => text)).toEqual(["unread agent card"])
+  await turn("person-resumed", 1)
+  expect(submits).toHaveLength(sent)
 })
 
 test.each(["turn-context cancellation", "an event socket failure"] as const)(
@@ -1077,7 +1060,7 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
         ).toBeGreaterThanOrEqual(0)
         expect(boundary.pollsWhileHeld).toBe(0)
         expect(boundary.resultIds).toEqual([])
-        expect(appends).toHaveLength(stored + 1)
+        expect(appends[stored]?.text).toContain("The person withdrew 1 message")
         expect(appends[stored]?.text).toContain("unread across cancellation")
         boundary.pollReleased = true
         boundary.releasePoll.resolve()
@@ -1260,202 +1243,6 @@ test.each(literalBodies)(
   150_000,
 )
 
-function heldAttribution(): {
-  readonly asked: Promise<ModRowAttribution>
-  readonly answer: (answer: ModRowAttributionAnswer) => void
-} {
-  const asked = Promise.withResolvers<ModRowAttribution>()
-  const answered = Promise.withResolvers<ModRowAttributionAnswer>()
-  attributeRow = (row) => {
-    asked.resolve(row)
-    return answered.promise
-  }
-  return { asked: asked.promise, answer: answered.resolve }
-}
-
-test("an idle person's prompt row waits until its UUID is saved", async () => {
-  const { asked, answer } = heldAttribution()
-  const sending = message("words for an idle session", undefined, "person", "idle-token")
-  const row = await asked
-  if (row.phase !== "before-next") throw new Error(`the mod asked in the phase ${row.phase}`)
-  expect(row).toMatchObject({ token: "idle-token", door: "prompt" })
-  expect(storedPrompts).not.toContain(row.uuid)
-  answer({ saved: true })
-  expect(await sending).toEqual({ as: "prompt" })
-  expect(storedPrompts).toContain(row.uuid)
-  await turn("turn-after-attributed-prompt", 1)
-})
-
-test("an event whose prompt row was refused is written when it comes again", async () => {
-  attributeRow = async () => ({ saved: false })
-  const words = "words a stopped server never saved"
-  const sent = submits.length
-  const stored = storedPrompts.length
-  await message(words, "evt-refused", "person", "unknown-token")
-  expect(storedPrompts.length).toBe(stored)
-  await turn("turn-after-refused-prompt", 1)
-  expect(await message(words, "evt-refused")).toEqual({ as: "prompt" })
-  expect(submits.length).toBe(sent + 2)
-  expect(storedPrompts.length).toBe(stored + 1)
-  await turn("turn-after-repeated-prompt", 1)
-})
-
-test("a person's note in a running turn waits for its save, is answered once its UUID is saved, and an unsaved one never enters", async () => {
-  const sent = submits.length
-  const stored = appends.length
-  await turn("turn-attributed-note", 1, async () => {
-    attributeRow = async () => ({ saved: false })
-    expect(await message("words not saved", undefined, "person", "unsaved-token")).toEqual({
-      as: "row",
-      deny: "the record of this Dispatch message could not be saved",
-    })
-    expect(appends.length).toBe(stored)
-
-    const before = heldAttribution()
-    const sending = message("words for a running turn", undefined, "person", "note-token")
-    const uuid = appendedRow(stored + 1)
-    expect(await before.asked).toEqual({
-      token: "note-token",
-      door: "note",
-      phase: "before-write",
-    })
-    expect(appends.length).toBe(stored)
-    const after = heldAttribution()
-    before.answer({ saved: true })
-    expect(await after.asked).toEqual({
-      token: "note-token",
-      door: "note",
-      phase: "after-write",
-      uuid,
-    })
-    expect(appends.at(-1)).toEqual({ text: "words for a running turn", uuid })
-    let answered = false
-    void sending.then(() => {
-      answered = true
-    })
-    await loopTurn()
-    expect(answered).toBe(false)
-    after.answer({ saved: true })
-    expect(await sending).toEqual({ as: "row", uuid })
-    expect(appends.length).toBe(stored + 1)
-  })
-  await until("the prompt at the unread row", () => submits.length === sent + 1)
-  await turn("turn-after-attributed-note", 1)
-})
-
-test("a save that the link fails to answer is asked for again, and the note is written once", async () => {
-  const sent = submits.length
-  const stored = appends.length
-  await turn("turn-unanswered-save", 1, async () => {
-    const asked: ModRowAttribution[] = []
-    attributeRow = async (row) => {
-      asked.push(row)
-      if (asked.filter(({ phase }) => phase === row.phase).length === 1) {
-        throw new Error("the link failed")
-      }
-      return { saved: true }
-    }
-    const sending = message("words saved late", undefined, "person", "late-token")
-    for (const phase of ["before-write", "after-write"]) {
-      await until(`the first ask ${phase}`, () => asked.at(-1)?.phase === phase)
-    }
-    expect(await sending).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
-    expect(asked.map(({ phase }) => phase)).toEqual([
-      "before-write",
-      "before-write",
-      "after-write",
-      "after-write",
-    ])
-    expect(appends.length).toBe(stored + 1)
-  })
-  await until("the prompt at the unread row", () => submits.length === sent + 1)
-  await turn("turn-after-unanswered-save", 1)
-})
-
-test("a Stop takes back a note that still waits for its save, and does not wait for the store", async () => {
-  const { engine, turnStart, turnComplete } = started()
-  const stored = appends.length
-  const turnId = "withdraw-unwritten"
-  await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
-  const { asked, answer } = heldAttribution()
-  const sending = message("words that wait", undefined, "person", "waiting-token")
-  await asked
-  expect(await armWithdrawal(turnId)).toEqual({ armed: true })
-  await turnComplete(
-    engine,
-    { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
-    async (e) => ({ text: e.answer }),
-  )
-  expect(await sending).toEqual({ as: "row", deny: expect.any(String), withdrawn: true })
-  expect(
-    (await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === turnId)).at(-1),
-  ).toMatchObject({ stop: { token: turnId, withdrawn: [MESSAGE] } })
-  answer({ saved: true })
-  await turn("turn-after-unwritten", 0, async () => {
-    attributeRow = async () => ({ saved: true })
-    expect((await message("the next words", undefined, "person", "next-token")).as).toBe("row")
-  })
-  expect(appends.slice(stored).map(({ text }) => text)).toEqual(["the next words"])
-  await turn("turn-reads-next-words", 1)
-})
-
-test("a guarded composer row waits until its UUID is saved", async () => {
-  const { appended, engine, promptSubmit, server } = started()
-  const token = "attributed-composer"
-  const text = "words through the composer"
-  const marker = `${RECOVERY_MARKER_PREFIX}${randomUUID()}`
-  draft = { text: "Unsent draft", cursor: 5 }
-  expect(
-    await server.request("composer.prepare", {
-      token,
-      deadline: Date.now() + 3_000,
-      recovery: {
-        kind: "prompt",
-        marker,
-        text,
-        messageId: MESSAGE,
-        attributionToken: "composer-token",
-      },
-    }),
-  ).toEqual({})
-  expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
-  const finishing = server.request("composer.finish", { token, sent: true })
-  draft = { text: "", cursor: 0 }
-  await promptSubmit(engine, { text: marker, origin: { kind: "composer" } }, async (e) => ({
-    text: e.text,
-  }))
-
-  const { asked, answer } = heldAttribution()
-  const uuid = "attributed-composer-row"
-  const written: string[] = []
-  const appending = appended(
-    engine,
-    {
-      door: "prompt",
-      origin: { kind: "composer" },
-      uuid,
-      message: { type: "user", content: [{ type: "text", text }] },
-    },
-    async (e) => {
-      written.push(e.uuid)
-      return { message: e.message, uuid: e.uuid }
-    },
-  )
-  expect(await asked).toMatchObject({
-    token: "composer-token",
-    uuid,
-    door: "prompt",
-    phase: "before-next",
-  })
-  expect(written).toEqual([])
-  answer({ saved: true })
-  await appending
-  expect(written).toEqual([uuid])
-  expect(await finishing).toEqual({ kind: "prompt", uuid })
-  expect((await rowReported(uuid)).dispatchMessageId).toBe(MESSAGE)
-  await turn("turn-after-attributed-composer", 1)
-})
-
 test("a missing marker fails closed, preserves newer input, and never attributes a matching stray row", async () => {
   const { engine, promptSubmit, server } = started()
   const token = "mismatch"
@@ -1621,6 +1408,7 @@ async function commandDelivery(
   })
   const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     taken: async () => undefined,
     session,
     state: userTurnState(file, await readUserTurnState(file)),
@@ -2094,6 +1882,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   const claude = modSession({ link: server, warn: () => undefined })
   const warned: string[] = []
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
@@ -2146,15 +1935,21 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   await turnStart(engine, { text: "go", turnId: "turn-card-take" }, async (e) => ({
     turnId: e.turnId,
   }))
+  await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
   const turnFrame = personSendFrame({ ...running, session: SESSION_ID })
-  expect(await delivery.enqueue({ subject: topic, raw: turnFrame }, open)).toBe(true)
+  const waitingTurn = await delivery.enqueue({ subject: topic, raw: turnFrame }, open)
+  expect(waitingTurn).toMatchObject({ waits: true })
   const issueFrame = issueMessageFrame({
     body: running.body,
     eventId: "evt-card-take-issue",
     messageId: "77777777-7777-4777-8777-777777777777",
   })
-  expect(await delivery.enqueue({ subject: ISSUE_MESSAGE_TOPIC, raw: issueFrame }, open)).toBe(true)
-  await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 4 })
+  const waitingIssue = await delivery.enqueue(
+    { subject: ISSUE_MESSAGE_TOPIC, raw: issueFrame },
+    open,
+  )
+  expect(waitingIssue).toMatchObject({ waits: true })
+  await runStep({ turnId: "turn-card-take", index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
   await turnComplete(
     engine,
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-card-take" },
@@ -2162,6 +1957,13 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   )
   draw(await rowReported(turnRow))
   draw(await rowReported(issueRow))
+  const read = await eventsThrough((e) => e.kind === "rows-read" && e.uuids.includes(issueRow))
+  expect(read.at(-1)).toEqual({ kind: "rows-read", uuids: [turnRow, issueRow] })
+  for (const event of read) if (event.kind === "rows-read") draw(event)
+  for (const waiting of [waitingTurn, waitingIssue]) {
+    const { settlement } = waiting as { readonly settlement: Promise<unknown> }
+    expect(await settlement).toBe(true)
+  }
   const issueCard = renderInbound(issueFrame, SESSION_ID, ISSUE_MESSAGE_TOPIC).content
   expect(appends.slice(-2)).toEqual([
     { text: renderInbound(turnFrame, SESSION_ID, topic).content, uuid: turnRow },
