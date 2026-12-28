@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  An issue's references read (`GET /api/v1/issues/{key}/references`, and its `/api/v2` form) names
-  its nodes at what the links into the issue cost, not what the nodes number. The loaders that name
-  the nodes of the graph's reads - an issue's, a document's, a comment's, an
+  An issue's references read (`GET /api/v1/issues/{key}/references`, and its `/api/v2` form) loads
+  each kind's linked nodes together, in both directions. The loaders that name the nodes of the
+  graph's reads - an issue's, a document's, a comment's, an
   ask's and a message's - read the store's rows of their whole list at once, only the rows that are
   not live or not project-visible, through a new partial index, `graph_nodes_unlike_absent`
   (migration 20261221080856, built concurrently), rather than probing the store for every node.
