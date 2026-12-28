@@ -782,8 +782,8 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // of the stored rows its row's side names (requireStoredPrioritySide). No statement reads a
 // summary of a key past the page: no statement but the read by key names a summary term, and the
 // read by key's own rows read through issues_pkey (issueScanReport's page_item scans) are at most
-// the page's length. Seven tests read the rows, each on a corpus of its own: this one and its parts
-// 2 to 7 (firstPageParts), so that none holds Bazel's 60 s case cap.
+// the page's length. Twelve tests read the rows, each on a corpus of its own: this one and its
+// parts 2 to 12 (firstPageParts), so that none holds Bazel's 60 s case cap.
 // Each holds the rows to the builder.
 func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	t.Parallel()
@@ -820,7 +820,32 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart7(t *testing.
 	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 6)
 }
 
-const firstPageParts = 7
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart8(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 7)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart9(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 8)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart10(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 9)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart11(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 10)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart12(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 11)
+}
+
+const firstPageParts = 12
 
 func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part int) {
 	roster := &fakeRoster{}

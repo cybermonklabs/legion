@@ -1712,8 +1712,9 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // with continuation=true, in each form of the priority and advances terms and its routes form, is
 // read through such a first page, the keys its continuation kept are held to the oracle, and its
 // text holds the terms its form names and no other. This test holds the table to the builder and runs
-// the 404 and the negative control. Its parts 2 to 12 read the rows, each on a corpus of its own the
-// rows whose place in the inventory falls to it (v2InventoryRowParts), so that none reaches Bazel's
+// the 404 and the negative control. Its parts 2 to 14 read the rows, each on a corpus of its own. A
+// row's reads, one for each credential, are dealt to the parts in turn (v2InventoryRowParts), since
+// the reads of one row can take as long as those of a hundred others, so that none reaches Bazel's
 // 60 s case cap.
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
@@ -1775,7 +1776,17 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart12(t *testing.T
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 11)
 }
 
-const v2InventoryRowParts = 11
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart13(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 12)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart14(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 13)
+}
+
+const v2InventoryRowParts = 13
 
 func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
 	ctx := t.Context()
@@ -2367,18 +2378,30 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 
 	level := *issues[corpus.HiddenMiddle].Priority
 	priorityCreds := map[string]bool{"member-browser": true, "outsider-personal-token": true}
+	dealt := 0
 	checkRow := func(row textRow) {
+		rowCreds := creds
+		if row.ordered || row.refused {
+			rowCreds = orderCreds
+		}
+		var mine []accessCred
+		for _, cred := range rowCreds {
+			if dealt%v2InventoryRowParts+1 == part {
+				mine = append(mine, cred)
+			}
+			dealt++
+		}
+		if len(mine) == 0 {
+			return
+		}
+		executesItsText := mine[0].name == creds[0].name
 		t.Run(row.name, func(t *testing.T) {
 			sawExpectedSQL := false
 			wantSQL := builtTexts[row.name]
-			if row.continued && isKeyStatementName(row.name) {
+			if executesItsText && row.continued && isKeyStatementName(row.name) {
 				requireKeyStatementReads(t, row.name, readKeyStatementPlan(t, database, wantSQL))
 			}
-			rowCreds := creds
-			if row.ordered || row.refused {
-				rowCreds = orderCreds
-			}
-			for _, cred := range rowCreds {
+			for _, cred := range mine {
 				t.Run(cred.name, func(t *testing.T) {
 					if row.pinned && !cred.hasPerson {
 						resp := cred.send(row.target)
@@ -2525,22 +2548,19 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					}
 				})
 			}
-			if wantSQL != "" && !sawExpectedSQL {
-				t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
+			if executesItsText && wantSQL != "" && !sawExpectedSQL {
+				t.Errorf("inventory row %q (%s) never executed builder text %q as %s", row.name, row.target, row.name, creds[0].name)
 			}
 		})
 	}
-	mine := func(at int) bool { return at%v2InventoryRowParts+1 == part }
-	for at, row := range inventory {
-		if mine(at) {
-			checkRow(row)
-		}
+	for _, row := range inventory {
+		checkRow(row)
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
 		t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
 	}
-	for at, row := range inventory {
-		if row.stored && mine(at) {
+	for _, row := range inventory {
+		if row.stored {
 			checkRow(row)
 		}
 	}
