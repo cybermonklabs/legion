@@ -52,10 +52,11 @@ def _workspace_packages_repository_impl(ctx):
         # existing directory" (DirectoryListingFunction.java lines 42-47). This watch of a
         # different absent file of @bazel_tools before each level starts a new batch there, so the
         # parent's changed listing stops the check before Bazel asks for the deleted child. The line
-        # numbers are Bazel 8.9.0's. bazel/go/workspace-packages-deletion-check.sh checks this; run
-        # it after changing .bazelversion. Remove these watches on Bazel 9.3.0 or later, and measure
-        # this rule's server-start cost then: 9.3.0 checks each directory listing in a batch of its
-        # own.
+        # numbers are Bazel 8.9.0's, and this guard depends on how that Bazel batches its checks:
+        # after changing .bazelversion and the bazel row of .github/ci-tools.yaml, run
+        # bazel/go/workspace-packages-deletion-check.sh. Remove these watches on Bazel 9.3.0 or
+        # later, and measure this rule's server-start cost then: 9.3.0 checks each directory listing
+        # in a batch of its own.
         if depth:
             ctx.watch(level_breaks.get_child("legion-workspace-packages-level-%d" % depth))
         below = []

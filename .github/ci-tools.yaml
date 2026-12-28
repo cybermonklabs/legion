@@ -730,8 +730,6 @@ tools:
 
   # The Bazel version pinned by .bazelversion. The setup action verifies this binary
   # and puts it in Bazelisk's cache. The digest comes from the release's checksum file.
-  # After changing the version, run bazel/go/workspace-packages-deletion-check.sh: the package
-  # list rule's guard against bazelbuild/bazel#30883 depends on how this Bazel batches its checks.
   - name: bazel
     version: 8.9.0
     digest: bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
