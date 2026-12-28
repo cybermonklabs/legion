@@ -124,6 +124,20 @@ func listedRollback(value any) ([]listedStep, bool) {
 const firstMigrationAbove6ca8f1c4 = 20261223231252
 
 var bootRollbackActions = map[int64]store.RollbackAction{
+	20261225210611: store.RollbackStanding,
+	20261225205550: store.RollbackStanding,
+	20261225183748: store.RollbackWayBack,
+	20261225162633: store.RollbackStanding,
+	20261225111443: store.RollbackStanding,
+	20261225095322: store.RollbackWayBack,
+	20261225065108: store.RollbackStanding,
+	20261225052556: store.RollbackWayBack,
+	20261225051501: store.RollbackWayBack,
+	20261225041905: store.RollbackWayBack,
+	20261225032803: store.RollbackStanding,
+	20261224210017: store.RollbackWayBack,
+	20261224173806: store.RollbackWayBack,
+	20261224173145: store.RollbackWayBack,
 	20261224171038: store.RollbackStanding,
 	20261224115614: store.RollbackWayBack,
 	20261224115613: store.RollbackWayBack,
@@ -135,6 +149,7 @@ var bootRollbackActions = map[int64]store.RollbackAction{
 	20261224053600: store.RollbackWayBack,
 	20261224034600: store.RollbackStanding,
 	20261224031758: store.RollbackWayBack,
+	20261224031757: store.RollbackStanding,
 	20261224031636: store.RollbackWayBack,
 	20261224023049: store.RollbackStanding,
 	20261223231252: store.RollbackWayBack,

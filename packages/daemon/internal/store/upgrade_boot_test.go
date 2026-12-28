@@ -154,6 +154,7 @@ func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 		t.Cleanup(st.Close)
 		migrateThrough(t, st, messages-1)
 		execAll(t, st, bootIssueSeed)
+		settleWithNoConversion(t, st)
 		writer := openTransaction(t, ctx, st, "a late writer of a stopped claim", stoppedClaimSeed("operator"))
 		done := bootInBackground(ctx, st)
 		testwait.Eventually(t, "the boot to wait for the writer's lock on claims", func() bool {
@@ -185,7 +186,8 @@ func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 
 // A refusal on a store that records a version this build does not embed names that version as
 // unknown in its rollback to 6ca8f1c4, newest first, since it was recorded last. A refusal on a
-// store that does not record every version of 6ca8f1c4 names no rollback target and no step.
+// store that does not record every version of 6ca8f1c4, and that no conversion is in play for,
+// names no rollback target and no step.
 func TestARefusalNamesTheRollbackTheStoreItReadsAdmits(t *testing.T) {
 	t.Parallel()
 	t.Run("a recorded version this build does not embed", func(t *testing.T) {
@@ -217,6 +219,7 @@ func TestARefusalNamesTheRollbackTheStoreItReadsAdmits(t *testing.T) {
 		t.Cleanup(st.Close)
 		migrateThrough(t, st, int(last)-1)
 		execAll(t, st, bootIssueSeed, stoppedClaimSeed("operator"))
+		settleWithNoConversion(t, st)
 
 		applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
 
@@ -246,9 +249,14 @@ func lossyBootStore(t *testing.T) (*Store, string) {
 func settledBootStore(t *testing.T) (*Store, string) {
 	t.Helper()
 	st, dsn := lossyBootStore(t)
+	settleWithNoConversion(t, st)
+	return st, dsn
+}
+
+func settleWithNoConversion(t *testing.T, st *Store) {
+	t.Helper()
 	execAll(t, st, upgradeRepairMigration(t).SQL, fmt.Sprintf(`insert into upgrade_cutover (state, recorded_versions, admission_contract)
 		values ('native', '{}'::bigint[], '%s')`, pg.LeaderAdmissionContract))
-	return st, dsn
 }
 
 const stoppedClaimToken = "legion-legion-legion-1-implementer"
@@ -553,6 +561,20 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 
 var refusedAfterOneVersion = map[int64]RollbackAction{
 	20261225235258: RollbackWayBack,
+	20261225210611: RollbackStanding,
+	20261225205550: RollbackStanding,
+	20261225183748: RollbackWayBack,
+	20261225162633: RollbackStanding,
+	20261225111443: RollbackStanding,
+	20261225095322: RollbackWayBack,
+	20261225065108: RollbackStanding,
+	20261225052556: RollbackWayBack,
+	20261225051501: RollbackWayBack,
+	20261225041905: RollbackWayBack,
+	20261225032803: RollbackStanding,
+	20261224210017: RollbackWayBack,
+	20261224173806: RollbackWayBack,
+	20261224173145: RollbackWayBack,
 	20261224171038: RollbackStanding,
 	20261224115614: RollbackWayBack,
 	20261224115613: RollbackWayBack,
@@ -564,6 +586,7 @@ var refusedAfterOneVersion = map[int64]RollbackAction{
 	20261224053600: RollbackWayBack,
 	20261224034600: RollbackStanding,
 	20261224031758: RollbackWayBack,
+	20261224031757: RollbackStanding,
 	20261224031636: RollbackWayBack,
 	20261224023049: RollbackStanding,
 	20261223231252: RollbackWayBack,
@@ -727,13 +750,13 @@ func assertTheRefusalNamesTheRecordedSetAndItsRollback(t *testing.T, refused *Up
 
 var fourteenDigits = regexp.MustCompile(`\b[0-9]{14}\b`)
 
-// On a store that recorded a later migration early, a refusal inside a version's transaction names
-// the versions this boot committed, in the order it applied them, and the last of them. It counts
-// the versions the store records, and takes back each recorded version 6ca8f1c4 lacks, newest
-// applied first, the early version among them; it names no other version but the one it refused
-// in and its findings'. The remedy the refusal names runs on what the boot left: the way back of
-// each step that has one, newest first, takes the store back to the versions of 6ca8f1c4 and the
-// versions the refusal names as standing.
+// On a store that recorded a later migration early, and that no conversion is in play for, a
+// refusal inside a version's transaction names the versions this boot committed, in the order it
+// applied them, and the last of them. It counts the versions the store records, and takes back
+// each recorded version 6ca8f1c4 lacks, newest applied first, the early version among them; it
+// names no other version but the one it refused in and its findings'. The remedy the refusal names
+// runs on what the boot left: the way back of each step that has one, newest first, takes the store
+// back to the versions of 6ca8f1c4 and the versions the refusal names as standing.
 func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootApplied(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -743,6 +766,7 @@ func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootA
 	}
 	t.Cleanup(st.Close)
 	execAll(t, st, bootIssueSeed)
+	settleWithNoConversion(t, st)
 	before := versionsInApplyOrder(t, st)
 	if !slices.Contains(before, earlySerialVersion) || slices.Max(before) != earlySerialVersion {
 		t.Fatalf("before the boot the store records %v; want %d as its newest version, recorded early", before[len(before)-1:], earlySerialVersion)

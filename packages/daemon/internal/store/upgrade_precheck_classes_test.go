@@ -566,7 +566,7 @@ func migrationTaking(t *testing.T, st *Store, name, row string, members, quiet [
 		}
 		return read
 	}
-	recorded := rowsAsText(t, st, `select max(version)::text from schema_version`)
+	recorded := rowsAsText(t, st, fmt.Sprintf(`select max(version)::text from schema_version where version <> %d`, unembeddedVersion))
 	newest, err := strconv.Atoi(recorded[0])
 	if err != nil {
 		t.Fatalf("read the newest version the store records, %v: %v", recorded, err)

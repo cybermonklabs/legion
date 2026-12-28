@@ -516,8 +516,14 @@ func TestARefusalUnderTheConversionsLocksNamesTheNewestVersionTheStoreRecords(t 
 	if !errors.As(err, &refused) {
 		t.Fatalf("the boot beside %s's writer gate taken under the conversion's locks = %v, want an *UpgradeRefusedError", other, err)
 	}
-	if newest := recorded[len(recorded)-1]; strconv.FormatInt(refused.LastApplied, 10) != newest {
-		t.Errorf("the refusal under the conversion's locks names %d as the newest version the store records, want %s", refused.LastApplied, newest)
+	if refused.Applied != 0 || refused.LastApplied != 0 || len(refused.AppliedVersions) != 0 {
+		t.Errorf("the refusal under the conversion's locks names %d applied versions %v, the last %d; want none, as the conversion commits all of it or none of it",
+			refused.Applied, refused.AppliedVersions, refused.LastApplied)
+	}
+	newest := recorded[len(recorded)-1]
+	if len(refused.RecordedVersions) != len(recorded) || strconv.FormatInt(refused.RecordedVersions[0], 10) != newest {
+		t.Errorf("the refusal under the conversion's locks names %d recorded versions, newest first %v; want the %d the store records, the newest %s first",
+			len(refused.RecordedVersions), refused.RecordedVersions[:min(3, len(refused.RecordedVersions))], len(recorded), newest)
 	}
 	if got := schemaVersionRows(t, seed); !slices.Equal(got, recorded) {
 		t.Errorf("schema_version records %d versions after the refusal, want the %d it held", len(got), len(recorded))
@@ -1021,8 +1027,8 @@ func TestACommittedConversionLeavesEverySequenceAtItsNextValue(t *testing.T) {
 
 // A fence carries a retirement only for a project retired at the epoch it moves that project past:
 // a foreign leader row with no retirement, and one whose retirement fenced an earlier epoch, gain
-// none at the conversion's fence or at the downgrade's, so the census still reads them unknown,
-// while the row retired at its epoch is retired again at the new one.
+// none at the conversion's fence or at the downgrade's, so the census still reads them unknown and
+// names both, while the row retired at its epoch is retired again at the new one.
 func TestAFenceRecordsNoRetirementForAWriterNotRetiredAtItsEpoch(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1059,7 +1065,8 @@ func TestAFenceRecordsNoRetirementForAWriterNotRetiredAtItsEpoch(t *testing.T) {
 			if got, want := retirementRows(t, st), []string{"FENCELAPSED 2", "FENCERETIRED 2", "FENCERETIRED 3"}; !slices.Equal(got, want) {
 				t.Errorf("after %s the retirements read %v, want %v", row.name, got, want)
 			}
-			assertCensus(t, precheckRead(t, st, precheckProject), "after "+row.name, UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+			assertCensus(t, precheckRead(t, st, precheckProject), "after "+row.name, UpgradeUnknown, PrecheckErrorWriterUnknown,
+				[]string{"FENCELAPSED", "FENCEUNRETIRED"})
 		})
 	}
 }

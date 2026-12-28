@@ -43,7 +43,7 @@ type convertedStopRead struct {
 // conversion wrote for the stopped claim (claims.stopped_start_row).
 func convertedStopDaemon(t *testing.T) convertedStopRead {
 	t.Helper()
-	st, dsn := storeBeforeTheLossySuspensionMigrations(t, "legion_converted_stop_read")
+	st, dsn := storeBeforeTheLossySuspensionMigrations(t, "legion_converted_stop_read", 0)
 	execAllOnStore(t, st, seedAClaimsStopBeforeTheConversion...)
 	cfg := testConfig(t)
 	cfg.Project, cfg.PostgresDSN = "LEGION", dsn
