@@ -71,12 +71,14 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
   The NATS configuration reloader and the Dispatch document comparison each build from one module.
   `pinned_go_module_proxy` (`bazel/go/module_proxy.bzl`) acquires and verifies just that module's `go.mod` and `go.sum` dependencies during Bazel repository loading.
-  A sandboxed action unpacks the resulting archive with the pinned `tar`; the build reads only that proxy.
+  The build reads only the proxy extracted by the sandboxed action.
+  That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
+  The execution image supplies the dynamic loader and shared libraries.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
-  The proxy action and the checksum test declare the skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
+  The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
@@ -89,6 +91,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`; `GOCACHEPROG` is split by go's `cmd/internal/quoted.Split` rules, so a path holding both quote characters is refused.
   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
+  A build action that runs go on this repository's sources reads a seed of the other modules' packages the same way, through `seedcache exec` (`go_module_seed`, `bazel/go/module_seed.bzl`).
   The standard-library listing in `tools/moves/internal/transform` keeps this `GOCACHEPROG`, which the wrapper also names in `SEEDCACHE_GOCACHEPROG`, a name without the `LEGION_` prefix because legion-carry's tests remove those variables from go's environment; it strips any other, and runs `go list` again without it on a failure.
   The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
 
@@ -119,6 +122,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `bun_checkout` also declares `tar` to extract and archive the install.
   The Bun test macros declare `tar` when the runner filters the copied runfiles or extracts the install archive.
   If the test itself invokes `tar`, name it in `tools`.
+
+  The `proof_sdk_offline` test reads a Zstandard-compressed tar archive containing its Bun cache and proxy log.
+  Compression keeps repository loading from writing a second uncompressed copy of the cache before the isolated test can start.
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.
@@ -185,3 +191,13 @@ An explicit `external` tag supplied on that target still wins; a part's opt-out 
 `workflow_source_walk_test` reads dependency types from `go_export_data` (`bazel/go/export_data.bzl`) instead of running a second Go build.
 Bazel supplies the manifest and archives as runfiles.
 The test uses those imports to type-check both the checked-in workflow source and the source with a planted fault.
+
+## Go module proxy selection
+
+The four non-pinned `go_module_proxy_repository` declarations (`@go_module_proxy`, `@go_module_proxy_served`, `@go_module_proxy_go_licenses` and `@go_module_proxy_graph`) take a finite source-set `kind` instead of main-repository target labels.
+Repository setup writes only their generated `BUILD.bazel` files, while each generated `go_module_proxy` action still declares the exact manifests, checksum files and graph inputs it reads.
+`pinned_go_module_proxy` keeps its source-label attributes because repository setup reads those files directly.
+
+Both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` pass `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
+That option queries each named proxy repository's targets directly and matches repositories by complete apparent or mapped canonical name, so manifest edits inside or outside `//:go_work` (including the NATS fixture module) reach their actual proxy consumers without fanning out across sibling root repositories.
+Other external repositories keep their existing hashing.

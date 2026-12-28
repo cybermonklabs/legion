@@ -373,7 +373,7 @@ func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
 // fixture that fails is named as one that passes: the names are what this reads, not the results.
 func ranNames(t *testing.T, c *checkout) []string {
 	t.Helper()
-	run := exec.Command("go", "test", "-count=1", "-v", c.pkg)
+	run := exec.Command("go", "test", "-count=1", "-vet=off", "-v", c.pkg)
 	run.Dir, run.Env = c.dir, c.goEnv()
 	out, err := run.CombinedOutput()
 	var ran []string

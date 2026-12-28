@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `native` builds and parses the secrets broker's wake lane (`BrokerWakeSubject`,
+  `ParseBrokerWakeSubject`, `notifications.envoy.brokerwake.<sid>`) and the listener's notice to a
+  session (`NoticeSubject`, `ParseNoticeSubject`, `notifications.envoy.notice.<project>.<sid>`),
+  under the generated `native.BrokerWakePrefix` and `native.NoticePrefix`.
+  `contracts.SubjectProject` reads a notice's project token, `_` for none, and reads the broker's
+  wake lane as no project.
+time: 2026-12-23T06:32:15Z
+custom:
+    Issue: INFRA-8633
