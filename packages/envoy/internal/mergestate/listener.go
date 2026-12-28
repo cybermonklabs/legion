@@ -172,12 +172,18 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		return err
 	}
 	var errs []error
+	owed := map[PullRequest]bool{}
 	for _, r := range recs {
-		if r.TopicOnly || r.MovedTo != nil || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
+		if r.TopicOnly || r.MovedTo != nil {
 			continue
 		}
+		p := l.joined(r.PullRequest)
+		if owed[p] || len(l.Subscribers.Sessions(p)) == 0 {
+			continue
+		}
+		owed[p] = true
 		now := l.now()
-		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+		_, _, err := update(l.Bucket, p, p != r.PullRequest, func(current *Record) error {
 			current.Owe("")
 			current.InterestUntil = ms(now.Add(3 * ScanInterval))
 			return nil
@@ -204,31 +210,51 @@ func (l *Listener) Scan() error {
 	}
 	// GitHub matches owner and repository names without letter case, and a subscription topic, a
 	// former name's alias target and the canonical record GitHub's listing names can each spell them
-	// differently (resolver.go matches with strings.EqualFold), so the join folds case.
+	// differently (resolver.go matches with strings.EqualFold), so the join folds case. A record
+	// joins as the record that stands for it (joined), each once.
 	byTopic := map[string][]PullRequest{}
+	listed := map[PullRequest]bool{}
+	join := func(p PullRequest) {
+		if !listed[p] {
+			listed[p] = true
+			byTopic[foldedTopic(p)] = append(byTopic[foldedTopic(p)], p)
+		}
+	}
 	for _, r := range recs {
 		if !r.TopicOnly && r.MovedTo == nil {
-			byTopic[foldedTopic(r.PullRequest)] = append(byTopic[foldedTopic(r.PullRequest)], r.PullRequest)
+			join(l.joined(r.PullRequest))
 		}
 	}
 	for p := range l.retired {
 		if len(l.Subscribers.Sessions(p)) == 0 {
 			delete(l.retired, p)
 		} else {
-			byTopic[foldedTopic(p)] = append(byTopic[foldedTopic(p)], p)
+			join(p)
 		}
 	}
+	// Subscriptions in two letter cases of one topic join one record: the scan writes it once, and
+	// copies its standing conflict to the union of their sessions.
+	subscribed := map[PullRequest][]string{}
+	var targets []PullRequest
 	var errs []error
 	for _, s := range subscriptions {
-		targets := byTopic[foldedTopic(s.PullRequest)]
+		joinedTo := byTopic[foldedTopic(s.PullRequest)]
 		if s.TopicOnly {
 			errs = append(errs, l.scanOne(s.PullRequest))
 		} else {
-			targets = []PullRequest{s.PullRequest}
+			joinedTo = []PullRequest{s.PullRequest}
 		}
-		for _, p := range targets {
-			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
+		for _, p := range joinedTo {
+			if _, seen := subscribed[p]; !seen {
+				targets = append(targets, p)
+			}
+			subscribed[p] = append(subscribed[p], s.Sessions...)
 		}
+	}
+	for _, p := range targets {
+		sessions := subscribed[p]
+		slices.Sort(sessions)
+		errs = append(errs, l.scanOne(p), l.copyOne(p, slices.Compact(sessions)))
 	}
 	errs = append(errs, l.pruneRecords(recs))
 	return errors.Join(errs...)

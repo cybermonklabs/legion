@@ -121,7 +121,7 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(id)
-		c.repositories.forget(repository)
+		c.repositories.forget(repositoryKey(repository))
 		return scopedToken{}, fmt.Errorf("mint repository token: %w", &StatusError{Status: status, Body: string(body)})
 	}
 	var answer struct {

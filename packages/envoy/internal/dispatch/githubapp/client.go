@@ -819,11 +819,17 @@ func (c *Client) installationID(ctx context.Context, owner, repo string) (int64,
 	if c == nil || c.key == nil {
 		return 0, ErrNoAppKey
 	}
-	return readInstallation(ctx, c.repositories, owner+"/"+repo, func(ctx context.Context) (int64, error) {
+	return readInstallation(ctx, c.repositories, repositoryKey(owner+"/"+repo), func(ctx context.Context) (int64, error) {
 		installation, err := c.installation(ctx, owner, repo)
 		return installation.ID, err
 	})
 }
+
+// repositoryKey is the key of repository name ("owner/repo") in c.repositories: the name in lower
+// case. GitHub matches owner and repository names without letter case, and merge state reads a
+// pull request under lower-case names while other reads keep GitHub's spelling, so every spelling
+// reads, and forgets, one cached installation.
+func repositoryKey(name string) string { return strings.ToLower(name) }
 
 type installationPayload struct {
 	ID      int64  `json:"id"`
@@ -1059,7 +1065,7 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 	if err != nil {
 		var refused *restPermitRefusal
 		if !errors.As(err, &refused) {
-			c.repositories.forget(name)
+			c.repositories.forget(repositoryKey(name))
 		}
 		return "", cachedToken{}, err
 	}
