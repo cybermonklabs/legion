@@ -6,13 +6,8 @@ import (
 	"testing"
 )
 
-// secondSignalRepetitions is how many times the serving row asks. The shape this row exists to
-// refuse - a select over serveStarted and the second signal - answers exit about half the time
-// when both are ready, so it passes this many asks with probability 2^-500: never.
 const secondSignalRepetitions = 500
 
-// twoSignals answers a channel already holding the two signals the decision takes, as again
-// holds them once an operator has sent SIGTERM twice.
 func twoSignals() chan os.Signal {
 	again := make(chan os.Signal, 2)
 	again <- syscall.SIGTERM
@@ -20,10 +15,6 @@ func twoSignals() chan os.Signal {
 	return again
 }
 
-// A second signal reaching a broker that is already serving belongs to the drain, every time: an
-// exit there would skip the drain and srv.Shutdown, cut the in-flight requests, and log that the
-// broker had served nothing. Both inputs are ready before the decision starts - serveStarted
-// closed and both signals buffered - which is exactly the moment a select would choose at random.
 func TestASecondSignalAtAServingBrokerAlwaysDrains(t *testing.T) {
 	t.Parallel()
 	serveStarted := make(chan struct{})
@@ -39,8 +30,6 @@ func TestASecondSignalAtAServingBrokerAlwaysDrains(t *testing.T) {
 	}
 }
 
-// The control: a second signal before serveStarted closes belongs to the watchdog's exit, since
-// there is no server to drain.
 func TestASecondSignalBeforeServingExits(t *testing.T) {
 	t.Parallel()
 	if secondSignalFindsServing(twoSignals(), make(chan struct{})) {

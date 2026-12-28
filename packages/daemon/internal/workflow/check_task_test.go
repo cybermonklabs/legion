@@ -171,7 +171,7 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
 			"A fail starts the next change of this issue, so send it to no controller.",
-			"A defect outside this issue goes as your role prompt says for a defect outside the change.",
+			`For a defect outside this issue, follow "Fix defects here." in "In an issue's pod".`,
 			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
 			if !strings.Contains(task, want) {
@@ -266,7 +266,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			t.Fatalf("the task (last %t) with a check = %q, want no word that the document names no check", last, listed)
 		}
 		for _, want := range []string{"\nRun each check below in production, and record each result with dispatch result.",
-			"\nCheck c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit merge-43."} {
+			"\nCheck c-after, when after_merge: record its result at a commit of the default branch that holds merge commit merge-43."} {
 			if !strings.Contains(listed, want) {
 				t.Fatalf("the task (last %t) with a check = %q, want it to say %q", last, listed, want)
 			}
@@ -291,7 +291,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			for _, want := range []string{"The newest read of the Verification document is not usable", unread, "The daemon asked for a fresh read of the checks.",
 				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names no ci_check",
 				"Record a production or graph check's result at the commit dispatch results names as its program's deploy, which must hold merge commit merge-43.",
-				"Record any other check's result at a commit of the merge's branch that holds merge commit merge-43."} {
+				"Record any other check's result at a commit of the default branch that holds merge commit merge-43."} {
 				if !strings.Contains(line, want) {
 					t.Fatalf("the task's line of a read that is not usable (last %t) = %q, want it to say %q", last, line, want)
 				}

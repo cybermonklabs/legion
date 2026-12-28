@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// clientConfigKeys are the settings the file takes. The machine identity's own settings are
-// among them because `agent-secrets login`, and a sign-in's renewal, present the machine as the
-// actor: without them a sign-in made in a shell could not renew in a unit.
 var clientConfigKeys = []string{
 	cipherclient.BrokerURLVar,
 	cipherclient.SignInIssuerVar,
@@ -30,12 +27,8 @@ var clientConfigKeys = []string{
 	cipherclient.PoolAccountVar,
 }
 
-// clientConfig is what loadClientConfig read from the file, nil before it ran or where there is
-// no file.
 var clientConfig map[string]string
 
-// passwdHome is the home directory the password database gives this process's user (os/user), ""
-// where it gives none. A test replaces it.
 var passwdHome = func() string {
 	u, err := user.Current()
 	if err != nil {
@@ -44,11 +37,6 @@ var passwdHome = func() string {
 	return u.HomeDir
 }
 
-// homeGetenv is os.Getenv, except that HOME, where the environment gives none, is passwdHome.
-// systemd starts a system unit that names no User= with no HOME, and the client's own files —
-// this settings file, the sign-ins, the machine cache, the helper's unit — are still its user's:
-// without this a root unit read no settings file and kept no machine session, so it traded and
-// enrolled on every command, and read the sign-ins relative to its working directory.
 func homeGetenv(name string) string {
 	value := os.Getenv(name)
 	if value == "" && name == "HOME" {
@@ -57,8 +45,6 @@ func homeGetenv(name string) string {
 	return value
 }
 
-// clientConfigPath is $HOME/.config/agent-secrets/config (homeGetenv), or "" where neither the
-// environment nor the password database gives a home.
 func clientConfigPath() string {
 	home := homeGetenv("HOME")
 	if home == "" {
@@ -143,9 +129,6 @@ func loadClientConfig() error {
 	return nil
 }
 
-// clientGetenv is a setting as this client reads it: the environment's value when it is set and
-// not empty, else the settings file's, else "". It reads like os.Getenv, so it is the getenv the
-// cipherclient readers of these settings are handed.
 func clientGetenv(name string) string {
 	if value := os.Getenv(name); value != "" {
 		return value

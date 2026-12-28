@@ -1,51 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for INFRA-3915: every child that starts runs under an architect of its
-// own. A child's first phase start starts that architect beside the child's planner, whichever
-// door brought the child in: its architect's release_children, a person's todo under a live tree,
-// or the close of the issue it waited on (workflow's Engine.StartFirstPhase). At each launch's
-// ready the child's architect is told its own issue and every issue under it, in a catch-up
-// published to its own topic alone, and the daemon writes one `outbox notice published` line for
-// each notice it publishes. The child's architect files its own children under its issue and
-// releases them with its own grant, and a grandchild's notices reach it rather than the root's
-// architect. It may rerun and release only issues under its own issue, and is answered 403
-// ISSUE_NOT_OWNED for any other. Its own status write in Dispatch on an issue under its own issue
-// stands, and the daemon sets back its write on its sibling and on the root. When its claim fails
-// because its launches ran out, the architect above it is told, and the child's notices go there too.
-// The child's next phase start retries the claim in the same session with fresh budgets after the
-// driver advances the daemon's clock by one hour.
-// A child's architect is suspended with the child when the root's architect writes backlog on it,
-// and the child's rerun resumes that session.
-// scripts/e2e/sub-architect.sh builds this driver with `-tags e2e` and owns the nats-server and
-// the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
-// whole-daemon live proof.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration load,
-// the real store and its migrations, the real HTTP API, the real claim supervision, the real
-// openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
-// transports production has: the Dispatch envelopes of the ENVOY_NOTIFICATIONS stream, the
-// daemon's own HTTP routes, its worker stream, and the runtime's own report of a process. A step
-// reads GET /legion/v1/state for each issue's phase, generation, slot and architect, the
-// operator's claim listing for a claim's state, session and budgets, what the notice listener
-// stand-in took on each architect's topic, what the daemon wrote to the Dispatch stand-in, the
-// launches the fake runtime was asked for, the daemon's own log records, and, for an issue's
-// recorded parent, which no route shows, the daemon's own record of it in its PostgreSQL.
-//
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. Dispatch is liveDispatch, the board the
-// package's whole-daemon live proofs share (dispatch_board_test.go), fronted by linkedDispatch,
-// which adds to each read of an issue the blocked_by links the driver gave it, and Envoy's
-// listener is the package's noticeListener. GitHub is child_adoption_live_test.go's
-// childAdoptionGitHub, which knows each repository's default branch and takes each issue branch
-// the workflow creates. No agent runs: every claim is launched by the package's fake runtime
-// (subArchitectRuntime, which refuses the relaunches the failure step names), and the driver plays
-// each claim a step needs over the daemon's own worker stream and HTTP routes
-// (subArchitectSession), as a pane's shim and its agent do. The daemon's clock is hourClock and no
-// timer fires on its own, so a claim the driver does not play stays launching rather than failing
-// on its boot deadline. The tree's root, its design gate, its slot and its architect's unfinished
-// launch are seeded through the store, as every daemon test seeds its fixture. Every child is
-// recorded by the daemon from its own envelopes.
 package daemon
 
 import (
@@ -102,9 +56,6 @@ type subArchitectLive struct {
 	seq                                                             int64
 }
 
-// TestEveryChildThatStartsRunsUnderItsOwnArchitectLive drives the seven steps of the proof
-// against one booted daemon.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryChildThatStartsRunsUnderItsOwnArchitectLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -316,12 +267,12 @@ func (r *subArchitectLive) blockerStep() {
 		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked && strings.Contains(got.Why.Reason, b)
 	})
 	architect := r.token(e, claim.RoleArchitect)
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(e); got.Phase != phase.Admitted || got.Architect != nil || r.launched(architect) {
-			t.Fatalf("while %s works, %s is %s with architect %+v (launched %v); want it admitted with no architect", b, e, got.Phase, got.Architect, r.launched(architect))
-		}
-		time.Sleep(100 * time.Millisecond)
+	var got api.Issue
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		got = r.issue(e)
+		return got.Phase != phase.Admitted || got.Architect != nil || r.launched(architect)
+	}) {
+		t.Fatalf("while %s works, %s is %s with architect %+v (launched %v); want it admitted with no architect", b, e, got.Phase, got.Architect, r.launched(architect))
 	}
 	r.note("read back over %s: %s stays %s with no architect entry and no launch of %s; why: %s — %s",
 		liveSettle, e, phase.Admitted, architect, held.Why.State, held.Why.Reason)
@@ -348,14 +299,14 @@ func (r *subArchitectLive) failureStep() {
 
 	architect := r.token(c, claim.RoleArchitect)
 	booted := r.d.claim(architect)
-	if (booted.State != string(supervise.StateReady) && booted.State != string(supervise.StateIdle)) || booted.Locator == nil {
-		t.Fatalf("%s is %s with locator %v before the failure, want ready on a process", architect, booted.State, booted.Locator)
+	if !(claimHeldIn(booted, supervise.StateReady, nil) || claimHeldIn(booted, supervise.StateIdle, nil)) || booted.Locator == nil {
+		t.Fatalf("%s is %s (inTurn %t) with locator %v before the failure, want ready on a process", architect, booted.State, booted.InTurn, booted.Locator)
 	}
 	r.rt.refuseResumes(architect, errors.New("the pod did not start"))
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
-	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return held.State == string(supervise.StateFailed) })
+	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
 	failed := r.d.claim(architect)
 	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != r.cfg.LaunchFailureLimit {
 		t.Fatalf("%s failed as %+v, want its session %s kept with %d launch failures", architect, failed, booted.Session, r.cfg.LaunchFailureLimit)
@@ -396,7 +347,7 @@ func (r *subArchitectLive) failureStep() {
 	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
 		t.Fatalf("%s's architect was launched %v before its child's next phase start, want nothing", c, launches)
 	}
-	if again := r.d.claim(architect); again.State != string(supervise.StateFailed) {
+	if again := r.d.claim(architect); !claimHeldIn(again, supervise.StateFailed, nil) {
 		t.Fatalf("%s is %s before %s's next phase start, want still failed", architect, again.State, c)
 	}
 	r.note("read back: no launch of %s since its failure, and it is still failed", architect)
@@ -428,7 +379,7 @@ func (r *subArchitectLive) failureStep() {
 		t.Fatalf("the move into implementing launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
 	}
 	r.waitClaim(architect, "relaunched on its session with fresh budgets", func(held api.OperatorClaim) bool {
-		return held.State != string(supervise.StateFailed) && held.Session == booted.Session && held.Budgets == (api.BudgetsView{})
+		return !claimHeldIn(held, supervise.StateFailed, nil) && held.Session == booted.Session && held.Budgets == (api.BudgetsView{})
 	})
 	retried := r.d.claim(architect)
 	r.note("read back: %s is in implementing; the fake runtime was asked to resume %s from %s (launch %d), the claim %s on session %s with budgets %+v",
@@ -451,24 +402,24 @@ func (r *subArchitectLive) rerunStep() {
 	r.waitFor(d+" out of the workflow in backlog", d, func(got api.Issue) bool {
 		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
 	})
-	r.waitClaim(architect, "suspended by the daemon", func(held api.OperatorClaim) bool {
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+	r.waitClaim(architect, "its session ended by the daemon", func(held api.OperatorClaim) bool {
+		return claimHeldIn(held, supervise.StateQueued, nil)
 	})
 	r.todoArchitect.end()
-	suspended := r.d.claim(architect)
-	if suspended.Session != before.Session || suspended.SessionFile != before.SessionFile {
-		t.Fatalf("%s after the backlog = %+v, want its session %s kept", architect, suspended, before.Session)
+	ended := r.d.claim(architect)
+	if ended.Session != before.Session || ended.SessionFile != before.SessionFile {
+		t.Fatalf("%s after the backlog = %+v, want its session %s kept", architect, ended, before.Session)
 	}
-	suspends := 0
+	stops := 0
 	for _, call := range r.rt.Calls()[mark:] {
-		if call.Method == "Suspend" && call.Locator.Claim == architect {
-			suspends++
+		if call.Method == "Stop" && call.Locator.Claim == architect {
+			stops++
 		}
 	}
-	if suspends != 1 {
-		t.Fatalf("the backlog suspended %s's process %d times, want once", architect, suspends)
+	if stops != 1 {
+		t.Fatalf("the backlog stopped %s's process %d times, want once", architect, stops)
 	}
-	r.note("read back: %s is done; %s is %s by %s with its session %s kept, its process suspended once", d, architect, suspended.State, suspended.SuspendedBy, suspended.Session)
+	r.note("read back: %s is done; %s is %s with its session %s kept, its process stopped once", d, architect, ended.State, ended.Session)
 
 	mark = len(r.rt.Calls())
 	if status, failure := r.rerun(r.root, d); status != http.StatusOK {
@@ -759,7 +710,9 @@ func (r *subArchitectLive) register(issue string, role claim.Role, session strin
 	address := r.built.address
 	r.built.mu.Unlock()
 	c := &subArchitectSession{r: r, token: token, issue: issue, session: session, launch: launch.Generation, sh: dialShim(t, address, launch.BootToken)}
-	r.waitClaim(token, "with its shim connected", func(held api.OperatorClaim) bool { return held.State == string(supervise.StateShimConnected) })
+	r.waitClaim(token, "with its shim connected", func(held api.OperatorClaim) bool {
+		return claimHeldIn(held, supervise.StateShimConnected, func() supervise.ClaimState { return storedClaimState(t, r.st.Pool(), token) })
+	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),

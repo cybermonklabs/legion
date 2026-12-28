@@ -11,34 +11,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// testExchangeAudience is the audience production's broker trades a pod's identity at: deployment
-// shared/broker.ExchangeAudience, which the broker sets as BROKER_EXCHANGE_K8S_AUDIENCE
-// (dispatch://INFRA-748's R1) and legion.yaml renders as agent_secrets.exchange_audience.
 const testExchangeAudience = "legion-broker-exchange"
 
-// The two variables a pod's broker clients read to decide which identity the machine proves and
-// where its token is (packages/cipher-client/src/environment.ts, IDENTITY_VAR and
-// MACHINE_TOKEN_FILE_VAR).
 const (
 	identityVariable  = "AGENT_SECRETS_MACHINE_IDENTITY"
 	tokenFileVariable = "AGENT_SECRETS_MACHINE_TOKEN_FILE"
 )
 
-// rootEnrolled is the enrollment an agent_secrets block that names only url and token_file settles
-// on: the loader's default audience, `cipher`, and its default hour (config's
-// TestKubernetesAudienceDefaultsToCipher). The root-enrolled golden pins its pod.
 func rootEnrolled() *AgentSecrets {
 	return &AgentSecrets{URL: testBrokerURL, Audience: "cipher", TokenExpiry: time.Hour}
 }
 
-// exchangeEnrolled is rootEnrolled with the exchange identity turned on.
 func exchangeEnrolled() *AgentSecrets {
 	enrolled := rootEnrolled()
 	enrolled.ExchangeAudience = testExchangeAudience
 	return enrolled
 }
 
-// exchangeTokenVolumes are the pod's volumes that project a ServiceAccount token for audience.
 func exchangeTokenVolumes(pod corev1.PodSpec, audience string) []corev1.Volume {
 	var found []corev1.Volume
 	for _, v := range pod.Volumes {
@@ -51,14 +40,6 @@ func exchangeTokenVolumes(pod corev1.PodSpec, audience string) []corev1.Volume {
 	return found
 }
 
-// An enrolled pod of a deployment that sets agent_secrets.exchange_audience carries an identity the
-// broker's exchange trades for a broker token of its own: a projected token of its ServiceAccount
-// for that audience, an hour long, in a volume of its own, mounted read-only in the container every
-// role of the pod runs in, and each role is told AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and
-// AGENT_SECRETS_MACHINE_TOKEN_FILE naming that token, beside the enrollment it already holds. An
-// issue pod and the project controller's pod both carry it. The root-exchange-identity golden pins
-// the issue pod's Sandbox byte for byte; its start command, which the golden does not hold, is read
-// here for the two variables.
 func TestAnEnrolledPodCarriesAnIdentityItCanTrade(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -112,13 +93,6 @@ func TestAnEnrolledPodCarriesAnIdentityItCanTrade(t *testing.T) {
 	}
 }
 
-// With agent_secrets.exchange_audience unset — every deployment before it — no pod carries an
-// exchange identity and every Sandbox is the one it was before the key existed (R9): each golden
-// of manifestCases, the enrolled root's among them, is byte for byte unchanged, no pod projects a
-// ServiceAccount token for any audience but the enrollment's, and no role is told either variable.
-// A microVM case's metadata endpoint token (workloadIdentityTokenVolume), for the Workload Identity
-// pool's audience, is the endpoint's and no exchange identity
-// (TestAMicroVMPodWithMetadataMountsAProjectedTokenNoRoleSees pins it), so it is passed over.
 func TestNoIdentityWithoutTheKey(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -152,15 +126,6 @@ func TestNoIdentityWithoutTheKey(t *testing.T) {
 	}
 }
 
-// A launch that keeps a pod built before the exchange identity was turned on starts its role as
-// that pod was built: the pod mounts no exchange token, so its role is told neither variable, and
-// trades nothing until the update round replaces the pod — a broker client told a token file that
-// is not there would fail every trade it tries, where one told of no identity keeps the credential
-// it had. The enrollment it does carry it is still told of. PodDrift names the missing token as a
-// drift the round replaces the pod for, and not as one that breaks the pod (R7 of #5285, spec
-// v26): this deployment sets no dispatch_token_broker, so no launch into the pod is refused and
-// its roles keep working under the drift, and a round whose read finds work keeps the pod.
-// TestAKeptPodWithNoTransitionFileWaitsForItsRound holds the one case whose drift breaks the pod.
 func TestAKeptPodWithoutTheExchangeTokenIsToldNoIdentity(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))
@@ -204,10 +169,6 @@ func TestAKeptPodWithoutTheExchangeTokenIsToldNoIdentity(t *testing.T) {
 	}
 }
 
-// exchangeDeployments are the three ways a deployment can stand to the exchange identity: no
-// agent_secrets block, a block that names no exchange_audience — every deployment before the key
-// existed is one of these two — and a block that names one. exchanges is whether the exchange
-// identity's names are Legion's: only in the third.
 var exchangeDeployments = []struct {
 	name         string
 	agentSecrets func() *AgentSecrets
@@ -218,13 +179,6 @@ var exchangeDeployments = []struct {
 	{"exchange_audience set", exchangeEnrolled, true},
 }
 
-// The exchange identity's names — its two variables, its volume (agent-secrets-exchange) and the
-// directory its token is mounted at (/var/run/legion/agent-secrets-exchange) — are Legion's only
-// where the deployment names an exchange audience. A deployment that names none, with no
-// agent_secrets block or with a block that sets no exchange_audience, runs exactly as it did before
-// the key existed (R9): an operator's pod that takes one of them is accepted, and the pod a launch
-// builds carries it as the operator wrote it. A deployment that names an audience refuses that
-// pod, naming the piece of it that collides.
 func TestAnOperatorKeepsTheExchangeNamesWhileTheExchangeIsOff(t *testing.T) {
 	t.Parallel()
 	const operatorVolume = "operator-identity"
@@ -297,11 +251,6 @@ func TestAnOperatorKeepsTheExchangeNamesWhileTheExchangeIsOff(t *testing.T) {
 	}
 }
 
-// A launch spec may set the exchange identity's two variables where the deployment names no
-// exchange audience, as every spec could before the key existed (R9): the runtime tells no role
-// either, so the role is told the spec's value. Where it names one, the runtime tells each role
-// of an enrolled pod both, and a spec setting either is refused as one setting any variable the
-// runtime sets itself (runtime.ValidateSpawnSpec).
 func TestALaunchSpecMayNameTheExchangeVariablesWhileTheExchangeIsOff(t *testing.T) {
 	t.Parallel()
 	for _, deployment := range exchangeDeployments {

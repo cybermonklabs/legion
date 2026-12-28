@@ -31,20 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A planner that exhausts its launch attempts does not hold the issue. The architect receives
-// one worker-died notice with the failure and no held notice. The operator spawned this planner
-// without an entered plan step, so there is no entry to restart and no worker-restarts-stopped
-// notice. The daemon publishes none of these notices to the controller's role topic.
-// The controller acts on failures that the architect escalates.
-//
-// A tree architect whose own launches run out is the case the controller still hears, from an
-// outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
-// registered controller session holds the controller's role live. Here the listener refuses the
-// controller's role topic twice first, as a stream outage answers: only the controller's row
-// retries, so the architect's topic is sent the worker-died once however long the controller's
-// topic keeps failing, and every try carries the one key the controller's subscriber dedupes on.
-// The controller's copy carries the failure record in place of the architect's reason, without
-// the row's routing.
 func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
@@ -143,7 +129,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 
 	held := cfg.Project + "-1"
 	runningTree(held, treelifecycle.AuthorityWorkflow)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: held, Issue: held, Role: claim.RolePlanner, Prompt: "Plan it."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: held, Issue: held, Role: claim.RolePlanner, OldPrompt: "Plan it."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the planner = %d %s, want its one launch refused", status, body)
 	}
 	testwait.Eventually(t, "every notice row of the failure finished and its architect told", func() bool {
@@ -193,7 +179,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
 	listener.refuseFirstOf(controllerTopic, died, 2)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
 	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {

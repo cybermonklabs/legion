@@ -52,7 +52,6 @@ func TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue(t *testing.T) {
 }
 
 func TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey(t *testing.T) {
-	// Not parallel: it changes the whole process's working directory.
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on PATH")
 	}

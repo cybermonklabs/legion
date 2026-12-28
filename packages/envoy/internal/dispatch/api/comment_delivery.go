@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -28,17 +29,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// ResolvedMention binds a canonical mention to the session that owned it when the comment was
-// created: its live holder, or the stopped Legion agent's session the listener said its daemon
-// takes a send to (resolveDeliveryTarget). SessionID is nil when neither was found;
-// attemptSessionID remains internal so legacy message attempts retain their existing session-id
-// representation. redirect is set only on such a stopped agent's session or on a role no live
-// session holds whose project answers (handoffRedirect): it carries the resolution the listener's
-// own answer gave, which the attempt records when the listener refuses the send, and for such a
-// role the role token the delivery is published on, which pins no session.
-// unheldRole is the role token of a Legion role no session holds whose project states no
-// answering (deliveryTarget.unheldRole), which a comment's mention of a role of its own issue is
-// published for (keptForIssueRole).
 type ResolvedMention struct {
 	Target       string
 	Delivery     string
@@ -101,6 +91,7 @@ type resolvedDelivery struct {
 	wanted         contracts.ExpectsReply
 	frame          []byte
 	connectedOnly  bool
+	directSend     *listenerwire.DirectSend
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
@@ -108,6 +99,16 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
+	session := ""
+	if routeRole(d.route) == "" && target.redirect == nil {
+		session = deref(target.SessionID)
+	}
+	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
+	if err != nil {
+		slog.Error("dispatch: filter session delivery audience", "error", err)
+		return sendOutcome{failure: "could not read the receiving session's audience"}
+	}
+	d.frame = frame
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -120,6 +121,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
+	input.DirectSend = d.directSend
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
@@ -517,6 +519,50 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	return event, nil
 }
 
+func (s *server) commentFrameEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
+	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return created, err
+	}
+	mentions, err := s.loadCommentMentions(ctx, q, []string{comment.ID})
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the mentions of comment %s: %w", comment.ID, err)
+	}
+	comment.Mentions = mentions[comment.ID]
+	artifactName, err := s.commentArtifactName(ctx, q, comment)
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the document comment %s is anchored in: %w", comment.ID, err)
+	}
+	owner := ownerOf(comment.IssueKey, comment.ArtifactID)
+	thread := commentThreadTarget{ReplyTo: comment.ReplyTo}
+	var waitingOn string
+	var sessions []string
+	if comment.AskID != nil {
+		if thread, err = s.describeAsk(ctx, q, owner, comment.AskID); err != nil {
+			return model.Event{}, fmt.Errorf("load the ask comment %s is in the thread of: %w", comment.ID, err)
+		}
+		followers, err := asks.Followers(ctx, q, *comment.AskID)
+		if err != nil {
+			return model.Event{}, err
+		}
+		sessions = askSessions(followers, thread.AskAuthorSession, comment.Author)
+		if thread.AskMoved || comment.Turn != nil {
+			waitingOn = thread.waitingOnAfter(comment.Turn)
+		}
+	}
+	payload, err := s.commentEventPayload(ctx, q, &comment, artifactName, thread.eventThread(waitingOn), model.ReferenceChanges{})
+	if err != nil {
+		return model.Event{}, err
+	}
+	payload.AskSessions = sessions
+	event := owner.event("comment.created", comment.Author, payload)
+	event.CreatedAt = comment.CreatedAt
+	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
+		return model.Event{}, err
+	}
+	return event, nil
+}
+
 func commentEventOwner(comment model.Comment) (column, id string) {
 	switch {
 	case comment.IssueKey != nil:
@@ -555,9 +601,8 @@ type createCommentDeliveryInput struct {
 }
 
 func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createCommentDeliveryInput
@@ -566,6 +611,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -634,7 +680,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			return
 		}
 	}
-	created, err := s.loadCommentCreatedEvent(r.Context(), s.deps.Store.Pool, comment)
+	eventID, eventSeq, err := s.loadMentionRetryEvent(r.Context(), s.deps.Store.Pool, comment, target)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -645,7 +691,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
-			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, created, target, claimed)
+			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, target, claimed)
 			return err
 		},
 	); err != nil {
@@ -671,7 +717,7 @@ func intentsOfRetry(committed retriedIntent) []string {
 }
 
 func (s *server) commitMentionRetryIntent(
-	ctx context.Context, tx pgx.Tx, created model.Event, target string, claimed claimedCommentDelivery,
+	ctx context.Context, tx pgx.Tx, eventID *int64, eventSeq int64, target string, claimed claimedCommentDelivery,
 ) (model.CommentDelivery, retriedIntent, error) {
 	attempt := claimed.pending
 	if attempt == nil {
@@ -691,7 +737,7 @@ func (s *server) commitMentionRetryIntent(
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
 		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode),
-	}, &created.ID, int64(created.Seq), claimed.claimedAt)
+	}, eventID, eventSeq, claimed.claimedAt)
 	if err != nil {
 		return model.CommentDelivery{}, retriedIntent{}, err
 	}
@@ -755,10 +801,6 @@ func (s *server) planCommentReply(
 }
 
 func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
-		return
-	}
 	var input commentReplyInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)

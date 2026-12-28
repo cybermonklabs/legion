@@ -1,10 +1,51 @@
+/**
+ *
+ *
+ *
+ */
+
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import { spawnPsql } from "../psql";
+import { spawnPsql, sql } from "../psql";
+import { expect } from "../test";
 import { artifactLiteral } from "./shadow";
 
-export interface GateEvent {
+export const UNSTORED_WATCH_MS = 2_000;
+
+export async function roomAppendsWaiting(artifactId: string): Promise<number> {
+  const waiting = await sql(
+    `select count(distinct l.pid) from pg_locks l
+       join pg_stat_activity a on a.pid = l.pid
+       cross join (select hashtext(${artifactLiteral(artifactId)})::bigint as key) k
+     where l.locktype = 'advisory' and not l.granted and l.objsubid = 1
+       and l.database = (select oid from pg_database where datname = current_database())
+       and l.classid::bigint = (k.key >> 32) & 4294967295
+       and l.objid::bigint = k.key & 4294967295
+       and a.application_name = 'dispatch-room-appends'`
+  );
+  return Number(waiting);
+}
+
+export interface HeldRoomsWait {
+  readonly intervals?: number[];
+  readonly message: string;
+  readonly timeout: number;
+}
+
+export async function receivedWhileHeld<T>(
+  artifactId: string,
+  rooms: number,
+  wait: HeldRoomsWait,
+  received: () => T
+): Promise<T> {
+  await expect.poll(() => roomAppendsWaiting(artifactId), wait).toBeGreaterThanOrEqual(rooms);
+  await sleep(UNSTORED_WATCH_MS);
+  return received();
+}
+
+interface GateEvent {
   readonly at: number;
   readonly what: "started" | "acquired" | "committed" | "rolled back" | "ended" | "failed";
   readonly detail?: string;

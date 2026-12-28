@@ -1,70 +1,5 @@
 //go:build e2e
 
-// The live proof of what a provider error does to a worker's task (dispatch://INFRA-956 R2) and
-// of the operator's hand on the claims it leaves (R3), driven against real Oh My Pi panes under
-// the real daemon. scripts/e2e/provider-error-retry.sh builds this driver with `-tags e2e` and
-// owns the nats-server and the PostgreSQL it runs against.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go),
-// so the proof exercises the real configuration, the real store and its migrations, the real HTTP
-// API, the real claim supervision and its worker stream, and the real workflow. Each worker is a
-// real `omp --mode rpc` under the real `legion worker-shim`, started by localruntime_live_test.go
-// — a pod on a worker image from before dispatch://INFRA-3257 carries no tmux, so the pane is a
-// child process group instead of a window — with this checkout's `@sjawhar/pi-envoy` and
-// `@sjawhar/pi-legion` installed into an Oh My Pi profile of the run's own. The agents register,
-// report ready and take their tasks over the daemon's own routes and stream, as they do in
-// production.
-//
-// What stands in is the model endpoint and nothing else. Three HTTP stand-ins of the test's own
-// answer the panes' provider requests, over the live-proof base this proof shares with the
-// compaction proof — the stand-in, the answers it writes, the overlay writers, liveAgentProof's
-// own reads and the recording log (live_agent_proof_test.go):
-//
-//   - overloaded: every request 529, with `retry-after: 3600`. The header is over the Oh My Pi
-//     client's `maxRetryDelayMs` cap (60 s), which declines the retry and surfaces the original
-//     status untouched (@oh-my-pi/pi-ai src/providers/anthropic-client.ts), so one send is one
-//     request. Without it, the pane retries the same request eleven times over about fifty
-//     seconds whatever `retry.enabled` and `retry.maxRetries` say, which would hide the ladder's
-//     own gaps inside the host's.
-//   - filtered: an OpenAI chat completion that streams text and then ends `finish_reason:
-//     content_filter`, which Oh My Pi reports as the turn error `Provider finish_reason:
-//     content_filter` with no HTTP status at all. The role's chain names one model, so no
-//     fallback is left, and an error that carries no status is one the daemon sends the task
-//     again for.
-//   - malformed: once armed, requests return 400 with an `invalid_request_error` body. The
-//     tester's claim fails without holding the issue. The proof sets launch_failure_limit to 1,
-//     so the first loss of the entered testing step stops automatic restarts for that entry.
-//
-// Each pane's Oh My Pi overlay sets `retry.enabled: false` (PI_CONFIG_FILES, the key an operator's
-// `runtime.tmux.pi_config_files` carries), so the host walks no fallback chain of its own and
-// every failed turn reaches the daemon.
-//
-// How long it takes. The ladder's first ladderWaitedOut rungs are waited out where they are real:
-// 30 s, 60 s and 120 s of wall clock, measured between the daemon's sends. Every rung above them
-// is driven on the daemon's own clock (ladderDriven, ladderClock), because waiting the fourth and
-// fifth out would add twelve minutes and measure the same ladder twice. With the pod's Oh My Pi
-// the whole driver runs in about eight minutes, inside the twenty-minute bound
-// scripts/e2e/lib/live-daemon-proof.sh gives it.
-//
-// What the daemon already holds when it boots. Each issue is seeded holding its tree's admission
-// slot, in a worker phase, with that worker's claim mid-launch and the task that phase's start
-// carried pending on the claim — because a start is one row and carries its task (workflow's
-// StartOrOwe), so a slotted worker holding no task at all is not a state a start leaves. It is
-// the state admission repairs: resumeSlottedWorkers (internal/admit/admit.go) gives any such
-// claim its phase's resume task on the first pass after boot, and a seed with no pending
-// delivery meets that repair before this driver delivers anything of its own, which answers
-// every deliver 409 "a delivery is already pending". A pending delivery of the issue's own
-// generation and phase is what the repair passes over (workflow.StartFor, the delivery's
-// StillWorked), so the seed holds one.
-//
-// The ladder's claim is seeded with the task step 1 measures, and step 1 reads the daemon's own
-// first send of it rather than making one. That also keeps the repair off the planner for the
-// whole run: a provider error takes the task back unconfirmed (supervise's takeBackPending), so
-// it is still worked at every rung and while step 5 leaves the claim stopped. The other two
-// claims are seeded with a warm-up task their stand-in answers (providerStandin.arm), so each is
-// idle and live — a state the repair passes over too — by the time its own step delivers the
-// task that step drives, exactly as those steps always have.
 package daemon
 
 import (
@@ -135,17 +70,12 @@ type providerErrorLive struct {
 	ladderTask               string
 }
 
-// TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive drives the five steps in the
-// order each one's state follows from the last: the ladder a 529 walks, the controller's notice at
-// the sixth turn, a content filter's refusal that carries no status, an error that cannot clear,
-// and the operator's commands over the claims the first and the fourth leave.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newProviderErrorLive(t)
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
-	r.step("step2-the-sixth-turn-in-a-row-tells-the-controller", r.controllerIsTold)
+	r.step("step2-the-sixth-turn-in-a-row-tells-the-architect-and-not-the-controller", r.architectIsTold)
 	r.step("step3-a-content-filter-carries-no-status-and-the-task-goes-again", r.refusalGoesAgain)
 	r.step("step4-a-400-fails-the-claim-without-holding-the-issue", r.cannotClearFails)
 	r.step("step5-the-operator-stops-retries-and-reads-the-claims", r.operatorDrivesTheClaims)
@@ -384,7 +314,7 @@ func (r *providerErrorLive) ladderWalks() {
 	if held.Pending == nil || held.Pending.Task != task {
 		t.Fatalf("%s holds pending %+v, want the task it was given", token, held.Pending)
 	}
-	if held.State == string(supervise.StateFailed) {
+	if claimHeldIn(held, supervise.StateFailed, nil) {
 		t.Fatalf("%s failed while the ladder ran: %+v", token, held)
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
@@ -399,30 +329,23 @@ func (r *providerErrorLive) ladderWalks() {
 		r.stands[overloadedProvider].count(), r.stands[overloadedProvider].requestsHolding(marker))
 }
 
-func (r *providerErrorLive) controllerIsTold() {
+func (r *providerErrorLive) architectIsTold() {
 	t := r.t
-	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
 	var told []listenerPublish
-	r.await("the controller's notice of a run of provider errors", 3*time.Minute, func() bool {
-		told = nil
-		for _, published := range r.notices.acceptedOn(topic) {
-			var payload struct {
-				Kind   string `json:"kind"`
-				Reason string `json:"reason"`
-			}
-			if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-				t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
-			}
-			if payload.Kind == string(record.ProviderErrorsNotice) {
-				published.Payload = payload.Reason
-				told = append(told, published)
-			}
-		}
+	r.await("the architect's notice of a run of provider errors", 3*time.Minute, func() bool {
+		told = r.architectNotices(r.ladder, string(record.ProviderErrorsNotice))
 		return len(told) == 1
 	})
-	r.note("the controller was told once on %s: %q", topic, told[0].Payload)
+	r.note("%s's architect was told once: %q", r.ladder, told[0].Payload)
 	if !strings.Contains(told[0].Payload, strconv.Itoa(ladderSends)+" turns in a row") {
-		t.Fatalf("the controller's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
+		t.Fatalf("the architect's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
+	}
+	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
+	for _, published := range r.notices.acceptedOn(topic) {
+		if kind, _ := decodeNotice(t, published.Payload); kind == string(record.ProviderErrorsNotice) {
+			t.Fatalf("the controller was told of a run of provider errors on %s: %q; a provider outage sends the controller no notice",
+				topic, published.Payload)
+		}
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
 		t.Fatalf("%s was held by the run of provider errors: %+v", r.ladder, issue)
@@ -526,7 +449,7 @@ func (r *providerErrorLive) cannotClearFails() {
 	var failed api.OperatorClaim
 	r.await("the claim to fail", 4*time.Minute, func() bool {
 		failed = r.claim(token)
-		return failed.State == string(supervise.StateFailed)
+		return claimHeldIn(failed, supervise.StateFailed, nil)
 	})
 	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError ||
 		failed.Pending == nil || failed.Pending.ID != errored.Attrs["delivery"] || failed.Pending.Task != task {
@@ -566,7 +489,7 @@ func (r *providerErrorLive) cannotClearFails() {
 		!strings.Contains(stopped[0].Reason, wantStop) {
 		t.Fatalf("the architect got worker-restarts-stopped %+v, want one for testing naming %q", stopped, wantStop)
 	}
-	if got := len(r.rt.LaunchesOf(token)); got != launches || r.claim(token).State != string(supervise.StateFailed) {
+	if got := len(r.rt.LaunchesOf(token)); got != launches || !claimHeldIn(r.claim(token), supervise.StateFailed, nil) {
 		t.Fatalf("%s did not stay failed without another launch: had %d launches, now %d", token, launches, got)
 	}
 	r.requireTesterEntry(token)
@@ -599,7 +522,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	r.note("`legion claims stop` on %s, which is %s in session %s", planner, before.State, before.Session)
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return r.claim(planner).State == string(supervise.StateRetired)
+		return claimHeldIn(r.claim(planner), supervise.StateQueued, nil)
 	})
 	r.note("`legion claims list` now reads:\n%s", indentOutput(r.legionClaims("list")))
 
@@ -619,7 +542,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 
 	failing := r.token(r.failing, claim.RoleTester)
 	stale := r.claim(failing)
-	if stale.State != string(supervise.StateFailed) {
+	if !claimHeldIn(stale, supervise.StateFailed, nil) {
 		t.Fatalf("%s was %s before the retry, want it still failed at the restart limit", failing, stale.State)
 	}
 	stand := r.stands[malformedProvider]
@@ -645,8 +568,8 @@ func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) {
 	r.await(string(token)+" to run in a session of its own", paneReady, func() bool {
 		now = r.claim(token)
 		return now.Session != "" && now.Session != old &&
-			(now.State == string(supervise.StateReady) || now.State == string(supervise.StateIdle) ||
-				now.State == string(supervise.StateWorking))
+			(claimHeldIn(now, supervise.StateReady, nil) || claimHeldIn(now, supervise.StateIdle, nil) ||
+				claimHeldIn(now, supervise.StateWorking, nil))
 	})
 	launches := r.rt.LaunchesOf(token)
 	last := launches[len(launches)-1]
@@ -676,7 +599,7 @@ func (r *providerErrorLive) awaitWarmedUp(issue string) {
 	token := r.token(seeded.key, seeded.role)
 	r.await(string(token)+" to answer the warm-up task its start left pending", paneReady, func() bool {
 		held := r.claim(token)
-		return held.Pending == nil && held.State != string(supervise.StateWorking)
+		return held.Pending == nil && !held.InTurn
 	})
 	if got := r.stands[seeded.provider].requestsHolding(seeded.marker); got == 0 {
 		r.t.Fatalf("the %s stand-in answered no request carrying %s's warm-up task", seeded.provider, token)

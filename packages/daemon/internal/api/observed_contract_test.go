@@ -36,13 +36,13 @@ func observedMembers(t *testing.T, body []byte) map[string]any {
 			member["slot"] = map[string]any{"index": slot["index"]}
 		}
 		if architect, carried := issue["architect"].(map[string]any); carried {
-			member["architect"] = map[string]any{"state": architect["state"]}
+			member["architect"] = observedClaimMembers(architect)
 		}
 		if workers, carried := issue["workers"].(map[string]any); carried && len(workers) > 0 {
 			observed := map[string]any{}
 			for role, worker := range workers {
 				claim := worker.(map[string]any)["claim"].(map[string]any)
-				observed[role] = map[string]any{"claim": map[string]any{"state": claim["state"]}}
+				observed[role] = map[string]any{"claim": observedClaimMembers(claim)}
 			}
 			member["workers"] = observed
 		}
@@ -56,6 +56,14 @@ func observedMembers(t *testing.T, body []byte) map[string]any {
 	}
 }
 
+func observedClaimMembers(view map[string]any) map[string]any {
+	member := map[string]any{"state": view["state"]}
+	if inTurn, carried := view["inTurn"]; carried {
+		member["inTurn"] = inTurn
+	}
+	return member
+}
+
 func observedPart(state State) State {
 	issues := make(map[string]Issue, len(state.Issues))
 	for key, whole := range state.Issues {
@@ -64,12 +72,12 @@ func observedPart(state State) State {
 			issue.Slot = &SlotView{Index: whole.Slot.Index}
 		}
 		if whole.Architect != nil {
-			issue.Architect = &ClaimView{State: whole.Architect.State}
+			issue.Architect = new(observedClaimPart(*whole.Architect))
 		}
 		if len(whole.Workers) > 0 {
 			issue.Workers = make(map[claim.Role]PhaseView, len(whole.Workers))
 			for role, worker := range whole.Workers {
-				issue.Workers[role] = PhaseView{Claim: ClaimView{State: worker.Claim.State}}
+				issue.Workers[role] = PhaseView{Claim: observedClaimPart(worker.Claim)}
 			}
 		}
 		issues[key] = issue
@@ -79,18 +87,10 @@ func observedPart(state State) State {
 	return State{Daemon: state.Daemon, Settings: state.Settings, Admission: admission, Issues: issues}
 }
 
-// The observed view follows the whole state's rule (stateSeqContract's entry, shaping.go's
-// observedFor): at every contract this daemon answers, the view's daemon block, settings,
-// admission block and each issue's observed members are the whole state's at that same contract,
-// whether the caller states its contract or the claims of its pod record it. So an older contract
-// keeps its narrowing in both bodies: a caller below entryNumber(stateSeqContract) reads no
-// `stateSeq`, `stateId` or `stateRun` in either, a caller below treeContract no `admission.trees`
-// and no issue's `tree`, and a caller below heldContract no `admission.held`.
-//
-// Each state fixture of the shape gate (stateFixtures) is served by one daemon whose observed read
-// answers the part of that state the view carries (observedPart), and both routes are asked by the
-// same caller at the same contract. The whole body is the reference: its members are read from its
-// own JSON (observedMembers), not from the view's Go value.
+func observedClaimPart(view ClaimView) ClaimView {
+	return ClaimView{State: view.State, InTurn: view.InTurn, stored: view.stored}
+}
+
 func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
 	t.Parallel()
 	var seqHeld, seqServed, treesHeld int

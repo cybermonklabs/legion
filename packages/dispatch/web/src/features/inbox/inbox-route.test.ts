@@ -93,14 +93,14 @@ test("the inbox's selected item carries a thread as well as an ask", () => {
 
 test("the inbox's view and filters round-trip and leave their defaults out of the address", () => {
   const route = {
-    filters: { priority: ["P0", "none"], type: ["comment", "agent"] },
+    filters: { priority: ["P0", "none"], type: ["reply", "approval"] },
     group: "waiting-on",
     sort: "urgency",
     show: "done",
   } as const;
   const path = buildInboxPath(route);
   expect(path).toBe(
-    "/?show=done&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=comment%2Cagent"
+    "/?show=done&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Capproval"
   );
   expect(parseInboxSearch(path.slice(1))).toEqual(route);
 
@@ -158,15 +158,19 @@ test("`answered_by` is read and written in Done alone, its two words in the orde
   expect(parseInboxSearch(buildInboxPath(route).slice(1))).toEqual(route);
 });
 
-test("an address carrying the old Reply type opens the list narrowed to Comment and Message", () => {
-  expect(parseInboxSearch("?type=reply")).toEqual({ filters: { type: ["comment", "message"] } });
-  expect(parseInboxSearch("?type=reply,agent")).toEqual({
-    filters: { type: ["comment", "message", "agent"] },
+test.each(["reply", "comment", "message", "agent"])(
+  "an address carrying type=%s selects Threads and writes type=reply",
+  (type) => {
+    const route = parseInboxSearch(`?type=${type}`);
+    expect(route).toEqual({ filters: { type: ["reply"] } });
+    expect(buildInboxPath(route)).toBe("/?type=reply");
+  }
+);
+
+test("Threads aliases deduplicate across comma lists and repeated type parameters", () => {
+  expect(parseInboxSearch("?type=comment,approval&type=message,reply,agent")).toEqual({
+    filters: { type: ["reply", "approval"] },
   });
-  expect(parseInboxSearch("?type=message&type=reply")).toEqual({
-    filters: { type: ["message", "comment"] },
-  });
-  expect(buildInboxPath(parseInboxSearch("?type=reply"))).toBe("/?type=comment%2Cmessage");
 });
 
 test("the inbox's search text round-trips in the address and is absent when empty", () => {

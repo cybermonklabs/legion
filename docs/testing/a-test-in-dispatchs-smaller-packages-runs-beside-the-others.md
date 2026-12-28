@@ -19,8 +19,9 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
 Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
-In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens` (`hold_test.go`), which stays serial for its span of real time:
-Go resumes no parallel top-level test until every serial one has run.
+In textversions, the startup and idle tests run beside the others.
+They use `synctest` to advance time while the server has not started or the fill has no work.
+Only tests that ask for a filled template build one.
 Each of these `storetest` harnesses has found or made the template the tests clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
 
 `internal/dispatch/refs` follows the same rule and runs 4 at once through the same `storetest.SetDefaultParallel`.
@@ -43,7 +44,7 @@ A test there that starts Dispatch processes holds one process slot for each (`di
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
-Under Bazel, `dispatch_checkout_builds_test` gives it the overlaid binary one cached action built (`packages/envoy/cmd/dispatch/checkout_builds.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` the binary that action stamped and the commit it stamped it with, so neither test runs a go command there.
+Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` a stamped binary and the commit it is stamped with, so neither test runs a go command there.
 `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
 `TestMergeGroupCancelInTwoDispatchProcesses` builds a linker-stamped Dispatch binary of its own.
 `TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
@@ -57,7 +58,6 @@ Each test takes its binary from `cmdtest`'s memo, waits there for a build still 
 
 `TestMain` also starts cached generation of the two GitHub Apps' signing keys (`groupCancelKeyPair`) when `TestMergeGroupCancelInTwoDispatchProcesses`, `TestMergeGroupCancelDisabledMakesNoCalls` or `TestMergeGroupCancelOffWithoutThePrimaryAppKey` is selected.
 Each test reads the same memo's keys and generation error, but keeps its own GitHub stand-in, clients and mutable state.
-`storetest.MainEager` makes `issueSessionsBootTemplate`, the filled template of `TestDispatchBootFillsIssueSessionsBeforeItStartsAReader`, before the tests run.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:
 the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts' `githubEventKinds`).

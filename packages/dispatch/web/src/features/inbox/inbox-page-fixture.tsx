@@ -11,6 +11,7 @@ import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } fro
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
+import { PageReadTogether } from "../refs/reference-reads-together";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { READING_PANE_QUERY } from "../shell/useDialog";
@@ -101,6 +102,7 @@ export function renderInbox(
     commits,
     main = false,
     pane = true,
+    pageReads = false,
     runtime,
   }: {
     beside?: ReactNode;
@@ -108,6 +110,7 @@ export function renderInbox(
     commits?: Commits<null>;
     main?: boolean;
     pane?: boolean;
+    pageReads?: boolean;
     runtime?: DocumentRuntimeValue;
   } = {}
 ) {
@@ -125,13 +128,14 @@ export function renderInbox(
   ) : (
     page
   );
-  const inbox = (
+  const content = (
     <KeymapProvider>
       <RouteProbe />
       {beside}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
     </KeymapProvider>
   );
+  const inbox = pageReads ? <PageReadTogether page="/">{content}</PageReadTogether> : content;
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
@@ -232,7 +236,6 @@ export function address(): string {
   return screen.getByTestId("location").textContent ?? "";
 }
 
-/** Whether the focus is on the Change answer of the ask's card in the reading column. */
 export function onChangeAnswer(): boolean {
   const focused = document.activeElement;
   return (
@@ -304,7 +307,6 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   };
 }
 
-/** The mark of the row `id` names, as the list draws it now. */
 export function markOf(id: string): HTMLElement {
   const mark = document.querySelector<HTMLElement>(
     `[data-inbox-row="${id}"] input[type="checkbox"]`
@@ -313,13 +315,10 @@ export function markOf(id: string): HTMLElement {
   return mark;
 }
 
-/** Who the filter's popover lists: `GET /users`, read on its first open. */
 export function mockPeople() {
   return spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }, { login: "bob" }]);
 }
 
-/** Hands the question of the card under `scope` to `login`, from the card's split-button menu
- *  and the people picker it opens (`PeoplePicker`). */
 export async function handOnFromMenu(
   user: UserEvent,
   scope: HTMLElement,

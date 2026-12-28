@@ -7,12 +7,8 @@ import (
 	"time"
 )
 
-// Fields 3..52 of a real `/proc/<pid>/stat` line for a shell; field 22 (starttime) is 1234567
-// (proc-stat.test.ts:4-6).
 const statTail = "S 1 4242 4242 0 -1 4194560 812 0 0 0 3 1 0 0 20 0 1 0 1234567 8912896 486 18446744073709551615 1 1 0 0 0 0 0 0 65536 1 0 0 17 3 0 0 0 0 0 0 0 0 0 0 0 0 0"
 
-// Field 22, counted only after the last `)`, since comm may hold spaces and parentheses
-// (proc-stat.ts:1-28, proc-stat.test.ts:8-28).
 func TestParseProcStatStartTicks(t *testing.T) {
 	t.Parallel()
 	for _, line := range []string{
@@ -42,11 +38,8 @@ func TestParseProcStatStartTicks(t *testing.T) {
 	}
 }
 
-// One window, three panes: the architect's first, then two split-in workers (tmux.test.ts:18).
 const listing = "%1531 2363427\n%1533 3003090\n%1534 446716\n"
 
-// lookupPane's three verdicts over a `list-panes -t` listing (tmux.ts:386-433,
-// tmux.test.ts:62-126): the pane's own row, absent only on proof, and failed on anything else.
 func TestReadPaneLookup(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -60,8 +53,6 @@ func TestReadPaneLookup(t *testing.T) {
 		{"can't find pane", "%1533", result{stderr: "can't find pane: %1533", exitCode: 1}, paneLookup{status: paneAbsent}},
 		{"no server behind the socket", "%1533", result{stderr: "no server running on /tmp/tmux-1000/legion-omp", exitCode: 1}, paneLookup{status: paneAbsent}},
 		{"a socket never created", "%1533", result{stderr: "error connecting to /tmp/tmux-1000/legion-omp (No such file or directory)", exitCode: 1}, paneLookup{status: paneAbsent}},
-		// tmux's third way of saying the server is gone: it exited while this client's command
-		// ran, which is what a release of the last pane does to a probe just behind it.
 		{"the server exited under the client", "%1533", result{stderr: "server exited unexpectedly", exitCode: 1}, paneLookup{status: paneAbsent}},
 		{
 			"any other exit proves nothing", "%1533",
@@ -99,7 +90,6 @@ func TestReadPaneLookup(t *testing.T) {
 	}
 }
 
-// What an operator reads for each way a pane fails verification (runtime-tmux.ts:189-211).
 func TestDescribeVerdict(t *testing.T) {
 	t.Parallel()
 	recorded := incarnation{pid: 4242, ticks: 1234567}
@@ -121,8 +111,6 @@ func TestDescribeVerdict(t *testing.T) {
 	}
 }
 
-// An incarnation is "<pane pid>:<start ticks>" (runtime.TmuxLocator); anything else names a
-// locator nothing can be acted on.
 func TestIncarnationRoundTrip(t *testing.T) {
 	t.Parallel()
 	inc, err := parseIncarnation("4242:1234567")

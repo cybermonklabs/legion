@@ -53,6 +53,9 @@ func (c *countedLogins) Login(r *http.Request) (string, error) {
 	return c.Identity.Login(r)
 }
 
+// A document socket served with a caller in the request (WithSocketCaller) takes that caller,
+// even when the header names bob, a person the service's header identity would resolve. The identity
+// Controls: a resolveSocketCaller that asks the identity before it reads the handed caller registers bob
 func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 	t.Parallel()
 	newCountingService := func(t *testing.T) (*Service, string, *countedLogins) {
@@ -71,6 +74,7 @@ func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 		scope  string
 	}{
 		{name: "a session handed on an open issue's document", caller: SocketCaller{Actor: tokenSession()}, scope: "readonly"},
+		{name: "a read-only person handed on an open issue's document", caller: SocketCaller{Actor: PersonCaller("carol").Actor, ReadOnly: true}, scope: "readonly"},
 		{name: "a person handed on an open issue's document", caller: PersonCaller("carol"), scope: "read-write"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -128,6 +132,7 @@ func TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage(t *testing.T) {
 		scope  string
 	}{
 		{name: "a session on an open issue's document", caller: SocketCaller{Actor: tokenSessionOf("session-00000000000000a1")}, scope: "readonly"},
+		{name: "a read-only person on an open issue's document", caller: SocketCaller{Actor: PersonCaller("carol").Actor, ReadOnly: true}, scope: "readonly"},
 		{name: "a person on a closed issue's document", caller: PersonCaller("carol"), closed: true, scope: "readonly"},
 		{name: "a person on an open issue's document", caller: PersonCaller("carol"), scope: "read-write"},
 	} {

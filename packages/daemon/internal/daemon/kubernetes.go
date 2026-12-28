@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -74,22 +75,11 @@ func readSandbox(cfg config.Config, project string, credential sandbox.DispatchC
 	return sandboxReads{client: rc, opts: opts}, nil
 }
 
-// PluginsFromFile and PluginsFromBinary name ResolvedPlugins' source: the file's
-// `runtime.kubernetes.plugins`, or the release binary's linked pair (cmd/legion's
-// piLegionVersion/piEnvoyVersion, applyLinkedPlugins).
 const (
 	PluginsFromFile   = "legion.yaml"
 	PluginsFromBinary = "binary"
 )
 
-// ResolvedPlugins is the plugin pair this Kubernetes daemon installs for a stale-plugin relaunch
-// (LEGION-164), and where it came from: the file's `runtime.kubernetes.plugins` when the file sets
-// one (PluginsFromFile), else the binary's linked pair when main filled cfg.Runtime.Kubernetes.Plugins
-// from it (cmd/legion's piLegionVersion/piEnvoyVersion, PluginsFromBinary field true; PluginsFromBinary
-// source), else nil pair and "" source — the daemon knows no plugin versions, and every stale claim is
-// recorded and reported, never relaunched or refused (supervise.Deps.PluginRelaunchable false). Nil
-// under tmux, whose pane always resumes on the plugin installed on the daemon's host. `legion
-// config check` and the boot log both read this.
 func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
 	k := cfg.Runtime.Kubernetes
 	if k == nil || k.Plugins == nil {
@@ -104,11 +94,6 @@ func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
 
 const probeBudgetMargin = 60 * time.Second
 
-// ProbeBudget is how long the image probe's one attempt waits for its pod (ImageProbe.Budget):
-// slow_command_timeout_seconds, or, when worker_boot_timeout_seconds plus probeBudgetMargin is
-// larger, that instead — derived true in the second case. sandboxBootOf (a booting daemon) and
-// probeBoot (`legion probe-boot`) both build their ImageProbe through imageProbe, so both carry
-// the same derived budget.
 func ProbeBudget(cfg config.Config) (budget time.Duration, derived bool) {
 	if bound := cfg.WorkerBootTimeout + probeBudgetMargin; bound > cfg.SlowCommandTimeout {
 		return bound, true
@@ -116,10 +101,6 @@ func ProbeBudget(cfg config.Config) (budget time.Duration, derived bool) {
 	return cfg.SlowCommandTimeout, false
 }
 
-// ProbeBudgetLine is the plain line `legion config check` prints under
-// `runtime: kubernetes` when ProbeBudget's bound exceeds slow_command_timeout_seconds: how long
-// each attempt now waits, and which keys pushed it there. "", false when the bound is
-// slow_command_timeout_seconds itself.
 func ProbeBudgetLine(cfg config.Config) (line string, derived bool) {
 	budget, derived := ProbeBudget(cfg)
 	if !derived {
@@ -170,8 +151,6 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
-	opts.PauseStopCovers = p.launchRounds.stopCovers
-	opts.PauseStopKept = p.launchRounds.kept
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
 	if o.editSandboxOptions != nil {
@@ -190,12 +169,22 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		}
 		return nil
 	}
+	verdictFile, _ := envValue(o.environment(), bootProbeVerdictFile)
 	p.probe = func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error) {
 		sandboxed, ok := rt.(*sandbox.Runtime)
 		if !ok {
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
-		return sandboxed.ProbeImage(ctx, boot.probe)
+		live := func() (bootprobe.ImageReport, error) { return sandboxed.ProbeImage(ctx, boot.probe) }
+		if verdictFile == "" {
+			return live()
+		}
+		digest, err := sandboxed.ProbeInputDigest(boot.probe)
+		if err != nil {
+			reads.opts.Log.Warn("daemon: running the worker image probe; could not fingerprint the rendered probe", "error", err)
+			return live()
+		}
+		return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, live)
 	}
 	if o.probe != nil {
 		p.probe = o.probe
@@ -305,6 +294,9 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if err != nil {
 		return sandbox.Options{}, err
 	}
+	if sandboxed.Virtual != nil {
+		sandboxed.Virtual.MetadataDenialLabel, _ = lookup(sandbox.MetadataDenialLabelVariable)
+	}
 	var volumeTrim *shimwire.LauncherVolumeTrim
 	if t := k.VolumeTrim; t.Enabled {
 		volumeTrim = &shimwire.LauncherVolumeTrim{
@@ -312,43 +304,44 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
+	plugins, _ := ResolvedPlugins(cfg)
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, DispatchProject: cfg.Project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
 		Sandbox:    sandboxed,
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
-		Dispatch:                credential,
-		ListenerBroker:          cfg.ListenerPresentsBrokerToken(),
-		NATSURLs:                cfg.NatsURLs,
-		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
-		Tools:                   workerImageTools,
-		Pod:                     sandbox.Pod(k.Pod),
-		RoleConfigFiles:         cfg.RoleConfigFiles,
-		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
-		LaunchSecrets:           launchSecretNames(cfg, lookup),
-		ProvidersSecrets:        providersSecrets(cfg, lookup),
-		SessionStore:            k.SessionStore,
-		CaptureSessionEvidence:  k.CaptureSessionEvidence,
-		Setup:                   k.Setup,
-		TestPostgres:            k.TestPostgres,
-		TestPostgresDisk:        testPostgresDisk,
-		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),
-		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
-		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:        cfg.LeakCheck,
-		PrepushRepositories:     cfg.PrepushRepositories,
-		Contracts:               sandboxContracts(),
-		BootTimeout:             cfg.WorkerBootTimeout,
-		RegistrationIntervals:   cfg.WorkerBootRegistrationDeadlineIntervals,
-		BusyBackoff:             busyBackoffFirst,
-		TerminationGrace:        cfg.WorkerStopTimeout,
-		ProbeInterval:           cfg.ProbeInterval,
-		SlowCommandTimeout:      cfg.SlowCommandTimeout,
-		AgentSecrets:            agentSecrets,
-		RepositoryCache:         cache,
-		VolumeTrim:              volumeTrim,
-		Log:                     log,
+		Dispatch:               credential,
+		ListenerBroker:         cfg.ListenerPresentsBrokerToken(),
+		NATSURLs:               cfg.NatsURLs,
+		Tools:                  workerImageTools,
+		Pod:                    sandbox.Pod(k.Pod),
+		RoleConfigFiles:        cfg.RoleConfigFiles,
+		ProviderKeys:           providerSecretKeys(cfg.ProviderKeys),
+		LaunchSecrets:          launchSecretNames(cfg, lookup),
+		ProvidersSecrets:       providersSecrets(cfg, lookup),
+		SessionStore:           k.SessionStore,
+		CaptureSessionEvidence: k.CaptureSessionEvidence,
+		Setup:                  k.Setup,
+		Plugins:                plugins,
+		TestPostgres:           k.TestPostgres,
+		TestPostgresDisk:       testPostgresDisk,
+		MemoryGuard:            launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		IssuePodsActPercentSet: k.MemoryGuard.IssuePodsActPercentSet,
+		ControllerMemoryGuard:  launcherMemoryGuard(k.MemoryGuard.ControllerPod),
+		LeakCheckSetting:       cfg.LeakCheck,
+		PrepushRepositories:    cfg.PrepushRepositories,
+		Contracts:              sandboxContracts(),
+		BootTimeout:            cfg.WorkerBootTimeout,
+		RegistrationIntervals:  cfg.WorkerBootRegistrationDeadlineIntervals,
+		BusyBackoff:            busyBackoffFirst,
+		TerminationGrace:       cfg.WorkerStopTimeout,
+		ProbeInterval:          cfg.ProbeInterval,
+		SlowCommandTimeout:     cfg.SlowCommandTimeout,
+		AgentSecrets:           agentSecrets,
+		RepositoryCache:        cache,
+		VolumeTrim:             volumeTrim,
+		Log:                    log,
 	}
 	opts.RetireProjectRulesConfigMap, _ = lookup("LEGION_RETIRE_PROJECT_RULES_CONFIGMAP")
 	if value, ok := lookup("LEGION_RETIRE_PROJECT_RULES_APPLY"); ok {
@@ -364,7 +357,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(), SHA256ReviewHeads: api.DaemonAPISHA256ReviewHeads(),
 		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
 
@@ -385,8 +378,14 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
 			KeepVolume: m.KeepVolume,
 		}
+		if work := m.BlockWork; work != nil {
+			settled.MicroVM.BlockWork = &sandbox.BlockWork{Image: work.Image, WorkerImage: work.WorkerImage, Issues: work.Issues}
+		}
 		if endpoint := m.Metadata; endpoint != nil {
-			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
+			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{
+				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
+				ServiceAccount: endpoint.ServiceAccount,
+			}
 		}
 	}
 	if v := c.Virtual; v != nil {
@@ -395,7 +394,7 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 			return sandbox.SandboxConfig{}, fmt.Errorf("runtime.kubernetes.sandbox.virtual.disk_size: %w", err)
 		}
 		settled.Virtual = &sandbox.Virtual{Issues: v.Issues, Repositories: v.Repositories, DiskSize: size,
-			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache}
+			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache, WarmPool: v.WarmPool}
 	}
 	return settled, nil
 }
@@ -655,9 +654,9 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 
 func implementLeases(opts *sandbox.Options, apps appauth.Tokens, serving func(ghrepo.Repository) ghrepo.Repository) error {
 	tokens := newImplementTokens(apps, serving)
-	originTips, err := workspace.NewOriginTips(workspace.GitOrigin{Base: opts.GitBaseURL}, opts.GitCA, tokens.Token)
+	originTips, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: opts.GitBaseURL}, opts.GitCA, tokens.Token)
 	if err != nil {
-		return fmt.Errorf("the reader of origin's branches and tags: %w", err)
+		return fmt.Errorf("the reader of origin's refs: %w", err)
 	}
 	opts.Tokens, opts.OriginTips = tokens, originTips
 	return nil

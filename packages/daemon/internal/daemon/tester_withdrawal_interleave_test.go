@@ -29,12 +29,12 @@ type inFlightBoard struct {
 	during func()
 }
 
-func (d *inFlightBoard) UploadArtifactOver(ctx context.Context, key, name, content, token string) (string, error) {
+func (d *inFlightBoard) UploadArtifactOver(ctx context.Context, key, name, content string, over dispatch.DocumentToken) (string, error) {
 	if during := d.during; during != nil {
 		d.during = nil
 		testwait.Returns(d.t, "the change made during the upload", during)
 	}
-	return d.closeWaitBoard.UploadArtifactOver(ctx, key, name, content, token)
+	return d.closeWaitBoard.UploadArtifactOver(ctx, key, name, content, over)
 }
 
 func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *testing.T) {

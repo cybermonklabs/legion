@@ -30,47 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// INFRA-225's proof that the daemon itself, and not only its handlers under a unit test, passes a
-// blocked issue over: the real Dispatch server with its events on, a real Postgres, a real NATS,
-// and a real daemon process-in-process reading Dispatch's events off that bus. Everything the
-// test does to Dispatch it does through Dispatch's own API — the issues, their `blocked_by`
-// links, and every close — so every decision below is reached from an event the daemon consumed,
-// never from a fact or a row the test wrote.
-//
-// It drives the ten things the feature promises, in one run over one tree of issues, because
-// each step is the state the next one starts from:
-//
-//  1. a blocked root is passed over while a slot stands free, and the roots nothing blocks take
-//     the slots instead;
-//  2. that root is admitted when its blocker closes — and, as the negative control the step
-//     carries, not when the blocker is merely moved to backlog, which stops an issue without
-//     finishing it;
-//  3. a blocker linked to a root already in its slot holds that root's own first phase and
-//     nothing before it: the root keeps its row while its design gate is closed, since its
-//     architect is writing the design, and once the gate opens it gives the row back, is named
-//     blocked by that issue, and takes the row again and starts its planning when the issue
-//     closes;
-//  4. a child released through release_children is held, the answer naming the issue it waits on,
-//     and starts when that issue closes, the architect above it (here its tree's) told so by a
-//     child-status notice naming the issue it waited on; and a child released out of backlog is
-//     recorded by the release's own todo write, held at admitted and named blocked on that same
-//     issue as the answer says, while an unblocked one released beside it is started by its
-//     release, and the todo events of those writes, when the daemon's consumer delivers them,
-//     change nothing;
-//  5. a waiting root a person moves to backlog and back to todo is still checked, since only a tree
-//     that ran starts again when Legion takes it back, and is admitted when its blocker closes;
-//  6. a root waiting on an issue Legion keeps no record of and nobody handed to it is admitted by
-//     that issue's closing event alone, not by the controller tick that follows;
-//  7. a held child whose blocked-by links a person takes off starts, and the architect above it
-//     (here its tree's) is told by a child-status notice that it reached the front of the waiting
-//     line;
-//  8. a child that ran in its tree's earlier run and comes to Legion as a root of its own once
-//     that tree finishes is checked like any other root — one set back to todo and held in its
-//     tree before the tree closed, and one closed and set back to todo after;
-//  9. a tree that ran, taken back after its linger, is admitted at once whatever its links say,
-//     beside the two roots of step 8 its blocker still holds: the check exempts the tree Legion
-//     takes back and nothing else, so step 8 cannot pass by checking everything;
-//  10. the roots of step 8 are admitted when that blocker closes.
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)

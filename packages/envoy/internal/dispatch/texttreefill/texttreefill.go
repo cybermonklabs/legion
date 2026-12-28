@@ -1,6 +1,7 @@
 package texttreefill
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -211,10 +212,11 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string) {
+func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string, interval time.Duration) {
+	interval = cmp.Or(interval, fillPeriod)
 	ctx = poolguard.WithTransactionTracking(ctx)
 	pace := newPacer(clock.Real(), slog.Default())
-	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
+	duty.RunLeased(ctx, leases, fillLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		pass(ctx, pool, pace, commit)
 	})
 }

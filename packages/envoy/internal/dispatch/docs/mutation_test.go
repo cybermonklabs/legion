@@ -76,7 +76,7 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
 		}},
 		{"SetAskBlockText", func() error {
-			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice)
+			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice, nil)
 			return err
 		}},
 	} {
@@ -790,16 +790,7 @@ func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
 
 func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -827,6 +818,9 @@ func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T)
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit snapshot: %v", err)
+	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
+		t.Errorf("snapshot %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", snapshot.Version.Number, notice.lastEditor, named)
 	}
 
 	service.afterCaptureAuthorsTake = nil
@@ -1226,5 +1220,39 @@ func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
 	var typeErr *json.UnmarshalTypeError
 	if !errors.As(err, &typeErr) || err.Error() != "decode version authors: "+typeErr.Error() || !reflect.DeepEqual(version, model.Version{}) {
 		t.Errorf("VersionOf of authors that are no list = %#v, %v, want no version and the decode's error after %q", version, err, "decode version authors: ")
+	}
+}
+
+func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const plan = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	artifactID := createDocument(t, database, plan)
+	service := newTestServiceOn(t, database)
+	tree, err := pmdoc.Parse(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		ledger := ledgerFrom(ctx)
+		for range 2 {
+			if _, err := ledger.QueueVersion(ctx, artifactID, plan, []model.Actor{alice}, nil, pmdoc.DocumentSince(tree)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write versions 2 and 3 in one write: %v", err)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select jsonb_object_agg(v.number, f.task_run_starts is null)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number > 1`, artifactID).Scan(&stored); err != nil {
+		t.Fatalf("read the stored task run starts: %v", err)
+	}
+	if want := `{"2": true, "3": true}`; stored != want {
+		t.Errorf("task run starts by version = %s, want %s: a version after one with no stored starts stores none, also when the same write queued that version", stored, want)
 	}
 }

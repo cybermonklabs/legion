@@ -353,7 +353,6 @@ func TestTheRelayDirectoryIsRemovedWhenTheCallEnds(t *testing.T) {
 }
 
 func TestTheRelayDoesNotReadTheCallersProxyWhenTheChildHasNone(t *testing.T) {
-	// Not parallel: t.Setenv changes the process's proxy variables.
 	t.Setenv("HTTPS_PROXY", "http://caller-proxy.invalid:3128")
 	t.Setenv("https_proxy", "http://caller-proxy.invalid:3128")
 	transport, err := ghRelayTransport(nil)

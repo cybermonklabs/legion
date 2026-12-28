@@ -44,6 +44,7 @@ const report: MergeBotStagingsV2 = {
           run: 41,
           run_url: "https://github.com/acme/widgets/actions/runs/41",
           retry: [],
+          base_runs: [],
         },
         {
           n: 2,
@@ -54,6 +55,7 @@ const report: MergeBotStagingsV2 = {
           run: 0,
           run_url: "",
           retry: [],
+          base_runs: [],
         },
       ],
       cancels: [{ work: "shard (1)", count: 1 }],

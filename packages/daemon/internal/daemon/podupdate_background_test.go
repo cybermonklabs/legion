@@ -295,7 +295,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
-	rig.suspendBy(claim.RoleTester, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleTester)
 	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
 		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
@@ -350,6 +350,9 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	}
 	if reason := fmt.Sprint(refusals[0]["reason"]); !strings.Contains(reason, string(claim.RoleImplementer)) || !strings.Contains(reason, "async-job") {
 		t.Errorf("the refusal's reason is %q, want it to name the implementer and the async job its report names", reason)
+	}
+	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 0 {
+		t.Errorf("the replacement was logged %+v with its refusal, want none: the refusal was the replacement's one outcome", replaced)
 	}
 
 	rig.clock.advance(time.Minute)
@@ -424,7 +427,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 
 	group := rig.snapshot()
 	read := rig.claimOf(claim.RoleImplementer).Generation
-	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleImplementer)
 	rig.resumeInPod(claim.RoleImplementer)
 	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.Generation <= read || c.UpdateSignalledAt == nil {
@@ -538,5 +541,27 @@ func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 		if !at.Before(podUpdateBound) {
 			t.Fatalf("the replacement was made at %s, want it before the bound %s: the store said that nothing runs", at, podUpdateBound)
 		}
+	}
+}
+
+func (r *podUpdateRig) reportsBackgroundWork(role claim.Role, kinds ...string) time.Time {
+	r.t.Helper()
+	at := r.clock.Now().UTC()
+	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{
+		At:             at,
+		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: kinds},
+	})
+	if err != nil || !known {
+		r.t.Fatalf("report the background work of the %s: known %v, %v", role, known, err)
+	}
+	return at
+}
+
+func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
+	r.t.Helper()
+	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{
+		At: r.clock.Now().UTC()})
+	if err != nil || !known {
+		r.t.Fatalf("report that nothing of the %s runs: known %v, %v", role, known, err)
 	}
 }

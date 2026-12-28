@@ -1,6 +1,7 @@
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import { acceptUserTurn, type UserTurnAcceptance } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
@@ -8,8 +9,10 @@ import {
   postThenRecordTake,
   replyWarning,
   routerWrites,
+  takeWithdrawn,
   type UserTurnRouter,
   type UserTurnRouterOptions,
+  withdrawnTurn,
 } from "../user-turn-router"
 import type { UserTurnState } from "../user-turn-state"
 import type { CodexInboxItem } from "./codex-inbox"
@@ -23,9 +26,17 @@ export interface CodexUserTurnOptions {
   readonly ask: (question: string) => Promise<string>
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
+  readonly managedAcceptance?:
+    | ((sessionId: string) =>
+        | (UserTurnAcceptance & {
+            readonly handoff: (
+              delivery: DispatchDelivery,
+              item: CodexInboxItem & { readonly dispatchMessageId: string },
+            ) => Promise<void>
+          })
+        | undefined)
+    | undefined
 }
-
-const ACCEPT_TIMEOUT_MS = 10_000
 
 export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
@@ -52,17 +63,23 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           },
         }
       }
+      const retained = options.managedAcceptance?.(acceptingSessionId)
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
         checkRecipient,
-        dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+        dispatch: options.dispatch,
         frame,
         handle: state.handle,
         handled: state.handled,
         rendered,
+        retained,
         warn: (refusal) => {
           if (refusal.reason === "landed") {
             warn(acceptLanded(refusal.delivery.id, refusal.error))
+            return
+          }
+          if (refusal.reason === "withdrawn") {
+            warn(takeWithdrawn(refusal.delivery.id))
             return
           }
           warn(
@@ -71,11 +88,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       })
       if (accepted === undefined) return undefined
+      if (accepted === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accepted
       if (turn.body.startsWith("/")) {
         return {
           acceptedKind: "command",
           handoff: () => {
+            void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
               void postThenRecordTake(
@@ -93,18 +112,24 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           },
         }
       }
+      const item = {
+        content: turn.body,
+        dispatchMessageId: turn.messageId,
+        dispatchAttempt: delivery.attempt,
+        take: { sessionId: acceptingSessionId, messageId: turn.messageId },
+        ...(rendered.envelope?.event_id === undefined
+          ? {}
+          : { eventId: rendered.envelope.event_id }),
+      }
       return {
         acceptedKind: "plain",
-        handoff: () => {
+        handoff: async (): Promise<void> => {
           startHandoff()
-          return options.deliver({
-            content: turn.body,
-            dispatchMessageId: turn.messageId,
-            take: { sessionId: acceptingSessionId, messageId: turn.messageId },
-            ...(rendered.envelope?.event_id === undefined
-              ? {}
-              : { eventId: rendered.envelope.event_id }),
-          })
+          if (retained !== undefined) {
+            await retained.handoff(delivery, item)
+            checkRecipient()
+          }
+          await options.deliver(item)
         },
       }
     },

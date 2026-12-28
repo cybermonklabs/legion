@@ -1,4 +1,5 @@
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import type { RegistrationVisit } from "@legion/envoy-client/registration-lane";
 import {
   EnvoyApiError,
   type EnvoyClient,
@@ -50,6 +51,7 @@ export interface DialLimit {
 export interface RegistrationStateDeps {
   readonly client: () => EnvoyClient;
   readonly sessionOpen: (id: string) => boolean;
+  readonly visit: () => RegistrationVisit;
   readonly stopping: () => boolean;
   readonly deadlineMs: () => number;
   readonly notify: (message: string, level: "warning") => void;
@@ -88,7 +90,7 @@ export interface TaskHandle {
   readonly markEstablished: (id: string) => void;
   readonly forgetOtherAgentSessions: (host: string) => readonly string[];
   readonly markAgentSessionOpen: (id: string) => void;
-  readonly markInboundOpen: (id: string) => void;
+  readonly markInboundOpen: (visit: RegistrationVisit) => void;
   readonly markRoleSettled: (id: string) => void;
 
   readonly handBackHeldRole: (tellUser: boolean) => Promise<RoleEnded | undefined>;
@@ -151,7 +153,7 @@ export interface RegistrationState {
   readonly roleEndCount: () => number;
   readonly holdIsUnconfirmed: () => boolean;
   readonly establishedFor: () => string;
-  readonly inboundOpenSession: () => string;
+  readonly inboundOpenVisit: () => RegistrationVisit | undefined;
   readonly roleSettledSession: () => string;
 }
 
@@ -175,7 +177,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   let establishedSession = "";
   let roleSettledFor = "";
   const agentSessions = new Set<string>();
-  let inboundOpenFor = "";
+  let inboundOpenFor: RegistrationVisit | undefined;
 
   const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
   const isRoleBound = (subject: string): boolean =>
@@ -238,11 +240,17 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     stopped: () => boolean
   ): RunningTask<TaskHandle, TaskRefusal> => {
     let bound: string | undefined;
+    let boundVisit: RegistrationVisit | undefined;
     let refused = false;
     const refusal = { claimAdopted: false };
     const acting = (): boolean => {
       if (refused) return false;
-      if (!stopped() && live() && (bound === undefined || deps.sessionOpen(bound))) return true;
+      if (
+        !stopped() &&
+        live() &&
+        (bound === undefined || (deps.sessionOpen(bound) && deps.visit() === boundVisit))
+      )
+        return true;
       refused = true;
       return false;
     };
@@ -486,6 +494,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           );
         }
         bound = id;
+        boundVisit = deps.visit();
       },
       check: guard,
       register: (input) => {
@@ -503,7 +512,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           if (other === host) continue;
           closed.push(other);
           agentSessions.delete(other);
-          if (inboundOpenFor === other) inboundOpenFor = "";
+          if (inboundOpenFor?.session === other) inboundOpenFor = undefined;
         }
         return closed;
       },
@@ -511,9 +520,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         guard();
         agentSessions.add(id);
       },
-      markInboundOpen: (id) => {
+      markInboundOpen: (visit) => {
         guard();
-        inboundOpenFor = id;
+        inboundOpenFor = visit;
       },
       markRoleSettled: (id) => {
         guard();
@@ -619,7 +628,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     roleEndCount: () => roleEnds,
     holdIsUnconfirmed: () => holdUnconfirmed,
     establishedFor: () => establishedSession,
-    inboundOpenSession: () => inboundOpenFor,
+    inboundOpenVisit: () => inboundOpenFor,
     roleSettledSession: () => roleSettledFor,
   };
 }

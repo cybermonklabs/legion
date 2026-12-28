@@ -14,16 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// The people and projects of the enrollment's project tests: PRIV is private, owned by carol,
-// with bob on its access list; PUB is public; bob is a restricted member, alice and carol full.
 const (
 	carolLogin = "carol@example.com"
 	bobLogin   = "bob@example.com"
 	aliceLogin = "alice@example.com"
 )
 
-// withProjects gives svc a client of a Dispatch stand-in holding PRIV and PUB, and answers the
-// stand-in so a test can count its calls or take it down.
 func withProjects(t *testing.T, svc *Service) *projectaccesstest.Server {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t,
@@ -36,17 +32,12 @@ func withProjects(t *testing.T, svc *Service) *projectaccesstest.Server {
 	return dispatch
 }
 
-// enrolSession enrols a session of person under a credential of their own, naming projects.
 func enrolSession(t *testing.T, svc *Service, person, runtimeID string, projects ...string) (Enrollment, error) {
 	t.Helper()
 	cred := mintCredential(t, svc, str(person), nil, "devbox")
 	return svc.Create(context.Background(), cred, Enrollment{Kind: "session", RuntimeID: runtimeID, Thumbprint: "tp-" + runtimeID, Projects: projects})
 }
 
-// TestASessionEnrollsWithProjectsItsPersonSees: a session whose person may see every project it
-// names enrolls with that list, held sorted whatever order it was named in, and the enrollment's
-// own read answers it. A restricted member's session enrolls nothing, whatever it names
-// (TestARestrictedMembersSessionEnrollsNothingNamingProjectsOrNot).
 func TestASessionEnrollsWithProjectsItsPersonSees(t *testing.T) {
 	svc := newService(t)
 	withProjects(t, svc)
@@ -72,9 +63,6 @@ func TestASessionEnrollsWithProjectsItsPersonSees(t *testing.T) {
 	}
 }
 
-// TestASessionNamingAProjectItsPersonCannotSeeIsRefused: a project its person may not see, and a
-// project Dispatch does not hold, each refuse the whole enrollment with the same refusal, naming
-// the project the session asked for and saying nothing of whether it exists; nothing is enrolled.
 // If this test fails because it is brittle, delete it.
 func TestASessionNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 	svc := newService(t)
@@ -93,14 +81,6 @@ func TestASessionNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersSignInSessionMustNameItsProjects: a session under a restricted member's
-// sign-in, which checkMember does not hold (the broker checked the sign-in's domain itself), is
-// held to #4135's list rule: naming no project it is refused ErrProjectsRequired, since such a
-// person sees only the projects that name them, and naming PRIV, whose list names bob, it enrolls
-// with that list. While Dispatch refuses the broker's own account, or answers a member kind the
-// broker does not know, the empty list is refused ErrProjectsUnchecked, wrapping the cause. A full
-// member's session naming none enrolls as before. (A restricted member's machine login and pod
-// login enroll nothing at all: TestARestrictedMembersLauncherEnrollsNothing.)
 func TestARestrictedMembersSignInSessionMustNameItsProjects(t *testing.T) {
 	ctx := context.Background()
 	enrolUnder := func(t *testing.T, svc *Service, cred Credential, runtimeID string, projects ...string) (Enrollment, error) {
@@ -146,15 +126,6 @@ func TestARestrictedMembersSignInSessionMustNameItsProjects(t *testing.T) {
 	}
 }
 
-// TestAnEmptyListEnrollsWhenK3IsDownOrUnset: a broker with no client of Dispatch's project
-// access enrols a session naming no project exactly as before, a restricted member's included, and
-// refuses one naming a project, which could not be checked (ErrProjectsUnchecked). With a client,
-// a person's machine login enrolls nothing while Dispatch cannot say what kind of member the
-// person is (*projectaccess.MemberKindUncheckable, checkMember): Dispatch down, Dispatch refusing
-// the broker's own account (a deployment that has not listed the broker), a member kind the broker
-// does not know, or a token file it cannot read. A person's sign-in, which checkMember does not
-// hold, enrolls a session naming no project while Dispatch is down, unchecked, and is refused one
-// naming a project (ErrProjectsUnchecked).
 func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 	uncheckable := func(t *testing.T, err error, cause error, what string) {
 		t.Helper()
@@ -212,11 +183,6 @@ func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 	})
 }
 
-// TestAPodNamesNoProjectOfItsOwn: a service's pod's project is the one its operator's entry maps
-// its account to, never one it names, so a service's pod enrollment naming projects is refused
-// before Dispatch is asked; so is a list that is no list (lower case, a key twice, more than
-// sixteen). A person's pod names its projects as its person's session does
-// (person_pod_test.go).
 // If this test fails because it is brittle, delete it.
 func TestAPodNamesNoProjectOfItsOwn(t *testing.T) {
 	svc := newService(t)

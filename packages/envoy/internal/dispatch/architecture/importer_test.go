@@ -1,6 +1,7 @@
 package architecture
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -25,9 +26,10 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -74,11 +76,16 @@ type fakeSource struct {
 	contents             string
 	commit               string
 	files                map[string]string
+	ciChecks             *string
 	branchMissing        bool
 	treeFailure          bool
 	treeStatus           int
 	blobStatus           int
+	ciChecksBlobStatus   int
+	ciChecksSize         int
 	repos                map[string]*fakeRepo
+	defaultBranch        string
+	defaultBranchStatus  int
 	treeShaFollowsCommit bool
 	holdArchBlobs        bool
 	holdInstallations    bool
@@ -88,6 +95,7 @@ type fakeSource struct {
 	headReads         int
 	treeReads         int
 	blobReads         int
+	repositoryReads   int
 	blobs             releasableHold
 	installations     releasableHold
 }
@@ -131,20 +139,24 @@ func (h *releasableHold) wait(t *testing.T, r *http.Request) {
 type fakeRepo struct {
 	commit        string
 	files         map[string]string
+	ciChecks      *string
 	branchMissing bool
 	treeFailure   bool
-	treeStatus    int
-	blobStatus    int
-	holdBlobs     bool
+
+	treeStatus         int
+	blobStatus         int
+	ciChecksBlobStatus int
+	ciChecksSize       int
+	holdBlobs          bool
 }
 
 func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 	name := r.PathValue("owner") + "/" + r.PathValue("repo")
-	if name == archRepo {
+	if strings.EqualFold(name, archRepo) {
 		return fakeRepo{
-			commit: f.commit, files: f.files, branchMissing: f.branchMissing,
+			commit: f.commit, files: f.files, ciChecks: f.ciChecks, branchMissing: f.branchMissing,
 			treeFailure: f.treeFailure, treeStatus: f.treeStatus, blobStatus: f.blobStatus,
-			holdBlobs: f.holdArchBlobs,
+			ciChecksBlobStatus: f.ciChecksBlobStatus, ciChecksSize: f.ciChecksSize, holdBlobs: f.holdArchBlobs,
 		}, true
 	}
 	repo, ok := f.repos[name]
@@ -152,6 +164,44 @@ func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 		return fakeRepo{}, false
 	}
 	return *repo, true
+}
+
+func archTreeSHA(commit string, files map[string]string, followsCommit bool) string {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	digest := sha256.New()
+	if followsCommit {
+		_, _ = fmt.Fprintf(digest, "%s\x00", commit)
+	}
+	for _, name := range names {
+		_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", name, files[name])
+	}
+	return "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
+}
+
+func ciChecksBlobSHA(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
+}
+
+func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, mapSize int) {
+	digest := sha256.New()
+	_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", archSubdirName, subSHA)
+	entries := []map[string]any{{"path": archSubdirName, "mode": "040000", "type": "tree", "sha": subSHA}}
+	if mapSHA != "" {
+		_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", cichecks.FileName, mapSHA)
+		entries = append(entries, map[string]any{
+			"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": mapSHA, "size": mapSize,
+		})
+	}
+	if err := json.NewEncoder(w).Encode(map[string]any{
+		"sha": "dispatch-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+	}); err != nil {
+		t.Errorf("encode .dispatch tree: %v", err)
+	}
 }
 
 func (f *fakeSource) reads() (trees, blobs int) {
@@ -164,6 +214,12 @@ func (f *fakeSource) lookups() (installations, heads int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.installationReads, f.headReads
+}
+
+func (f *fakeSource) repositoryReadCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.repositoryReads
 }
 
 func (f *fakeSource) handler() http.Handler {
@@ -202,6 +258,24 @@ func (f *fakeSource) handler() http.Handler {
 			f.t.Errorf("encode token: %v", err)
 		}
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.repositoryReads++
+		f.mu.Unlock()
+		if _, ok := f.repo(r); !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if f.defaultBranchStatus != 0 {
+			writeStatus(w, f.defaultBranchStatus)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"full_name": r.PathValue("owner") + "/" + r.PathValue("repo"), "default_branch": cmp.Or(f.defaultBranch, "main"),
+		}); err != nil {
+			f.t.Errorf("encode repository: %v", err)
+		}
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.headReads++
@@ -222,8 +296,8 @@ func (f *fakeSource) handler() http.Handler {
 		f.treeReads++
 		f.mu.Unlock()
 		commit, dir, ok := strings.Cut(r.PathValue("ref"), ":")
-		if !ok || dir != SourceDir {
-			f.t.Errorf("tree read %q is not the %s subtree", r.PathValue("ref"), SourceDir)
+		if !ok || (dir != dispatchDir && dir != SourceDir) {
+			f.t.Errorf("tree read %q is neither %s nor %s", r.PathValue("ref"), dispatchDir, SourceDir)
 		}
 		repo, ok := f.repo(r)
 		if !ok {
@@ -239,24 +313,28 @@ func (f *fakeSource) handler() http.Handler {
 			writeStatus(w, repo.treeStatus)
 			return
 		}
+		subSHA := archTreeSHA(commit, repo.files, f.treeShaFollowsCommit)
+		if dir == dispatchDir {
+			mapSHA, mapSize := "", 0
+			if repo.ciChecks != nil {
+				mapSHA, mapSize = ciChecksBlobSHA(*repo.ciChecks), cmp.Or(repo.ciChecksSize, len(*repo.ciChecks))
+			}
+			dispatchTree(f.t, w, subSHA, mapSHA, mapSize)
+			return
+		}
 		names := make([]string, 0, len(repo.files))
 		for name := range repo.files {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		digest := sha256.New()
-		if f.treeShaFollowsCommit {
-			fmt.Fprintf(digest, "%s\x00", commit)
-		}
 		entries := []map[string]any{}
 		for _, name := range names {
-			fmt.Fprintf(digest, "%s\x00%s\x00", name, repo.files[name])
 			entries = append(entries, map[string]any{
 				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			"sha": subSHA, "truncated": false, "tree": entries,
 		}); err != nil {
 			f.t.Errorf("encode tree: %v", err)
 		}
@@ -269,11 +347,32 @@ func (f *fakeSource) handler() http.Handler {
 		if repo.holdBlobs {
 			f.blobs.wait(f.t, r)
 		}
+		blobSHA := r.PathValue("sha")
+		if strings.HasPrefix(blobSHA, "blob-cichecks-") {
+			if repo.ciChecksBlobStatus != 0 {
+				writeStatus(w, repo.ciChecksBlobStatus)
+				return
+			}
+			if repo.blobStatus != 0 {
+				writeStatus(w, repo.blobStatus)
+				return
+			}
+			if repo.ciChecks == nil || ciChecksBlobSHA(*repo.ciChecks) != blobSHA {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"content": base64.StdEncoding.EncodeToString([]byte(*repo.ciChecks)), "encoding": "base64",
+			}); err != nil {
+				f.t.Errorf("encode ci-checks blob: %v", err)
+			}
+			return
+		}
 		if repo.blobStatus != 0 {
 			writeStatus(w, repo.blobStatus)
 			return
 		}
-		content, ok := repo.files[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
+		content, ok := repo.files[strings.TrimPrefix(blobSHA, "blob-")]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -400,7 +499,23 @@ func componentRows(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: [store]\npaths: [internal/api]\n---\nThe API.\n"
+func componentEdges(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select from_id || '->' || to_id || ' ' || coalesce(kind, 'null') from component_depends
+		where project_key = 'CORE' order by from_id, to_id
+	`)
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	return edges
+}
+
+const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: {store: build}\npaths: [internal/api]\n---\nThe API.\n"
 
 func validFiles() map[string]string {
 	return map[string]string{
@@ -432,11 +547,8 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 		t.Fatalf("components = %#v\nwant %#v", got, want)
 	}
 
-	var dependencies string
-	if err := database.Pool.QueryRow(ctx, `
-		select string_agg(from_id || '->' || to_id, ',' order by from_id, to_id) from component_depends
-	`).Scan(&dependencies); err != nil || dependencies != "api->store" {
-		t.Fatalf("dependencies = %q err %v", dependencies, err)
+	if got := componentEdges(t, database); !reflect.DeepEqual(got, []string{"api->store build"}) {
+		t.Fatalf("dependencies = %#v, want api's one edge to store with its kind, build", got)
 	}
 
 	var files map[string]string
@@ -451,6 +563,39 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 
 	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
 		t.Fatalf("events = %#v", got)
+	}
+}
+
+func TestImportKeepsTheRuntimeEdgeWhenBuildEdgesChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	notesWith := func(aDependsOn string) map[string]string {
+		return map[string]string{
+			"a.md": "---\ntitle: A\ndepends_on: " + aDependsOn + "\n---\nA.\n",
+			"b.md": "---\ntitle: B\n---\nB.\n",
+			"c.md": "---\ntitle: C\n---\nC.\n",
+			"r.md": "---\ntitle: R\n---\nR.\n",
+		}
+	}
+	fake := &fakeSource{t: t, files: notesWith("{b: build, r: runtime}")}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("import A: %v", err)
+	}
+	if got, want := componentEdges(t, database), []string{"a->b build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after A = %#v\nwant %#v", got, want)
+	}
+
+	fake.commit, fake.files = commitTwo, notesWith("{c: build, r: runtime}")
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("import B: %v", err)
+	}
+	if source.LastCommit == nil || *source.LastCommit != commitTwo || source.LastError != nil {
+		t.Fatalf("source after B = %+v, want it at %s with no error", source, commitTwo)
+	}
+	if got, want := componentEdges(t, database), []string{"a->c build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after B = %#v\nwant %#v", got, want)
 	}
 }
 
@@ -539,6 +684,84 @@ func TestSyncMovedHeadWithUnchangedTreeRecordsTheCommitOnly(t *testing.T) {
 		"architecture.synced " + commitOne, "architecture.synced " + commitThree,
 	}) {
 		t.Fatalf("events = %#v", got)
+	}
+}
+
+// A source whose rows a build from before kinds wrote, each edge with no kind, is read and parsed
+// again at its next sync, even at the commit and the tree it last imported: its notes there are in
+// the old list form, so the sync is refused, records a last_error naming the note and each edge,
+// and keeps the rows as they were. Commit B, whose notes carry kinds, then projects every edge with
+// its kind and clears the error.
+//
+// Negative control, run once as a temporary edit: without the test of edges with no kind in
+// syncOnce, the sync at A only touches the source and records no error.
+func TestALegacySourceIsRefusedUntilItsNotesCarryKinds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	legacy := map[string]string{
+		"a.md": "---\ntitle: A\ndepends_on: [b, r]\n---\nA.\n",
+		"b.md": "---\ntitle: B\n---\nB.\n",
+		"r.md": "---\ntitle: R\n---\nR.\n",
+	}
+	fake := &fakeSource{t: t, files: legacy}
+	importer, database := newImporterFixture(t, fake)
+	var sourceID, snapshotID int64
+	if err := database.Pool.QueryRow(ctx, `
+		update architecture_sources set last_sync_at = now(), last_commit = $1, last_tree_sha = $2
+		where project_key = 'CORE' and repo = $3 returning id`,
+		commitOne, archTreeSHA(commitOne, legacy, fake.treeShaFollowsCommit), archRepo).Scan(&sourceID); err != nil {
+		t.Fatalf("record commit A on the source: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into architecture_snapshots (project_key, commit, files) values ('CORE', $1, '{}') returning id`,
+		commitOne).Scan(&snapshotID); err != nil {
+		t.Fatalf("record A's snapshot: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into components (project_key, id, title, prose, snapshot_id, source_id)
+		select 'CORE', id, upper(id), upper(id) || '.', $1, $2 from unnest(array['a', 'b', 'r']) id`,
+		snapshotID, sourceID); err != nil {
+		t.Fatalf("project A's components: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into component_depends (project_key, from_id, to_id) values ('CORE', 'a', 'b'), ('CORE', 'a', 'r')`); err != nil {
+		t.Fatalf("project A's edges with three columns: %v", err)
+	}
+	legacyEdges := []string{"a->b null", "a->r null"}
+
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err == nil || !strings.Contains(err.Error(), `a.md: depends_on edge "b" has no kind`) {
+		t.Fatalf("sync at A: err %v, want the parse's refusal of a.md's edge to b, which has no kind", err)
+	}
+	if _, blobs := fake.reads(); blobs == 0 {
+		t.Fatal("the sync at A read no note: it took the unchanged-head shortcut over edges with no kind")
+	}
+	if source.LastError == nil || source.LastCommit == nil || *source.LastCommit != commitOne {
+		t.Fatalf("source after the sync at A = %+v, want it still at %s with an error", source, commitOne)
+	}
+	for _, edge := range []string{"b", "r"} {
+		if want := `a.md: depends_on edge "` + edge + `" has no kind`; !strings.Contains(*source.LastError, want) {
+			t.Errorf("last_error after the sync at A = %q, want it to name %q", *source.LastError, want)
+		}
+	}
+	if got := componentEdges(t, database); !reflect.DeepEqual(got, legacyEdges) {
+		t.Fatalf("edges after the refused sync = %#v, want A's rows as they were, %#v", got, legacyEdges)
+	}
+
+	fake.commit, fake.files = commitTwo, map[string]string{
+		"a.md": "---\ntitle: A\ndepends_on: {b: build, r: runtime}\n---\nA.\n",
+		"b.md": legacy["b.md"],
+		"r.md": legacy["r.md"],
+	}
+	source, err = importer.Sync(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("sync at B: %v", err)
+	}
+	if source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commitTwo {
+		t.Fatalf("source after the sync at B = %+v, want it at %s with no error", source, commitTwo)
+	}
+	if got, want := componentEdges(t, database), []string{"a->b build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after B = %#v\nwant %#v", got, want)
 	}
 }
 
@@ -661,8 +884,8 @@ func TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync(t *testing.T) {
 
 	installations, heads := fake.lookups()
 	trees, blobs := fake.reads()
-	if installations != 1 || heads != 1 || trees != 1 || blobs != len(files) {
-		t.Fatalf("two callers of one source cost %d installation lookups, %d head lookups, %d tree reads and %d blob reads; want 1, 1, 1 and %d",
+	if installations != 1 || heads != 1 || trees != 2 || blobs != len(files) {
+		t.Fatalf("two callers of one source cost %d installation lookups, %d head lookups, %d tree reads and %d blob reads; want 1, 1, 2 and %d",
 			installations, heads, trees, blobs, len(files))
 	}
 	var snapshots int
@@ -686,7 +909,7 @@ func TestASlowSourceDoesNotBlockAnotherSourceOfItsProject(t *testing.T) {
 		t.Fatalf("%d pooled connections are in use while a sync waits on GitHub; want 0, because no fetch may run inside a transaction", use.InUse)
 	}
 
-	infra := waitForSync(t, syncRepoInBackground(importer, infraRepo), "acme/infra's sync, while legion/arch's was held")
+	infra := waitForSync(t, syncProjectInBackground(importer, "CORE", infraRepo), "acme/infra's sync, while legion/arch's was held")
 	if infra.err != nil || infra.source.LastCommit == nil || *infra.source.LastCommit != commitInfraOne {
 		t.Fatalf("acme/infra answered %+v (err %v); want the row at %s with no error", infra.source, infra.err, commitInfraOne)
 	}
@@ -918,7 +1141,7 @@ func TestSyncRejectsAFrontMatterNulOnTheRow(t *testing.T) {
 	}{
 		{"title", `title: "Ser\0ver"`, "server.md: front matter title must be valid UTF-8 text without NUL characters", false},
 		{"parent", `parent: "a\x00pi"`, "server.md: front matter parent must be valid UTF-8 text without NUL characters", false},
-		{"depends_on", `depends_on: ["st\u0000ore"]`, "server.md: front matter depends_on must be valid UTF-8 text without NUL characters", false},
+		{"depends_on", `depends_on: {"st\u0000ore": build}`, "server.md: front matter depends_on must be valid UTF-8 text without NUL characters", false},
 		{"paths", `paths: ["src/\0x"]`, "server.md: front matter paths must be valid UTF-8 text without NUL characters", false},
 		{"key", `"\0": value`, "server.md: front matter", true},
 	} {
@@ -1132,14 +1355,17 @@ func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
 func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
+	files := validFiles()
+	files["server.md"] = "---\ntitle: Server\ndepends_on: {store: runtime}\n---\nThe server.\n"
+	importer, database := newImporterFixture(t, &fakeSource{t: t, files: files})
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
+	attachToCore(t, database, "api")
 
 	rows, err := database.Pool.Query(ctx, `
-		select from_kind, from_id, kind, to_kind, to_id, source_seq is null
-		from graph_edges where from_kind = 'component' order by kind, from_id
+		select from_kind, from_id, kind, to_kind, to_id, source_seq is null, coalesce(dependency_kind, 'null')
+		from graph_edges where 'component' in (from_kind, to_kind) order by kind, from_id
 	`)
 	if err != nil {
 		t.Fatalf("read graph_edges: %v", err)
@@ -1147,25 +1373,34 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	defer rows.Close()
 	var got []string
 	for rows.Next() {
-		var fromKind, fromID, kind, toKind, toID string
+		var fromKind, fromID, kind, toKind, toID, dependencyKind string
 		var structural bool
-		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &structural); err != nil {
+		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &structural, &dependencyKind); err != nil {
 			t.Fatalf("scan edge: %v", err)
 		}
 		if !structural {
 			t.Errorf("%s edge carries a source_seq; component edges are projection rows", kind)
 		}
-		got = append(got, fmt.Sprintf("%s %s %s %s %s", fromKind, fromID, kind, toKind, toID))
+		got = append(got, fmt.Sprintf("%s %s %s %s %s %s", fromKind, fromID, kind, toKind, toID, dependencyKind))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate graph_edges: %v", err)
 	}
 	want := []string{
-		"component CORE/api depends_on component CORE/store",
-		"component CORE/api part_of component CORE/server",
+		"issue CORE-1 affects component CORE/api null",
+		"component CORE/api depends_on component CORE/store build",
+		"component CORE/server depends_on component CORE/store runtime",
+		"component CORE/api part_of component CORE/server null",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("component edges = %#v\nwant %#v", got, want)
+	}
+	var kindedElsewhere int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from graph_edges
+		where dependency_kind is not null and not (from_kind = 'component' and kind = 'depends_on')
+	`).Scan(&kindedElsewhere); err != nil || kindedElsewhere != 0 {
+		t.Fatalf("graph_edges rows with a dependency_kind outside the component depends_on arm = %d err %v, want 0", kindedElsewhere, err)
 	}
 
 	var refRows int
@@ -1209,6 +1444,28 @@ func componentFacts(t *testing.T, database *store.Store) map[string]componentFac
 		t.Fatalf("iterate component_facts: %v", err)
 	}
 	return facts
+}
+
+func mainComponentDigest(component notes.Component) string {
+	paths := component.Paths
+	if paths == nil {
+		paths = []string{}
+	}
+	dependsOn := make([]string, 0, len(component.DependsOn))
+	for _, dependency := range component.DependsOn {
+		dependsOn = append(dependsOn, dependency.ID)
+	}
+	sort.Strings(dependsOn)
+	encoded, _ := json.Marshal(struct {
+		Title     string   `json:"title"`
+		Prose     string   `json:"prose"`
+		Parent    string   `json:"parent"`
+		External  bool     `json:"external"`
+		Paths     []string `json:"paths"`
+		DependsOn []string `json:"depends_on"`
+	}{component.Title, component.Prose, component.Parent, component.External, paths, dependsOn})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
@@ -1300,6 +1557,67 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	if afterE["web"].Digest == afterB["web"].Digest {
 		t.Fatalf("web's digest after E = %q, want a new one", afterE["web"].Digest)
 	}
+
+	withAPI := func(dependsOn string) map[string]string {
+		files := tree("The web, once more.\n")
+		files["api.md"] = "---\ntitle: API\ndepends_on: " + dependsOn + "\n---\nThe API.\n"
+		return files
+	}
+	typed := withAPI("{platform: build, web: runtime}")
+	importF := importAt(strings.Repeat("7", 40), typed)
+	afterF := componentFacts(t, database)
+	check("after F", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importF), afterF["api"].Digest},
+	})
+
+	set := make(map[string][]byte, len(typed))
+	for name, content := range typed {
+		set[name] = []byte(content)
+	}
+	parsed, err := notes.Parse(set)
+	if err != nil {
+		t.Fatalf("parse F's notes: %v", err)
+	}
+	for _, component := range parsed.Components {
+		mains := mainComponentDigest(component)
+		if edged := len(component.DependsOn) > 0; edged == (mains == afterF[component.ID].Digest) {
+			t.Fatalf("%s, with %d edge(s), digests %q under main's formula and %q under this build's; want them alike exactly when it has no edge",
+				component.ID, len(component.DependsOn), mains, afterF[component.ID].Digest)
+		}
+		if _, err := database.Pool.Exec(ctx,
+			`update component_facts set digest = $2 where project_key = 'CORE' and id = $1`, component.ID, mains); err != nil {
+			t.Fatalf("store main's digest of %s: %v", component.ID, err)
+		}
+	}
+	importG := importAt(strings.Repeat("8", 40), typed)
+	if !importG.After(importF) {
+		t.Fatalf("import G at %s is not after import F at %s", importG, importF)
+	}
+	check("after G", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importG), afterF["api"].Digest},
+	})
+
+	importH := importAt(strings.Repeat("9", 40), withAPI("{platform: build, web: build}"))
+	afterH := componentFacts(t, database)
+	if afterH["api"].Digest == afterF["api"].Digest {
+		t.Fatalf("api's digest after H = %q, want a new one: only an edge's kind changed", afterH["api"].Digest)
+	}
+	check("after H", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importH), afterH["api"].Digest},
+	})
+
+	reordered := withAPI("{web: build, platform: build}")
+	importAt(strings.Repeat("a", 40), reordered)
+	check("after I", afterH)
+	reordered["web.md"] = "---\ntitle: Web\nparent: platform\ndepends_on: {}\n---\nThe web, once more.\n"
+	importAt(strings.Repeat("d", 40), reordered)
+	check("after J", afterH)
 }
 
 func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
@@ -1432,7 +1750,7 @@ func infraFiles() map[string]string {
 	return map[string]string{
 		"infra.md":     "---\ntitle: Infrastructure\n---\nThe cluster.\n",
 		"infra-db.md":  "---\ntitle: Database\nparent: infra\n---\nThe database.\n",
-		"infra-dns.md": "---\ntitle: DNS\ndepends_on: [infra-db]\n---\nNames.\n",
+		"infra-dns.md": "---\ntitle: DNS\ndepends_on: {infra-db: build}\n---\nNames.\n",
 	}
 }
 
@@ -1798,6 +2116,9 @@ func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 		insert into architecture_snapshots (id, project_key, commit, files) values (700, 'CORE', '`+commitOne+`', '{}');
 		insert into components (project_key, id, title, prose, snapshot_id, source_id) values
 			('CORE', 'legacy', 'Legacy', 'From before.', 700, 0), ('CORE', 'other', 'Other', 'Also.', 700, 0);
+		insert into ci_check_maps (repo, commit_sha, blob_sha, apps) values ('legion/arch', '`+commitOne+`', '', '{}');
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+			select repo, id, commit_sha, nextval('ci_check_map_read_seq') from ci_check_maps where repo = 'legion/arch';
 	`); err != nil {
 		t.Fatalf("seed the legacy source: %v", err)
 	}
@@ -1865,12 +2186,19 @@ type movingBranch struct {
 	t    *testing.T
 	hold releasableHold
 
-	mu             sync.Mutex
-	head           string
-	commits        map[string]map[string]string
-	holdHead       bool
-	heldHeadStatus int
-	holdBlobsOf    string
+	mu                   sync.Mutex
+	head                 string
+	commits              map[string]map[string]string
+	ciChecks             map[string]string
+	holdHead             bool
+	heldHeadStatus       int
+	holdBlobsOf          string
+	branches             map[string]string
+	defaultBranch        string
+	repositoryReads      int
+	holdRepository       bool
+	heldRepositoryStatus int
+	treeStatus           int
 }
 
 func newMovingBranch(t *testing.T, head string, commits map[string]map[string]string) *movingBranch {
@@ -1881,6 +2209,27 @@ func (b *movingBranch) moveHead(commit string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.head = commit
+}
+
+func (b *movingBranch) moveBranch(name, commit string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.branches == nil {
+		b.branches = map[string]string{}
+	}
+	b.branches[name] = commit
+}
+
+func (b *movingBranch) setDefaultBranch(name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.defaultBranch = name
+}
+
+func (b *movingBranch) repositoryReadCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.repositoryReads
 }
 
 func (b *movingBranch) holdNextHeadLookup() {
@@ -1896,10 +2245,22 @@ func (b *movingBranch) holdNextHeadLookupAnswering(status int) {
 	b.heldHeadStatus = status
 }
 
+func (b *movingBranch) holdNextRepositoryRead(status int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.holdRepository, b.heldRepositoryStatus = true, status
+}
+
 func (b *movingBranch) holdBlobs(commit string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.holdBlobsOf = commit
+}
+
+func (b *movingBranch) failTrees(status int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.treeStatus = status
 }
 
 func (b *movingBranch) waitHeld(t *testing.T) {
@@ -1917,6 +2278,10 @@ func (b *movingBranch) handler() http.Handler {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		head, hold, status := b.head, b.holdHead, b.heldHeadStatus
+		named, ok := b.branches[r.PathValue("branch")]
+		if ok {
+			head = named
+		}
 		b.holdHead, b.heldHeadStatus = false, 0
 		b.mu.Unlock()
 		if hold {
@@ -1926,37 +2291,86 @@ func (b *movingBranch) handler() http.Handler {
 			writeStatus(w, status)
 			return
 		}
+		if ok && named == "" {
+			writeNoCommit(w, r)
+			return
+		}
 		writeCommit(w, r, head)
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		b.repositoryReads++
+		branch := cmp.Or(b.defaultBranch, "main")
+		hold, status := b.holdRepository, b.heldRepositoryStatus
+		b.holdRepository, b.heldRepositoryStatus = false, 0
+		b.mu.Unlock()
+		if hold {
+			b.wait(r)
+		}
+		if status != 0 {
+			writeStatus(w, status)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"full_name": r.PathValue("owner") + "/" + r.PathValue("repo"), "default_branch": branch,
+		}); err != nil {
+			b.t.Errorf("encode repository: %v", err)
+		}
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		commit, _, _ := strings.Cut(r.PathValue("ref"), ":")
+		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
 		b.mu.Lock()
 		files := b.commits[commit]
+		mapYAML, hasMap := b.ciChecks[commit]
+		status := b.treeStatus
 		b.mu.Unlock()
+		if status != 0 {
+			writeStatus(w, status)
+			return
+		}
+		subSHA := archTreeSHA(commit, files, false)
+		if dir == dispatchDir {
+			mapSHA := ""
+			if hasMap {
+				mapSHA = ciChecksBlobSHA(mapYAML)
+			}
+			dispatchTree(b.t, w, subSHA, mapSHA, len(mapYAML))
+			return
+		}
 		names := make([]string, 0, len(files))
 		for name := range files {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		digest := sha256.New()
 		entries := []map[string]any{}
 		for _, name := range names {
-			fmt.Fprintf(digest, "%s\x00%s\x00", name, files[name])
 			entries = append(entries, map[string]any{
 				"path": name, "mode": "100644", "type": "blob", "sha": commit + "." + name, "size": len(files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			"sha": subSHA, "truncated": false, "tree": entries,
 		}); err != nil {
 			b.t.Errorf("encode tree: %v", err)
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		commit, name, _ := strings.Cut(r.PathValue("sha"), ".")
+		sha := r.PathValue("sha")
 		b.mu.Lock()
-		content, ok := b.commits[commit][name]
-		hold := commit == b.holdBlobsOf
+		var content string
+		var ok, hold bool
+		if strings.HasPrefix(sha, "blob-cichecks-") {
+			for commit, text := range b.ciChecks {
+				if ciChecksBlobSHA(text) == sha {
+					content, ok = text, true
+					hold = hold || commit == b.holdBlobsOf
+				}
+			}
+		} else {
+			commit, name, _ := strings.Cut(sha, ".")
+			content, ok = b.commits[commit][name]
+			hold = commit == b.holdBlobsOf
+		}
 		b.mu.Unlock()
 		if hold {
 			b.wait(r)
@@ -1991,19 +2405,26 @@ func twoProcesses(t *testing.T, branch *movingBranch) (a, b *Importer, database 
 	return a, b, database
 }
 
+func processOn(t *testing.T, database *store.Store, branch *movingBranch) *Importer {
+	t.Helper()
+	process := NewImporter(database, newGitHubClient(t, branch.handler()), events.NewBroker())
+	t.Cleanup(process.Close)
+	return process
+}
+
 type syncAnswer struct {
 	source model.ArchitectureSource
 	err    error
 }
 
 func syncInBackground(process *Importer) <-chan syncAnswer {
-	return syncRepoInBackground(process, archRepo)
+	return syncProjectInBackground(process, "CORE", archRepo)
 }
 
-func syncRepoInBackground(process *Importer, repo string) <-chan syncAnswer {
+func syncProjectInBackground(process *Importer, project, repo string) <-chan syncAnswer {
 	answer := make(chan syncAnswer, 1)
 	go func() {
-		source, err := process.Sync(context.Background(), "CORE", repo)
+		source, err := process.Sync(context.Background(), project, repo)
 		answer <- syncAnswer{source: source, err: err}
 	}()
 	return answer
@@ -2017,7 +2438,7 @@ func countFlightsTaken(process *Importer) *atomic.Int32 {
 
 func joinInBackground(t *testing.T, process *Importer, taken *atomic.Int32, repo string) <-chan syncAnswer {
 	t.Helper()
-	answer := syncRepoInBackground(process, repo)
+	answer := syncProjectInBackground(process, "CORE", repo)
 	testwait.Until(t, "the later caller to hold the flight already running", func() (int32, bool) {
 		held := taken.Load()
 		return held, held >= 2

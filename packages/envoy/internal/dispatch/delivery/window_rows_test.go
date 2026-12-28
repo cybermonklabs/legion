@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -415,7 +416,7 @@ func seedAYearOfDeployRuns(t *testing.T, ctx context.Context, pool *store.Pool) 
 	`); err != nil {
 		t.Fatalf("seed the runs' jobs: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `analyze delivery_runs, delivery_run_jobs`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_runs, delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze the seeded runs: %v", err)
 	}
 }
@@ -713,7 +714,7 @@ func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, rand
 		if err := UpsertRun(ctx, pool, run); err != nil {
 			t.Fatalf("seed run %d: %v", run.RunID, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, waitingRepo, run.RunID, nil, runJobs[i], true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, waitingRepo, run.RunID, nil, runJobs[i], ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.RunID, err)
 		}
 	}

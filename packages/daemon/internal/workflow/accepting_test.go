@@ -31,13 +31,6 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 		Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 }
 
-// R2: the reviewer's approval moves the issue to its task's next step, accepting in the default
-// steps this issue walks, and starts no worker: accepting is the owner's acceptance, the step
-// the architect works (record.PlaceRole). The board already reads needs_review, so no status is written; the
-// architect that owns the issue is already live, so no worker is started, no architect phases row
-// is written and no entry is raised (a start is what raises one); the reviewer's phase-finished
-// goes to the architect as before, and beside it the one owner-step that tells the owner its
-// acceptance (TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep).
 func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -78,8 +71,6 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	}
 }
 
-// sign_off is the architect's acceptance, taken in accepting alone: elsewhere it changes nothing
-// and says so.
 func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Reviewing, phase.Merging} {
@@ -100,11 +91,6 @@ func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 	}
 }
 
-// The architect's sign_off in accepting moves the issue to retro, since the acceptance is the
-// last step of the default steps this issue walks, with the status retro and starts the
-// implementer there, its task naming the phase, the review's handoff record (the reviewer's
-// completion seeded here reported no commit) and the pull request; the architect that just acted
-// is told nothing.
 func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -136,8 +122,6 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 	}
 }
 
-// The architect accepts with sign_off: its handoff_complete in accepting is refused and records
-// nothing, before the phase gate that the architect's own acceptance step would let it through.
 func TestTheArchitectsCompletionInAcceptingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -156,11 +140,6 @@ func TestTheArchitectsCompletionInAcceptingIsRefused(t *testing.T) {
 	}
 }
 
-// The send-back from accepting to implementing or testing, the phases of two earlier steps of
-// the default steps this issue walks, by the architect that owns the issue, is a backward move it
-// requests: that phase's role is started with the reason, and the implementer is counted a pass,
-// as every move back to an earlier step of the task counts one. The review rounds are untouched,
-// since no review requested changes. The move writes no architect phase row.
 func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -227,8 +206,6 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 	}
 }
 
-// Accepting is the architect's phase: a planner's backward move from it is refused, moving and
-// counting nothing.
 func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -245,11 +222,6 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-// A backward move asked while the issue stands at admitted is refused whoever asks for it, the
-// architect included, and moves, starts and counts nothing. Admitted is no phase of the working
-// line (phase.Order), so no backward row serves a move out of it. Inside backwardRefusal, the
-// missing-row check refuses both roles before the requester/role check. The architect case
-// keeps the issue's owner covered alongside the planner.
 func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 	t.Parallel()
 	for _, requester := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
@@ -279,12 +251,6 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 	}
 }
 
-// A backward move onto accepting from a later phase writes needs_review, the status the board shows
-// for the phase, and starts nobody. It tells the owner its acceptance with one owner-step, and the
-// move is the one send_back the publication of that owner-step records: the daemon's record of the
-// listener's acceptance of it takes the move bound to the run the owner-step tells
-// (record.TakeOwnerSendBack), naming the role that sent the work back, both phases and the move's
-// trigger, and a second owner-step of the run takes nothing.
 func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 	t.Parallel()
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
@@ -345,13 +311,6 @@ func seedAcceptingChild(t *testing.T, pool *pgxpool.Pool, key, parent string, at
 	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: at, Generation: 1, Status: status, Rank: "U"}, at)
 }
 
-// A sign-off of an issue with nothing beneath it is taken whatever the rest of the tree does: a
-// child done, a child parked, a sibling elsewhere. The rule that nothing beneath an issue held
-// its acceptance is gone (dispatch://INFRA-980, "A parent is accepted after its children"): an
-// issue beneath whose work has still to happen now refuses the sign-off
-// (TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow, record.WorkBeneath), since a parent is
-// accepted only once the work of every issue beneath it has happened, and once its checks pass on
-// a base commit that carries its children's merges.
 func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -377,7 +336,6 @@ func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
 	}
 }
 
-// A child is accepted while its own root is still running, as any issue is whatever surrounds it.
 func TestSignOffOnAChildIsAcceptedWhileItsRootRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

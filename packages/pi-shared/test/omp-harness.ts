@@ -4,7 +4,6 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
-import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -12,16 +11,23 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
-import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
+import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
 import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
+import {
+  parseSendOrder,
+  SEND_ORDER_HEADER,
+  SEND_ORDER_LAUNCH_ENV,
+  type SendOrder,
+} from "./standin-send-order";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
   readonly body: Record<string, unknown>;
+  readonly sendOrder?: SendOrder;
 }
 
 export type Block =
@@ -73,9 +79,20 @@ export function serveStandin(
     ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
+      const sent = request.headers.get(SEND_ORDER_HEADER);
+      const sendOrder = sent === null ? undefined : parseSendOrder(sent);
+      if (sent !== null && sendOrder === undefined) {
+        const error = `the stand-in at ${url.origin} refused ${request.method} ${url.pathname}: its ${SEND_ORDER_HEADER} header ${JSON.stringify(sent)} is no send order`;
+        console.error(error);
+        return Response.json({ error }, { status: 400 });
+      }
       const { body, refusal } = await readStandinBody(request);
       if (refusal !== undefined) return refusal;
-      requests.push({ path: url.pathname, body });
+      requests.push({
+        path: url.pathname,
+        body,
+        ...(sendOrder === undefined ? {} : { sendOrder }),
+      });
       return answer(url, body, request);
     }),
   });
@@ -290,16 +307,27 @@ const StreamDeleted = z.object({
 
 const STREAM_NOT_FOUND = 10059;
 
+async function serverAnswer(
+  connection: RelayConnection,
+  subject: string,
+  payload: Uint8Array
+): Promise<{ readonly data: Uint8Array }> {
+  return await settled(
+    `the NATS server's answer to ${subject}`,
+    connection.request(subject, payload, { timeout: LONGEST_TIMER_MS })
+  );
+}
+
 async function relayCapturingStreams(connection: RelayConnection): Promise<string[]> {
   const subject = deliverSubject("*");
   const names: string[] = [];
   for (;;) {
     let reply: { readonly data: Uint8Array };
     try {
-      reply = await connection.request(
+      reply = await serverAnswer(
+        connection,
         "$JS.API.STREAM.NAMES",
-        new TextEncoder().encode(JSON.stringify({ subject, offset: names.length })),
-        { timeout: 5_000 }
+        new TextEncoder().encode(JSON.stringify({ subject, offset: names.length }))
       );
     } catch (error) {
       if (names.length === 0 && error instanceof Error && "code" in error && error.code === "503") {
@@ -322,9 +350,7 @@ export async function deleteRelayCapturingStreams(
 ): Promise<readonly string[]> {
   const found = await relayCapturingStreams(connection);
   for (const name of found) {
-    const reply = await connection.request(`$JS.API.STREAM.DELETE.${name}`, new Uint8Array(), {
-      timeout: 5_000,
-    });
+    const reply = await serverAnswer(connection, `$JS.API.STREAM.DELETE.${name}`, new Uint8Array());
     const deleted = StreamDeleted.parse(JSON.parse(new TextDecoder().decode(reply.data)));
     if (deleted.success === true || deleted.error?.err_code === STREAM_NOT_FOUND) continue;
     throw new Error(
@@ -752,68 +778,8 @@ export function ownMessages(body: Record<string, unknown>): unknown[] {
   return messages.map(withoutDateCwdReminder).filter((message) => message !== undefined);
 }
 
-const ANSWERS_FAILURE_LINE =
-  /^\[Dispatch: people's answers from the last 72 hours could not be read \([^\n]*\); run `dispatch answers`\.\]$/;
-
-const ANSWERS_LIST_END =
-  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
-
-const ANSWERS_UPDATE_START =
-  "These items add to or update earlier lists. For each item, its latest version is current; other earlier items remain current unless withdrawn.";
-
-const ANSWERS_UPDATE_STATUS =
-  /^This read (succeeded; it replaces earlier read-failure lines|failed; the cached-read line above replaces earlier read-failure lines)\.$/;
-
-const ANSWERS_UPDATE_ITEMS =
-  /^(Items no longer in the latest read: .+\.|Items changed but not shown here: .+\. Do not use their earlier versions\.)$/;
-
-function endsWithUpdateNotice(text: string): boolean {
-  const start = `\n${ANSWERS_UPDATE_START}\n`;
-  const at = text.lastIndexOf(start);
-  if (at === -1) return false;
-  const [status, ...items] = text.slice(at + start.length).split("\n");
-  return (
-    status !== undefined &&
-    ANSWERS_UPDATE_STATUS.test(status) &&
-    items.every((line) => ANSWERS_UPDATE_ITEMS.test(line))
-  );
-}
-
-function isPeoplesAnswers(message: unknown): boolean {
-  if (typeof message !== "object" || message === null || !("role" in message)) return false;
-  if (message.role !== "user" || !("content" in message)) return false;
-  const { content } = message;
-  let text: string;
-  if (typeof content === "string") {
-    text = content;
-  } else if (
-    Array.isArray(content) &&
-    content.length > 0 &&
-    content.every(
-      (block) =>
-        typeof block === "object" &&
-        block !== null &&
-        "type" in block &&
-        block.type === "text" &&
-        "text" in block &&
-        typeof block.text === "string"
-    )
-  ) {
-    text = content.map((block: { text: string }) => block.text).join("\n");
-  } else {
-    return false;
-  }
-  return (
-    ANSWERS_FAILURE_LINE.test(text) ||
-    (text.startsWith(SESSION_ANSWERS_MARKER) &&
-      (text.endsWith(ANSWERS_LIST_END) || endsWithUpdateNotice(text)))
-  );
-}
-
 export function newestMessage(body: Record<string, unknown>): string {
-  return JSON.stringify(
-    ownMessages(body).findLast((message) => !isPeoplesAnswers(message)) ?? null
-  );
+  return JSON.stringify(ownMessages(body).at(-1) ?? null);
 }
 
 export function isSelfCheck(request: Request): boolean {
@@ -1160,6 +1126,7 @@ export async function runLegionPane(
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
+  let launches = 0;
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
@@ -1167,10 +1134,13 @@ export async function runLegionPane(
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     let endedAtTurns = -1;
+    const launch = launches;
+    launches += 1;
     const rpc = spawnRpc(
       binary,
       {
         extensions: [
+          path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
           path.resolve(import.meta.dir, "../../pi-legion"),
@@ -1198,6 +1168,7 @@ export async function runLegionPane(
               }
             : {}),
           ...options.env,
+          [SEND_ORDER_LAUNCH_ENV]: String(launch),
         },
         onFrame: (frame) => {
           options.onFrame?.(frame);

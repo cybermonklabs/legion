@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,8 +27,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -400,7 +401,7 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 		searchorigin.V1SearchResults.String(): route(searchorigin.V1SearchResults, "pi-envoy/1.4.0 (entry-v1-search-results)"),
 		searchorigin.V2SearchResults.String(): route(searchorigin.V2SearchResults, "codex-envoy/1.4.0 (entry-v2-search-results)"),
 		searchorigin.AnswererSource: func(t *testing.T) []storedSearchRecord {
-			askAs(t, handler, "/api/v1/going/requests", "alice", asker, map[string]any{"words": question, "project": "ENTRY"})
+			askAs(t, handler, "/api/v2/going-requests", "alice", asker, map[string]any{"words": question, "project": "ENTRY"})
 			served.detached.Wait()
 			var wants []storedSearchRecord
 			for _, words := range answerer.searches[question] {
@@ -604,7 +605,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	accesslog.HandlerFunc(searchorigin.V2SearchResults.String(), func(_ http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
-	}).ServeHTTP(httptest.NewRecorder(), sent)
+	}, nil).ServeHTTP(httptest.NewRecorder(), sent)
 	kinds, known := parseSearchKinds([]string{"issue", "document", "comment", "message"})
 	if !known {
 		t.Fatal("the four kinds of the exact worst case do not parse")
@@ -697,7 +698,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 
 	long := threeByte(2 * contracts.SearchQueryMax)
-	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", agent)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
 		t.Fatalf("the answerer's search of %d units: %v", text.Units16(long), err)
@@ -814,7 +815,7 @@ func TestASearchRecordIsStoredForAUserAgentThatIsNotUTF8(t *testing.T) {
 		t.Fatalf("the User-Agent %q is valid UTF-8; the test needs one that is not", agent)
 	}
 	id := searchIDOf(t, "a search whose User-Agent is not UTF-8", serveSearch(handler, searchAs("/api/v1/search?q=heron", "alice", agent)))
-	askAs(t, handler, "/api/v1/going/requests", "bob", agent, map[string]any{"words": "when do the herons nest?", "project": "HERON"})
+	askAs(t, handler, "/api/v2/going-requests", "bob", agent, map[string]any{"words": "when do the herons nest?", "project": "HERON"})
 	served.detached.Wait()
 	for _, record := range []storedSearchRecord{
 		oneSearchRecord(t, database, "id = $1::uuid", id),
@@ -847,7 +848,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 	if routed := searchRecordsWhere(t, database, "source = $1", searchorigin.V1Search.String()); len(routed) != 0 {
 		t.Errorf("the refused route search stored %d records, want none: %+v", len(routed), routed)
 	}
-	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
 	for _, row := range []struct{ name, start, rest string }{
 		{"a byte that is not UTF-8", "heron", "\xe9"},
@@ -873,8 +874,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 }
 
 // Each search of an answer run is the answerer's: source answerer, with the caller and the client
-// of the request that asked the question, whichever version of the route asked it, each question
-// asked with a User-Agent of its own.
+// of the request that asked the question, each question asked with a User-Agent of its own.
 func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 	t.Parallel()
 	answerer := &scriptedAnswerer{searches: map[string][]string{
@@ -884,18 +884,18 @@ func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
 	seedGoingProject(t, handler, "ASKER")
 	for _, row := range []struct {
-		path, login, agent, question, searched string
+		login, agent, question, searched string
 	}{
-		{"/api/v1/going/requests", "alice", "Mozilla/5.0 (X11; Linux x86_64)", "when do the pelicans arrive?", "pelican arrival"},
-		{"/api/v2/going-requests", "bob", "pi-envoy/1.4.0", "when do the pelicans leave?", "pelican departure"},
+		{"alice", "Mozilla/5.0 (X11; Linux x86_64)", "when do the pelicans arrive?", "pelican arrival"},
+		{"bob", "pi-envoy/1.4.0", "when do the pelicans leave?", "pelican departure"},
 	} {
-		t.Run(row.path, func(t *testing.T) {
+		t.Run(row.login, func(t *testing.T) {
 			before := time.Now()
-			askAs(t, handler, row.path, row.login, row.agent, map[string]any{"words": row.question, "project": "ASKER"})
+			askAs(t, handler, "/api/v2/going-requests", row.login, row.agent, map[string]any{"words": row.question, "project": "ASKER"})
 			served.detached.Wait()
 			after := time.Now()
 			record := oneSearchRecord(t, database, "words = $1", row.searched)
-			requireSearchRecordFields(t, "the run's search asked through "+row.path, record,
+			requireSearchRecordFields(t, "the run's search asked by "+row.login, record,
 				answerer.wantRecord(row.login, row.agent, "ASKER", row.searched), before, after)
 		})
 	}
@@ -1064,7 +1064,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 
 	const overdueAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
 	before = time.Now()
-	askAs(t, handler, "/api/v1/going/requests", "alice", overdueAgent, map[string]any{"words": question})
+	askAs(t, handler, "/api/v2/going-requests", "alice", overdueAgent, map[string]any{"words": question})
 	testwait.Receive(t, "the answerer's embedding to start", overdue)
 	deadline.pass()
 	overdueRecord := recordOf(t, "lighthouse overdue")
@@ -1285,11 +1285,11 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 // A search at a cut that a statement before its meaning statement ended read no vector, so its
 // record names no vector set, no embedder and no text_version, and no fallback reason: no keyword
 // read runs after a statement the search's one deadline ended (runMeaningSearchWithFallback). It
-// answers 503 SEARCH_TIMEOUT naming the server's whole bound at a cut. In one row the progress read
-// ends it: the search names its project, so it reads the fill's progress first, and with the
-// fill's table held that read waits until what is left of a 150 ms deadline ends it with 57014,
-// before its own 200 ms lock bound would (embeddingProjectKeysFilledLockWait); where a setting
-// before the read ran the deadline out first, that setting ends the search, with the same answer.
+// answers 503 SEARCH_TIMEOUT naming the server's whole bound at a cut. In one row the read of its
+// lead keys ends it: the search is for an issue number, so it reads the issues of that number
+// first (searchLeadKeys), and with issues held that read waits until what is left of a 150 ms
+// deadline ends it with 57014; where a setting before the read ran the deadline out first, that
+// setting ends the search, with the same answer.
 // In the second the search's own deadline ends the pipeline that records the transaction's
 // deadline, and in the third the lone setting of the meaning statement's share that queryWithin
 // runs before its pipeline: the tracer holds that statement until the search's context has ended
@@ -1300,14 +1300,14 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 func TestASearchAtACutEndedBeforeItsMeaningStatementRecordsNoVectorSet(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		whole   time.Duration
-		project bool
-		hold    string
-		held    *heldUntilTheDeadline
+		name  string
+		whole time.Duration
+		q     string
+		hold  string
+		held  *heldUntilTheDeadline
 	}{
-		{name: "the progress read", whole: 150 * time.Millisecond, project: true,
-			hold: "lock table embeddings_project_key_backfill in access exclusive mode"},
+		{name: "the read of its lead keys", whole: 150 * time.Millisecond, q: "42",
+			hold: "lock table issues in access exclusive mode"},
 		{name: "the record of the transaction's deadline", whole: pastTheRun,
 			held: newHeldUntilTheDeadline(func(sql string) bool { return sql == searchDeadlineSetting(pastTheRun) })},
 		{name: "the lone setting of the meaning statement's share", whole: pastTheRun,
@@ -1328,10 +1328,8 @@ func TestASearchAtACutEndedBeforeItsMeaningStatementRecordsNoVectorSet(t *testin
 			w := newSearchAtCutWorldWith(t, options, project, "Tend the herb garden", "The gardener's notes.")
 			cut := w.cut(t)
 			w.fill(t, cut)
-			query := url.Values{"q": {searchAtCutQuery}}
-			if row.project {
-				query.Set("project", project)
-			}
+			q := cmp.Or(row.q, searchAtCutQuery)
+			query := url.Values{"q": {q}}
 			if row.hold != "" {
 				defer holdLock(t, w.database, row.hold)()
 			}
@@ -1343,7 +1341,7 @@ func TestASearchAtACutEndedBeforeItsMeaningStatementRecordsNoVectorSet(t *testin
 			answer := testwait.Receive(t, "the search at the cut to answer", answered)
 			requireSearchTimedOut(t, answer, row.whole, w.issue)
 			w.served.detached.Wait()
-			record := oneSearchRecord(t, w.database, "words = $1", searchAtCutQuery)
+			record := oneSearchRecord(t, w.database, "words = $1", q)
 			if record.Embedder != nil || record.TextVersion != nil || record.FallbackReason != nil || record.Status != searchOutcomeTimedOut {
 				t.Errorf("the search records the embedder %q, a text_version (%t), the fallback reason %q and the status %s; "+
 					"want no vector set, no fallback reason and %s: it read no vector and ran no keyword read",
@@ -1814,7 +1812,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	ask := func(t *testing.T, question, words, agent, status string) {
 		t.Helper()
 		before := time.Now()
-		askAs(t, handler, "/api/v1/going/requests", "alice", agent, map[string]any{"words": question})
+		askAs(t, handler, "/api/v2/going-requests", "alice", agent, map[string]any{"words": question})
 		served.detached.Wait()
 		after := time.Now()
 		record := oneSearchRecord(t, database, "words = $1", words)

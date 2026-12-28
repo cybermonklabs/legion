@@ -62,21 +62,18 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
 		return e.returnAttested(ctx, tx, s, trigger, handoff, reports)
 	}
-	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
+	row, again, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
 	if err != nil {
 		return err
 	}
-	if stops {
-		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
-	}
-	movedBack := w.MovesBack(row)
+	movedBack := again || w.MovesBack(row)
 	if at == phase.Merging && movedBack {
 		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
 			return err
 		}
 	}
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
-		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.standsAt(), stepSite{}, handoff))
 	}
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
@@ -84,19 +81,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
 			task, _ := s.plan.TaskOf(w.Task)
-			implementsNothing := !s.plan.Implements(w.Task)
 			head := handoff.HandoffCommit
-			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
-				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
+			if handoff.Decision != nil && trigger == TriggerReviewApproved {
 				head = handoff.Decision.Head
 			}
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
-			if head == "" && trigger == TriggerSignOff && implementsNothing {
-				head = task.JoinedHead
-			}
-			if implemented || implementsNothing {
+			if implemented || !s.plan.Implements(w.Task) {
 				if err := e.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, w.Task, head); err != nil {
 					return err
 				}
@@ -160,17 +152,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended, reports,
 			withChangeReasons(withCarried("", carried), changing))
 	}
-	held, err := e.retroHeld(ctx, tx, issue, w, row.To)
-	if err != nil {
-		return err
-	}
-	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended, reports)
-	}
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}
-	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, nil, handoff, pr, reason)
+	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, handoff, pr, reason)
 	if err != nil {
 		return err
 	}
@@ -208,7 +193,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 }
 
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
-	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
+	handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
 	state := record.TaskRunning
 	if to == phase.Done || to == phase.Verifying {
@@ -227,14 +212,6 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		return "", record.Issue{}, err
 	}
 	taskFinished := !passedBefore && w.State.StepsPassed()
-	if hold != nil {
-		if err := e.holdTask(ctx, tx, s, hold.Reason); err != nil {
-			return "", record.Issue{}, err
-		}
-		if err := e.readRunning(ctx, tx, s); err != nil {
-			return "", record.Issue{}, err
-		}
-	}
 	carries := carriesRun(s.at())
 	if carries {
 		issue.TakenBack = true

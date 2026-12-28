@@ -23,7 +23,7 @@ account, or a machine with no AWS CLI, fails the first apply at `<N>-asset-copy-
 Given only `image`, `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` and `tailnet`, it makes what it
 runs on: a VPC with private subnets and a NAT gateway (as the Envoy components do), whose task
 group may reach any address, an ECS cluster,
-an Aurora PostgreSQL Serverless v2 database `<prefix><N>-db` (storage encrypted, private subnets
+an Aurora PostgreSQL 17 Serverless v2 database `<prefix><N>-db` (storage encrypted, private subnets
 only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
 an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic encrypted
 under a key of its own. The bootstrap task then makes Dispatch's database and login inside the
@@ -34,7 +34,8 @@ server, whichever server it is. S3 bucket names are unique across the whole part
 
 The bootstrap signs in as the master and sends the login's password in its `CREATE ROLE` and
 `ALTER ROLE`, so it never connects in plain text, which psql's own default, `sslmode=prefer`, falls
-back to. On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
+back to. `psql` reads that password from the task's environment, so its arguments do not hold it.
+On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
 verifies the server against the RDS roots of the endpoint's own region, which the component writes
 into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy-<id>.…`), whose
 certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
@@ -42,16 +43,25 @@ database's writer endpoint (`<name>.global-<id>.global.…`), which names no reg
 server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`).
 The service and the files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
 image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
-region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
-without certificate verification.
+region's roots before connecting. They read the secret's `database_url_without_password` and get its
+`password` as `PGPASSWORD`, so no client's arguments hold the password. `databaseTls: "require"`
+keeps their connections encrypted without certificate verification.
 An outside reader of `database_url` from `databaseCredentialsSecretArn` must put the RDS bundle at
 `/etc/ssl/rds/global-bundle.pem` when the URL uses `verify-full`.
 
 On the tailnet, the sidecar keeps its node's state on an EFS file system of its own and joins once
 as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum
 healthy 0%), so a deploy never starts a second node that would take a suffixed name and leave
-`tailnet.dnsName` serving nothing. Dispatch is down for the length of a task replacement. The
-tailnet needs the component's own network, since a mount target goes in each subnet.
+`tailnet.dnsName` serving nothing. Dispatch is down for the length of a task replacement.
+The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
+See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
+
+With `ownReplyInbox`, the task gets the component's name as `ENVOY_MACHINE_ID`, the machine id
+Dispatch runs as. A Dispatch image that reads the variable then takes the replies to its outbox's
+sends under `_INBOX_envoy.dispatch.<N>`. Before you turn it on, let the NATS server grant Dispatch's
+user the subscribe `_INBOX_envoy.dispatch.<N>.>`. Without the grant, the server refuses the
+subscription, no new Dispatch task becomes healthy, and the outbox sends nothing. Without the
+variable, such an image starts, takes those replies under `_INBOX.`, and sends one event at a time.
 
 ### Inputs
 
@@ -59,6 +69,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | --- | --- | --- |
 | `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
 | `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `ownReplyInbox` | `false` | gives Dispatch its machine id, `<N>`, so that it takes its outbox's replies under a prefix of its own; the NATS server must grant that prefix first (above) |
 | `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
 | `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
 | `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
@@ -74,16 +85,16 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
 | `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. These principals administer the master key when the component makes one, the master-secret policy, and the alarm-topic key when made. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers those keys and the master-secret policy; see [Safe defaults](aws-nats-and-webhooks.md#safe-defaults) before applying from more than one identity. |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
-| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
+| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` need a named network. `tailnet` takes either network. See [subnet list inputs](aws-nats-and-webhooks.md#inputs-that-take-an-output). |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
 | `clusterArn` | `<N>-cluster` | the ECS cluster |
 | `ecsExec` | `false` | Enable ECS Exec and its task-role channel policy. |
-| `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password |
+| `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password. The server must run PostgreSQL 17 ([The PostgreSQL version](#the-postgresql-version)). |
 | `databaseName`, `databaseUser` | `dispatch` | Dispatch's database and login inside the server |
 | `databaseMinCapacity`, `databaseMaxCapacity` | `0.5`, `4` | the Aurora cluster's ACUs |
 | `databaseTls` | `verify` | Verify RDS instance and cluster endpoints; `require` keeps encrypted, unverified connections. Other hosts use `require`. |
 | `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
-| `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
+| `databaseClientImage` | `postgres:17.12-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. The official `postgres` image below 17 is refused, since its `pg_restore` cannot read the dumps that the backup writes. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
 | `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName`. Its Serve proxy is the one `gcp:Dispatch`'s front door runs, so upstream's `image` has the same fault: an answer to a client that sends no `Accept-Encoding` carries the gzip representation's `ETag` on the identity bytes ([The front door](gcp-dispatch-operations.md#the-front-door)). |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
@@ -92,7 +103,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `signIn` | none | `{userPoolId, identityProviderName, issuer, group, clientName?, managedLoginBranding?}`: people's sign-in through a Cognito app client the component makes; without it Dispatch signs nobody in |
 | `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
-| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`: the event store Dispatch applies the event schema to, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser` and `schemaPasswordSecretArn` ([The event store](#the-event-store)) |
+| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`, required, and the optional pair `{readUser, readPasswordSecretArn}`: the event store Dispatch applies the event schema to and reads its views from, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser`, `schemaPasswordSecretArn`, `dispatchReaderUser` and `dispatchReaderPasswordSecretArn` ([The event store](#the-event-store)) |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
 | `runningTaskAlarm` | `true` | On a tailnet with `startService`, `<N>-no-running-task` pages after three whole one-minute periods lack a task's CPU sample; a three- to four-minute outage can pass unpaged. `false` keeps the earlier alarms. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
@@ -123,12 +134,18 @@ With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) a
 `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from `schemaPasswordSecretArn`, which the execution role
 reads. Dispatch applies the event schema in the background once its own migrations have run, and
 tries again every 5 minutes until the store answers, so it starts and serves whether the store
-does or not. It reaches the store's port 8123 through a `peers` entry naming the store's group
-(the store's `securityGroupId` output, port 8123), so the store needs Dispatch on a named network,
-with `listener`: a Dispatch on `tailnet` makes its own VPC, which the store's instance is not in.
-Once they resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or
-holding a user name, a password, a query or a fragment) is refused, and so is a `schemaUser` that
-is blank or holds whitespace or a control character, which no login of the store holds.
+does or not. The read login is an optional pair: with `readUser` and `readPasswordSecretArn`, the
+container also gets `DISPATCH_CLICKHOUSE_READ_USER`, ECS injects
+`DISPATCH_CLICKHOUSE_READ_PASSWORD` from the secret, which the execution role also reads, and
+Dispatch reads the store's views as that user for the Legion board. Without the pair, as with the
+three-field `eventStore` of envoy-infra v17.3.0, or without `eventStore`, the board says
+`telemetry not configured` where its numbers would be. It
+reaches the store's port 8123 through a `peers` entry naming the store's group (the store's
+`securityGroupId` output, port 8123), so the store needs Dispatch on a named network. Once they
+resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or holding a
+user name, a password, a query or a fragment) is refused, and so is a `schemaUser` or a given
+`readUser` that is blank or holds whitespace or a control character, which no login of the store
+holds: Dispatch refuses a blank schema user, and with a blank read user it would read nothing.
 
 ### Outputs
 
@@ -154,11 +171,11 @@ before the component exists, passes the policy in `secretPolicies`, and checks i
 Before it registers anything, each naming its input: `listener` and `tailnet` together, or neither;
 `existingDatabaseServer` beside `databaseMinCapacity`, `databaseMaxCapacity` or
 `databaseMasterSecretProtection`; a `databaseTls` other than `verify` or `require`, or a
-`databaseMasterSecretProtection` other than `key-and-policy`, `policy` or `none`; an `image` not by
+`databaseMasterSecretProtection` other than `key-and-policy`, `policy` or `none`; a
+`databaseClientImage` that names the official `postgres` image below 17; an `image` not by
 digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone;
-`listener`, `existingDatabaseServer` or `peers` without `vpcId` and `subnetIds`, since each names a
-group in your VPC; `tailnet` with them, since its node state's file system needs the component's
-own subnets; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
+an empty `subnetIds` list; a whole subnet list not known in preview; `listener`, `existingDatabaseServer`
+or `peers` without the named network; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
 shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty
 `signIn.group`; a `broker.url` not on https; a peer key that is not lowercase letters, digits and
 hyphens starting with a letter or digit, or that is repeated, `database` or `https` (the task's own
@@ -169,14 +186,15 @@ password the bootstrap would replace; `secretAdministrators` without `secretDepl
 `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
-input the Envoy components refuse for roles and tags, and any value holding an nkey seed; and an
-`eventStore` missing any of its three fields.
+input the Envoy components refuse for roles and tags, and any value holding an nkey seed; an
+`eventStore` missing any of its three required fields; and one half of its read login without the
+other, such as `eventStore.readPasswordSecretArn is required with eventStore.readUser`.
 
 ### The login
 
 `databaseUser` is fixed once the database exists, since the database and every object in it belong
-to it: the bootstrap's first statement refuses a server whose Dispatch database another role owns,
-before it makes any role. A new password, which comes with a new version of
+to it: the bootstrap refuses a server whose Dispatch database another role owns, before it makes any
+role. A new password, which comes with a new version of
 `<N>-database-credentials`, reaches the login and the tasks: the version is a trigger of
 `<N>-database-bootstrap`, which sets the password, and `<N>-roll-on-new-login` then starts a new
 deployment of the service, whose tasks read the secret as they start. That Command does nothing when
@@ -186,6 +204,103 @@ The credentials' new version is written before the bootstrap runs, so after a re
 `databaseUser` the secret names a login that does not exist. The tasks that run keep working, but
 the next task that starts (the nightly backup, a replacement, a restore) cannot sign in: set
 `databaseUser` back and apply again at once.
+
+### The PostgreSQL version
+
+Dispatch needs PostgreSQL 17 or later.
+The component makes an Aurora PostgreSQL 17.12 cluster, and it upgrades the cluster that an earlier release of the component made.
+Each change that an update makes to the cluster takes effect at once, not in the next maintenance window.
+
+The first update with this release upgrades an older cluster in place:
+
+1. AWS takes a snapshot of the cluster, and then upgrades the cluster and its writer.
+   Dispatch is down while AWS does this.
+
+2. `<N>-database-bootstrap` runs on the upgraded server.
+   It updates the extension `vector` where the server offers another version.
+   It also analyzes each table of Dispatch's database that has no planner statistics, because the upgrade keeps none.
+
+3. The service, the backup and the restore change to their new tasks.
+
+Before that update:
+
+- Plan a time when Dispatch can be down.
+
+- Take this release of the component before the first Dispatch `image` that needs PostgreSQL 17, or in the same update.
+
+- If `existingDatabaseServer` names a server, upgrade that server to PostgreSQL 17 yourself.
+  The component does not upgrade it, and the bootstrap stops the update on an older server.
+  A later major version does not work either, because the backup runs `pg_dump` 17, which refuses a newer server.
+
+- If `databaseClientImage` names the official `postgres` image below 17, name a later one or remove the input.
+  The preview refuses the older image.
+  It does not check an image of another repository, which must hold PostgreSQL 17 or later too.
+
+- Remove each of these from the cluster, because AWS does not upgrade a cluster that has one:
+
+  - A parameter group that a person attached to the cluster or to its writer.
+    Attach the default group of the cluster's present version again.
+    If the database holds `pg_textsearch`, first follow the [drop-before-unload sequence](#loading-pg_textsearch) below.
+
+  - A prepared transaction.
+    `SELECT * FROM pg_prepared_xacts` lists them.
+    Commit it or roll it back.
+
+  - A logical replication slot.
+    `SELECT * FROM pg_replication_slots` lists them.
+    When nothing reads the slot, drop it with `pg_drop_replication_slot`.
+
+You cannot reverse the upgrade in place.
+The way back is the snapshot, which AWS lists with the manual snapshots under a name that starts with `preupgrade`.
+A restore of that snapshot makes a new cluster, which holds nothing that Dispatch wrote after the snapshot.
+
+If the upgrade fails, AWS returns the cluster to its earlier version, and Pulumi can still report that the cluster was updated.
+`<N>-database-bootstrap` then stops the update and prints the command that reads its log, which says `Dispatch needs PostgreSQL 17 or later`.
+The service, the backup and the restore keep the tasks that they have.
+AWS writes the reason to the log files of the writer whose names start with `pg_upgrade`.
+Remove the cause, run `pulumi refresh`, and apply again.
+See AWS's guide to a [major version upgrade](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_UpgradeDBInstance.PostgreSQL.MajorVersion.html) for its other conditions.
+
+The update waits up to 30 minutes for `<N>-database-bootstrap`.
+On a large database the task can take longer, and the update then stops with `Max attempts exceeded` while the task still runs.
+No data is lost, and the service, the backup and the restore keep the tasks that they have.
+Until an apply succeeds, each nightly backup fails, because the old task's `pg_dump` 16 refuses a PostgreSQL 17 server.
+Wait until `aws ecs list-tasks --cluster <cluster> --family <namePrefix><N>-bootstrap` lists no task, then apply again.
+The bootstrap then analyzes only the tables that still have no statistics, and the update continues.
+
+If the server refuses the update of `vector`, for example because another role owns the extension, the bootstrap writes the server's error to the log group `/ecs/<namePrefix><N>-bootstrap` and the update continues.
+Dispatch then runs on the `vector` that is there.
+The database must hold version 0.7.0 or later, and the pgvector installed on the server must be 0.8.0 or later.
+
+### Loading `pg_textsearch`
+
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25.
+Dispatch starts and searches without it.
+AWS offers `pg_textsearch` for no Aurora release, so the component's cluster runs without it.
+If AWS offers it later, load it by hand:
+
+1. Make a cluster parameter group of the family `aurora-postgresql17`.
+   In `shared_preload_libraries`, keep the libraries that the parameter names and add `pg_textsearch`.
+   If the extension's version is below 1.6.0, also set `pg_textsearch.compress_segments` to `off`.
+
+2. Attach the group to the cluster, and restart the writer.
+   The component sets no parameter group, so its later updates leave yours attached.
+
+3. Apply the next Dispatch `image`.
+   A new `image` runs the bootstrap again, and the bootstrap creates the extension before the service starts that image.
+   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
+   A restart of Dispatch before that statement only logs it, and Dispatch ranks with the built-in search until the restart after it.
+
+If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues without it.
+Before a later major upgrade, stop all Dispatch processes.
+While the server still loads the library, run `DROP EXTENSION pg_textsearch CASCADE` in Dispatch's database.
+Only then attach the default parameter group and perform the required restart and upgrade.
+After the upgrade, repeat the loading procedure above with the new PostgreSQL family's parameter group to return to BM25, including `pg_textsearch.compress_segments=off` below version 1.6.0 and creation of the extension.
+
+### Backup and restore
+
+A backup made with Dispatch's backup command restores with Dispatch's restore command.
+The restore removes everything that Dispatch's login owns in the target database first, so a backup must hold all it needs.
 
 ### Moving an existing deployment onto it
 

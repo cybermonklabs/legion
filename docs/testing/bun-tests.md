@@ -3,6 +3,12 @@
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads:
 a directory, an environment variable, a port, a container, a cache.
 These rules are how a file leaves nothing behind.
+
+A controller-p0 process case declares its read files in `packages/pi-legion/BUILD.bazel`.
+The scored and capture input targets run one shared guard, `controller-p0-inputs.test.ts`, against their respective data sets.
+It follows imports and literal paths, includes each explicitly declared computed read, and names missing paths as failed tests.
+Its planted-removal rows keep the import, shell-path and computed-read checks from passing when a path is absent.
+
 `@legion/test-fixtures` holds the shared pieces, and nine packages depend on it:
 cipher-client, claude-envoy, contracts, dispatch, envoy-client, pi-envoy, pi-legion, pi-shared and proof-editor.
 The one Bun package that does not is the fixture package itself, whose tests import its sources by relative path.
@@ -13,6 +19,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called.
   The `afterAll` waits for the removal, so the directory is gone before the `bun test` process ends: nothing runs at that end to wait for a removal still running, and a Bazel target with `tmpdir_left_empty` lists the process's `TMPDIR` as soon as it exits and fails on what is there (`bazel/bun/runner.sh`).
   A directory per test is `temporaryDirectories(prefix)`, registered in those same two places, which returns a maker that makes a directory at each call and removes every one of them in its `afterEach`.
+  At the end of the scope it was registered in, the maker fails that scope when one of its directories exists again after its `afterEach` removed it, or was made after that `afterEach` began, naming the file and line of each call that made it, through the row's own line when a helper of the test file made it, and what it holds, and removes it.
+  A write that lands only after the scope has ended is left for the target's `tmpdir_left_empty` check, which names no row.
   Call that maker from a test body or a `beforeEach`, never from a `beforeAll`:
   it makes its directory at the call, and its `afterEach` removes it after the scope's first row, so one a `beforeAll` made is gone for every later row.
   A directory a whole file or `describe` shares is `temporaryDirectory`, which makes nothing until its hook runs.
@@ -36,7 +44,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   the most one run holds at once, times the runs that may share the host, because a tmpfs is often small (a Kubernetes pod's is 64 MiB), keeps what a stopped run never removed, and fails a write past its end with ENOSPC.
   tmpfs charges a page for each file that holds data, so a suite that removes files it has read holds less.
   Both remove a tree a test left read-only:
-  the removal chmods `u+rwX` down the tree first, following no symlink out of it and leaving a file's own mode alone, because `rmSync` alone fails on the 0555 directories and 0444 files a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
+  the removal runs `/bin/rm -rf` first, and only when that fails or cannot be started (ENOENT or EACCES) chmods `u+rwX` down the tree and removes it again, following no symlink out of it and leaving a file's own mode alone, because `rm -rf` alone fails on the 0555 directories a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
 
 - When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
   It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.
@@ -57,13 +65,24 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   that swaps the runtime's environment for a plain one, and after it `process.env !== Bun.env`, a write reaches neither `Bun.env` nor a child process the test spawns, and the names the test deleted stay deleted in the real environment.
   Under `--parallel`, which implies `--isolate`, the next file gets a fresh `process` and never sees the swap, so the damage shows only where it is hardest to read.
 
-- Hand a child whose `HOME` the test replaces, and a stand-in that runs the real program, the program itself:
-  `hostTool(name)` (`@legion/test-fixtures/host-tools`), read once at module scope, before any directory of the test's own goes first on `PATH`, never `name` from `PATH`.
+- Hand a child whose `HOME` the test replaces, and a stand-in that runs the real program, the program itself, never its name for the child to find on `PATH`:
+  `hostTool(name)` (`@legion/test-fixtures/host-tools`), read once at module scope, before any directory of the test's own goes first on `PATH`;
+  for Bun, `process.execPath`, or for a child that starts `bun` by name, a `PATH` from `runningBunFirst` (`@legion/test-fixtures/bun-child-environment`).
+  A module running under Playwright's Node cannot use that process's `process.execPath` to start Bun: it names Node.
+  Ask `bun` for its own `process.execPath` once in the caller's environment, before starting commands under a row's private `HOME` (`packages/dispatch/e2e/dispatch-cli.ts`).
   On a machine where `name` on `PATH` is a mise shim, the shim reads its configuration from the child's `HOME` and from the directories above the child's working directory.
   Under a `HOME` of the test's own it refuses the real home's config as untrusted, or finds no version, and exits 1 before the program runs;
   behind a stand-in of the same name first on `PATH` it falls back to the stand-in, which runs the shim again, and mise stops with "shim fallback recursion detected".
+  Where another program of that name stands later on `PATH`, the shim can run that one instead, so a child that starts is no proof that the intended program ran.
   `hostTool` takes what `mise which` names for a shim, or the program the shim would fall back to, and skips the directory a stand-in lives in when it is given one.
-  It is the only lookup of a host program `@legion/test-fixtures/host-tools` has, so every gate and every PATH a test builds from it holds real programs, and on a host without mise it runs no mise at all.
+  On a host without mise, `hostTool` does not run mise.
+  Use `hostToolsBin` from `@legion/test-fixtures/host-tools-bin` to link the resolved programs into a directory for the test's `PATH`.
+  `hostTool` sees through a link to mise alone: a `python3` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
+  A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment(stateDir)` (`@legion/test-fixtures/mise-environment`), which makes their mise state directory and fills it with the caller's trust records, so a shim they reach finds the caller's installs, configuration and trust records, and applies none of that configuration's `[env]` over the variables the test gives them (`MISE_NO_ENV=1`).
+  `callerMiseEnvironment` names the caller's mise configuration directory itself, because a forwarded `XDG_CONFIG_HOME` is not enough: where the caller has none, mise looks for its default `~/.config/mise` under the child's `HOME`.
+  The state directory is the child's own so that mise's writes stay out of the caller's state; the copied trust and ignore records keep the caller's decisions without sharing the writable directory.
+
+- Start a hook of a plugin with a directory of the row's own as its `cwd`, and without the caller's `CLAUDE_PROJECT_DIR`, which Claude Code's hook prefers to it: the hook reads `<cwd>/.envoy/envoy.json`, so a file that another process left in a shared directory such as `/tmp` would configure the row's Dispatch.
 
 - `mock.module` at module scope outlives the file that wrote it:
   a filtered run that selects no row of the file still applies it, Bun 1.4.4 has no API that takes a module mock off again, and every later file of the process reads the mocked module (`packages/pi-shared/test/host-registry.ts` says what that costs the suites that mock the host package).
@@ -105,11 +124,12 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - A suite that needs a program this host may not have skips with that program's name.
   Call `skipWithout("docker")` once, at the file's module scope, and hand the answer to every `describe.skipIf` and `test.skipIf` of the file:
   it prints one line naming the missing programs and the file whose tests did not run (`@legion/test-fixtures/host-tools`), and a call per test would print that line per test.
-  A suite that needs a service gates on the variable that names it with `hostGate`'s `reason`, and makes a database of its own rather than reading the one it finds (`LEGION_TEST_PG_DSN`):
+  A suite that needs a service makes its own database rather than reading the one it finds.
+  It uses `hostGate` from `@legion/test-fixtures/host-gate` and names the service's variable (such as `LEGION_TEST_PG_DSN`) in `reason`:
   outside CI its rows skip, and under `GITHUB_ACTIONS` they fail naming the variable, since the CI target that runs them starts the server (`services`, `bazel/go/services.bzl`) and a skip there would be a pass the remote cache keeps.
   One that needs a program too, such as psql, keeps `skipWithout` for the program and `hostGate` for the service.
 
-- A test under `scripts/e2e/lib` gates on a host program with `hostGate` from the same module instead, declaring its gated rows with the gate's own `test` and `describe`:
+- A test under `scripts/e2e/lib` gates on a host program with `hostGate` from `@legion/test-fixtures/host-gate`, declaring its gated rows with the gate's own `test` and `describe`:
   outside CI each gated row skips as with `skipWithout`, naming the program, and under `GITHUB_ACTIONS` each fails by its own name, naming the program, since the job that runs those tests carries every program they need, and a skip there would be a green job with the proof gone (`skipOutsideCI` in `packages/daemon/internal/launcher/rolenamespace_test.go` is the same rule).
   Its `reason` takes a sentence of the caller's own (a library such as libpq), and its `never` names programs whose absence fails the rows on any host.
   A single row that never skips for a program calls `requireHostTools` in its body instead: the rows that run python3 do one or the other.
@@ -165,14 +185,23 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   `nativesCache` in `packages/daemon/internal/testbin/natives.go` computes that same path with `os.UserCacheDir` and `OMPHome` hardlinks out of it, so moving the Bun side alone would split a cache that exists to be shared by both languages and either fills for the other.
   Where the test's `TMPDIR` is on another filesystem than that cache, as on a dev box whose `TMPDIR` is on a data disk, `link(2)` fails with `EXDEV` and both sides' `linkTree` puts a symlink to the cached file in the HOME instead:
   the pin loads its native through it and writes nothing there, so the result of a test does not depend on where the machine puts the two.
-  The Go build and module caches of the `go run` and the `go test -c` in `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) stay for the same reason:
-  CI's `test-x86_64` legs, which run the pi-legion suite, restore `~/.cache/go-build` and `~/go/pkg/mod`, keyed `go-daemon-<runner os>-<runner arch>-go<version>`, before any test runs (`.github/workflows/ci.yaml`).
+  The Go build and module caches used by `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) also stay at their tool's cache paths.
   The condition is the rename: `fillNativesCache` in `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root.
   A directory rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
   Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`).
   So under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its own volume.
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
+
+- `//packages/pi-legion:bun_test_plugin` prepares Oh My Pi's natives and both real plugins' parse cache in its existing before hook, using the same ordinary cache root as its workers.
+  Service startup, cold preparation, each isolated module's native-cache acquisition, unchanged test rows and normal cleanup share the existing 300-second wrapper and its effective deadline, `floor(start epoch) + 295 seconds`.
+  Preparation converts the inherited `LEGION_DEADLINE_END` seconds to `LEGION_PROOF_DEADLINE_MS` and refuses an absent or noninteger value instead of starting a new budget.
+  Ordinary extraction and models commands use watched groups and finite append-mode file capture; direct-child completion and the named group-absence wait precede validation, parse-database access and success.
+  Escaped descendants, early watcher loss, adopting-reaper delay and a blocked or dead preparer remain outside those source guarantees; combined cold fit requires measurement.
+  Each isolated module's first ordinary acquisition reads, scans and hashes the binary and takes its existing native-cache lock even on a warm hit; four-way parallelism does not establish the number or cost of those acquisitions.
+  The private-build and built-cache APIs serve pi-envoy's form instead: its Oh My Pi tests are many targets of 60 s each, so `//packages/pi-envoy:omp_test_cache` builds one cache for them all, and the population, snapshot and metadata helpers that it calls require neither a deadline nor `flock`.
+  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes every HOME's parse-cache copy writable, including a copy from read-only built-cache input:
+  Oh My Pi turns its parse cache off for the whole process when it cannot write that file, so every start would parse both plugins again.
 
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):
@@ -182,3 +211,9 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   On Linux such a client no longer reaches it; elsewhere it still can.
   And it reads each POST body with `readStandinBody` (`standin-body`), which refuses a non-empty body that is no JSON object with a 400 naming the request, prints the same line, and leaves the request unrecorded, where a parse that throws out of `Bun.serve`'s `fetch` fails whichever test is running.
   A request with a JSON object body, an empty body or no body is recorded and answered as the case's own answer decides.
+
+- A pane that `runLegionPane` builds loads `packages/pi-shared/test/standin-send-order-extension.ts` before every other extension, and that extension numbers each request in the order in which its thread of Oh My Pi sent it.
+  The stand-in records a request when it has read the body, and two requests that Oh My Pi has in flight at once reach it in either order, so the stand-in's order is not the order in which Oh My Pi sent them.
+  A check that reads the order of a pane's requests takes them from `inSendOrder` (`packages/pi-shared/test/standin-send-order.ts`).
+  `inSendOrder` refuses a request that it selects and that came with no number.
+  It also refuses a launch whose requests came from two threads: a subagent of Oh My Pi can run in a thread of its own, and no number orders its requests among its parent's.

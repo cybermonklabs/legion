@@ -162,7 +162,7 @@ func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) erro
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
-func (d *postingDispatch) PostMessage(_ context.Context, key, body, _ string) error {
+func (d *postingDispatch) PostComment(_ context.Context, key, body, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.posted == nil {
@@ -171,7 +171,7 @@ func (d *postingDispatch) PostMessage(_ context.Context, key, body, _ string) er
 	d.posted[key] = append(d.posted[key], body)
 	return nil
 }
-func (d *postingDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *postingDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *postingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -269,8 +269,8 @@ func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
 }
-func (d *laneBoard) PostMessage(context.Context, string, string, string) error { return nil }
-func (d *laneBoard) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *laneBoard) PostComment(context.Context, string, string, string) error { return nil }
+func (d *laneBoard) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *laneBoard) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -472,11 +472,6 @@ func (tree *laneTree) blocked(t *testing.T, when string) {
 	}
 }
 
-// A row's commit is what runs it: the fact that writes a dispatch_message row through the
-// workflow's store (projectRecords) wakes the row's lane as it commits, and the message is posted
-// with no drain called and no timer fired. A row written through the bare store wakes nothing and
-// waits for the sweep: it is still queued once a row committed after it has posted, and posts
-// when the sweep's timer fires.
 func TestACommittedRowRunsOnItsLaneWithoutASweep(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -517,9 +512,6 @@ func (h enqueuingByID) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (int
 	return intake.Result{}, nil
 }
 
-// A row written with its id through the workflow's store wakes its lane as it commits, as a row
-// written without one does: a catch-up that claims kept decisions (workflow.EnqueueNaming, the
-// hand-over's and the ready's) is published at once rather than after the next sweep.
 func TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -555,12 +547,6 @@ func (h startingWorker) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (in
 		Phase: h.issue.Phase, Entry: 1}, h.at)
 }
 
-// A phase worker's start runs on its lane as soon as the transition that wrote it commits, as
-// every other row does. It is the one row written through record.Store.EnqueueStart, which is
-// the statement workflow.StartOrOwe takes since the start became a row of its own, so the
-// workflow's store wakes its lane there as it does at Enqueue (projectRecords.EnqueueStart):
-// without that wake the worker whose phase has just been handed its work waits for the next
-// sweep, up to one outbox lease after the transition.
 func TestAWorkerStartRunsOnItsLaneWithoutASweep(t *testing.T) {
 	t.Parallel()
 	tree := startLaneTree(t, nil)
@@ -584,9 +570,6 @@ func TestAWorkerStartRunsOnItsLaneWithoutASweep(t *testing.T) {
 	}
 }
 
-// A row due later runs at its moment and not before: the commit wakes its lane, which finds
-// nothing due and arms one timer for the wait, and the row runs when that timer fires on the
-// clock, with no sweep in between.
 func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -616,12 +599,6 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	}
 }
 
-// A close read the test hold defers stays unleased, so a read ask made while it is held reuses it
-// and queues no second row. The hold reads the row's stored lease and applies the ask inside its
-// own call, so no timing decides what either sees. The held row keeps its queued generation and
-// one attempt, due again outboxHoldRecheck later, and once released it runs on its lane's recheck
-// timer as the same row, its reply naming the issue's generation when the read began rather than
-// the queued one.
 func TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -716,9 +693,6 @@ func TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A notice waiting for a later attempt is released by its architect's ready (releaseWaiting): the
-// expedite that makes it due wakes its lane as it commits, and the notice is published with no
-// timer fired — neither the lane's wait for the hour it was due at nor the sweep.
 func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -810,10 +784,6 @@ func TestProjectRecordsExpediteWakesOnlyWhenItMovedARow(t *testing.T) {
 	}
 }
 
-// An unlabelled todo event creates a held intent through admission's real waking store. A
-// no-controller paying pass consumes it, and that commit must wake its lane so the empty lane
-// retires and stops its far-future timer. A rolled-back payment leaves both the row and its
-// existing timer held. Neither the future timer nor the sweep is fired in this proof.
 func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -893,9 +863,6 @@ func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T
 	}
 }
 
-// A start blocked on the runtime holds only its own issue's lifecycle rows. Another issue's status
-// write made while it blocks lands at once; the issue's own second lifecycle row, written while
-// its start blocks, waits — the lanes run on around it — and runs once the start has returned.
 func TestAStartBlockedOnTheRuntimeHoldsOnlyItsOwnIssuesLifecycleLane(t *testing.T) {
 	t.Parallel()
 	tree := startLaneTree(t, nil)
@@ -932,9 +899,6 @@ func TestAStartBlockedOnTheRuntimeHoldsOnlyItsOwnIssuesLifecycleLane(t *testing.
 	}
 }
 
-// A fact of an issue whose lifecycle lane is blocked commits as any fact does: the wake its row
-// registers returns at once rather than waiting on the lane, so the fact is applied within a
-// bound, and the board row it wrote runs beside the blocked start.
 func TestACommitOnABlockedLifecycleLanesIssueReturnsAtOnceAndItsBoardRowRuns(t *testing.T) {
 	t.Parallel()
 	tree := startLaneTree(t, nil)
@@ -954,9 +918,6 @@ func TestACommitOnABlockedLifecycleLanesIssueReturnsAtOnceAndItsBoardRowRuns(t *
 	testwait.Eventually(t, "the start ran", func() bool { return outboxRows(t, tree.pool) == 0 })
 }
 
-// One issue's status writes reach Dispatch in the order the workflow made them when the lane
-// runs them: the newer row waits behind the older while it backs off, and once the backoff's
-// timer fires the older lands and then the newer, nothing drained by hand.
 func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -988,10 +949,6 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 	}
 }
 
-// Two notices of one tree for one architect, from two issues, reach it in the order they were
-// written though they run on two lanes: the newer finds the older unfinished and waits
-// (errNoticeWaits) on its first backoff, and once the older has gone and that backoff's timer
-// fires, the newer is published — after the older, never before it.
 func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1039,8 +996,6 @@ func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff
 	}
 }
 
-// One issue's lifecycle rows run one at a time, in id order: with two starts due, the second's
-// provision and launch begin only once the first has returned from the runtime.
 func TestALifecycleLaneRunsOneRowAtATimeInIdOrder(t *testing.T) {
 	t.Parallel()
 	tree := startLaneTree(t, nil)
@@ -1062,8 +1017,6 @@ func TestALifecycleLaneRunsOneRowAtATimeInIdOrder(t *testing.T) {
 	}
 }
 
-// An issue's notice runs on its board lane beside its blocked lifecycle lane: the notice is
-// published to the issue's architect while that architect's start is still held in Spawn.
 func TestAnIssuesNoticePublishesWhileItsLifecycleRowBlocksOnTheRuntime(t *testing.T) {
 	t.Parallel()
 	tree := startLaneTree(t, nil)
@@ -1083,9 +1036,6 @@ func TestAnIssuesNoticePublishesWhileItsLifecycleRowBlocksOnTheRuntime(t *testin
 	testwait.Eventually(t, "the start ran", func() bool { return outboxRows(t, tree.pool) == 0 })
 }
 
-// A row that runs long keeps its lease: every third of the lease a tick moves the lease a whole
-// lease ahead, so the sweep that comes while it runs — at the very moment the first lease would
-// have lapsed — claims nothing again, and the row finishes once, with one write.
 func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1138,9 +1088,6 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	}
 }
 
-// A row whose runner died mid-run — leased by a token nobody holds — runs again once the lease has
-// lapsed, on the sweep after the lapse, with no restart: the sweep before the lapse starts its
-// lane, which finds the row another's and exits.
 func TestTheSweepAfterALeasesLapseStartsItsLaneAgainWithoutARestart(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1168,10 +1115,6 @@ func TestTheSweepAfterALeasesLapseStartsItsLaneAgainWithoutARestart(t *testing.T
 	})
 }
 
-// An outbox given a sweep interval of its own (sweepEvery, which a whole daemon takes from
-// overrides.outboxSweep) arms each sweep for that interval, and the sweep it fires finds a lapsed
-// lease as the daemon's would: a whole-daemon test that lets a lease lapse behind the daemon waits
-// that interval for the row, not outboxLease of the wall clock.
 func TestRunSweepsAtTheOutboxsOwnInterval(t *testing.T) {
 	t.Parallel()
 	const every = 5 * time.Second
@@ -1198,10 +1141,6 @@ func TestRunSweepsAtTheOutboxsOwnInterval(t *testing.T) {
 	})
 }
 
-// The daemon's stop joins its lanes: Run, its context cancelled while a lane holds a row blocked in
-// Dispatch, returns only once that lane has. The row's write failed on the stop, so the row is
-// retried with its lease cleared, on a settle the stop's context does not cut short; until the
-// block lifts the row is still the lane's, under its lease.
 func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1269,12 +1208,6 @@ func heldWarnings(t *testing.T, logged string) [][2]int64 {
 	return warnings
 }
 
-// A lifecycle row that runs long is what an operator looks at when the issue's next start or stop
-// does not happen: its lease renewal logs each lifecycle row held behind it, once, when that row
-// has waited heldWarnAfter behind it, naming the held row and the running one — and nothing before
-// then. The wait is counted from the later of the held row's due time and the moment the running
-// row began its run: a row a project's pause held keeps the due time it had, which can be hours
-// before the row ahead of it began.
 func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1331,14 +1264,6 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 	}
 }
 
-// The daemon's outbox (workflowRuntime.newOutbox) lists the core-point lane on the daemon's one
-// clock and every other lane on the wall clock, which the store writes those rows due by: a
-// pause's stops and releases are due at the database's now() (store's insertOutboxRow). The
-// daemon's clock here stands an hour behind the wall, as a test's clock that stands still falls
-// behind it. A notice written due at the database's now() is due on its lane at once; on the
-// core-point lane a point due on the daemon's clock is due, and one due on the wall clock is not.
-// Each lane's moment is the one its drain lists at (outbox.drain), read on an issue with no rows,
-// so nothing runs.
 func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWallClock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

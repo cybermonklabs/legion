@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -79,11 +79,7 @@ func TestAnIntentPastItsDayGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 		}
 	}
 
-	if _, err := rig.database.Pool.Exec(ctx, `
-		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
-	`, intents[0].ID); err != nil {
-		t.Fatalf("move the first intent's commit a day back: %v", err)
-	}
+	ageIntent(t, rig.database, intents[0].ID)
 	outbox.signalIntents()
 	given := awaitIntentSettled(t, rig.database, intents[0].ID)
 	if given.State != model.IntentFailed || given.LastError == nil || !strings.Contains(*given.LastError, "its event was not published") {

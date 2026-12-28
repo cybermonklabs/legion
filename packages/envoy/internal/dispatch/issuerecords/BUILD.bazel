@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "issuerecords_test",
     srcs = ["issuerecords_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/issuerecords/issuerecords_test.tsv",
     embed = [":issuerecords"],
     services = ["postgres"],
     deps = [

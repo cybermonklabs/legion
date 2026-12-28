@@ -112,7 +112,7 @@ WHERE repository = `+quote(repository)+jsonRows)
 }
 
 func (s *clickhouseGitStore) prRuns(ctx context.Context, repository string) ([]prRun, error) {
-	return rowsOf[prRun](ctx, s.client, `SELECT pr, toUnixTimestamp64Milli(run_at) AS run_ms, head_sha, state
+	return rowsOf[prRun](ctx, s.client, `SELECT pr, toUnixTimestamp64Milli(state_at) AS state_ms, head_sha, state
 FROM events.git_pr_runs FINAL
 WHERE repo = `+quote(repository)+jsonRows)
 }
@@ -141,13 +141,4 @@ func (s *clickhouseGitStore) approvals(ctx context.Context, repository string) (
 	return rowsOf[storedApproval](ctx, s.client, `SELECT pr, review_id, reviewer, toUnixTimestamp64Milli(approved_at) AS approved_ms, approved_head, dismissed
 FROM events.git_approvals FINAL
 WHERE repo = `+quote(repository)+jsonRows)
-}
-
-func (s *clickhouseGitStore) pullRoots(ctx context.Context, project, at string) ([]pullRoot, bool, error) {
-	rows, err := rowsOf[pullRoot](ctx, s.client, `SELECT repository, number, root
-FROM events.git_pull_roots(issues = `+quote(project+"-%")+`, at = `+quote(at)+`)`+jsonRows)
-	if telemetry.IsCode(err, unknownTable) || telemetry.IsCode(err, unknownFunction) {
-		return nil, false, nil
-	}
-	return rows, err == nil, err
 }

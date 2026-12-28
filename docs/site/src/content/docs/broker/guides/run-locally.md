@@ -48,6 +48,15 @@ broker serves none of the demo secrets below, and the profiles file names no pro
 One of the two alone, the budget alone, and either beside the `DEV_BROKER_GCP_*` settings are
 refused (exit 2).
 
+This stack leaves the NATS auth service off and needs neither protected-consumer list.
+To enable that service with `BROKER_NATS_URLS`, also provide nonempty
+`BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` lists, naming the hub's projects
+and configured listeners.
+Project keys are separated by spaces or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array for static ids with interior spaces.
+Every listener, webhook-listener, dispatch and edge-listener entry of `BROKER_NATS_SERVICES`
+must have its machine id in the second list, and every proof-frontier entry's project in the first.
+
 ## Start the stack
 
 With Docker the command is the script alone; this run used a Postgres server of its own:
@@ -81,7 +90,7 @@ dev-broker: starting broker...
 {"time":"2026-11-22T18:14:08.846128621Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:37577"}
 {"time":"2026-11-22T18:14:08.846143554Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:40407"}
 {"time":"2026-11-22T18:14:08.846152116Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:42175"}
-{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"}
+{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE is set, so every human-tier request waits for the person who decides it today"}
 {"time":"2026-11-22T18:14:08.848199915Z","severity":"INFO","message":"project access check","state":"off","detail":"BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is"}
 {"time":"2026-11-22T18:14:08.848220488Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"BROKER_PROJECT_ACCESS_URL is not set"}
 {"time":"2026-11-22T18:14:08.848227791Z","severity":"INFO","message":"token exchange","state":"on","kubernetes":true,"github":false,"accounts":1,"read_accounts":1,"workflows":0,"machines":0}
@@ -165,10 +174,10 @@ instead.
 
 The broker lists a second caller too, and a caller's name decides which of its named-caller routes
 that account reaches. `dispatch` reaches all of them: the approval, denial and listing routes
-Dispatch's server calls, the machine-login and grant revocations beside them, and the two OAuth
+Dispatch's server calls, the machine-login and grant revocations beside them, and the OAuth
 routes below. `listener`, whose token is `$DEV_BROKER_DIR/listener-token`, reaches
-`POST /v1/oauth/introspect` alone, since the Envoy listener reads a token back and relays nobody's
-decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
+`POST /v1/oauth/introspect` and `POST /v1/oauth/introspect/batch` alone, since the Envoy listener
+reads tokens and relays nobody's decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
 standard input, so the token is in no command line another process can read:
 
 ```console
@@ -233,7 +242,8 @@ Token on a `GET` or a `HEAD` under `/app` of `api.github.test`, the host
 it. The stand-in answers that call `200` only to a token signed with the stack's App key.
 
 A command reaches the proxied profiles' host only where the GitHub stand can be served there: set
-`DEV_BROKER_PROXIED_GITHUB_IP` to a loopback address (`127.0.0.9`, say), and the stand serves
+`DEV_BROKER_PROXIED_GITHUB_IP` to a loopback address (`127.0.0.9`, say), or to `loopback` for the
+first one from 127.0.0.2 that has port 443 free, and the stand serves
 `api.github.test` over TLS on that address's port 443, which the broker's proxy is told to dial.
 The machine must then let this user bind port 443.
 Without it, the proxy refuses a call to `api.github.test`, since the name resolves nowhere.
@@ -515,12 +525,17 @@ trade again on, since a pod's trade can reach the broker before its registration
 {"error":"invalid_grant","error_description":"pod_session_not_registered: No registration says this pod may write under the session name 'other-session'. A pod writes under a session name its deployment registered for it.","answer_id":"ff2fd8523c22d74ed9dffcb333ea004a"}
 ```
 
-Either listed caller reads a minted token back (`POST /v1/oauth/introspect` with the token in the
-form, sent the same way). Here the `listener` token, which may do that and nothing else:
+Either listed caller reads a minted token back: `POST /v1/oauth/introspect` with the token in the
+form, sent the same way, or `POST /v1/oauth/introspect/batch` with a JSON body `{"tokens": [...]}`
+naming up to 50,000 tokens, each answered at its position as the scalar route answers it. Here the
+`listener` token, which may use those two routes and nothing else. The answer below is an
+illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
+a reader may act on it, counted from its own send of the introspection, at most 8, and fewer when
+the token's `exp` or the person's `not_held_until` comes sooner:
 
 ```console
 $ printf 'token=%s' "<access token>" | curl -s -H @<(printf 'Authorization: Bearer %s' "$(cat "$DEV_BROKER_DIR/listener-token")") --data @- "$AGENT_SECRETS_URL/v1/oauth/introspect"
-{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
+{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
 ```
 
 `POST /v1/oauth/revoke` (RFC 7009) ends one before its expiry, and is the only thing that can: an
@@ -796,17 +811,19 @@ that test root and the stands' own authority, which is what a client of the stac
 `PROXY_CLOCK_OFFSET_FILE`, a Go duration they add to the system's clock: `0s` at the start, and a
 check that writes another moves their certificates' days on without a restart. Run it in place of
 `dev-broker.sh`, from `packages/envoy`, and set the same `DEV_BROKER_POSTGRES_URL` where you have
-no Docker. Each bound host listens on port 443 of a loopback address of its own (127.0.0.2 and up),
-so the machine must let this user bind 443, and one such stack runs at a time.
+no Docker. Each bound host listens on port 443 of a loopback address of its own, the first at or
+above 127.0.0.2 that has that port free. So the machine must let this user bind 443, and a second
+stack takes other addresses.
 
-`scripts/proxy-chain-check.sh` starts a stack of its own (`dev-airlock.sh --one-broker`), so stop
-this one first, and runs the chain's checks on it: the renewal at 5 days, the leaf while the pool
+`scripts/proxy-chain-check.sh` starts a stack of its own (`dev-airlock.sh --one-broker`)
+and runs the chain's checks on it: the renewal at 5 days, the leaf while the pool
 fails, readiness and a new host (`k27`), a mounted intermediate (`k21`), and a client of the
 release before the chain against a release of two roots (`compat`).
 
 The `anthropic` kind's host is Anthropic's own name, `api.anthropic.com`, and
-`BROKER_AIRLOCK_TEST_RESOLVE` sends it to the stack's stand-in of the Admin API on 127.0.0.6, so no
-call of the stack reaches Anthropic. The stack stores two `anthropic-federation` secrets,
+`BROKER_AIRLOCK_TEST_RESOLVE` sends it to the stack's stand-in of the Admin API on
+`AIRLOCK_ANTHROPIC_ADDRESS`, so no call of the stack reaches Anthropic. The stack stores two
+`anthropic-federation` secrets,
 `AIRLOCK_ANTHROPIC_NARROWED`, tagged `proxy-narrowed=true` with one profile of the kind's three
 `allow` rows, and `AIRLOCK_ANTHROPIC_KIND`, with no profile, each bound to a Google account of its
 own in `BROKER_SERVICE_ACCOUNT_SECRETS` and approved by the stack's person. The broker mints their

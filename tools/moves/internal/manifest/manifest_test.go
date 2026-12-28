@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// A valid map of each kind parses into its fields, and each malformed map is refused.
 func TestManifestSchemaAndOperations(t *testing.T) {
 	valid := map[manifest.Kind]string{
 		manifest.FileRename: `{"id": "20261201120000-asks", "kind": "file_rename",
@@ -99,11 +98,9 @@ func mapJSON(id string, destination string) string {
 
 func registry(id string) string { return manifest.RegistryDir + "/" + id + "/manifest.json" }
 
-// Read returns the map together with the repository-relative directory that held it, so callers
-// can preserve that exact tree directory without rebuilding a path from the map ID.
 func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	id := "20261201120000-read"
 	dir := testrepo.Init(t, map[string]string{
 		"src/a.txt":  "a\n",
@@ -124,10 +121,9 @@ func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
 	}
 }
 
-// A missing map reports the Git object that was read without presenting its repository path raw.
 func TestReadMissingMapKeepsGitDiagnosticSafe(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"src/a.txt": "a\n"})
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -155,13 +151,9 @@ func TestReadMissingMapKeepsGitDiagnosticSafe(t *testing.T) {
 	}
 }
 
-// The maps a carry applies are the registry directories the target holds and the base does not,
-// read from the target, in the order the target's first-parent history added them: a map a
-// backdated branch added in a merge comes after the one main took first, a map only the branch
-// holds is not listed, and the branch's copy of a map never replaces the target's.
 func TestManifestEnumerationFromTargetHistory(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"src/a.txt": "a\n", registry("20261201100000-old"): mapJSON("20261201100000-old", "old")})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 

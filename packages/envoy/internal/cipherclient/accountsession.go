@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
-// AccountSessionConfig is one AccountSession.
 type AccountSessionConfig struct {
 	Broker            cipheraddr.Address
 	Account           string
@@ -42,9 +41,6 @@ type AccountSessionConfig struct {
 	PodService        string
 }
 
-// AccountSession is an in-process broker enrollment and the grants it requests. It registers
-// on first use, renews once half the lease has passed, and registers again if the broker no
-// longer holds it. A caller waits for a concurrent call only while its own context lives.
 type AccountSession struct {
 	cfg    AccountSessionConfig
 	http   *http.Client
@@ -64,13 +60,6 @@ type accountSession struct {
 	renewAt    time.Time
 }
 
-// AirlockRelease is a grant of one name released in the airlock's form: the placeholder that
-// stands for the value in a call the airlock proxy carries, the proxy password that admits such a
-// call, and when the grant ends (zero for when its session does).
-//
-// Registered says the call registered a session, or tried to: the broker held no live session of
-// this one's before it, so every grant released earlier has ended. AirlockGrant sets it beside an
-// error too.
 type AirlockRelease struct {
 	Placeholder   string
 	ProxyPassword string
@@ -80,7 +69,6 @@ type AirlockRelease struct {
 
 var ErrInvalidPodService = errors.New("the broker service name is not valid")
 
-// NewAccountSession is the session cfg describes, registered on first use.
 func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	cfg.Broker = cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.Broker.Raw())))
 	switch {
@@ -125,9 +113,6 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	}, nil
 }
 
-// TrustedBrokerURL is whether raw is a broker URL a session may send an identity token to: https,
-// or plain http on a loopback host. The broker names the audience the token is minted for, so
-// whoever answers a plain-http URL on the network could take a token good for themselves.
 func TrustedBrokerURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -147,10 +132,6 @@ func TrustedBrokerURL(raw string) bool {
 	return false
 }
 
-// AirlockGrant asks for name alone on the session and releases its grant in the airlock's form. A
-// request the broker denies is an error naming the broker's reason; one it holds for an approver
-// is cancelled, since the caller waits for nobody. A release that hands the value over itself, or
-// names no placeholder, is refused.
 func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
 	if err := s.mu.LockContext(ctx); err != nil {
 		return AirlockRelease{}, fmt.Errorf("wait for the session, which another call holds: %w", err)
@@ -441,10 +422,6 @@ func (s *AccountSession) sessionCall(ctx context.Context, session *accountSessio
 	})
 }
 
-// SessionRefusal is a broker answer to an account session's call that is not 2xx: its status and
-// its error envelope's code as the broker sent them. It prints the code and the broker's words as
-// the broker's address lets them print, since whoever answers at an address that carries a
-// credential can repeat it.
 type SessionRefusal struct {
 	Status     int
 	Code       string
@@ -460,7 +437,6 @@ func (r *SessionRefusal) Error() string {
 	return fmt.Sprintf("the broker answered HTTP %d %s", r.Status, r.shown)
 }
 
-// PolicyStaleRetryAfter reads the wait from a stale-policy refusal alone.
 func (r *SessionRefusal) PolicyStaleRetryAfter() (time.Duration, bool) {
 	return r.retryAfter, IsPolicyStale(r.Status, r.Code)
 }

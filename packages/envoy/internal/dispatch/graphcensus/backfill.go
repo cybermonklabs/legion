@@ -11,13 +11,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const backfillBatch = 200
@@ -434,8 +435,16 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 
 const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`
 
+const walkedColumnsAnalysisTimeout = pgmigrate.MigrationStatementTimeout
+
 func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
-	if _, err := database.Pool.Exec(ctx, walkedColumnsAnalysis); err != nil {
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(walkedColumnsAnalysisTimeout)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, walkedColumnsAnalysis)
+		return err
+	}); err != nil {
 		return fmt.Errorf("analyze the columns the walks read their rows by: %w", err)
 	}
 	return nil

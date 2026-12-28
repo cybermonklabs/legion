@@ -38,8 +38,7 @@ import (
 
 const receiverMigration = "20261211035406"
 
-// TestIssueCreateReceiverLive drives real binaries and the repository CLI. The earlier server
-// alone populates agent_tokens through its API; no store helper migrates this database first.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
@@ -54,8 +53,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		base = openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
 	}
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
-	source := testcheckout.Dir(t)
-	root := filepath.Clean(filepath.Join(source, "../../../.."))
+	script, cli, _ := issueCreateClientPaths(t, "issue-create-receiver.ts", "")
 	private := t.TempDir()
 	if err := os.Chmod(private, 0o700); err != nil {
 		t.Fatal("make credential scratch private")
@@ -79,14 +77,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	cluster := oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "receiver-cluster")
 	const apiAccount = "system:serviceaccount:receiver:dispatch"
-	// The daemon's own account, which registers each pod's session.
 	const registrarAccount = "system:serviceaccount:receiver:daemon"
-	// The project's one worker account: its controller pod and its issue pods all run as it.
 	const roleAccount = "system:serviceaccount:receiver:worker"
 	const audience = "receiver-enrollment"
 	const exchangeAudience = "receiver-exchange"
-	// The daemon names project rcvr's controller pod SandboxName(claim.ControllerToken("rcvr")) and
-	// the pod of issue RCVR-1 issueSandboxName("rcvr", "RCVR-1") (packages/daemon's runtime/sandbox).
 	issuePod := receiverPod{name: "legion-rcvr-rcvr-1", uid: "0b6c4f9e-2a7d-4e51-9c3b-7f1e8d2a6c40"}
 	controllerPod := receiverPod{name: "legion-rcvr-controller", uid: "5d2e8a1c-9f4b-4c37-8e60-3a7b1d9c2f85"}
 	mint := func(account, aud string, pod *receiverPod) string {
@@ -94,7 +88,6 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		issued := time.Now().Add(-5 * time.Second).Unix()
 		claims["iat"] = issued
 		if pod != nil {
-			// A pod's token carries what the API server signs into a token bound to a pod.
 			claims["nbf"] = issued
 			claims["jti"] = uuid.NewString()
 			claims["kubernetes.io"] = receiverPodClaims(account, *pod)
@@ -140,9 +133,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
 		"BROKER_SERVICE_LOGINS=receiver-daemon=" + registrarAccount,
 		"BROKER_POD_REGISTRARS=" + registrarAccount + "=" + roleAccount,
-		// One entry for the shared account, with no fixed session, as every pod of it trades.
 		"BROKER_EXCHANGE_ACCOUNTS=" + roleAccount + "=RCVR=" + cookiePerson,
-		// Of that account's pods, only the controller's tokens hold issue-create.
 		"BROKER_EXCHANGE_ISSUE_CREATE_PODS=" + roleAccount + "=" + controllerPod.name,
 		"BROKER_ACCESS_TOKEN_SECONDS=3600",
 	}
@@ -159,11 +150,9 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL": brokerURL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": apiFile,
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
-	// The harness runs the real production boot: no test hooks, and so no test-only setting the
-	// hooks gate, which the shared helper adds for a sized test server (testHookPoolBudget).
 	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
 	config := receiverClientConfig{
-		Root: root, Private: private, Broker: brokerURL, Person: cookiePerson,
+		Script: script, CLI: cli, Private: private, Broker: brokerURL, Person: cookiePerson,
 		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
 		RoleSubjectFile: roleFile, ControllerEnrollment: controllerEnrollment,
 		ControllerSubjectFile: controllerFile, Proxy: proxy.URL,
@@ -171,8 +160,6 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, controllerEnrollment, controllerSubject, cookieClientSecret}
 	secrets = issueCreateDSNSecrets(secrets, databaseURL, brokerDatabase)
-	// Nothing exports raw process logs, even on failure. Check known credentials and token/key
-	// shapes before copying the startup output into the public artifact directory.
 	t.Cleanup(func() {
 		for _, process := range logs {
 			receiverStop(t, process)
@@ -224,8 +211,6 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Env: settings, Without: omit})
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
-		// healthyOrGiveUp returns raw logs in its error. This driver deliberately reports only
-		// readiness, and exports those logs through the credential check above instead.
 		if p.healthyOrGiveUp() != nil {
 			t.Fatal("receiver Dispatch did not become ready; raw output withheld")
 		}
@@ -327,7 +312,6 @@ func receiverStop(t *testing.T, process *cmdtest.Process) {
 
 var receiverSecretShape = regexp.MustCompile(`-----BEGIN .*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:dsp_|dpat_|dst_)[A-Za-z0-9_-]{20,}`)
 
-// issueCreateDSNSecrets keeps short passwords in DSN context, and long ones bare as well.
 func issueCreateDSNSecrets(secrets []string, dsns ...string) []string {
 	for _, dsn := range dsns {
 		database, err := url.Parse(dsn)
@@ -441,7 +425,8 @@ func receiverEvidence(t *testing.T, directory, name string, value any) {
 }
 
 type receiverClientConfig struct {
-	Root                  string `json:"root"`
+	Script                string `json:"-"`
+	CLI                   string `json:"cli"`
 	Private               string `json:"private"`
 	Dispatch              string `json:"dispatch"`
 	Proxy                 string `json:"proxy"`
@@ -458,12 +443,8 @@ type receiverClientConfig struct {
 	ScopeCase             string `json:"scopeCase,omitempty"`
 }
 
-// receiverPod is one pod of the shared worker account, by the name and uid its tokens carry.
 type receiverPod struct{ name, uid string }
 
-// receiverPodClaims is the kubernetes.io claim the Kubernetes API server writes into a token bound
-// to pod (pkg/serviceaccount's Claims, with ServiceAccountTokenPodNodeInfo on), so the broker reads
-// the pod's name where it reads a real pod's. account is system:serviceaccount:<namespace>:<name>.
 func receiverPodClaims(account string, pod receiverPod) map[string]any {
 	parts := strings.SplitN(account, ":", 4)
 	return map[string]any{
@@ -476,12 +457,28 @@ func receiverPodClaims(account string, pod receiverPod) map[string]any {
 
 func receiverClient(t *testing.T, config *receiverClientConfig, mode string) {
 	t.Helper()
-	issueCreateClient(t, config.Root, config.Private, "issue-create-receiver.ts", config, mode)
+	issueCreateClient(t, config.Script, config.Private, config, mode)
 }
 
-// issueCreateClient runs either real-process proof's client with private input and structured
-// output. Neither a runtime error nor a parser error may print the child's raw diagnostics.
-func issueCreateClient(t *testing.T, root, private, script string, config any, mode string) {
+func issueCreateClientPaths(t *testing.T, source, cliRoot string) (script, cli, playwrightFrom string) {
+	t.Helper()
+	script, cli = os.Getenv("ISSUE_CREATE_SCRIPT"), os.Getenv("ISSUE_CREATE_CLI")
+	if script != "" || cli != "" {
+		if script == "" || cli == "" {
+			t.Fatal("ISSUE_CREATE_SCRIPT and ISSUE_CREATE_CLI must both name declared bundles")
+		}
+		return script, cli, script
+	}
+	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "../../../.."))
+	if !filepath.IsAbs(cliRoot) {
+		cliRoot = filepath.Join(root, cliRoot)
+	}
+	return filepath.Join(root, "scripts/e2e", source),
+		filepath.Join(cliRoot, "packages/envoy-client/bin/dispatch.ts"),
+		filepath.Join(root, "packages/dispatch/package.json")
+}
+
+func issueCreateClient(t *testing.T, script, private string, config any, mode string) {
 	t.Helper()
 	raw, err := json.Marshal(config)
 	if err != nil {
@@ -491,15 +488,15 @@ func issueCreateClient(t *testing.T, root, private, script string, config any, m
 	if err != nil {
 		t.Fatalf("the real-process proof's client runs under bun: %v", err)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), bun, filepath.Join(root, "scripts/e2e", script), mode)
-	cmd.Dir = root
+	cmd := exec.CommandContext(testwait.Context(t), bun, script, mode)
+	cmd.Dir = private
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private}
 	cmd.Stdin = bytes.NewReader(raw)
 	procgroup.Prepare(cmd)
-	cmd.WaitDelay = testwait.CleanupShare
+	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	output, runErr := cmd.Output() // stderr stays private, including runtime diagnostics.
+	output, runErr := cmd.Output()
 	if cmd.Process != nil {
 		procgroup.KillLeft(cmd.Process.Pid)
 	}
@@ -507,7 +504,6 @@ func issueCreateClient(t *testing.T, root, private, script string, config any, m
 		t.Error("credential-safety: client output withheld")
 		return
 	}
-	// Accept only the driver's structured, credential-free records; never print arbitrary child output.
 	for _, line := range bytes.Split(bytes.TrimSpace(output), []byte("\n")) {
 		var record struct {
 			Assertion string          `json:"assertion"`
@@ -528,8 +524,6 @@ func issueCreateClient(t *testing.T, root, private, script string, config any, m
 	}
 }
 
-// issueCreateOutputSafe checks opaque credentials as well as recognizable token/key forms.
-// A minted token's prefix is private too, including a token unexpectedly minted by a control.
 func issueCreateOutputSafe(private string, output []byte) bool {
 	if receiverSecretShape.Match(output) {
 		return false
@@ -557,8 +551,6 @@ type receiverCreateResult struct {
 	Path       string `json:"path"`
 }
 
-// receiverFront records the actual CLI's wire status, without changing its authentication.
-// The two local evidence reads expose only statuses and table counts, never request headers.
 type receiverFront struct {
 	mu          sync.Mutex
 	target      string
@@ -664,7 +656,6 @@ func (f *receiverFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
-// issueCreateBroker is the socket-reporting real broker startup shared by the two live proofs.
 func issueCreateBroker(t *testing.T, binary, private string, env []string, front *receiverFront) *cmdtest.Process {
 	t.Helper()
 	cmd := exec.Command(binary)

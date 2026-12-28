@@ -47,10 +47,68 @@ func (g Grant) Credentials() []string {
 	return slices.Compact(credentials)
 }
 
+// PlaceholderExpires is when a registration of g's placeholder as an installation token ends: g's
+// own end, or an hour from now for a grant that names none. Each write registers its placeholder
+// again, so the registration need only outlast one call, and an hour is the life GitHub gives the
+// installation token the proxy swaps in.
+func (g Grant) PlaceholderExpires() time.Time {
+	if g.ExpiresAt.IsZero() {
+		return time.Now().Add(time.Hour)
+	}
+	return g.ExpiresAt
+}
+
+const redacted = "[redacted]"
+
+// Redact is text with each of g's credentials taken out, and with the start of one that a cut of
+// GitHub's text left right before the cut's `…` (githubapp.ShownBody) taken out too.
+func (g Grant) Redact(text string) string {
+	credentials := g.Credentials()
+	for _, credential := range credentials {
+		text = strings.ReplaceAll(text, credential, redacted)
+	}
+	pieces := strings.Split(text, "…")
+	for i := range len(pieces) - 1 {
+		pieces[i] = redactCredentialStart(pieces[i], credentials)
+	}
+	return strings.Join(pieces, "…")
+}
+
+func redactCredentialStart(head string, credentials []string) string {
+	for _, credential := range credentials {
+		for n := min(len(credential)-1, len(head)); n > 0; n-- {
+			if strings.HasSuffix(head, credential[:n]) {
+				head = head[:len(head)-n] + redacted
+				break
+			}
+		}
+	}
+	return head
+}
+
 type grantKey struct{}
 
 func WithGrant(ctx context.Context, g Grant) context.Context {
 	return context.WithValue(ctx, grantKey{}, g)
+}
+
+type Granter interface {
+	Grant(ctx context.Context, profile string) (Grant, error)
+}
+
+type TokenRegistrar interface {
+	RegisterInstallationToken(token string, installation int64, expires time.Time)
+	SeeInstallation(app, installation int64, account string)
+}
+
+func Call(ctx context.Context, grants Granter, client TokenRegistrar, owner, profile string) (context.Context, Grant, error) {
+	grant, err := grants.Grant(ctx, profile)
+	if err != nil {
+		return ctx, Grant{}, err
+	}
+	client.RegisterInstallationToken(grant.Placeholder, WriterInstallationID, grant.PlaceholderExpires())
+	client.SeeInstallation(WriterAppID, WriterInstallationID, owner)
+	return WithGrant(ctx, grant), grant, nil
 }
 
 var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock proxy carries no grant")

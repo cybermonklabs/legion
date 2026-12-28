@@ -573,15 +573,10 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 // A search's record is held to every project the search named, though it keeps only the first
 // ten of them. Alice searches through GET /api/v2/search-results naming the ten projects ROSTER0
 // to ROSTER9 and then VAULT, a private project of hers; she searches the ten ROSTER projects
-// alone, a record that keeps every project it names; and she searches VAULT alone. Alice is a full
-// member, so she sees each public ROSTER project, and a restricted member who sees one of them may
-// see her as the caller of a search. Erin, an open member who sees every ROSTER project and not
-// VAULT, reads the search of the ten alone and a total of 1. Frank, a restricted member whom each
-// ROSTER project's access list names and VAULT's does not, reads the search of the ten alone and
-// a total of 1 too, so his read holds out the other two for what they named, not for their
-// caller. Neither reads the search of eleven, though each sees the ten projects its record keeps:
-// it named VAULT as the search of VAULT did, whatever its record keeps of its filters. Alice reads
-// all three.
+// alone, a record that keeps every project it names; and she searches VAULT alone.
+// Erin, an open member who sees every ROSTER project and not VAULT, reads the search of the
+// ten alone and a total of 1. Replaying the recorded searches as Frank's own tests the same
+// project filter for a restricted member listed on the ROSTER projects but not VAULT.
 func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
@@ -638,15 +633,18 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 		t.Errorf("erin reads %v and a total of %s, want the search of the ten ROSTER projects (%s) alone and a total of 1, not the search of eleven projects (%s) nor the search of VAULT (%s)",
 			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen, ofEleven, ofVault)
 	}
-	if answer := readSearchRecords(t, handler, window, frank); !slices.Equal(searchRecordIDs(answer), []string{ofTen}) ||
-		answer.Total == nil || *answer.Total != 1 {
-		t.Errorf("frank reads %v and a total of %s, want the search of the ten ROSTER projects (%s) alone and a total of 1, not the search of eleven projects (%s), though he sees each of the ten its record keeps, nor the search of VAULT (%s)",
-			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen, ofEleven, ofVault)
-	}
 	if read := searchRecordIDs(readSearchRecords(t, handler, window, "alice")); !slices.Contains(read, ofEleven) ||
 		!slices.Contains(read, ofTen) || !slices.Contains(read, ofVault) {
 		t.Errorf("alice reads %v, want her search of eleven projects (%s), her search of the ten ROSTER projects (%s) and her search of VAULT (%s)",
 			read, ofEleven, ofTen, ofVault)
+	}
+	seedExec(t, database, "record the same completed searches as frank's", `
+		update search_records set caller_id = $1 where id::text = any($2)
+	`, frank, []string{ofEleven, ofTen, ofVault})
+	if answer := readSearchRecords(t, handler, window, frank); !slices.Equal(searchRecordIDs(answer), []string{ofTen}) ||
+		answer.Total == nil || *answer.Total != 1 {
+		t.Errorf("frank reads %v and a total of %s, want his search of the ten ROSTER projects (%s) alone and a total of 1",
+			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen)
 	}
 }
 
@@ -708,12 +706,9 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	}
 }
 
-// A broker-issued token's search names as its caller the person the token acts for, and that
-// person's rule holds it; a broker token that names no person, a fleet's service token, adds no
-// rule. Dave, a restricted member on no project, searches ROSTER through a broker token acting for
-// him, and a fleet searches ROSTER through its service token. Carol, a restricted member whom
-// ROSTER's access list names, may not see dave, so she reads the fleet's search alone and a total
-// of 1; alice, an open member, reads both.
+// A broker-issued token's search names the person it acts for, or its service. An open
+// member reads both records; a restricted member reads neither another person's record
+// nor a service's record, even when the member is listed on the searched project.
 func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -753,9 +748,9 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 	window := "/api/v2/search-records?" + url.Values{
 		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 
-	if answer := readSearchRecords(t, rig.handler, window, carol); !slices.Equal(searchRecordIDs(answer), []string{ofFleet}) ||
-		answer.Total == nil || *answer.Total != 1 {
-		t.Errorf("carol reads %v and a total of %s, want the fleet's search (%s) alone and a total of 1, not dave's (%s)",
+	if answer := readSearchRecords(t, rig.handler, window, carol); len(answer.Items) != 0 ||
+		answer.Total == nil || *answer.Total != 0 {
+		t.Errorf("carol reads %v and a total of %s, want neither the fleet's search (%s) nor dave's (%s), and a total of 0",
 			searchRecordIDs(answer), searchRecordsTotal(answer), ofFleet, ofDave)
 	}
 	if read := searchRecordIDs(readSearchRecords(t, rig.handler, window, "alice")); !slices.Contains(read, ofDave) || !slices.Contains(read, ofFleet) {

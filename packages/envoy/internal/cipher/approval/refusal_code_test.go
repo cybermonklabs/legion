@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID drives every refusal the approval page
-// writes through writeMessage, each of its sign-in's and decision's and both of its origin
-// refusals, behind the answer recorder cmd/cipherd installs. Each writes exactly one record under
-// answer.RefusalMessage naming the code its call of writeMessage passed, since the page is HTML
-// and the record reads no code from it, and each refusal page prints the answer id its
-// X-Broker-Answer-Id header carries, so the person refused has the id that record names. A page
-// that refuses nothing prints none. A decision of a signed scope that changed is no refusal page:
-// it is refused for its record alone on the page's 303 (SCOPE_CHANGED), writes no refusal record,
-// and the page it lands on says why.
 // If this test fails because it is brittle, delete it.
 func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -220,10 +211,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 	}
 }
 
-// TestTheRateLimitedPagePrintsNoAnswerID: the page's 429 (Page.WriteRateLimited), behind the
-// answer recorder cmd/cipherd installs, carries its answer id in its X-Broker-Answer-Id header
-// alone. A 429 is counted and writes no record (answer.Refused), so the page prints no id that
-// would name a line the broker never wrote.
 func TestTheRateLimitedPagePrintsNoAnswerID(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)

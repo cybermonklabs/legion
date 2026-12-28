@@ -225,13 +225,6 @@ type roleFileLine struct {
 	also   []string
 }
 
-// A worker's role file is read from its repository at the head commit of the branch it is given:
-// GitHub names that commit first (/git/ref/heads/<branch>), and the file is read at the commit,
-// never at the branch, as the implement App with a read token for the repository's owner, under
-// GitHub's raw media type, and its text is the file's own bytes. The file is named for the role
-// alone. A repository that holds no file for the role answers 404, which is no file: the read
-// answers "" and no error. Each read logs one INFO line naming the repository, the role, the path
-// and the commit.
 func TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit(t *testing.T) {
 	t.Parallel()
 	const tester = "# Tester rules\n\nRun the slow suite.\n"
@@ -268,8 +261,6 @@ func TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit(t *testing.T) {
 	}
 }
 
-// A branch that moves between two launches gives two commits: each launch reads the file at the
-// commit the branch stood at then, gets that commit's text, and logs that commit.
 func TestABranchMovedBetweenTwoLaunchesIsReadAtEachCommit(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/contents/.legion/roles/implementer.md"
@@ -295,12 +286,6 @@ func TestABranchMovedBetweenTwoLaunchesIsReadAtEachCommit(t *testing.T) {
 	assertRoleFileLines(t, roleLogLines(&logs, "INFO"), roleFileLine{role: claim.RoleImplementer, commit: mainHead}, roleFileLine{role: claim.RoleImplementer, commit: movedHead})
 }
 
-// A read that fails keeps the last good copy of that repository's file for that role, with the
-// commit it was read at: the launch gets the text GitHub last answered, and the daemon logs a WARN
-// naming the repository, the role, the path, that copy's commit and the error, whether the read of
-// the branch's head failed or the read of the file at a newer head did. A missing file is a good
-// copy too, kept with its commit, so a failure after a 404 answers no text and no error. A file of
-// which the daemon holds no earlier read fails the read, naming the repository and the role.
 func TestAFailedRoleFileReadKeepsTheLastGoodCopy(t *testing.T) {
 	t.Parallel()
 	const merger = "Merge with a merge commit.\n"
@@ -342,11 +327,6 @@ func TestAFailedRoleFileReadKeepsTheLastGoodCopy(t *testing.T) {
 	}
 }
 
-// The controller's role file is its project's default repository's, as Dispatch lists it, at the
-// head commit of that repository's default branch as GitHub names it. A project with no default
-// repository reads no file and asks GitHub nothing. A failed read of Dispatch's list is answered
-// from the controller's last answer, logged with the commit it was read at, and with none fails
-// naming the project and the role.
 func TestTheControllersRoleFileIsItsProjectsDefaultRepositorys(t *testing.T) {
 	t.Parallel()
 	const controller = "Answer requests in the thread.\n"
@@ -393,11 +373,6 @@ func TestTheControllersRoleFileIsItsProjectsDefaultRepositorys(t *testing.T) {
 	}
 }
 
-// A role file's front matter is read as the file is loaded: the role a launch composes carries the
-// mode the front matter names and the text after it, never the front matter itself. A file whose
-// front matter names a mode other than overlay or replace is refused as a read that fails is: the
-// launch is given the last good copy, and the daemon logs a WARN naming the refusal and that copy's
-// commit; with no copy kept the read fails, naming the repository, the role and the mode.
 func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/contents/.legion/roles/tester.md"
@@ -427,22 +402,6 @@ func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 	}
 }
 
-// A role file for a name none of Legion's defines the role register_plan adds to a plan
-// (repositoryRoles.definitions): every file of one read is read at one commit, the head of the
-// branch given, read once before any file, so a push during the read cannot mix two commits in one
-// plan; and read as the role it defines (prompts.ParseRepositoryRoleDefinition): its type, its
-// model and its prompt. The directory `.legion/roles` is listed once at that commit, and only a
-// name the listing holds is read, so the files a repository holds bound the reads however many
-// names a plan gives: a name the listing lacks defines nothing and costs no read, and a file the
-// listing gives more than prompts.MostRoleFileBytes is refused unread. A file that
-// defines no role — text that is not UTF-8, no type, or a mode — is a refusal keyed by its name,
-// naming the file, the repository, the commit and what is wrong, and no role at all: never a role
-// of its file, never a role of no type, and never a read that fails. A read that fails is the
-// error, naming the file and the repository, whether or not an earlier read of the file is kept:
-// the plan records the role, so a copy GitHub did not answer for this read would pin the plan to a
-// file the repository may have changed since. The control is the mode: a read that judged the file
-// as an overlay of one of Legion's roles (prompts.ParseRepositoryRole) would refuse `mode: merge` as
-// a read that fails, so the second read would answer an error rather than three refusals.
 func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
 	t.Parallel()
 	const roles = "/repos/acme/widgets/contents/.legion/roles/"
@@ -512,12 +471,6 @@ func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
 	}
 }
 
-// The roles an owner's launch is told of its repository (repositoryRoles.definedRoles) are the
-// files `.legion/roles/<name>.md` at the head commit of the branch it is given whose name is none of
-// Legion's, listed from that directory at the commit and read as the roles they define, in name
-// order: a file of one of Legion's names, a file that is no .md, a directory and a file that defines
-// no role are left out. A commit that holds no `.legion/roles` defines none. While GitHub refuses,
-// the listing and the files last read answer; a reader that holds none fails, naming the repository.
 func TestAnOwnerIsToldTheRolesItsRepositorysFilesDefine(t *testing.T) {
 	t.Parallel()
 	const dir = "/repos/acme/widgets/contents/.legion/roles"
@@ -559,13 +512,6 @@ func TestAnOwnerIsToldTheRolesItsRepositorysFilesDefine(t *testing.T) {
 	}
 }
 
-// The listing of `.legion/roles` that bounds the role-file reads keeps every file a direct read
-// would find (repositoryRoles.listRoleFilesAt): an entry GitHub lists as a symlink is read as a
-// file, as GitHub's read of the path follows it; a `.legion/roles` that is a file, which GitHub
-// answers as one object rather than a list, lists no role and fails nothing; and where GitHub
-// lists 1,000 entries, the most it lists of a directory, a name the listing lacks is read directly.
-// The owner's list of the repository's roles (definedRoles) reads no file the listing sizes over
-// prompts.MostRoleFileBytes, and logs it.
 func TestTheRoleFileListingKeepsEveryFileADirectReadFinds(t *testing.T) {
 	t.Parallel()
 	const dir = "/repos/acme/widgets/contents/.legion/roles"
@@ -693,15 +639,6 @@ func (g *roleFileGitHub) hold(trees, blobs map[string]string) {
 	g.trees, g.blobs = trees, blobs
 }
 
-// The controller is given, beside its role file, every file of the skills its project's default
-// repository keeps in `.omp/skills/` and `.claude/skills/`, read at the commit its role file was
-// read at: the commit's tree first, then each directory's, then each `skills/` tree whole and each
-// of its files' blobs, so each skill's SKILL.md comes with the reference files it names, and a
-// script git holds executable stays so. Nothing outside those two directories is read. The role
-// file reaches `legion controller start` as GitHub holds it, front matter included, and the
-// controller's launch reads its mode. A blob read before is not read again. A read that fails is
-// answered from the last good copy, skills and all, and with none kept fails, naming the
-// repository and the role.
 func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 	t.Parallel()
 	const file = "---\nmode: replace\n---\n# Controller\n"

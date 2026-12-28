@@ -37,6 +37,7 @@ go_test(
         "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
+        "carried_test.go",
         "claudeout_test.go",
         "model_calls_test.go",
         "native_identity_test.go",
@@ -47,13 +48,12 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claudebridge/claudebridge_test.tsv",
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
     embed = [":claudebridge"],
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -62,6 +62,7 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],

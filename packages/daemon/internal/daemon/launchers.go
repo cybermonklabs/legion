@@ -8,7 +8,10 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -26,6 +29,7 @@ type launchResolver func(cfg config.Config, lookup func(string) (string, bool), 
 var launchResolvers = map[runtime.Backend]launchResolver{
 	runtime.BackendOmp:    resolveOmp,
 	runtime.BackendClaude: resolveClaude,
+	runtime.BackendCodex:  resolveCodex,
 }
 
 func resolveLaunchers(cfg config.Config, lookup func(string) (string, bool), getenv func(string) string, hostOMP bool) (map[runtime.Backend]launchReads, error) {
@@ -99,6 +103,64 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 		log: func(log *slog.Logger) {
 			log.Info("legion daemon resolved Claude Code for the roles worker_backends puts on claude",
 				"claude", launch.Binary, "plugin", launch.PluginDir, "bun", launch.Bun)
+		},
+	}, nil
+}
+
+const codexGatewayTokenSetting = "runtime.tmux.pane_env." + runtime.CodexTokenFileVariable
+
+func codexGatewayTokenFile(cfg config.Config) string {
+	if cfg.Runtime.Tmux == nil || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+		return ""
+	}
+	return cfg.Runtime.Tmux.PaneEnv[runtime.CodexTokenFileVariable]
+}
+
+func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ func(string) string) (launchReads, error) {
+	if err := cfg.CheckCodex(); err != nil {
+		return launchReads{}, err
+	}
+	var install runtime.CodexInstall
+	for _, tool := range []struct {
+		name string
+		dest *string
+	}{{"codex", &install.Binary}, {"bun", &install.Bun}} {
+		found, err := resolveTool(lookupEnv, cfg.StateDir, tool.name)
+		if err != nil {
+			return launchReads{}, err
+		}
+		if found == "" {
+			return launchReads{}, fmt.Errorf("worker_backends.implementer runs on codex: set %s to an absolute executable path or install %s on PATH", toolEnv(tool.name), tool.name)
+		}
+		*tool.dest = found
+	}
+	install.Plugin, _ = lookupEnv(runtime.CodexPluginVariable)
+	roleBundle, _ := lookupEnv(claudePluginDirEnv)
+	if !filepath.IsAbs(install.Plugin) || !filepath.IsAbs(roleBundle) {
+		return launchReads{}, fmt.Errorf("worker_backends.implementer runs on codex: set %s and %s to absolute package directories", runtime.CodexPluginVariable, claudePluginDirEnv)
+	}
+	install.RoleEntry = filepath.Join(roleBundle, runtime.CodexRoleEntry)
+	if err := install.Validate(); err != nil {
+		return launchReads{}, err
+	}
+	env := cfg.Runtime.Tmux.PaneEnv
+	tokenFile := codexGatewayTokenFile(cfg)
+	if cfg.Runtime.Tmux.PaneUser == "" {
+		info, err := os.Stat(tokenFile)
+		if err != nil {
+			return launchReads{}, fmt.Errorf("%s: %w", codexGatewayTokenSetting, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return launchReads{}, fmt.Errorf("%s must name a non-empty regular file", codexGatewayTokenSetting)
+		}
+		if err := unix.Faccessat(unix.AT_FDCWD, tokenFile, unix.R_OK, unix.AT_EACCESS); err != nil {
+			return launchReads{}, fmt.Errorf("%s is unreadable to the pane user: %w", codexGatewayTokenSetting, err)
+		}
+	}
+	return launchReads{
+		launcher: tmux.NewCodexLauncher(install, env[runtime.CodexURLVariable], env[runtime.CodexModelVariable], tokenFile),
+		log: func(log *slog.Logger) {
+			log.Info("legion daemon resolved Codex for the implementer", "codex", install.Binary, "plugin", install.Plugin)
 		},
 	}, nil
 }

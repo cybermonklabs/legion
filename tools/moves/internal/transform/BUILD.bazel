@@ -31,9 +31,11 @@ go_library(
 
 go_test(
     name = "transform_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "bazelformat_internal_test.go",
+        "goextract_env_internal_test.go",
+        "goextract_fallback_internal_test.go",
         "goextract_test.go",
         "modpath_test.go",
         "rename_test.go",
@@ -44,12 +46,16 @@ go_test(
         "typescript_internal_test.go",
         "typescript_test.go",
     ],
-    data = glob(["testdata/**"]),
-    deadline = 300,  # keep
+    data = glob(["testdata/**"]) + ["//tools/moves/internal/splittest:programs"],  # keep
+    deadline = 60,  # keep
     embed = [":transform"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "git",
+        "go_stdlib",
+        "jj",
     ],  # keep
     deps = [
         "//tools/moves/internal/gitx",

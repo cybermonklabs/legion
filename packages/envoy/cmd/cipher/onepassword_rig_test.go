@@ -16,59 +16,35 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
-// The vault and the title prefix of the rig's broker: an id of 1Password's form, no real vault's.
 const (
 	testOnePasswordVault  = "vault0000000000000000000aa"
 	testOnePasswordPrefix = "agent-secrets-"
 )
 
-// onePasswordSettings are a broker's settings on the rig's vault, as a broker of this release that
-// reads the type tag answers them.
 func onePasswordSettings() Settings {
 	return Settings{Store: onepassword.Name, SecretsPrefix: testOnePasswordPrefix, SecretTypeTag: true, Fields: map[string]string{"onepassword_vault": testOnePasswordVault}}
 }
 
-// onePasswordTypeStore is the 1Password store as typeStore: the rig's vault, and the writer
-// options the forms open it with.
 type onePasswordTypeStore struct {
 	rig *onePasswordRig
 	st  *testStores
 }
 
-// onePasswordRig is the vault, and what the client in front of it counts and fails.
 type onePasswordRig struct {
 	fake *onepasswordtest.Fake
 
-	mu sync.Mutex
-	// calls counts every call of the client, refused ones included; tagWrites the Puts that change
-	// an item's tags and not its value, refused ones included; and values the forms' value reads.
-	calls, tagWrites, values int
-	// loseTagAt and refuseTagAt are the tag write whose answer is lost and the one refused, by
-	// tagWrites, 0 for none.
-	loseTagAt, refuseTagAt int
-	// refuseReads fails every List and Get; refuseValues every value read.
-	refuseReads, refuseValues error
-	afterWrite                func()
-	// beforeValueWrite, when set, runs once, as another writer, just before the next value write
-	// reaches the vault.
-	beforeValueWrite func()
-	// loseValueWrite and loseArchive make the next value write and the next archive land in the
-	// vault and then answer onepasswordtest.ErrAnswerLost, as a connection that drops after
-	// 1Password acted; each is disarmed as it fires, and valueAnswerLost and archiveAnswerLost say
-	// that it did, so a case that arms a loss can require the call came.
+	mu                                 sync.Mutex
+	calls, tagWrites, values           int
+	loseTagAt, refuseTagAt             int
+	refuseReads, refuseValues          error
+	afterWrite                         func()
+	beforeValueWrite                   func()
 	loseValueWrite, loseArchive        bool
 	valueAnswerLost, archiveAnswerLost bool
-	// sdkStarts counts the SDK clients the forms started, which no rig's sign-in asks for.
-	sdkStarts int
-	// hangCreate makes every Create answer nothing until its context ends, having made nothing.
-	hangCreate bool
+	sdkStarts                          int
+	hangCreate                         bool
 }
 
-// newOnePasswordTypeStore makes an empty vault and arms the writer options a form run on this
-// store opens with (testStores.onepassword): every writer reaches the vault through op signed in
-// as ada@example.com, with neither OP_SERVICE_ACCOUNT_TOKEN nor OP_ACCOUNT set. Until t ends,
-// every 1Password writer a form opens is wrapped so the rig counts and refuses its value reads
-// (valueReadWriter); t.Cleanup puts openSecretBackend back.
 func newOnePasswordTypeStore(t *testing.T) onePasswordTypeStore {
 	t.Helper()
 	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "")
@@ -99,8 +75,6 @@ func newOnePasswordTypeStore(t *testing.T) onePasswordTypeStore {
 	return onePasswordTypeStore{rig: rig, st: stores}
 }
 
-// valueReadWriter is a 1Password writer whose every value read the rig counts, and answers with
-// the rig's refusal where one is set (refuseValueReads).
 type valueReadWriter struct {
 	secretstore.Writer
 	rig *onePasswordRig
@@ -117,14 +91,10 @@ func (w valueReadWriter) Read(ctx context.Context, source string, opts secretsto
 	return w.Writer.Read(ctx, source, opts)
 }
 
-// stores are the writer options the rig armed this store's fakes in, which a form run on it opens
-// its store with (runSecretOn).
 func (s onePasswordTypeStore) stores() *testStores { return s.st }
 
-// onePasswordRigClient is the client every writer the rig arms reaches the vault through.
 type onePasswordRigClient struct{ rig *onePasswordRig }
 
-// begin counts one call and answers the refusal of a read where the rig refuses reads.
 func (c onePasswordRigClient) begin(read bool) error {
 	c.rig.mu.Lock()
 	defer c.rig.mu.Unlock()
@@ -135,7 +105,6 @@ func (c onePasswordRigClient) begin(read bool) error {
 	return nil
 }
 
-// landed runs the rig's afterWrite, where one is set, once a write has landed.
 func (c onePasswordRigClient) landed() {
 	c.rig.mu.Lock()
 	after := c.rig.afterWrite
@@ -175,8 +144,6 @@ func (c onePasswordRigClient) Create(ctx context.Context, item onepassword.Item)
 	return made, err
 }
 
-// Put writes item, a value write, whose answer the rig loses where a test armed one
-// (loseValueWriteAnswer): the write lands and its caller is left unable to tell.
 func (c onePasswordRigClient) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
 	c.begin(false)
 	c.rig.mu.Lock()
@@ -201,8 +168,6 @@ func (c onePasswordRigClient) Put(ctx context.Context, item onepassword.Item) (o
 	return put, nil
 }
 
-// PutTags is a tag write, which the rig refuses as access denied, or carries out and loses the
-// answer of, where a test asked it to.
 func (c onePasswordRigClient) PutTags(ctx context.Context, item onepassword.Item, set map[string]string, removed []string) (onepassword.Item, error) {
 	c.begin(false)
 	c.rig.mu.Lock()
@@ -224,8 +189,6 @@ func (c onePasswordRigClient) PutTags(ctx context.Context, item onepassword.Item
 	return put, nil
 }
 
-// Archive moves the item to the vault's Archive, and loses that call's answer where a test armed
-// one (loseDeleteAnswer): the item is archived and its caller is left unable to tell.
 func (c onePasswordRigClient) Archive(ctx context.Context, id string) error {
 	c.begin(false)
 	if err := c.rig.fake.Archive(ctx, id); err != nil {
@@ -241,7 +204,6 @@ func (c onePasswordRigClient) Archive(ctx context.Context, id string) error {
 	return nil
 }
 
-// title is the item title of the secret a session asks for as name.
 func (s onePasswordTypeStore) title(t *testing.T, name string) string {
 	t.Helper()
 	slug, err := policy.NameToSlug(name)
@@ -251,8 +213,6 @@ func (s onePasswordTypeStore) title(t *testing.T, name string) string {
 	return testOnePasswordPrefix + slug
 }
 
-// item is the vault's item of name: its active one, else the one of its title changed last, and
-// false where the vault holds none.
 func (s onePasswordTypeStore) item(t *testing.T, name string) (onepassword.Item, bool) {
 	t.Helper()
 	title := s.title(t, name)
@@ -272,7 +232,6 @@ func (s onePasswordTypeStore) item(t *testing.T, name string) (onepassword.Item,
 	return found, ok
 }
 
-// hold makes item the vault's item of name, replacing its active one where it holds one.
 func (s onePasswordTypeStore) hold(t *testing.T, name string, change func(item *onepassword.Item)) {
 	t.Helper()
 	item, ok := s.item(t, name)
@@ -310,8 +269,6 @@ func (s onePasswordTypeStore) tags(t *testing.T, name string) map[string]string 
 	return tags
 }
 
-// refuseValueReads refuses every value read of the forms from now on: as 1Password's refusal of
-// the sign-in when denied, and as a read that failed otherwise.
 func (s onePasswordTypeStore) refuseValueReads(denied bool) {
 	err := errors.New("the read of the item's value failed")
 	if denied {
@@ -344,8 +301,6 @@ func (s onePasswordTypeStore) tagWrites() int {
 	return s.rig.tagWrites
 }
 
-// refuseTagReads refuses every List and Get from now on as 1Password's refusal of the sign-in,
-// whose words name no permission.
 func (s onePasswordTypeStore) refuseTagReads() {
 	s.rig.mu.Lock()
 	defer s.rig.mu.Unlock()
@@ -368,9 +323,6 @@ func (s onePasswordTypeStore) loseTagWriteAnswer(n int) {
 	s.rig.loseTagAt = s.rig.tagWrites + n
 }
 
-// loseValueWriteAnswer makes the next value write land in the vault and then lose its answer, and
-// answers fired, which says the write came and its answer was lost: a case that arms a loss reads
-// it before it judges the outcome, so a loss that never fired fails the case.
 func (s onePasswordTypeStore) loseValueWriteAnswer() (fired func() bool) {
 	s.rig.mu.Lock()
 	defer s.rig.mu.Unlock()
@@ -382,7 +334,6 @@ func (s onePasswordTypeStore) loseValueWriteAnswer() (fired func() bool) {
 	}
 }
 
-// loseDeleteAnswer does the same for the next archive, which is what a delete makes.
 func (s onePasswordTypeStore) loseDeleteAnswer() (fired func() bool) {
 	s.rig.mu.Lock()
 	defer s.rig.mu.Unlock()
@@ -430,9 +381,6 @@ func (s onePasswordTypeStore) afterEachWrite(f func()) {
 	s.rig.afterWrite = f
 }
 
-// servedBy answers a reread as a broker on the vault would: absent for a name no active item
-// holds, name-duplicated for one two do, no-current-value for one with no credential, and
-// otherwise what its tags answer (servedAs).
 func (s onePasswordTypeStore) servedBy(t *testing.T) func(name string) Reread {
 	return func(name string) Reread {
 		slug, err := policy.NameToSlug(name)
@@ -457,17 +405,12 @@ func (s onePasswordTypeStore) servedBy(t *testing.T) func(name string) Reread {
 	}
 }
 
-// sdkStarted is how many SDK clients the forms started.
 func (s onePasswordTypeStore) sdkStarted() int {
 	s.rig.mu.Lock()
 	defer s.rig.mu.Unlock()
 	return s.rig.sdkStarts
 }
 
-// TestTheCLIStartsNoSDKWithoutTheStore: with OP_SERVICE_ACCOUNT_TOKEN set, every
-// secret form against a broker on AWS starts no 1Password SDK, which runs its core as WebAssembly
-// and would cost every form its start. Control: the same form against a broker on a 1Password
-// vault starts it once.
 func TestTheCLIStartsNoSDKWithoutTheStore(t *testing.T) {
 	rig := storeRigs["aws"](t)
 	startSecretBrokerWith(t, rig.settings, rig.answer)
@@ -496,11 +439,6 @@ func TestTheCLIStartsNoSDKWithoutTheStore(t *testing.T) {
 	}
 }
 
-// TestSecretSetSaysAWriteThroughOpMayHaveUndoneAnother: on a vault that takes a write naming an
-// older version, as op does, another writer removes a tag between secret set's read and its write.
-// The new value stands, and set says so and that the other write may have been undone
-// (secretstore.TagsLanded), asks the broker to reread, and exits 1. Control: a set no other write
-// meets exits 0.
 func TestSecretSetSaysAWriteThroughOpMayHaveUndoneAnother(t *testing.T) {
 	store := newOnePasswordTypeStore(t)
 	store.rig.fake.TakesStale = true

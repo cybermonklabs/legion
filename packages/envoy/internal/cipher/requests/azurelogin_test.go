@@ -34,7 +34,7 @@ func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T
 	machine := &Machine{
 		Policy:  policytest.Current(t, local),
 		Secrets: local,
-		Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file}).Mint},
+		Minters: map[string]TypeMinter{policy.TypeAzureLogin: {Mint: (secrets.AzureLogin{TokenFile: file}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file}).Metadata}},
 	}
 	secret := set.Secrets["AZURE_LOGIN"]
 	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false, "")
@@ -97,7 +97,7 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 			machine := &Machine{
 				Policy:           policytest.Current(t, local, fixtureService),
 				Secrets:          local,
-				Minters:          map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
+				Minters:          map[string]TypeMinter{policy.TypeAzureLogin: {Mint: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Metadata}},
 				AzureLoginSecret: "AZURE_LOGIN",
 			}
 			value, _, err := machine.release(t.Context(), granted, secret, false, "")
@@ -150,10 +150,10 @@ func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
 			machine := &Machine{
 				Policy:  policytest.Current(t, local),
 				Secrets: local,
-				Minters: map[string]Minter{policy.TypeAzureLogin: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+				Minters: map[string]TypeMinter{policy.TypeAzureLogin: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					asked = append(asked, req)
 					return secrets.Minted{Value: minted}, nil
-				}},
+				}}},
 				AzureLoginSecret: "AZURE_ADMIN",
 			}
 			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false, "")

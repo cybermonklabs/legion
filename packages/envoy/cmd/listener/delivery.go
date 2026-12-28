@@ -11,13 +11,15 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -35,7 +37,12 @@ var laneForwardTimeoutBuild string
 
 var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild", laneForwardTimeoutBuild, roleForwardBound())
 
-const exceptionPublishFailedLine = "listener exception publish failed"
+const (
+	exceptionPublishFailedLine = "listener exception publish failed"
+	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
+)
+
+const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
 
 func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 	return err != nil && sessionLive
@@ -43,7 +50,13 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
+	storedReader               storedReader
+	laneRefused                *metrics.Counter
+	originCopiesTooLarge       *metrics.FixedCounter
+	originsDropped             *metrics.FixedCounter
+	formMail                   *formMail
 	edge                       *edgeGrant
+	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
 	registry                   *store.Registry
@@ -66,6 +79,8 @@ type listenerDeliveryHandlerConfig struct {
 	roleReceipts               *metrics.Counter
 	roleKeptExpiryNotices      *metrics.Counter
 	roleKeptUndecodable        *metrics.Counter
+	handoversPending           *metrics.Counter
+	outcomes                   *deliveryOutcomes
 	roleKeptSweepWalked        *metrics.Counter
 	roleKeptSweepPasses        *metrics.Counter
 	roleKeptSweepHoldAge       *metrics.Gauge
@@ -75,6 +90,7 @@ type listenerDeliveryHandlerConfig struct {
 	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	publishExpiryNotice        func(ctx context.Context, notice bus.KeptCopyExpiry) error
 	unplaceableRetryWindow     time.Duration
+	wakeStore                  wakeStore
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
@@ -154,6 +170,7 @@ const durableRetryDelay = 30 * time.Second
 type deliveryMessage struct {
 	data            []byte
 	mode            deliveryMode
+	subject         string
 	msg             *nats.Msg
 	metadata        *nats.MsgMetadata
 	heldForConsumer bool
@@ -192,10 +209,13 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			_ = msg.Ack()
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
+		}
+		if durableLaneRefused(cfg, message) {
+			return
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
 		switch verdict {
@@ -215,7 +235,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		handler(deliveryMessage{data: msg.Data, mode: coreDelivery})
+		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
 	}
 }
 
@@ -354,13 +374,21 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		if message.consumerCopy {
-			decideConsumerCopy(cfg, message, item, agentSubjectSession(message.msg.Subject), nil)
+			decideConsumerCopy(cfg, message, item, agentSubjectSession(message.subject), nil)
 			return
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
-		if message.mode == durableDelivery && strings.HasPrefix(message.msg.Subject, contracts.AgentTopicPrefix) && item.Topic != message.msg.Subject {
-			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.msg.Subject))
+		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, message.subject, item) {
+			message.finalize(false)
+			return
+		}
+		if form, ok := contracts.PerSessionFormOf(message.subject); ok {
+			formDelivery(cfg, message, item, form.Session)
+			return
+		}
+		if message.mode == durableDelivery && strings.HasPrefix(message.subject, contracts.AgentTopicPrefix) && item.Topic != message.subject {
+			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
 			return
 		}
 		switch {
@@ -374,20 +402,29 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 	}
 }
 
+func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
+	if bus.ConcreteSubject(subject) {
+		return false
+	}
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+		logger.Warn(roleSubjectRefusedLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
+			slog.String("source_session", item.SourceSession), slog.String("subject", subject))
+	}})
+	return true
+}
+
 type roleLaneClaims struct {
 	claims roles.ClaimStore
 	clock  clock.Timeouts
 }
 
-// RoleClaim reads role's claim within ctx and listenerClaimReadTimeout (roleHolderReadTimeout in
-// every deployed build), whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
 	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, listenerClaimReadTimeout)
 	defer cancel()
 	return c.claims.RoleClaim(readCtx, role)
 }
 
-func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, uint64, session.SessionEntry, bool) {
+func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, origin string) (string, uint64, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	var failure *roles.ReadError
@@ -398,7 +435,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 		if resolved.State == roles.Live {
 			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
-		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, reason, sessionID) {
+		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
 			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
@@ -423,8 +460,8 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
-		if keepRoleLaneMessage(cfg, role, item, roleClaimUnread, "") {
-			cfg.logger.Warn("listener role holder lookup failed, so the message was kept until a claim read answers",
+		if keepRoleLaneMessage(cfg, role, item, origin, roleClaimUnread, "") {
+			cfg.logger.Warn("listener role holder lookup failed; the message was kept until a claim read answers, or ended where its copy may not be stored",
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
 				slog.String("error", failure.Err.Error()))
@@ -458,13 +495,13 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
-	if forward, ok := resolveRoleForward(cfg, item); ok {
+	if forward, ok := resolveRoleForward(cfg, item, message.subject); ok {
 		cfg.roleForwards.enqueue(forward)
 	}
 	message.finalize(false)
 }
 
-func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope) (roleForward, bool) {
+func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
 	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
 	if err := roleLaneProjectError(lane); err != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -477,9 +514,9 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		})
 		return roleForward{}, false
 	}
-	role, _ := roleOfLaneTopic(item.Topic)
+	role, _ := roleframe.RoleOfTopic(item.Topic)
 	resolvedAt := cfg.now()
-	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role)
+	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
 	if !ok {
 		return roleForward{}, false
 	}
@@ -491,7 +528,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(bus.MsgIDKey(item), sessionID)
-	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt}, true
+	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin}, true
 }
 
 func roleLaneProjectError(lane string) error {

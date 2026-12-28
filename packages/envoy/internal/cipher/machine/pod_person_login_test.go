@@ -18,20 +18,13 @@ import (
 )
 
 const (
-	// podIssuer is the cluster person pods run on, and podOtherIssuer another cluster the broker
-	// trusts, whose namespaces of the same names are other namespaces.
 	podIssuer      = "central"
 	podOtherIssuer = "elsewhere"
-	// podAccount is the one account every person's pod of engineering runs as.
-	podAccount = "system:serviceaccount:engineering:agent-session"
-	podUID     = "pod-uid-ada-agent"
-	podName    = "ada-agent-0"
+	podAccount     = "system:serviceaccount:engineering:agent-session"
+	podUID         = "pod-uid-ada-agent"
+	podName        = "ada-agent-0"
 )
 
-// podPersonFixture is newFixture on a broker that trusts both clusters by name, whose engineering
-// and research namespaces of podIssuer are role namespaces, engineering's roster listing ada and
-// research's grace, and the cluster stand-in holding ada's pod in engineering, labelled hers. No
-// setting names any account.
 func podPersonFixture(t *testing.T) (*Service, *podpersontest.Cluster, *groupstest.Directory) {
 	t.Helper()
 	svc := newFixture(t)
@@ -49,11 +42,8 @@ func podPersonFixture(t *testing.T) (*Service, *podpersontest.Cluster, *groupste
 	return svc, cluster, directory
 }
 
-// podToken is the stand-in token text of account's pod.
 func podToken(account string) string { return "a token of " + account }
 
-// podTokenVerified has svc's verifier answer a token of account from issuer bound to pod uid (""
-// for none), and answers what VerifyServiceToken makes of it.
 func podTokenVerified(t *testing.T, svc *Service, issuer, account, uid string) (ServiceAccount, error) {
 	t.Helper()
 	now := time.Now()
@@ -61,9 +51,6 @@ func podTokenVerified(t *testing.T, svc *Service, issuer, account, uid string) (
 	return svc.VerifyServiceToken(context.Background(), podToken(account))
 }
 
-// podTokenLogin logs verified in as POST /v1/launcher-credentials/token does, under a fresh key,
-// from a request object that names service, and answers the credential as enroll.Service.Create
-// reads it, or TokenLogin's refusal.
 func podTokenLogin(t *testing.T, svc *Service, verified ServiceAccount, service string) (enroll.Credential, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -92,10 +79,6 @@ func podTokenLogin(t *testing.T, svc *Service, verified ServiceAccount, service 
 	return cred, nil
 }
 
-// TestAPersonsPodTokenLogsInAsItsOwner: ada's pod's token, bound to her pod, which the cluster
-// accepts and whose owner label names her, logs in under the person login service, with her as the
-// credential's operator, with no BROKER_SERVICE_LOGINS entry for the account. The credential is a
-// person's pod login, and it authenticates while engineering is a role namespace.
 func TestAPersonsPodTokenLogsInAsItsOwner(t *testing.T) {
 	svc, cluster, _ := podPersonFixture(t)
 	verified, err := podTokenVerified(t, svc, podIssuer, podAccount, podUID)
@@ -125,10 +108,6 @@ func TestAPersonsPodTokenLogsInAsItsOwner(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodTokenIsRefused: each token that names no person whom the pod's namespace's roster
-// lists now is refused at the login, with the error that says why, and writes nothing. A refusal of
-// an account that is no person's pod's says which rule it fails (says), so the three such rows read
-// apart.
 func TestAPersonsPodTokenIsRefused(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -177,13 +156,6 @@ func TestAPersonsPodTokenIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnAccountASettingNamesIsNoPersonsPodAtLogin: the setting that names an account of a role
-// namespace decides it, and the cluster is not asked: an account BROKER_SERVICE_LOGINS names logs
-// in as the service its entry names and acts for nobody; an account BROKER_SERVICES binds, and one
-// BROKER_POD_OPERATORS maps to another person, with no BROKER_SERVICE_LOGINS entry, are refused as
-// an account no setting lists is, naming the setting. Each row sets the setting as cmd/cipherd
-// reads it: on the enroll service and in podperson.Persons.Named, which newPersons builds from the
-// same settings.
 func TestAnAccountASettingNamesIsNoPersonsPodAtLogin(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -221,7 +193,6 @@ func TestAnAccountASettingNamesIsNoPersonsPodAtLogin(t *testing.T) {
 	}
 }
 
-// liveLogins counts the live launcher credentials of subject.
 func liveLogins(t *testing.T, svc *Service, subject string) int {
 	t.Helper()
 	var count int

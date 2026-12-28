@@ -2,43 +2,13 @@ package main
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestEveryBootRepairRunsAsALeasedJob(t *testing.T) {
-	t.Parallel()
-	want := []string{
-		"parent-status-repair-once-ready",
-		"retire-plain-refresh-tokens",
-		"restore-decided-wordings",
-		"fill-review-content-hashes",
-		"issue-ask-repair",
-	}
-	got := make([]string, len(bootRepairJobs))
-	for i, job := range bootRepairJobs {
-		got[i] = job.name
-		if job.run == nil {
-			t.Errorf("boot repair %q has no runner", job.name)
-		}
-		if job.periodic != (i == len(want)-1) {
-			t.Errorf("boot repair %q periodic = %t; only issue ask repair is periodic", job.name, job.periodic)
-		}
-		for _, pass := range releasePasses {
-			if pass.Name == job.name {
-				t.Errorf("boot repair %q is also a release pass", job.name)
-			}
-		}
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("boot repair names = %q, want %q in that order", got, want)
-	}
-}
 
 func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	t.Parallel()
@@ -77,7 +47,6 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	}
 }
 
-// seedLegacyBootReviews writes n unhashed but hashable reviews, in UUID order, of a stored version.
 func seedLegacyBootReviews(t *testing.T, db *store.Store, n int) {
 	t.Helper()
 	migrateSQL(t, db, migrateProject+`

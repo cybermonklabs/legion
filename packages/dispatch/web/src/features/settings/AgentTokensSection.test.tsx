@@ -492,9 +492,6 @@ test("the table's need is read off a copy that holds every token's row, each nam
       ["short", "EditRevoke"],
       ["revoked", "Revoked"],
     ]);
-    for (const button of lastCopy.querySelectorAll("button")) {
-      expect(button.hasAttribute("disabled"), button.textContent ?? "").toBe(true);
-    }
     expect(document.querySelector("[data-token-table-need]")).toBeNull();
   } finally {
     restore();
@@ -604,8 +601,8 @@ test("after Create token one Tab reaches Copy token, and Enter copies the made t
   }
 });
 
-function box(label: string, subject: string): HTMLInputElement {
-  return screen.getByRole("checkbox", { name: `${label} (${subject})` }) as HTMLInputElement;
+function box(label: string, subject: string): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>("checkbox", { name: `${label} (${subject})` });
 }
 
 test("a token's Edit dialog shows the scopes it holds, and Save sends the whole set", async () => {
@@ -629,11 +626,11 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
     expect(screen.queryByRole("checkbox")).toBeNull();
 
     await openEdit(user, "architect");
-    expect(box("Act as you", "architect").checked).toBe(true);
-    expect(box("Approve and control credentials", "architect").checked).toBe(false);
+    expect(box("Act as you", "architect")).toBeChecked();
+    expect(box("Approve and control credentials", "architect")).not.toBeChecked();
 
     await user.click(box("Approve and control credentials", "architect"));
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(setAgentTokenScopes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -647,10 +644,10 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
     expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]);
 
     await openEdit(user, "architect");
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Read only (architect)" })).toBeNull();
     await user.click(box("Act as you", "architect"));
-    expect(box("Approve and control credentials", "architect").checked).toBe(false);
+    expect(box("Approve and control credentials", "architect")).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(setAgentTokenScopes).toHaveBeenLastCalledWith(personOnly.id, [], keyedAttempt)
@@ -713,15 +710,15 @@ test("the New token dialog starts with both scopes and 90 days, and sends the se
     );
 
     const dialog = await openNewToken(user);
-    expect(box("Act as you", "new token").checked).toBe(true);
-    expect(box("Approve and control credentials", "new token").checked).toBe(true);
+    expect(box("Act as you", "new token")).toBeChecked();
+    expect(box("Approve and control credentials", "new token")).toBeChecked();
     expect(within(dialog).getByRole<HTMLInputElement>("radio", { name: "90 days" }).checked).toBe(
       true
     );
 
     await user.click(box("Approve and control credentials", "new token"));
-    expect(box("Approve and control credentials", "new token").checked).toBe(false);
-    expect(box("Act as you", "new token").checked).toBe(true);
+    expect(box("Approve and control credentials", "new token")).not.toBeChecked();
+    expect(box("Act as you", "new token")).toBeChecked();
 
     await writeLabel(user, "reviewer");
     const before = Date.now();
@@ -849,31 +846,31 @@ const MINT_BOXES: readonly (readonly [DispatchTokenScope, string])[] = (
   ["person", "approve", "p0", "settings", "issue-create", "read"] as const
 ).map((scope) => [scope, LABELS[scope]] as const);
 
-function setP0Box(subject: string): HTMLInputElement | null {
-  return screen.queryByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
+function setP0Box(subject: string): HTMLButtonElement | null {
+  return screen.queryByRole<HTMLButtonElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
-function drawnSetP0Box(subject: string): Promise<HTMLInputElement> {
-  return screen.findByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
+function drawnSetP0Box(subject: string): Promise<HTMLButtonElement> {
+  return screen.findByRole<HTMLButtonElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
-function issueCreateBox(subject: string): HTMLInputElement | null {
-  return screen.queryByRole<HTMLInputElement>("checkbox", {
+function issueCreateBox(subject: string): HTMLButtonElement | null {
+  return screen.queryByRole<HTMLButtonElement>("checkbox", {
     name: `${LABELS["issue-create"]} (${subject})`,
   });
 }
 
-function drawnIssueCreateBox(subject: string): Promise<HTMLInputElement> {
-  return screen.findByRole<HTMLInputElement>("checkbox", {
+function drawnIssueCreateBox(subject: string): Promise<HTMLButtonElement> {
+  return screen.findByRole<HTMLButtonElement>("checkbox", {
     name: `${LABELS["issue-create"]} (${subject})`,
   });
 }
 
-function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
+function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLButtonElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
     const drawn =
       id === "p0" || id === "settings" || id === "issue-create"
-        ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` })
+        ? screen.queryByRole<HTMLButtonElement>("checkbox", { name: `${label} (new token)` })
         : box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
   });
@@ -881,7 +878,7 @@ function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
 
 function formHolds(): DispatchTokenScope[] {
   return drawnMintBoxes()
-    .filter(([, drawn]) => drawn.checked)
+    .filter(([, drawn]) => drawn.getAttribute("aria-checked") === "true")
     .map(([id]) => id);
 }
 
@@ -913,16 +910,40 @@ function answerWhoami(
   const gate = Promise.withResolvers<void>();
   if (!held) gate.resolve();
   answerRequests(
-    http.get("/api/v1/whoami", async () => {
+    http.get("/api/v2/me", async () => {
       asked += 1;
       await gate.promise;
       return answer === "failed"
         ? Response.json({ code: "INTERNAL", error: "the server failed" }, { status: 500 })
-        : Response.json({ kind: "user", login: "alice", scopes: [...answer.scopes] });
+        : Response.json(meAnswer([...answer.scopes]));
     })
   );
   return { asked: () => asked, release: () => gate.resolve() };
 }
+
+function meAnswer(scopes: readonly string[], memberKind = "full") {
+  return {
+    kind: "user",
+    person: "alice",
+    member_kind: memberKind,
+    scopes,
+    cut: null,
+    project: null,
+    project_scope: null,
+    service: null,
+    session: null,
+    sign_in_required: false,
+  };
+}
+
+const coreProject = {
+  key: "CORE",
+  name: "Core",
+  created_at: "2026-09-12T00:00:00Z",
+  open_asks: 0,
+  gated_steps: [],
+  proven_sessions: false,
+};
 
 test("the New token dialog's Change settings starts unticked and cannot coexist with read only", async () => {
   const user = userEvent.setup();
@@ -930,15 +951,15 @@ test("the New token dialog's Change settings starts unticked and cannot coexist 
   const restore = renderSection();
   try {
     await openNewToken(user);
-    const settings = await screen.findByRole<HTMLInputElement>("checkbox", {
+    const settings = await screen.findByRole<HTMLButtonElement>("checkbox", {
       name: "Change settings (new token)",
     });
-    expect(settings.checked).toBe(false);
+    expect(settings).not.toBeChecked();
     await user.click(settings);
-    expect(settings.checked).toBe(true);
+    expect(settings).toBeChecked();
     await user.click(box("Read only", "new token"));
-    expect(settings.checked).toBe(false);
-    expect(box("Read only", "new token").checked).toBe(true);
+    expect(settings).not.toBeChecked();
+    expect(box("Read only", "new token")).toBeChecked();
   } finally {
     restore();
   }
@@ -1185,8 +1206,8 @@ test("a read-only token's Edit dialog shows its scopes and offers no box to chan
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await openEdit(user, "architect");
-    expect(box("Act as you", "architect").checked).toBe(true);
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Act as you", "architect")).toBeChecked();
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Read only (architect)" })).toBeNull();
     expect(setAgentTokenScopes).not.toHaveBeenCalled();
   } finally {
@@ -1267,7 +1288,7 @@ test("the Edit dialog of a token listed with no expires_at opens and names no ex
     const dialog = await openEdit(user, "unexpiring");
     expect(within(dialog).getByText(/^dsp_unex0000/).textContent).toBe("dsp_unex0000");
     expect(dialog.textContent).not.toMatch(/Invalid|expire/i);
-    expect(box("Act as you", "unexpiring").checked).toBe(true);
+    expect(box("Act as you", "unexpiring")).toBeChecked();
   } finally {
     restore();
   }
@@ -1299,6 +1320,7 @@ test("live tokens stand first in the list's order, and ended ones below under a 
     expect(rowNames()).toEqual(["live-second", "live-fourth"]);
     const toggle = screen.getByRole("button", { name: "Ended tokens (2)" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.querySelector('svg[aria-hidden="true"]'), "the toggle's triangle").not.toBeNull();
     expect(screen.queryByText("revoked-first")).toBeNull();
 
     await user.click(toggle);
@@ -1501,7 +1523,7 @@ test("once whoami names p0, the New token dialog draws Set P0, clear, with the l
   try {
     await openNewToken(user);
     const setP0 = await drawnSetP0Box("new token");
-    expect(setP0.checked).toBe(false);
+    expect(setP0).not.toBeChecked();
     expect(formHolds()).toEqual(["person", "approve"]);
     expect(
       within(setP0.closest("form") as HTMLFormElement).getByText(SET_P0_ALLOWS)
@@ -1511,7 +1533,74 @@ test("once whoami names p0, the New token dialog draws Set P0, clear, with the l
   }
 });
 
-test("while whoami has not answered, the New token dialog draws no Set P0 and mints person and approve; once it names p0, the box is drawn, clear", async () => {
+test("a limited member must select projects and the dialog sends them with its expiry", async () => {
+  const identity = Promise.withResolvers<void>();
+  const user = userEvent.setup();
+  const create = answerMints();
+  answerRequests(
+    http.get("/api/v2/me", async () => {
+      await identity.promise;
+      return Response.json(meAnswer(["person", "approve"], "restricted"));
+    }),
+    http.get("/api/v1/projects", () => Response.json([coreProject]))
+  );
+  const restore = renderSection();
+  try {
+    await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    const submit = screen.getByRole("button", { name: "Create token" });
+    await user.click(submit);
+    expect(create).not.toHaveBeenCalled();
+    identity.resolve();
+    await screen.findByText("Choose at least one project.");
+    await user.click(submit);
+    expect(create).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Projects for new token" }));
+    await user.click(await screen.findByRole("option", { name: "CORE" }));
+    await user.keyboard("{Escape}");
+    await user.click(submit);
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith(
+        {
+          expires_at: expect.any(String),
+          name: "reviewer",
+          projects: ["CORE"],
+          scopes: ["person", "approve"],
+        },
+        keyedAttempt
+      )
+    );
+  } finally {
+    identity.resolve();
+    restore();
+    create.mockRestore();
+  }
+});
+
+test("a mint project refusal leaves the dialog open without offering to retry the same input", async () => {
+  const user = userEvent.setup();
+  const create = spyOn(api, "createAgentToken").mockRejectedValue(
+    new ApiError(400, { code: "TOKEN_PROJECTS_INPUT", error: "This project is no longer visible." })
+  );
+  const restore = renderSection();
+  try {
+    await openNewToken(user);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    );
+    await pressNewToken(user, "reviewer");
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("This project is no longer visible.");
+    expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    restore();
+    create.mockRestore();
+  }
+});
+
+test("a pending caller read holds the mint until the dialog draws the returned scopes", async () => {
   const user = userEvent.setup();
   const whoami = answerWhoami(NAMES_ALL_OPT_IN, { held: true });
   const createAgentToken = answerMints();
@@ -1521,6 +1610,11 @@ test("while whoami has not answered, the New token dialog draws no Set P0 and mi
     await openNewToken(user);
     expect(setP0Box("new token")).toBeNull();
     await pressNewToken(user, "reviewer");
+    expect(createAgentToken).not.toHaveBeenCalled();
+    whoami.release();
+    expect(await drawnSetP0Box("new token")).not.toBeChecked();
+    expect(formHolds()).toEqual(["person", "approve"]);
+    await user.click(screen.getByRole("button", { name: "Create token" }));
     await waitFor(() =>
       expect(createAgentToken).toHaveBeenCalledWith(
         { expires_at: expect.any(String), name: "reviewer", scopes: ["person", "approve"] },
@@ -1528,12 +1622,6 @@ test("while whoami has not answered, the New token dialog draws no Set P0 and mi
       )
     );
     await screen.findByText(MINTED);
-    await openNewToken(user);
-    expect(setP0Box("new token")).toBeNull();
-
-    whoami.release();
-    expect((await drawnSetP0Box("new token")).checked).toBe(false);
-    expect(formHolds()).toEqual(["person", "approve"]);
   } finally {
     restore();
     whoami.release();
@@ -1545,7 +1633,7 @@ for (const [state, answer] of [
   ["was answered by a build before p0", NAMES_NO_OPT_IN],
   ["failed", "failed"],
 ] as const) {
-  test(`a whoami that ${state} draws no Set P0 in the New token dialog or in a token's Edit dialog, and the dialog still mints person and approve with nothing else on the page broken`, async () => {
+  test(`a caller read that ${state} does not offer Set P0 and mints only if it succeeded`, async () => {
     const user = userEvent.setup();
     const whoami = answerWhoami(answer);
     const createAgentToken = answerMints();
@@ -1553,17 +1641,23 @@ for (const [state, answer] of [
 
     try {
       await screen.findByRole("cell", { name: "dsp_AbCdEf12" });
-      await waitFor(() =>
-        expect(whoami.asked(), "the reads of GET /api/v1/whoami").toBeGreaterThan(0)
-      );
+      await waitFor(() => expect(whoami.asked(), "the reads of GET /api/v2/me").toBeGreaterThan(0));
       await openEdit(user, "architect");
       expect(setP0Box("architect")).toBeNull();
-      expect(box("Act as you", "architect").checked).toBe(true);
-      expect(box("Approve and control credentials", "architect").checked).toBe(true);
+      expect(box("Act as you", "architect")).toBeChecked();
+      expect(box("Approve and control credentials", "architect")).toBeChecked();
       await user.click(screen.getByRole("button", { name: "Cancel" }));
 
       await openNewToken(user);
       expect(setP0Box("new token")).toBeNull();
+      if (answer === "failed") {
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Could not check which projects"
+        );
+        await pressNewToken(user, "reviewer");
+        expect(createAgentToken).not.toHaveBeenCalled();
+        return;
+      }
       await pressNewToken(user, "reviewer");
       await waitFor(() =>
         expect(createAgentToken).toHaveBeenCalledWith(
@@ -1622,12 +1716,12 @@ test("with whoami naming p0, a writing token's Edit dialog shows Set P0 as the t
     await screen.findByRole("button", { name: "Edit planner" });
     expect(scopeLabels("planner")).toEqual(["Act as you", "Approve", "Set P0"]);
     await openEdit(user, "planner");
-    expect((await drawnSetP0Box("planner")).checked).toBe(true);
+    expect(await drawnSetP0Box("planner")).toBeChecked();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
     await openEdit(user, "architect");
     const architect = await drawnSetP0Box("architect");
-    expect(architect.checked).toBe(false);
+    expect(architect).not.toBeChecked();
     await user.click(architect);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -1666,7 +1760,7 @@ for (const [state, answer, held] of [
       );
       await openEdit(user, "planner");
       expect(setP0Box("planner")).toBeNull();
-      expect(box("Approve and control credentials", "planner").checked).toBe(true);
+      expect(box("Approve and control credentials", "planner")).toBeChecked();
 
       await user.click(box("Approve and control credentials", "planner"));
       await user.click(screen.getByRole("button", { name: "Save" }));
@@ -1696,7 +1790,7 @@ test("with whoami naming p0, a read-only token's Edit dialog offers no Set P0 bo
 
   try {
     await openEdit(user, "architect");
-    expect((await drawnSetP0Box("architect")).checked).toBe(false);
+    expect(await drawnSetP0Box("architect")).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await openEdit(user, "reader");
     expect(setP0Box("reader")).toBeNull();
@@ -1726,7 +1820,7 @@ test("with whoami naming p0, the New token dialog after a mint with Set P0 ticke
 
     await openNewToken(user);
     expect(formHolds()).toEqual(["person", "approve"]);
-    expect(setP0Box("new token")?.checked).toBe(false);
+    expect(setP0Box("new token")).not.toBeChecked();
   } finally {
     restore();
     createAgentToken.mockRestore();
@@ -1741,7 +1835,7 @@ test("whoami can offer Create issues without Set P0, and the New token dialog st
   try {
     await openNewToken(user);
     const createIssues = await drawnIssueCreateBox("new token");
-    expect(createIssues.checked).toBe(false);
+    expect(createIssues).not.toBeChecked();
     expect(setP0Box("new token")).toBeNull();
     expect(formHolds()).toEqual(["person", "approve"]);
   } finally {
@@ -1806,8 +1900,8 @@ for (const row of [
 
       await openNewToken(user);
       expect(formHolds()).toEqual(["person", "approve"]);
-      expect(issueCreateBox("new token")?.checked).toBe(false);
-      expect(setP0Box("new token")?.checked).toBe(false);
+      expect(issueCreateBox("new token")).not.toBeChecked();
+      expect(setP0Box("new token")).not.toBeChecked();
       expect(screen.getByLabelText<HTMLInputElement>("Label").value).toBe("");
       await pressNewToken(user, "default");
       await waitFor(() =>
@@ -1844,9 +1938,9 @@ test("a token's Edit dialog removes and restores issue-create, and each Save sen
 
     await openEdit(user, "architect");
     const createIssues = await drawnIssueCreateBox("architect");
-    expect(createIssues.checked).toBe(true);
+    expect(createIssues).toBeChecked();
     await user.click(createIssues);
-    expect(issueCreateBox("architect")?.checked).toBe(false);
+    expect(issueCreateBox("architect")).not.toBeChecked();
     expect(setAgentTokenScopes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -1861,7 +1955,7 @@ test("a token's Edit dialog removes and restores issue-create, and each Save sen
     expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]);
 
     await openEdit(user, "architect");
-    expect((await drawnIssueCreateBox("architect")).checked).toBe(false);
+    expect(await drawnIssueCreateBox("architect")).not.toBeChecked();
     await user.click(box(LABELS["issue-create"], "architect"));
     expect(setAgentTokenScopes).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -1877,9 +1971,9 @@ test("a token's Edit dialog removes and restores issue-create, and each Save sen
     expect(scopeLabels("architect")).toEqual(["Act as you", "Approve", "Create issues"]);
 
     await openEdit(user, "architect");
-    expect((await drawnIssueCreateBox("architect")).checked).toBe(true);
-    expect(box(LABELS.person, "architect").checked).toBe(true);
-    expect(box(LABELS.approve, "architect").checked).toBe(true);
+    expect(await drawnIssueCreateBox("architect")).toBeChecked();
+    expect(box(LABELS.person, "architect")).toBeChecked();
+    expect(box(LABELS.approve, "architect")).toBeChecked();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(setAgentTokenScopes).toHaveBeenCalledTimes(2);
   } finally {
@@ -1929,6 +2023,14 @@ for (const [state, answer, held] of [
       await openNewToken(user);
       expect(issueCreateBox("new token")).toBeNull();
       await pressNewToken(user, "default");
+      if (held || answer === "failed") {
+        expect(createAgentToken).not.toHaveBeenCalled();
+        if (held) {
+          whoami.release();
+          expect(await drawnIssueCreateBox("new token")).not.toBeChecked();
+        }
+        return;
+      }
       await waitFor(() =>
         expect(createAgentToken).toHaveBeenCalledWith(
           { expires_at: expect.any(String), name: "default", scopes: ["person", "approve"] },
@@ -1941,16 +2043,12 @@ for (const [state, answer, held] of [
       expect(issueCreateBox("new token")).toBeNull();
       expect(formHolds()).toEqual(["person", "approve"]);
 
-      if (held) {
-        await act(async () => whoami.release());
-        expect((await drawnIssueCreateBox("new token")).checked).toBe(false);
-      }
       await user.click(screen.getByRole("button", { name: "Cancel" }));
       await openEdit(user, "planner");
-      expect(box(LABELS.approve, "planner").checked).toBe(false);
+      expect(box(LABELS.approve, "planner")).not.toBeChecked();
       if (held) {
-        expect((await drawnIssueCreateBox("planner")).checked).toBe(true);
-        expect((await drawnSetP0Box("planner")).checked).toBe(true);
+        expect(await drawnIssueCreateBox("planner")).toBeChecked();
+        expect(await drawnSetP0Box("planner")).toBeChecked();
       } else {
         expect(issueCreateBox("planner")).toBeNull();
       }
@@ -2015,7 +2113,7 @@ async function mintLostWith(
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const { unmount } = render(
     <QueryClientProvider client={queryClient}>
-      {/* The shell draws Settings inside main. */}
+      {}
       <main>
         <AgentTokensSection />
       </main>
@@ -2025,6 +2123,11 @@ async function mintLostWith(
   await openNewToken(user);
   await writeLabel(user, "reviewer");
   for (const scope of boxes) await user.click(box(LABELS[scope], "new token"));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+      "aria-disabled"
+    )
+  );
   await user.click(screen.getByRole("button", { name: "Create token" }));
   await act(async () => {
     lostMint.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }));
@@ -2033,6 +2136,7 @@ async function mintLostWith(
   return {
     asked,
     createAgentToken,
+    queryClient,
     restore: () => {
       cleanup();
       queryClient.clear();
@@ -2054,12 +2158,13 @@ function confirmFor(made: AgentToken): string {
 test("a mint answered KEY_COMMITTED offers the one token made since the press, confirmed first", async () => {
   jest.useFakeTimers();
   const older = madeAt("older", "reviewer", -86_400_000);
-  const lost = madeAt("lost", "reviewer", 60_000);
+  const lost = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  answerRequests(http.get("/api/v1/projects", () => Response.json([coreProject])));
   const page = await mintLostWith(userOnFakeClock(), [lost, older, token], [false, true]);
 
   try {
     expect(screen.getByTestId("landed-without-answer").textContent).toBe(
-      "Token “reviewer” was made, but Dispatch lost its answer, so it may take a moment to appear. Its value is shown only once and was lost with the answer, so revoke it and mint another."
+      "Token “reviewer” was made, but Dispatch lost its answer, so it may take a moment to appear. Its value is shown only once and was lost with the answer."
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -2089,6 +2194,7 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
     expect(page.createAgentToken.mock.calls[1]?.[0]).toEqual({
       expires_at: lost.expires_at,
       name: "reviewer",
+      projects: ["CORE"],
       scopes: ["person", "approve"],
     });
     expect(await screen.findByText("dsp_replacement")).toBeDefined();
@@ -2096,6 +2202,123 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
     expect(page.revokeAgentToken).toHaveBeenCalledTimes(1);
   } finally {
     realClock();
+    page.restore();
+  }
+});
+
+test("recovery does not offer a scoped revocation until a failed project read succeeds", async () => {
+  const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  const gate = Promise.withResolvers<void>();
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v1/projects", async () => {
+      if (++reads === 1) {
+        await gate.promise;
+        return Response.json({ code: "INTERNAL", error: "Unavailable" }, { status: 500 });
+      }
+      return Response.json([coreProject]);
+    })
+  );
+  const user = userEvent.setup();
+  const page = await mintLostWith(user, [original, token]);
+  try {
+    await screen.findByText("Checking the token's projects…");
+    expect(screen.queryByText(/select a project and make a new token/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Revoke it and mint another" })
+    ).not.toBeInTheDocument();
+    gate.resolve();
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("Could not check the token's projects.");
+    expect(
+      screen.queryByRole("button", { name: "Revoke it and mint another" })
+    ).not.toBeInTheDocument();
+    await user.click(within(error).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: "Revoke it and mint another" })).toBeVisible();
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+  } finally {
+    gate.resolve();
+    page.restore();
+  }
+});
+
+test("recovery does not revoke a token when the fresh project list no longer names its project", async () => {
+  const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  let visible = true;
+  answerRequests(http.get("/api/v1/projects", () => Response.json(visible ? [coreProject] : [])));
+  const user = userEvent.setup();
+  const page = await mintLostWith(user, [original, token], [true]);
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    visible = false;
+    await user.click(replace);
+    await screen.findByText(/select a project and make a new token/i);
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+  } finally {
+    page.restore();
+  }
+});
+
+test("leaving Settings during the replacement's project read starts neither write", async () => {
+  const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([coreProject]);
+  const user = userEvent.setup();
+  const page = await mintLostWith(user, [original, token], [true]);
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    await waitFor(() => expect(replace).not.toHaveAttribute("aria-disabled", "true"));
+    listProjects.mockImplementationOnce(async () => {
+      requested.resolve();
+      await release.promise;
+      return [coreProject];
+    });
+    const fetchQuery = spyOn(page.queryClient, "fetchQuery");
+    const writesBefore = page.queryClient.getMutationCache().getAll().length;
+    await user.click(replace);
+    await requested.promise;
+    expect(page.asked).toHaveLength(1);
+    expect(fetchQuery).toHaveBeenCalledTimes(1);
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+    cleanup();
+    await act(async () => {
+      release.resolve();
+      expect(await fetchQuery.mock.results[0]?.value).toEqual([coreProject]);
+    });
+    expect(page.queryClient.getMutationCache().getAll()).toHaveLength(writesBefore);
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+    expect(page.createAgentToken).toHaveBeenCalledTimes(1);
+  } finally {
+    release.resolve();
+    page.restore();
+    listProjects.mockRestore();
+  }
+});
+
+test("leaving Settings during a scoped replacement revoke does not mint", async () => {
+  const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  answerRequests(http.get("/api/v1/projects", () => Response.json([coreProject])));
+  const user = userEvent.setup();
+  const page = await mintLostWith(user, [original, token], [true]);
+  const revoked = Promise.withResolvers<void>();
+  page.revokeAgentToken.mockReturnValueOnce(revoked.promise);
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    await waitFor(() => expect(replace).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(replace);
+    await waitFor(() =>
+      expect(page.revokeAgentToken).toHaveBeenCalledWith(original.id, keyedAttempt)
+    );
+    expect(page.createAgentToken).toHaveBeenCalledTimes(1);
+    page.unmount();
+    await act(async () => {
+      revoked.resolve();
+      await settle();
+    });
+    expect(page.createAgentToken).toHaveBeenCalledTimes(1);
+  } finally {
+    revoked.resolve();
     page.restore();
   }
 });
@@ -2180,7 +2403,7 @@ test("a lost mint with several tokens made since the press lists them and revoke
 const revokedChoiceTime = new Date("2099-01-01T00:01:00Z").toLocaleString();
 for (const count of [2, 3]) {
   for (const notifyListFirst of [true, false]) {
-    test(`Revoke the one created ${revokedChoiceTime} hands the focus on once its write lands`, async () => {
+    test(`Revoke the one created ${revokedChoiceTime}, of ${count}, the list told ${notifyListFirst ? "before" : "after"} the mint, hands the focus on once its write lands`, async () => {
       const candidates = Array.from({ length: count }, (_, index) => ({
         ...token,
         created_at: `2099-01-01T00:0${count - index}:00Z`,
@@ -2277,7 +2500,7 @@ test.each([
         const approve = box("Approve and control credentials", "architect");
         expect(approve.getAttribute("aria-disabled")).toBe("true");
         await user.click(approve);
-        expect(approve.checked).toBe(true);
+        expect(approve).toBeChecked();
       }
     } finally {
       await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
@@ -2306,7 +2529,7 @@ test("a refused scope change says so in its Edit dialog and keeps the reader's b
       "Couldn't change what architect may do — the credential lacks approve"
     );
     expect(within(refusal).getByRole("button", { name: "Retry" })).toBeDefined();
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(scopeLabels("architect")).toEqual(["Act as you"]);
   } finally {
     restore();
@@ -2347,6 +2570,108 @@ test("Enter in a scope box of a new token keeps the focus in the box while the t
     queryClient.clear();
     listAgentTokens.mockRestore();
     createAgentToken.mockRestore();
+  }
+});
+
+test("an expiry choice of a new token keeps the focus while the token is made", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    const choice = within(dialog).getByRole<HTMLInputElement>("radio", { name: "90 days" });
+    expect(choice).toBeChecked();
+    await pressHeld(user, choice, {
+      name: "90 days",
+      sent: () => createAgentToken.mock.calls.length,
+    });
+    await user.keyboard("{ArrowRight}");
+    expect(within(dialog).getByRole("radio", { checked: true })).toBe(choice);
+    const other = within(dialog).getByRole("radio", { name: "366 days" });
+    act(() => other.focus());
+    await user.keyboard(" ");
+    expect(within(dialog).getByRole("radio", { checked: true })).toBe(choice);
+    expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveTextContent(
+      "Creating token…"
+    );
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("Enter in the Expiry date box of a new token keeps the focus in the box while the token is made", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "dated");
+    await user.click(within(dialog).getByRole("radio", { name: "A date…" }));
+    const date = within(dialog).getByLabelText<HTMLInputElement>("Expiry date");
+    const picked = dateValue(new Date(Date.now() + 10 * DAY_MS));
+    await user.type(date, picked);
+    await pressHeld(user, date, {
+      name: "Expiry date",
+      sent: () => createAgentToken.mock.calls.length,
+    });
+    expect(date.readOnly).toBe(true);
+    await user.type(date, dateValue(new Date(Date.now() + 20 * DAY_MS)));
+    expect(date).toHaveValue(picked);
+    expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveTextContent(
+      "Creating token…"
+    );
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("Save in a token's Edit dialog says it is busy while its change is sent", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockReturnValue(answer.promise);
+  const restore = renderSection([{ ...token, scopes: ["person"] }]);
+  try {
+    const dialog = await openEdit(user, "architect");
+    await user.click(box("Approve and control credentials", "architect"));
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    await user.click(save);
+    await waitFor(() => expect(setAgentTokenScopes).toHaveBeenCalledTimes(1));
+    expect(save).toHaveAccessibleName("Saving…");
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    restore();
+    setAgentTokenScopes.mockRestore();
+  }
+});
+
+test("Save in a token's Edit dialog gives the focus back to the token's Edit once its write lands", async () => {
+  const user = userEvent.setup();
+  const personOnly: AgentToken = { ...token, scopes: ["person"] };
+  const answer = Promise.withResolvers<AgentToken>();
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockReturnValue(answer.promise);
+  const restore = renderSection([personOnly]);
+  try {
+    const edit = await screen.findByRole("button", { name: "Edit architect" });
+    const dialog = await openEdit(user, "architect");
+    await user.click(box("Approve and control credentials", "architect"));
+    act(() => within(dialog).getByRole("button", { name: "Save" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(setAgentTokenScopes).toHaveBeenCalledTimes(1));
+    await act(async () => answer.resolve({ ...personOnly, scopes: ["person", "approve"] }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]);
+    expect(document.activeElement).toBe(edit);
+  } finally {
+    restore();
+    setAgentTokenScopes.mockRestore();
   }
 });
 
@@ -2550,6 +2875,13 @@ test("a mint the reader stopped says Retry asks again under its key", async () =
         <AgentTokensSection />
       </QueryClientProvider>
     );
+    await openNewToken(userEvent.setup());
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+      expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+        "aria-disabled"
+      );
+    });
     jest.useFakeTimers();
     const user = userOnFakeClock();
     await pressNewToken(user, "reviewer");

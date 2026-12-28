@@ -5,35 +5,48 @@ import { specBlockRef } from "./issue-layout-seed-text";
 import { issuePage } from "./issue-page";
 
 export interface ChartRow {
+  /** What its facts say of its estimate, their first part: its size in words, or "No estimate"
+   *  where it holds none; "" for a cycle's line. */
+  readonly estimate: string;
   readonly id: string;
   readonly kind: "bar" | "cycle";
   readonly needs: readonly string[];
+  /** Its planned bar's start and end (`data-from`, `data-to`), in epoch milliseconds, or null
+   *  where it draws none. */
+  readonly planned: { readonly from: number; readonly to: number } | null;
   readonly serves: readonly string[];
-  readonly size: string;
-  readonly bar: { readonly left: number; readonly width: number } | null;
-  readonly start: number;
+  /** Where its planned bar starts, in minutes after the now line its track draws (`data-at`), or
+   *  null where it draws no planned bar. */
+  readonly start: number | null;
 }
 
 export function planChartRows(page: Page): Promise<ChartRow[]> {
   return page.evaluate(() => {
     const text = (element: Element | null) =>
       (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const at = (element: Element | null, name: string) => {
+      const value = element?.getAttribute(name);
+      return value == null ? null : Date.parse(value);
+    };
     return [
       ...document.querySelectorAll(
         "[data-plan-chart] :is([data-plan-bar-row], [data-plan-cycle-row])"
       ),
     ].map((row) => {
-      const bar = row.querySelector("[data-plan-bar]")?.getBoundingClientRect();
+      const bar = row.querySelector("[data-plan-bar]");
+      const from = at(bar, "data-from");
+      const to = at(bar, "data-to");
+      const now = at(row.querySelector("[data-plan-track] [data-plan-now]"), "data-at");
       return {
-        bar: bar === undefined ? null : { left: bar.left, width: bar.width },
+        estimate: text(row.querySelector("[data-plan-facts]")?.firstElementChild ?? null),
         id: row.getAttribute("data-node-id") ?? "",
         kind: row.hasAttribute("data-plan-cycle-row") ? ("cycle" as const) : ("bar" as const),
         needs: [...row.querySelectorAll("[data-plan-need]")].map(
           (need) => need.getAttribute("data-plan-need") ?? ""
         ),
+        planned: from === null || to === null ? null : { from, to },
         serves: [...row.querySelectorAll("[data-plan-serve]")].map(text),
-        size: text(row.querySelector("[data-plan-no-size]")),
-        start: Number(row.getAttribute("data-plan-start") ?? "-1"),
+        start: from === null || now === null ? null : (from - now) / 60_000,
       };
     });
   });
@@ -76,8 +89,8 @@ export interface StepLayout {
   };
   readonly columns: { readonly first: number; readonly third: number };
   readonly line: {
+    readonly estimate: number | null;
     readonly needs: readonly number[];
-    readonly noSize: number | null;
     readonly serves: readonly number[];
   };
   readonly track: Box;
@@ -102,7 +115,8 @@ export function stepLayouts(page: Page): Promise<StepLayout[]> {
       const rowStyle = getComputedStyle(row);
       const first = row.firstElementChild;
       const third = row.querySelector(":scope > [data-plan-serves]");
-      const noSize = row.querySelector("[data-plan-no-size]");
+      const track = row.querySelector("[data-plan-track]");
+      const estimate = row.querySelector("[data-plan-facts]")?.firstElementChild ?? null;
       const nothing = { bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0 };
       const chips = [...row.querySelectorAll("[data-plan-serve]")].map(box);
       return {
@@ -119,10 +133,10 @@ export function stepLayouts(page: Page): Promise<StepLayout[]> {
         },
         id: row.getAttribute("data-node-id") ?? "",
         line: {
+          estimate: estimate === null ? null : estimate.getBoundingClientRect().top,
           needs: [...row.querySelectorAll("[data-plan-need]")].map(
             (need) => need.getBoundingClientRect().top
           ),
-          noSize: noSize === null ? null : noSize.getBoundingClientRect().top,
           serves: chips.map((chip) => chip.top),
         },
         row: {
@@ -132,7 +146,7 @@ export function stepLayouts(page: Page): Promise<StepLayout[]> {
           borderLeftWidth: rowStyle.borderLeftWidth,
           boxShadow: rowStyle.boxShadow,
         },
-        track: bar?.parentElement == null ? nothing : box(bar.parentElement),
+        track: track === null ? nothing : box(track),
       };
     });
   });
@@ -143,6 +157,7 @@ export interface HeadLayout {
   readonly middle: Box;
   readonly serves: number;
   readonly servesColumn: number | null;
+  readonly ticks: readonly Box[];
 }
 
 export function headLayout(page: Page): Promise<HeadLayout | null> {
@@ -164,10 +179,11 @@ export function headLayout(page: Page): Promise<HeadLayout | null> {
     if (head === null || middle === null || serves === null) return null;
     const column = document.querySelector("[data-plan-chart] [data-plan-serves]");
     return {
-      axis: [...head.querySelectorAll("[data-plan-axis] i")].map(box),
+      axis: [...middle.querySelectorAll("i")].map(box),
       middle: box(middle),
       serves: serves.getBoundingClientRect().left,
       servesColumn: column === null ? null : column.getBoundingClientRect().left,
+      ticks: [...middle.querySelectorAll("[data-plan-tick]")].map(box),
     };
   });
 }

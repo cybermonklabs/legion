@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -27,11 +29,24 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *
 	return task + reviewround.RoundSentence(row.ReviewedHead)
 }
 
+const reviewCleanupTask = "\n\n**Neutral cleanup: permission to push.** Read `repos/<owner>/<repo>/rules/branches/<base>` before pushing. " +
+	"Do not push if a `pull_request` rule sets `require_last_push_approval` or `repos/<owner>/<repo>/branches/<base>` shows `protection.enabled`. " +
+	"The repository's `permissions` field does not show the GitHub App's grant. " +
+	"If you cannot push, leave the fix in a review thread. Quote the command and any refusal.\n\n" +
+	"**Publish neutral cleanup.** Commit and push in the task's working copy only if its starting commit is `LEGION_REVIEW_HEAD`. " +
+	"Use the directory `<copy>` and branch `<branch>` from the task's `Working copy:` line. " +
+	"Set the bookmark with `jj -R \"<copy>\" bookmark set <branch> -r @-`. " +
+	"Push with `jj -R \"<copy>\" git push --remote origin --bookmark <branch>`. " +
+	"If either command refuses, report the refusal without forcing it. " +
+	"Use the same procedure if an empty commit is needed for the pull request to carry the pushed head. " +
+	"Compare GitHub's `headRefOid` with the pushed bookmark. If GitHub still names the old head, wait to submit. " +
+	"Review or hand off the new head only after Legion records it."
+
 func namingReviewHead(task, head, other string) string {
 	switch {
-	case reviewround.IsHead(head):
+	case commitid.Valid(head):
 		return task + reviewround.CommitSentence(head)
-	case reviewround.IsHead(other):
+	case commitid.Valid(other):
 		return task + reviewround.AnotherAgentsSentence(other)
 	}
 	return task
@@ -150,8 +165,6 @@ func reviewHistoryRows(ctx context.Context, tx pgx.Tx, store record.Store, issue
 	return nil
 }
 
-// PrepareCarriedReviewHistory resolves legacy provenance before an orphan's generation changes,
-// while its historical runs can still prove the review's owner and original entry.
 func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
@@ -324,11 +337,6 @@ func stepTypeOf(stored *record.StoredPlan, row record.PhaseRow) plan.Type {
 	return step.Type
 }
 
-// NamesTheRound says whether namingTheReviewRound can add a sentence to a task of role: the
-// reviewer's, and a role of the issue's plan, whose review step names its
-// commit. So a stored task of such a role is marked as named (record.SuperviseRequest.RoundNamed),
-// the queue names the others (queuedRow), and the daemon's start executor names such a start queued
-// for news alone (its newsForStart).
 func NamesTheRound(role claim.Role) bool {
 	return role == claim.RoleReviewer || claim.IsPlanRoleName(role)
 }

@@ -20,7 +20,6 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	if given.taken {
-		e.warnUnattested(ctx, fact, given.warned)
 		return intake.Result{}, e.addGiver(ctx, tx, fact, given.stored.Version)
 	}
 	if earlier := given.passedOver; earlier != nil {
@@ -30,18 +29,96 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		e.logOnCommit(ctx, "workflow: a plan of an earlier owner is set aside for a plan its owner gave", "issue", fact.Issue,
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
+	if given.issue != nil && given.issue.OwnState == record.IssueVerifying {
+		if err := e.coreEvents.NameVerifyingTask(ctx, tx, fact.Issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	written, err := e.writeVersion(ctx, tx, fact, given)
+	if err != nil || !given.recorded {
+		return intake.Result{}, err
+	}
+	verifies, err := e.coreEvents.TaskVerifies(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	e.warnUnattested(ctx, fact, given.warned)
-	if !given.recorded {
-		return intake.Result{}, nil
-	}
-	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
+	if changed, err := e.versionChange(ctx, tx, fact, given, verifies); err != nil || changed {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
+	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written, verifies)
+}
+
+func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, verifies bool) (bool, error) {
+	issue := *given.issue
+	added := addedTasks(given, fact.Plan)
+	if !verifies || !record.InWorkflow(issue) || record.OnNextChange(issue) || given.stored == nil || len(added) == 0 {
+		return false, nil
+	}
+	request := Request{Requester: claim.RoleArchitect,
+		Text: fmt.Sprintf("Version %d of the plan adds task %s.", fact.Plan.Version, strings.Join(added, ", "))}
+	inPlace, err := e.RequestInPlace(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	if !inPlace {
+		return true, e.KeepRequest(ctx, tx, issue, request)
+	}
+	started, err := e.StartRequestedChange(ctx, tx, issue.Key, request, ChangeInPlace(issue))
+	return started != nil, err
+}
+
+type VersionCarry struct {
+	from     uint64
+	unmerged []string
+}
+
+func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, error) {
+	if issue.OwnState != record.IssueVerifying {
+		return nil, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	if !holdsWaitingTask(stored) {
+		return nil, nil
+	}
+	carry := &VersionCarry{from: issue.Generation}
+	for _, task := range stored.Tasks {
+		if !task.State.StepsPassed() {
+			continue
+		}
+		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+		if err != nil {
+			return nil, err
+		}
+		if task.PassedHead == "" || !merged {
+			carry.unmerged = append(carry.unmerged, task.Task)
+		}
+	}
+	return carry, nil
+}
+
+func holdsWaitingTask(stored *record.StoredPlan) bool {
+	return stored != nil && slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.State == record.TaskWaiting })
+}
+
+func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry *VersionCarry, started *record.Issue) error {
+	if carry == nil || started == nil {
+		return nil
+	}
+	if err := e.store.CarryPlan(ctx, tx, key, carry.from, started.Generation, true); err != nil {
+		return err
+	}
+	if err := e.store.MarkEndedUnmerged(ctx, tx, key, started.Generation, carry.unmerged); err != nil {
+		return err
+	}
+	if err := e.store.CarryRunRules(ctx, tx, key, carry.from, started.Generation); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a next change carries the plan a version wrote while the issue stood in verifying", "issue", key,
+		"generation", started.Generation, "from", carry.from, "ended_unmerged", carry.unmerged)
+	return nil
 }
 
 func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, held record.PlanVersion) error {
@@ -69,8 +146,6 @@ type givenVersion struct {
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
-	unattested []plan.Refusal
-	warned     []plan.Refusal
 }
 
 func (g givenVersion) retextsAlone() bool {
@@ -122,7 +197,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if refusal != nil {
-		e.refusedUnattested(ctx, fact, given.unattested)
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
@@ -239,8 +313,13 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
+func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion, verifies bool) error {
 	issue := *given.issue
+	if verifies {
+		e.logOnCommit(ctx, "workflow: a version of an issue whose task verifies starts nothing", "issue", issue.Key,
+			"generation", issue.Generation, "version", fact.Plan.Version)
+		return nil
+	}
 	ended := stopsEnded(fact, given, written)
 	if !written.started && len(ended) == 0 {
 		return nil
@@ -294,22 +373,6 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return e.coreEvents.HandBack(ctx, tx, issue.Key)
 }
 
-// SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
-// force of its run: with the text of the block of its own task as stored gives it now, in place of
-// the text it was composed with (WithTaskText), the one rewrite of a start's task for a later text
-// (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is task,
-// the plan task its start named (record.SuperviseRequest.PlanTask, supervise.Delivery.PlanTask),
-// the task of the step it was made for, whatever the plan's count of tasks, so no word of held is
-// read for it: its continue line holds the issue's title, which a person wrote. A version that
-// changes the text of another task, or that replaces its task with a task of another id, gives it
-// no text of that other task. A held task that names no plan task, which a release before this
-// one queued, when every plan held one task, is read at this send as of the task that works on
-// the issue's own branch (record.StoredPlan.TaskOfBranch of claim.IssueBranch, for the issue the
-// plan is of, with no repository to weigh, since no pull request is read): the task of a plan of
-// one task, which takes that branch at its start and keeps it when a later version adds tasks.
-// A task whose own task stored no longer holds keeps the text its step was composed with, and so
-// does a task that holds no owner's part (HoldsTaskText): the task of an issue with no plan rows,
-// of the merge, an operator's own.
 func SentTask(held, task string, stored *record.StoredPlan) string {
 	if task == "" {
 		key := stored.Version.Issue

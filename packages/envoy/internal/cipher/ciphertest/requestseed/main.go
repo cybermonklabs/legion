@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 )
 
-// The accounts and audience the browser suite's broker is configured with
-// (packages/dispatch/e2e/run-broker.sh): the service whose token login enrolls the pods, the
-// account every pod runs as, and the audience the broker takes their tokens for.
 const (
 	podAudience     = "example-broker-pod"
 	launcherService = "example-launcher"
@@ -92,8 +89,6 @@ type seededRequest struct {
 	ApproveURL string `json:"approve_url"`
 }
 
-// ask logs the service in, enrolls count pods, has each ask for secret, writes them to stateFile,
-// and answers each pending request with its record and page.
 func ask(t *command, pods podclient.Pods, stateFile, secret string, count int) any {
 	launcher := pods.LogIn(launcherService, launcherAccount)
 	var file seeded
@@ -128,7 +123,6 @@ type requestState struct {
 	GrantID   *string `json:"grant_id"`
 }
 
-// states reads each seeded pod's request as that pod.
 func states(t *command, pods podclient.Pods, file seeded) any {
 	var answer []requestState
 	for _, s := range file.Pods {
@@ -138,7 +132,6 @@ func states(t *command, pods podclient.Pods, file seeded) any {
 	return map[string]any{"requests": answer}
 }
 
-// withdraw cancels each seeded request that is still pending, as the pod that made it.
 func withdraw(t *command, pods podclient.Pods, file seeded) {
 	for _, s := range file.Pods {
 		p := t.pod(s)
@@ -148,8 +141,6 @@ func withdraw(t *command, pods podclient.Pods, file seeded) {
 	}
 }
 
-// devIssuerTokens is a Pods' Token minted by the dev issuer at issuer through its POST /_dev/mint,
-// for a random pod when podUID is empty.
 func devIssuerTokens(t *command, issuer string) func(account, podUID string) string {
 	return func(account, podUID string) string {
 		body, err := json.Marshal(map[string]string{"subject": account, "audience": podAudience, "pod_uid": podUID})
@@ -175,8 +166,6 @@ func devIssuerTokens(t *command, issuer string) func(account, podUID string) str
 	}
 }
 
-// command is podclient.TB for this command rather than a test: a log line goes to stderr, and a
-// failure ends the process, 1, as it ends a test.
 type command struct {
 	stderr io.Writer
 }
@@ -192,7 +181,6 @@ func (c *command) Fatalf(format string, args ...any) {
 	os.Exit(1)
 }
 
-// read reads the state file ask wrote.
 func (c *command) read(stateFile string) seeded {
 	content, err := os.ReadFile(stateFile)
 	if err != nil {
@@ -208,7 +196,6 @@ func (c *command) read(stateFile string) seeded {
 	return file
 }
 
-// pod is the seeded pod s, its key decoded.
 func (c *command) pod(s seededPod) podclient.Pod {
 	key, err := x509.ParseECPrivateKey(s.Key)
 	if err != nil {
@@ -217,7 +204,6 @@ func (c *command) pod(s seededPod) podclient.Pod {
 	return podclient.Pod{RuntimeID: s.RuntimeID, Key: key, EnrollmentID: s.EnrollmentID}
 }
 
-// print writes answer to stdout as JSON.
 func (c *command) print(stdout io.Writer, answer any) int {
 	if err := json.NewEncoder(stdout).Encode(answer); err != nil {
 		c.Fatalf("write the answer: %v", err)

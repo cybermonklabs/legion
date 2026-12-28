@@ -178,6 +178,8 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 	const other, otherNumber = "LEGION-210", 44
 	noBase := rootsMerge
 	noBase.Base = ""
+	ontoOther := rootsMerge
+	ontoOther.Base = claim.IssueBranch(other)
 	for _, tc := range []struct {
 		name               string
 		snapshot           record.Merge
@@ -198,8 +200,8 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 			answer: func(*intake.MergeSnapshotRead) {}, want: record.Merge{},
 			level: "INFO", field: "msg", said: "workflow: GitHub's answer is of another pull request than the incomplete merge snapshot names now; the snapshot stays as it stands"},
 		{name: "GitHub's base is the branch of another issue's pull request", snapshot: noBase,
-			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Base = claim.IssueBranch(other) }, want: noBase,
-			level: "WARN", field: "reason", said: fmt.Sprintf("GitHub answers pull request #42 merged into legion/%s, the branch of %s's pull request #%d", other, other, otherNumber)},
+			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Base = claim.IssueBranch(other) }, want: ontoOther,
+			level: "INFO", field: "msg", said: "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request"},
 		{name: "GitHub answers the pull request from another issue's branch", snapshot: noBase,
 			answer: func(read *intake.MergeSnapshotRead) { read.Branch = claim.IssueBranch(other) }, want: noBase,
 			level: "WARN", field: "reason", said: fmt.Sprintf("GitHub answers pull request #42 from branch \"legion/%s\", which is no branch of %s", other, waitRoot)},

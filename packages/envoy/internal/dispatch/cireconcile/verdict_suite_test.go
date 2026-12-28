@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const verdictApp = 5341240
@@ -68,8 +69,10 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		t.Parallel()
 		h := windowHarness(t, "900")
 		h.listHead()
+		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
+		run["check_suite"] = object{"id": 800}
 		h.github.setCheckRuns(gitHubRepository, headSHA,
-			checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z"),
+			run,
 			checkRun(2, "merge-window", "completed", "failure", 900, "2026-11-29T03:01:01Z"),
 			checkRun(3, "deploy-preview", "completed", "success", 901, "2026-11-29T03:01:02Z"),
 		)
@@ -99,6 +102,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		h := windowHarness(t, "900")
 		h.listHead()
 		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
+		run["check_suite"] = object{"id": 800}
 		suite := checkSuite(800, "completed", "success", actionsApp, "2026-11-29T03:01:05Z")
 		window := checkRun(2, "merge-window", "completed", "failure", 900, "2026-11-29T03:02:00Z")
 		windowSuite := checkSuite(900, "completed", "failure", 900, "2026-11-29T03:02:01Z")
@@ -113,6 +117,16 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 			if slices.ContainsFunc(settled.CheckRuns, func(ref cistore.CheckRunRef) bool { return ref.Name == "merge-window" }) {
 				break
 			}
+		}
+		writer, err := h.reconciler.Open()
+		if err != nil {
+			t.Fatalf("bind the CI record writer: %v", err)
+		}
+		facts := contracts.SuiteEventObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA,
+			SuiteID: "900", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "5001", Attempt: 1, RunStartedAt: "2026-11-29T03:00:00Z"}
+		if _, err := writer.RecordWorkflowRuns(h.ctx, contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA},
+			[]contracts.SuiteEventObservation{facts}, nil); err != nil {
+			t.Fatalf("record the facts of the suite Actions' run names: %v", err)
 		}
 		_, before := h.settledRecord()
 		after := h.subscribe()

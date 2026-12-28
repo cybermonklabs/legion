@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -45,6 +47,14 @@ func cancelOnceQueued[T any](t *testing.T, database *store.Store, lock string, s
 	holder := holdLockOn(t, database, lock)
 	answered := make(chan T, 1)
 	go func() { answered <- search() }()
+	return cancelQueued(t, database, holder, answered)
+}
+
+// cancelQueued cancels the backend that queues behind holder's lock (backendQueuedBehind), so
+// Postgres ends that one statement with 57014, and answers what the search answered on answered
+// once the lock is let go.
+func cancelQueued[T any](t *testing.T, database *store.Store, holder pgx.Tx, answered <-chan T) T {
+	t.Helper()
 	pid := backendQueuedBehind(t, database, holder, answered)
 	if _, err := database.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", int64(pid)); err != nil {
 		t.Fatalf("cancel backend %d: %v", pid, err)
@@ -52,6 +62,25 @@ func cancelOnceQueued[T any](t *testing.T, database *store.Store, lock string, s
 	answer := testwait.Receive(t, "the search whose statement the test cancelled", answered)
 	_ = holder.Rollback(context.Background())
 	return answer
+}
+
+// letGoOnceWaited lets holder's lock go once the backend queued behind it (backendQueuedBehind)
+// has waited longer than d by Postgres's record of when the wait began (pg_locks.waitstart), so
+// each statement the backend runs after it starts more than d after every statement it ran before.
+func letGoOnceWaited[T any](t *testing.T, database *store.Store, holder pgx.Tx, answered <-chan T, d time.Duration) {
+	t.Helper()
+	pid := backendQueuedBehind(t, database, holder, answered)
+	testwait.Until(t, fmt.Sprintf("backend %d to wait past %s behind the lock", pid, d), func() (struct{}, bool) {
+		var past bool
+		err := database.Pool.QueryRow(context.Background(),
+			`select exists(select from pg_locks where pid = $1 and not granted and clock_timestamp() - waitstart > make_interval(secs => $2))`,
+			int64(pid), d.Seconds()).Scan(&past)
+		if err != nil {
+			t.Fatalf("read how long backend %d has waited: %v", pid, err)
+		}
+		return struct{}{}, past
+	})
+	_ = holder.Rollback(context.Background())
 }
 
 // backendQueuedBehind waits for a backend of database to queue behind a lock holder's

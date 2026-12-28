@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,6 +24,8 @@ const (
 	marksLinkedRepoCased = "Acme/Gadgets"
 	marksMovedRepo       = "acme/tools"
 )
+
+const checkStatesBackfillVersion = 20261206090025
 
 const (
 	marksVerification = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
@@ -242,6 +245,7 @@ var ciOnlyColumns = []struct{ column, value string }{
 	{"ci_read_sha", `'` + headCommit + `'`},
 	{"ci_record_expires_at", `now() + interval '1 hour'`},
 	{"ci_gave_up_sha", `'` + headCommit + `'`},
+	{"ci_read_whole_sha", `'` + headCommit + `'`},
 	{"closed_at", `now()`},
 	{"opened_at", `now()`},
 	{"head_before_sha", `'` + newHeadCommit + `'`},
@@ -589,6 +593,7 @@ func markRows() []markRow {
 				r.exec(t, `update issues set parent_key = 'ACME-2' where key in ('ACME-3', 'ACME-4', 'ACME-5')`)
 				r.head(t, marksOwnRepo, 72, headCommit, "open", "ACME-4")
 				r.link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/73")
+				r.exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 			},
 			write: func(t *testing.T, r *marksRig) {
 				r.exec(t, `update issues set project_key = $1 where key = 'ACME-2'`, marksOtherProject)
@@ -779,6 +784,99 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		})
 	}
 
+	t.Run("the backfill marks each issue holding an open attributed or linked head", func(t *testing.T) {
+		t.Parallel()
+		database := migratedOver(t, checkStatesBackfillVersion-1, checkStatesBackfillVersion, "the check states backfill", []seedStatement{
+			{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
+				[]any{marksOwnRepo}},
+			{`insert into issues (key, project_key, number, title, created_by, rank) values
+				('ACME-1', 'ACME', 1, 'One', '{"kind":"user","id":"alice"}', 'U1'),
+				('ACME-2', 'ACME', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2'),
+				('ACME-3', 'ACME', 3, 'Three', '{"kind":"user","id":"alice"}', 'U3'),
+				('ACME-4', 'ACME', 4, 'Four', '{"kind":"user","id":"alice"}', 'U4')`, nil},
+			{`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
+				($1, 70, $3, 'open', 'ACME-1'),
+				($2, 71, $3, 'open', null),
+				($1, 72, $3, 'merged', 'ACME-3'),
+				($2, 73, $3, 'closed', null)`, []any{marksOwnRepo, marksLinkedRepo, headCommit}},
+			{`insert into issue_external_links (issue_key, url, kind) values
+				('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url'),
+				('ACME-4', 'https://github.com/' || $1 || '/pull/73', 'url')`, []any{marksLinkedRepoCased}},
+		})
+		requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3", "ACME-4"})
+	})
+
+	ciRecordWrites := func(t *testing.T) (rig *checkStatesRig, linked string) {
+		t.Helper()
+		rig = newCheckStatesRig(t, checkStatesWithCI)
+		linked = rig.fileIssue(t, "A change that links the pull request")
+		rig.exec(t, `update issues set repo = 'acme/docs' where key = $1`, linked)
+		rig.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			linked, "https://github.com/"+ciJobRepository+"/pull/70")
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		writeHead(t, rig.database, ciJobRepository, 99, eachHeadH2, "open", "")
+		writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "closed", rig.issue)
+		settleOwed(t, rig)
+		if left := dueMarks(t, rig.database); left != 0 {
+			t.Fatalf("%d marks are left once the heads' writes are settled, want none", left)
+		}
+		return rig, linked
+	}
+	wantEachMarkedOnce := func(t *testing.T, rig *checkStatesRig, linked, what string) {
+		t.Helper()
+		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != 1 || links != 1 {
+			t.Fatalf("%s left %d marks of %s and %d of %s, want one each", what, attributed, rig.issue, links, linked)
+		}
+	}
+	t.Run("a batch of the CI lane that changes a run at an open head", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 701, "in_progress", "", "")
+		settleOwed(t, rig)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
+		wantEachMarkedOnce(t, rig, linked, "the batch that concluded #70's run")
+		settleOwed(t, rig)
+		rig.ci.webhook(ciJobRepository, eachHeadH2, checkStatesJob, 991, "completed", "success", ciRunCompletedAt)
+		rig.ci.webhook(ciJobRepository, eachHeadH3, checkStatesJob, 711, "completed", "success", ciRunCompletedAt)
+		if marks := dueMarks(t, rig.database); marks != 0 {
+			t.Fatalf("the batches at #99, which no issue holds, and at #71, which is closed, left %d marks, want none", marks)
+		}
+	})
+	t.Run("a batch of the CI lane at a former head", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 701, "in_progress", "", "")
+		rig.exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = 70`, ciJobRepository)
+		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now())
+		var formers int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_former_heads where repo = $1 and number = 70 and head_sha = $2`,
+			ciJobRepository, eachHeadH1).Scan(&formers); err != nil || formers != 1 {
+			t.Fatalf("#70 holds %d former heads at H1 (%v) after the push to H4, want one", formers, err)
+		}
+		settleOwed(t, rig)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
+		wantEachMarkedOnce(t, rig, linked, "the batch at the former head H1")
+		if logged := rig.github.logged(); len(logged) != 0 {
+			t.Fatalf("the writes and settles asked GitHub %v, want nothing", logged)
+		}
+	})
+	t.Run("a batch of the CI lane that writes one job's first run while another job runs", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, "acme-integration", 702, "in_progress", "", "")
+		settleOwed(t, rig)
+		if left := dueMarks(t, rig.database); left != 0 {
+			t.Fatalf("%d marks are left once job B's start is settled, want none", left)
+		}
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
+		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed == 0 || links == 0 {
+			t.Fatalf("job A's end left %d marks of %s and %d of %s, want each issue holding #70 marked", attributed, rig.issue, links, linked)
+		}
+	})
+}
+
+func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
+	t.Parallel()
 	ciRecordWrites := func(t *testing.T, options checkStatesRigOptions) (rig *ciSettlementRig, linked string) {
 		t.Helper()
 		rig = newCISettlementRigWith(t, checkStatesWithCI, options)
@@ -792,10 +890,12 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig.startIntake(t, rig.issue)
 		return rig, linked
 	}
-	wantEachMarkedOnce := func(t *testing.T, rig *ciSettlementRig, linked, what string) {
+	wantEachMarked := func(t *testing.T, rig *ciSettlementRig, linked string, want int, what string) {
 		t.Helper()
-		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != 1 || links != 1 {
-			t.Fatalf("%s left %d marks of %s and %d of %s, want one each", what, attributed, rig.issue, links, linked)
+		rig.awaitDueMarks(t, rig.issue, want)
+		rig.awaitDueMarks(t, linked, want)
+		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != want || links != want {
+			t.Fatalf("%s left %d marks of %s and %d of %s, want %d each", what, attributed, rig.issue, links, linked, want)
 		}
 	}
 	for _, exit := range []struct {
@@ -819,7 +919,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 			if standIn.runsRead(eachHeadH1) == 0 {
 				t.Fatal("the pass read nothing of #70's head")
 			}
-			wantEachMarkedOnce(t, rig, linked, "the pass")
+			wantEachMarked(t, rig, linked, 1, "the pass")
 		})
 	}
 	t.Run("a verify pass's permanent refusal at a current head", func(t *testing.T) {
@@ -827,10 +927,11 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
 		standIn, client := newReconcileStandIn(t)
 		standIn.answer(eachHeadH1, http.StatusNotFound)
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		wantEachMarkedOnce(t, rig, linked, "the refused verify")
+		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the refused verify")
 	})
 	t.Run("a verify pass at a former head", func(t *testing.T) {
 		t.Parallel()
@@ -852,7 +953,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}
 			return marks, marks[0] > 0 && marks[1] > 0
 		})
-		wantEachMarkedOnce(t, rig, linked, "the verify of the former head")
+		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
 		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
@@ -862,23 +963,23 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
 		standIn, client := newReconcileStandIn(t)
 		standIn.concluded(eachHeadH1, 701, "success")
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, eachHeadH1)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		wantEachMarkedOnce(t, rig, linked, "the verified settlement, marked by the intake alone,")
+		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the verified settlement")
 	})
 	t.Run("a settlement of a pull request's checks, of a repository outside the merge window", func(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{})
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, eachHeadH1)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != 1 || links != 1 {
-			t.Fatalf("the settlement of #70 left %d marks of %s and %d of %s, want one each", attributed, rig.issue, links, linked)
-		}
+		wantEachMarked(t, rig, linked, 2, "the run's write of #70, its suite's completion and its settlement")
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(99, eachHeadH2, checkStatesJob, 991, "completed", "success")
 		rig.record(71, eachHeadH3, checkStatesJob, 711, "completed", "success")
@@ -907,4 +1008,86 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 			return marks, marks[0] > 0 && marks[1] > 0
 		})
 	})
+}
+
+type seedStatement struct {
+	sql  string
+	args []any
+}
+
+// Clear the seed's own marks before applying the migration under test. Stop at that migration
+// so a later migration cannot hide a missing mark or create one the tested migration should not.
+func migratedOver(t *testing.T, before, through int, what string, seed []seedStatement) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before %s)", before, what),
+		func(databaseURL string) error {
+			earlier, err := store.Open(ctx, databaseURL)
+			if err != nil {
+				return fmt.Errorf("open the database: %w", err)
+			}
+			storetest.WithBuildDeadline(earlier)
+			defer earlier.Pool.Close()
+			return earlier.MigrateThrough(ctx, before)
+		})
+	for _, statement := range append(seed, seedStatement{sql: `delete from check_states_owed`}) {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("seed the database as the release before %s left it: %s: %v", what, statement.sql, err)
+		}
+	}
+	if err := database.MigrateThrough(ctx, through); err != nil {
+		t.Fatalf("migrate through %s: %v", what, err)
+	}
+	return database
+}
+
+func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	rig.exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, ciJobProject)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+
+	rig.exec(t, `update projects set gated_steps = '{spec}' where key = $1`, ciJobProject)
+	if marks := marksOf(t, rig.database, rig.issue); marks != 0 {
+		t.Errorf("normalizing decisions to spec left %d marks, want none: approval is still required", marks)
+	}
+	rig.exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, ciJobProject)
+	settleOwed(t, rig)
+	rig.exec(t, `update projects set gated_steps = '{}' where key = $1`, ciJobProject)
+	if marks := marksOf(t, rig.database, rig.issue); marks != 1 {
+		t.Errorf("removing the only approval step left %d marks, want one", marks)
+	}
+}
+
+func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
+	t.Parallel()
+	database := migratedOver(t, 20261224031500, 20261224044221, "the check-state Verification basis", []seedStatement{
+		{`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`, nil},
+		{`insert into issues (key, project_key, number, title, created_by, rank) values
+			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`, nil},
+		{`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values
+			('ACME-1', $1, $2, 1)`, []any{marksOwnRepo, headCommit}},
+		{`insert into check_state_serials (issue_key, serial) values ('ACME-1', 1)`, nil},
+	})
+	hub := startCheckStatesHub(t, database)
+	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
+
+	// The old settler can publish again without supplying a stamp.
+	// It advances the serial even when it leaves the set of check IDs unchanged.
+	if _, err := database.Pool.Exec(t.Context(), `
+		update check_state_serials set serial = 2 where issue_key = 'ACME-1'
+	`); err != nil {
+		t.Fatalf("publish a legacy check-state serial: %v", err)
+	}
+	testwait.Receive(t, "the wake from a publication without a Verification basis", hub.wake)
+	var serial *int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select verification_serial from check_state_sets where issue_key = 'ACME-1'
+	`).Scan(&serial); err != nil || serial != nil {
+		t.Fatalf("legacy set Verification stamp=%v (%v), want unstamped", serial, err)
+	}
+	if held := marksOf(t, database, "ACME-1"); held != 0 {
+		t.Errorf("legacy settle left %d marks, want the serial to wake the new build without a mark", held)
+	}
 }

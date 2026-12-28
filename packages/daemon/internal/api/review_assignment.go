@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -16,14 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ReviewAssignRequest is an architect's assignment of a pull request to the reviewer of an issue
-// of its tree (assign_review): the reviewer of Issue reviews pull request PullRequest of Repo, the
-// issue's own repository, at Head, the full commit ID.
 type ReviewAssignRequest struct {
 	GrantID     string `json:"grantId"`
 	Issue       string `json:"issue"`
@@ -32,8 +29,6 @@ type ReviewAssignRequest struct {
 	Head        string `json:"head"`
 }
 
-// ReviewAssignCaller is the caller kind of reviewAssign's GitHub calls, which the daemon's rate
-// reading and its github_rate messages count its calls on each installation by.
 const ReviewAssignCaller = "review_assign"
 
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
@@ -49,9 +44,9 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	case req.PullRequest < 1:
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PULL_REQUEST", "pullRequest must be the number of the pull request the reviewer reviews")
 		return
-	case !reviewround.IsHead(req.Head):
+	case !commitid.Valid(req.Head):
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_HEAD", fmt.Sprintf(
-			"head %q is no full commit ID: name the pull request's head as GitHub spells it, 40 lower-case hexadecimal characters; nothing was recorded", req.Head))
+			"head %q is no full commit ID: name the pull request's head as GitHub spells it, %s; nothing was recorded", req.Head, commitid.Words))
 		return
 	}
 	grant, issue, treeRun, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)
@@ -65,27 +60,22 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			req.Repo, issue.Key, issue.Repo, issue.Key))
 		return
 	}
-	if s.assignmentRefused(w, r, issue.Key, repository, req.PullRequest) {
-		return
-	}
 	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
 		return
 	}
 	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
 		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
-	var refusal *assignmentRefusal
 	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if refusal, assigned.OwnPullRequest, err = s.assignmentRefusalOf(ctx, tx, issue.Key, repository, req.PullRequest); err != nil || refusal != nil {
+		own, err := s.records.MergePullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
 			return err
+		}
+		if own != nil {
+			assigned.OwnPullRequest = own.Number
 		}
 		return s.records.PutReviewAssignment(ctx, tx, assigned)
 	})
-	switch {
-	case err == nil && refusal != nil:
-		s.writeFailure(w, r, http.StatusConflict, refusal.code, refusal.message)
-		return
-	case errors.Is(err, record.ErrReviewAssignmentStale):
+	if errors.Is(err, record.ErrReviewAssignmentStale) {
 		s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", fmt.Sprintf(
 			"%s left generation %d, or its tree left run %d, at which its architect was read, while the route read GitHub; nothing was recorded: assign it again",
 			issue.Key, issue.Generation, treeRun))
@@ -153,7 +143,7 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 		return ""
 	}
 	ctx, decided := s.decision(r, token)
-	err = m.ForgetLaunchFailures(ctx, string(architect))
+	_, err = m.PrepareAskedRetry(ctx, supervise.Asker(architect), false)
 	decided()
 	if err != nil {
 		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)
@@ -170,57 +160,6 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 	}
 	s.log.Info("api: an assignment retried the issue's failed reviewer", "issue", issue, "claim", token, "architect", architect, "underWay", underWay)
 	return ""
-}
-
-type assignmentRefusal struct{ code, message string }
-
-func (s *server) assignmentRefusalOf(ctx context.Context, tx pgx.Tx, issue string, repository ghrepo.Repository, number int) (
-	refusal *assignmentRefusal, own int, err error) {
-	ownRow, err := s.records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil {
-		return nil, 0, err
-	}
-	if ownRow != nil {
-		own = ownRow.Number
-		if ownRow.State == record.PullRequestOpen {
-			return &assignmentRefusal{code: "OWN_PULL_REQUEST_OPEN", message: fmt.Sprintf(
-				"%s's own pull request %s#%d is open, and its reviewer reviews that one; nothing was recorded", issue, ownRow.Repo, ownRow.Number)}, own, nil
-		}
-	}
-	holder := ""
-	if row, err := s.records.PullRequestRowByNumber(ctx, tx, repository.String(), number); err != nil {
-		return nil, own, err
-	} else if row != nil {
-		holder = row.Issue + "'s pull request"
-	} else if link, err := s.records.PullRequestLinkOf(ctx, tx, repository.String(), number); err != nil {
-		return nil, own, err
-	} else if link != nil {
-		holder = "a pull request " + link.Issue + " links"
-	}
-	if holder == "" {
-		return nil, own, nil
-	}
-	return &assignmentRefusal{code: "PULL_REQUEST_RECORDED", message: fmt.Sprintf(
-		"%s#%d is %s, which that issue's own reviewer reviews; nothing was recorded", repository, number, holder)}, own, nil
-}
-
-func (s *server) assignmentRefused(w http.ResponseWriter, r *http.Request, issue string, repository ghrepo.Repository, number int) bool {
-	var refusal *assignmentRefusal
-	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		refusal, _, err = s.assignmentRefusalOf(ctx, tx, issue, repository, number)
-		return err
-	})
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read the records of a pull request a review is assigned", "repo", repository.String(), "pullRequest", number)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the records of the pull request; nothing was recorded")
-		return true
-	}
-	if refusal == nil {
-		return false
-	}
-	s.writeFailure(w, r, http.StatusConflict, refusal.code, refusal.message)
-	return true
 }
 
 func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repository ghrepo.Repository, number int, head string) bool {

@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -57,12 +58,31 @@ func (c *Conn) IsClosed() bool {
 	return closed
 }
 
+var ErrDialledWrite = errors.New("platform/pg: a dialled connection opens read-only transactions only, since no leader gate guards its writes")
+
 func (c *Conn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := refuseOptionsText(options); err != nil {
+		return nil, err
+	}
+	if options.AccessMode != pgx.ReadOnly {
+		return nil, ErrDialledWrite
+	}
 	return c.conn.BeginTx(ctx, options)
 }
 
 func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	return c.conn.Exec(ctx, sql, storableArgs(args)...)
+}
+
+// Listen subscribes this dedicated connection to channel until it closes.
+func (c *Conn) Listen(ctx context.Context, channel string) error {
+	_, err := c.conn.Exec(ctx, "listen "+(pgx.Identifier{channel}).Sanitize())
+	return err
+}
+
+// WaitForNotification waits for a notification on this connection's LISTEN session.
+func (c *Conn) WaitForNotification(ctx context.Context) (*pgconn.Notification, error) {
+	return c.conn.WaitForNotification(ctx)
 }
 
 func (c *Conn) PID() uint32 { return c.conn.PgConn().PID() }

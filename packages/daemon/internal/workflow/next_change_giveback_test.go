@@ -13,18 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// On an open next change that has not passed its last step, a defect a version gives back joins
-// that same change (D7): the change carries c-after's fail, its task b is done, and its task a,
-// which needs b, stopped before its first start, carries a defect its generation's implementer
-// reported, as a restart that waits for a task it needs leaves such a task (startAtFirstStep). A
-// version that removes a, which holds no implementation work, keeps b and adds c gives the defect
-// back (record.DeleteTasks), so no generation carries it. The change stands in implementing, and
-// the controller's tick, the change's next judge (judgeEachOnChecks, judgeOpenChange), joins the
-// defect to the change (joinReasons): the change's generation carries it, the owning architect's
-// next-change notice names it, and no second change starts. The change's merge then marks it
-// merged. The fault it catches is a given-back defect that the open change's judge leaves to the
-// change after the merge (its control: joinReasons carrying no reported defect, which leaves it
-// uncarried after the tick).
 func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."

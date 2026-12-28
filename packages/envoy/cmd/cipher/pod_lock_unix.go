@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// lockEnrollDir takes an exclusive flock on path, waiting for whoever holds it, and answers the
-// release. Its errors name the lock by the directory's flag (outDir), never its path: the
-// directory holds key.pem.
 func lockEnrollDir(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {

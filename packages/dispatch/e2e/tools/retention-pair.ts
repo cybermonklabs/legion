@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { type Dist, distCommit, type PairVerdict, pairVerdict, readDist } from "../two-builds-pair";
 
 const usage =
-  "usage: bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir> [--builder <script>]\n" +
+  "usage: bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir> [--builder <script>] [--declared-only]\n" +
   "  --a        this tree's web dist (web/dist)\n" +
   "  --b        the other build's web dist, the web/ of a build-dispatch-build.sh build where it has one\n" +
   "  --out      the directory each candidate is built in, and where <out>/retention is written\n" +
@@ -13,6 +13,10 @@ const usage =
 
 const defaultBuilder = fileURLToPath(
   new URL("../../../envoy/scripts/build-dispatch-build.sh", import.meta.url)
+);
+
+const newestPublicRelease = fileURLToPath(
+  new URL("../../../envoy/scripts/newest-public-release.sh", import.meta.url)
 );
 
 const floorTag = "legion-envoy-v30.11.0";
@@ -58,6 +62,20 @@ function releasesIn(revision: string): Release[] {
     if (version !== undefined) releases.push({ tag, commit: peeled || object, version });
   }
   return releases;
+}
+
+function isPublicRelease(tag: string): boolean {
+  const ran = Bun.spawnSync([newestPublicRelease], {
+    stdin: Buffer.from(`${tag}\n`),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (!ran.success) {
+    throw new Stop(
+      `UNKNOWN: whether ${tag} is a public release could not be read, so the walk ends there:\n${ran.stderr.toString().trim()}`
+    );
+  }
+  return ran.stdout.toString().trim() === tag;
 }
 
 function witnessLine(direction: string, witnesses: readonly string[]): string {
@@ -168,6 +186,12 @@ async function walk(
   mkdirSync(out, { recursive: true });
   for (const release of candidates) {
     const name = `${release.tag} (${release.commit})`;
+    if (!isPublicRelease(release.tag)) {
+      const reason = "it is not a public release";
+      tried.push(`${name}: ${reason}`);
+      console.log(`passed over ${name}: ${reason}`);
+      continue;
+    }
     const dir = join(out, release.commit);
     console.log(`building ${name} into ${dir}`);
     const built = await build(builder, release.tag, dir);
@@ -222,9 +246,14 @@ async function walk(
 
 async function main(argv: readonly string[]): Promise<number> {
   const given: Record<string, string> = {};
-  for (let at = 0; at < argv.length; at += 2) {
-    const flag = argv[at] ?? "";
-    const value = argv[at + 1];
+  let declaredOnly = false;
+  for (let at = 0; at < argv.length; ) {
+    const flag = argv[at++] ?? "";
+    if (flag === "--declared-only") {
+      declaredOnly = true;
+      continue;
+    }
+    const value = argv[at++];
     if (!["--a", "--b", "--out", "--builder"].includes(flag) || value === undefined) {
       console.error(usage);
       return 2;
@@ -265,9 +294,9 @@ async function main(argv: readonly string[]): Promise<number> {
       console.log("");
       return 0;
     }
-    console.log(
-      `the given pair needs a retention pair: no ${verdict.lacking.join(" witness, no ")} witness`
-    );
+    const missing = `the given pair needs a retention pair: no ${verdict.lacking.join(" witness, no ")} witness`;
+    if (declaredOnly) throw new Stop(missing);
+    console.log(missing);
     await walk(a, candidatesFor(verdict, bCommit), out, builder);
     return 0;
   } catch (error) {

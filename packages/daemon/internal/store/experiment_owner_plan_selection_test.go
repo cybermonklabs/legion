@@ -7,8 +7,6 @@ import (
 
 const ownerPlanSelectionVersion = 20261221115720
 
-// ownerPlanSelectionRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const ownerPlanSelectionRelease = "the lifetime owner-plan selection record"
 
 func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) {
@@ -82,8 +80,6 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 	migrate()
 	assertRows()
 
-	// The way back restores the release before's schema, so the roll forward seeds again only what
-	// the remaining runs and plan rows prove: LEGION-1's selection, whose plan rows are gone, is lost.
 	execAll(t, st, `delete from issue_plans where issue = 'LEGION-1' and generation = 1`)
 	wayBack := wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease)
 	execAll(t, st, wayBack, wayBack)

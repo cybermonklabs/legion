@@ -561,7 +561,7 @@ bun -e '
   const [, apiPath, rolesPath, ...words] = process.argv;
   const [api, roles] = await Promise.all([import(apiPath), import(rolesPath)]);
   const register = api.LegionGateRegisterRequest.shape.step;
-  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps, watchedWorkflows: [] }).success;
+  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps }).success;
   console.log(`DESIGN_GATE_STEPS=${roles.DESIGN_GATE_STEPS.join(",")}`);
   for (const word of words) {
     console.log(`register_${word}=${register.safeParse(word).success}`);
@@ -647,6 +647,8 @@ readonly installed_legion=/opt/legion/bin/legion
 legion="$work/legion"
 go -C "$root/packages/daemon" build -ldflags "-X main.revision=$head_sha" -o "$legion" ./cmd/legion >"$work/build" 2>&1 ||
   fail config "build legion from packages/daemon/cmd/legion" "$(tail -n 20 "$work/build")"
+go -C "$root/packages/daemon" build -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$head_sha" -o "$work/legiond" ./cmd/legiond >"$work/build-daemon" 2>&1 ||
+  fail config "build legiond from packages/daemon/cmd/legiond" "$(tail -n 20 "$work/build-daemon")"
 printf 'legion build: %s, from %s/packages/daemon/cmd/legion\n' "$legion" "$root"
 readonly legion
 on_path="$(command -v legion || true)"

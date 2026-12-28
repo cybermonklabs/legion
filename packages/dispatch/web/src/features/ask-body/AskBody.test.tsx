@@ -74,6 +74,7 @@ const NO_TOOLTIPS: PageWords = {
   PROPERTY_LABELS: wordsByKey(),
   STATE_LINES: wordsByKey(),
   authorText: { "data-author-text": "" },
+  issueStatusWord: (token) => token,
   pageChrome: { "data-page-chrome": "" },
 };
 
@@ -733,7 +734,7 @@ test("AskBody draws the split button on every host", async () => {
       action: "Ask back",
       ask: openAsk(),
       menu: [
-        ["Rewrite", "Hand this question to…"],
+        ["Rewrite", "Rewrite with instructions…", "Hand this question to…"],
         ["Decline to answer"],
         ["Define selected words"],
       ],
@@ -747,7 +748,7 @@ test("AskBody draws the split button on every host", async () => {
       action: "Answer",
       ask: openAsk({ id: "ask-free", options: [] }),
       menu: [
-        ["Rewrite", "Ask back", "Hand this question to…"],
+        ["Rewrite", "Rewrite with instructions…", "Ask back", "Hand this question to…"],
         ["Decline to answer"],
         ["Define selected words"],
       ],

@@ -25,12 +25,13 @@ type pruningStore struct {
 	log *slog.Logger
 }
 
-func (s pruningStore) PutClaim(ctx context.Context, c supervise.Claim) error {
-	if err := s.Store.PutClaim(ctx, c); err != nil {
-		return err
+func (s pruningStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
+	over, err := s.Store.PutClaim(ctx, c)
+	if err != nil {
+		return false, err
 	}
 	s.written(c)
-	return nil
+	return over, nil
 }
 
 func (s pruningStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
@@ -42,29 +43,31 @@ func (s pruningStore) AdmitClaim(ctx context.Context, c supervise.Claim) (superv
 	return bound, nil
 }
 
-func (s pruningStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
-	if err := s.Store.PutClaimAndDelivery(ctx, c, d); err != nil {
-		return err
-	}
-	s.written(c)
-	return nil
-}
-
-func (s pruningStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
-	if err := s.Store.RetireDelivery(ctx, c, deliveryID); err != nil {
-		return err
-	}
-	s.written(c)
-	return nil
-}
-
-func (s pruningStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
-	freed, err := s.Store.ReleaseHolds(ctx, c, holds)
+func (s pruningStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	s.written(c)
-	return freed, nil
+	return over, nil
+}
+
+func (s pruningStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
+	over, err := s.Store.RetireDelivery(ctx, c, deliveryID)
+	if err != nil {
+		return false, err
+	}
+	s.written(c)
+	return over, nil
+}
+
+func (s pruningStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
+	freed, over, err := s.Store.ReleaseHolds(ctx, c, holds)
+	if err != nil {
+		return nil, false, err
+	}
+	s.written(c)
+	return freed, over, nil
 }
 
 func (s pruningStore) written(c supervise.Claim) {
@@ -102,13 +105,17 @@ func removeSecretFiles(dir string, log *slog.Logger, remove func(name string, di
 	}
 	for _, entry := range entries {
 		isDir := entry.IsDir()
-		if (isDir && !strings.HasSuffix(entry.Name(), claim.GHDirSuffix)) || !remove(entry.Name(), isDir) {
+		if (isDir && !runtime.IsClaimDir(entry.Name())) || !remove(entry.Name(), isDir) {
 			continue
 		}
 		path := filepath.Join(resolved, entry.Name())
 		if isDir {
 			if err := rolefile.RemoveTree(path); err != nil {
-				log.Error("secrets: remove a pane's gh directory", "dir", entry.Name(), "error", err)
+				what := "secrets: remove a pane's gh directory"
+				if !strings.HasSuffix(entry.Name(), claim.GHDirSuffix) {
+					what = "secrets: remove a pane's agent-secrets directory"
+				}
+				log.Error(what, "dir", entry.Name(), "error", err)
 			}
 			continue
 		}

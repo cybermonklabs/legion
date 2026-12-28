@@ -8,19 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod: with two named issuers, A and B, and
-// BROKER_K8S_OIDC_AUDIENCE listing enrolmentAudience and podAudienceOld, B's daemon logs in with
-// B's token of the first listed audience, and a pod whose token B issued for the second listed
-// audience enrolls, 201 with an enrollment, while a pod whose token B issued for an audience the
-// setting does not list is refused 403 POD_IDENTITY_MISMATCH, as on a broker of one issuer and
-// one audience. The second row fails if B's verifier stops checking the audience, since the
-// refused token then enrolls.
 func TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod(t *testing.T) {
 	t.Parallel()
 	a, b := oidctest.New(t), oidctest.New(t)
 	a.PublishKey(t, "cluster-key")
 	bKey := b.PublishKey(t, "cluster-key")
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), giveUp,
 		"BROKER_K8S_OIDC_AUDIENCE="+enrolmentAudience+" "+podAudienceOld,
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonB+"=b",
 	)})

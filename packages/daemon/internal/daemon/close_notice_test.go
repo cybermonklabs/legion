@@ -306,7 +306,6 @@ func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
 	return held
 }
 
-// The numbered cases hold the close-notice contract without calling the notice implementation.
 func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 	t.Parallel()
 
@@ -350,7 +349,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		r.personMoves(pathChild, "backlog", "park-"+pathChild)
 		var suspended bool
 		for _, row := range r.seenSince(mark.row, addressedTo(pathChild, claim.RoleImplementer, turn.token)) {
-			if request, ok := row.payload.(record.SuperviseRequest); ok && request.Op == "suspend" {
+			if request, ok := row.payload.(record.SuperviseRequest); ok && request.Op == "end_session" {
 				suspended = true
 			}
 		}

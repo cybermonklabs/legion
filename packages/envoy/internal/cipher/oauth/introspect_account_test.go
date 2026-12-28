@@ -11,12 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// approverSubject is the `sub` of the account a machine login's approval names in these cases.
 const approverSubject = "109ada-approver"
 
-// approvedCredential inserts the launcher credential a machine login's approval for ada mints,
-// recording the approving account issuer and subject, and answers its id. Both empty is an
-// approval that named no account, as one an older Dispatch relayed: both columns are left null.
 func (f *fixture) approvedCredential(t *testing.T, issuer, subject string) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -33,19 +29,6 @@ func (f *fixture) approvedCredential(t *testing.T, issuer, subject string) strin
 	return id
 }
 
-// TestIntrospectionAnswersTheAccountTheTokensCredentialRecords: a token a person's sign-in on a
-// machine minted answers the account of the person token that made the trade, and a dev box
-// session's token, exchanged from its machine login's own, the account that approved the login,
-// each as the trade wrote it onto the token's own session. A machine's token naming its service
-// names no person and so no account, and neither does a dev box token whose machine login records
-// none. A token minted before the broker recorded the account on the token records none, and
-// answers none even when its sign-in's row records an account: introspection reads no row but the
-// token's, so a row another account's trade wrote never names the token. Each token is first
-// required live and naming whom it names, so an answer that names no account because it names
-// nothing at all cannot pass.
-//
-// Control: answer the account from the sign-in's row, as the previous head did (the token from
-// before the broker recorded it answers the row's account).
 func TestIntrospectionAnswersTheAccountTheTokensCredentialRecords(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -134,15 +117,6 @@ func TestIntrospectionAnswersTheAccountTheTokensCredentialRecords(t *testing.T) 
 	}
 }
 
-// TestATokenRecordsWhenItsCredentialWasMade: a token naming a person records, when it is minted,
-// when the credential behind it was made at the broker, from the broker database's clock, and
-// introspection answers it (credential_created_at): a sign-in's token, the sign-in row's
-// created_at, which here is three days older than the token, since a later trade under one sign-in
-// mints tokens long after it was made; a dev box token, its machine login's created_at. A
-// machine's token naming its service records none.
-//
-// Control: personSignIn not recording it (its recordCredentialCreatedAt call removed); the
-// sign-in's token answers 0.
 func TestATokenRecordsWhenItsCredentialWasMade(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -183,10 +157,6 @@ func TestATokenRecordsWhenItsCredentialWasMade(t *testing.T) {
 	}
 }
 
-// writeWithoutTheAccountGuard runs statement with migration 0048's trigger on oauth_access_tokens
-// turned off for its own transaction alone: it stands in for a token row written before the
-// broker recorded the account on its tokens, whose shape the trigger, which refuses only a later
-// change of a recorded account, never lets any statement make now.
 func writeWithoutTheAccountGuard(t *testing.T, pool *pgxpool.Pool, statement string, args ...any) {
 	t.Helper()
 	ctx := context.Background()
@@ -212,15 +182,6 @@ func writeWithoutTheAccountGuard(t *testing.T, pool *pgxpool.Pool, statement str
 	}
 }
 
-// TestAnExchangedTokenRecordsOnlyTheAccountItsOwnTradeNames: a token exchanged from a machine
-// login's own is minted on a session the library reads back out of that subject token's row, so
-// whatever account claims that row carried would ride into the new token unless the exchange
-// drops them (decide) before it writes the account its own trade names (approverAccount). The
-// subject token here carries an account no trade wrote, and the login it follows records no
-// approving account: the exchanged token answers no account, never the one carried over.
-//
-// Control: decide keeps the claims it read back (the delete removed); the token answers the
-// carried account.
 func TestAnExchangedTokenRecordsOnlyTheAccountItsOwnTradeNames(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)

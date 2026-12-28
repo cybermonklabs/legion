@@ -20,7 +20,7 @@ func queuedStepStands(t *testing.T, rig *waitRig, start record.SuperviseRequest)
 	var stands bool
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
-		stands, err = record.NewStore().StepStands(t.Context(), tx, waitRoot, start.Generation, token, start.Phase)
+		stands, err = record.NewStore().StepStands(t.Context(), tx, waitRoot, start.Generation, token, start.Phase, start.PlanTask)
 		return err
 	})
 	return stands

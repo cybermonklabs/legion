@@ -40,19 +40,24 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
 	everyProject := access.EveryProjectClause(viewerParam)
 	caller, kind := alias+".caller_id", alias+".caller_kind"
-	person := access.PersonClause(caller, viewerParam)
+	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
+	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
+	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)`
+	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
 		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
 		else ` + open + ` end)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) or ` + everyProject + `)
 	and (case
-		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + person + `
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + `
-			then starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)
-				or starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `) or ` + person + `
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + access.SessionClause(caller, viewerParam) + `
-		else true end))`
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
+			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
+			else ` + ownSession + ` end
+		when ` + open + ` then true
+		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + ownPerson + `
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + ` then
+			` + ownPerson + ` and not (` + service + ` or ` + resultsWriter + `)
+		else false end))`
 }
 
 var searchRecordsList = listBounds{Default: 100, Max: 500}
@@ -176,9 +181,8 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 }
 
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[searchRecordsQuery](r)
@@ -429,7 +433,11 @@ func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor
 	if len(targets) == 0 {
 		return searchRecordReading{}, nil
 	}
-	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, caller.Recorded(), targets, s.deps.Origins)
+	reader, err := s.graphReader(ctx, caller)
+	if err != nil {
+		return searchRecordReading{}, err
+	}
+	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, reader.Reader(), targets, s.deps.Origins)
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
 	}

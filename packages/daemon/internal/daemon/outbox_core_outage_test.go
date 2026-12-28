@@ -49,17 +49,6 @@ func (s *outageRouteStandIn) requests() []string {
 	return append([]string(nil), s.sent...)
 }
 
-// A core_outage row ends on a refusal Dispatch makes the same way however often the write is sent
-// (dispatch.PermanentRefusal), with one ERROR line that names the refusal, since a retry of it
-// would never end and tell nobody: 422 KEY_REUSED, an effect's key sent with another body. The
-// router's 404 of a Dispatch that serves no outage route, under /api/v1's code or /api/v2's, is a
-// wait (waitsForTheRoute), so the daemon and Dispatch deploy in either order. A join refused 403
-// ISSUE_CREATE_SCOPE_REQUIRED, an outage issue the deployment has not granted the project while
-// issue-create enforcement is on, is retried: Dispatch releases its key, so the same join opens
-// the issue once the grant is on. The controls are the answers a retry rides out, each retried on
-// the row's first backoff and logged as a failure: a credential answer (403), and the route's own
-// 503 OUTAGE_NOT_READY. Each row is queued on Postgres, claimed as a lane claims it
-// (claimDueOutboxRow), and run as runRow runs it: execute, then settle with execute's answer.
 func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v2/projects/LEGION/legion-outages"

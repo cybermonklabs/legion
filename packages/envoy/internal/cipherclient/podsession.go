@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// ReadPodIdentity reads the projected token and its claimed pod UID. Only the broker authenticates it.
 func (t ProjectedToken) ReadPodIdentity(ctx context.Context) (token, uid string, err error) {
 	token, _, err = t.Token(ctx)
 	if err != nil {

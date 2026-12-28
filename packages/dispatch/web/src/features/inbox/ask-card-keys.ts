@@ -2,7 +2,8 @@ import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 
 export interface AskCardActions {
-  rewrite?: (keyTarget: Element | null) => void;
+  rewrite?: () => void;
+  rewriteWithInstructions?: () => void;
   askBack?: () => void;
   decline?: () => void;
   handOn?: () => void;
@@ -83,8 +84,16 @@ export function useAskCardKeys(
       id: "rewrite",
       keys: "r",
       label: "Rewrite",
-      run: () => actions()?.rewrite?.(document.activeElement),
+      run: () => actions()?.rewrite?.(),
       when: () => actions()?.rewrite !== undefined,
+    },
+    {
+      effect: "moves the reader",
+      id: "rewrite-with-instructions",
+      keys: "Shift+R",
+      label: "Rewrite with instructions…",
+      run: () => actions()?.rewriteWithInstructions?.(),
+      when: () => actions()?.rewriteWithInstructions !== undefined,
     },
     {
       effect: "moves nothing",

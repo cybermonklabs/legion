@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "session_test",
+    size = "small",
     srcs = ["change_test.go"],
     embed = [":session"],
 )

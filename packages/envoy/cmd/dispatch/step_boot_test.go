@@ -71,18 +71,11 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	}
 }
 
-// The lines a step-on server writes, on its boot goroutine, when its readiness gate opens and when
-// it starts the event store's ClickHouse migrations.
 const (
 	gateOpenedLine      = `msg="dispatch: readiness gate opened"`
 	eventStoreStartLine = `msg="dispatch: starting the event store migrations"`
 )
 
-// With ClickHouse configured and refusing every request, migrate applies this build's Postgres
-// migrations and sends ClickHouse nothing, and a step-on server becomes ready and stays ready: no
-// ClickHouse fact is a readiness prerequisite. The server starts the event store's migrations
-// (telemetry.Run) once, and only after its readiness gate has opened: while a release pass is
-// undone ClickHouse receives no request, and the start line follows the gate's in the log.
 func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int64
@@ -123,12 +116,6 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	}
 }
 
-// A step-on server runs the parent status repair once its readiness gate has opened, beside the
-// boot repairs: until the last process of the earlier list stops, it can close a newly listed
-// issue over an open one after migrate's repair, and the next start repairs it. Over a database
-// where REL-1 was closed over the open REL-2 after migrate recorded its receipt, the server is
-// ready on that receipt, then reopens REL-1 as Dispatch's system actor, and the repair's line
-// follows the gate's in the log.
 func TestAStepOnProcessRepairsTheParentStatusesOnceReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -138,9 +125,6 @@ func TestAStepOnProcessRepairsTheParentStatusesOnceReady(t *testing.T) {
 	migrateSQL(t, db, repairPlant)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
-	// The process logs the repair's end with its counts whether or not it reopened REL-1, so the
-	// row waits a minute for that whole line and then judges the counts, rather than waiting out
-	// the binary's deadline for one count it may never log.
 	const finished = `msg="dispatch: parent status repair finished"`
 	testwait.Eventually(t, "Dispatch to log the end of its parent status repair once ready", func() bool {
 		out := p.Output.String()
@@ -159,10 +143,6 @@ func TestAStepOnProcessRepairsTheParentStatusesOnceReady(t *testing.T) {
 	}
 }
 
-// A step-on server starts the task that makes the meaning vector partitions and builds their HNSW
-// indexes, which is DDL, once, and only after its readiness gate has opened. Over a database whose
-// meaning vector fill is done and one of whose projects has no partition, the task's start line and
-// its build of that partition's index both follow the gate's line in the log.
 func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -187,19 +167,10 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	}
 }
 
-// A step-on server starts its announcer only after its readiness gate has opened, since the
-// announcer's pass makes the delivery rank cutover (api.DeliveryRankCutover), an ALTER of
-// project_rank_orders. The server is a stamped build serving as the only live process, so its
-// announcer's first pass finds the fleet agreeing on its own build and makes the cutover at once.
-// The announcer's start line and the cutover's own line follow the gate's line, the start once,
-// and where the test login may create an event trigger, the ALTER is recorded no earlier than the
-// gate's line.
 func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	// A stamped build: the announcer names no fleet build for an unstamped one, so it would make no
-	// cutover.
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
 	releaseProcessExit(t, startForReleaseBuild(t, binary, env, "migrate"), 0)
 	timed := timeDDLCommands(t, db)
@@ -227,16 +198,12 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 		altered := migrateRead[bool](t, db, `select exists (select `+ofRankOrders+`)`)
 		return altered, altered
 	})
-	// slog writes the gate's time truncated to the millisecond, so an ALTER after the gate is
-	// recorded at that time or later.
 	altered := migrateRead[time.Time](t, db, `select min(at) `+ofRankOrders)
 	if opened := p.loggedAt(t, gateOpenedLine); altered.Before(opened) {
 		t.Errorf("project_rank_orders was altered at %s, before the readiness gate opened at %s", altered.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano))
 	}
 }
 
-// timeDDLCommands records each DDL command's tag, object and time, as each ends, and answers
-// whether it could: an event trigger needs a superuser.
 func timeDDLCommands(t *testing.T, db *store.Store) bool {
 	t.Helper()
 	if !migrateRead[bool](t, db, `select current_setting('is_superuser') = 'on'`) {
@@ -255,12 +222,9 @@ func timeDDLCommands(t *testing.T, db *store.Store) bool {
 }
 
 var releaseWriteTables = []string{
-	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
-	"issue_sessions_fill", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
+	"schema_migrations", "release_pass_receipts", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
 }
 
-// installDDLWitness counts attempted DDL, even if the statement or transaction rolls back:
-// PostgreSQL sequences are not transactional. The catalog witness also runs on non-superusers.
 func installDDLWitness(t *testing.T, db *store.Store) func() {
 	t.Helper()
 	if !migrateRead[bool](t, db, `select current_setting('is_superuser') = 'on'`) {
@@ -312,11 +276,21 @@ func postgresTableStats(t *testing.T, db *store.Store, expr string, tables []str
 		from pg_stat_user_tables where schemaname = 'public' and ($1::text[] is null or relname = any($1))`, tables)
 }
 
-func waitForPostgresStats(t *testing.T) {
+func nameServerConnections(t *testing.T, env map[string]string) {
 	t.Helper()
-	// The test's own connection cannot flush a different backend. Wait the idle flush window
-	// before reading cumulative counters, not a snapshot taken while the writes are pending.
-	testwait.Receive(t, "idle Postgres statistics to flush", time.After(10*time.Second))
+	env["DATABASE_URL"] = releaseDSN(t, env["DATABASE_URL"], "application_name", "server-under-test")
+}
+
+func endServerConnectionsToReportStats(t *testing.T, db *store.Store) {
+	t.Helper()
+	ended := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid) filter (where pg_terminate_backend(pid)), '{}')
+		from pg_stat_activity where datname = current_database() and application_name <> ''`)
+	if len(ended) == 0 {
+		t.Fatal("no named connection of the server to end, so nothing reports what it read and wrote")
+	}
+	testwait.Eventually(t, "each ended connection to report its statistics and go", func() bool {
+		return migrateRead[int](t, db, `select count(*) from pg_stat_activity where pid = any($1)`, ended) == 0
+	})
 }
 
 func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
@@ -345,7 +319,6 @@ func readReleaseWrites(t *testing.T, db *store.Store, allTables bool) releaseWri
 	for _, table := range releaseWriteTables {
 		row := `to_jsonb(t)`
 		if !allTables && table == "dashboard_builds" {
-			// A process that reaches readiness may stamp these two fields when it registers.
 			row += ` - 'first_started_at' - 'last_started_at'`
 		}
 		rows[table] = migrateRead[string](t, db, `select coalesce(jsonb_agg(`+row+` order by to_jsonb(t))::text, '[]') from `+table+` t`)
@@ -385,7 +358,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	testwait.Receive(t, "the missing migration to hold readiness for ten seconds", time.After(10*time.Second))
 	requireReadyz(t, p.url(""), time.Second, missing)
 	p.Terminate(t)
-	releaseProcessExit(t, p.Process, 0) // Exiting closes the backend and flushes its counters.
+	releaseProcessExit(t, p.Process, 0)
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, true))
 	assertNoDDL()
 	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
@@ -393,19 +366,13 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it orders its counter read behind a ten-second sleep for the Dispatch backends' idle statistics flush (waitForPostgresStats), which load could delay past the read, and holds /readyz to requireReadyz's one second.
+//nolint:paralleltest // it holds a ten-second window in which the ready server must do no release work, then holds /readyz to requireReadyz's one second; load could slow the server's loops so fewer of them run inside the window, or break that bound.
 func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
-	// The display tree fill starts once the process is ready, and its retention drops the partitions
-	// of versions it no longer keeps (here the empty legacy partition): DDL after readiness, which is
-	// no release work. TestAStepOnProcessStartsTheDisplayTreeFillOnceReady holds it to after the gate.
 	env["DISPATCH_TEXT_TREE_FILL"] = "off"
 	releaseResult(t, env, 0, "", "migrate")
-	// The repair's project REL has no meaning-vector partition: a project acquires one in the
-	// background (api.RunMeaningVectorIndexBuild), which a step-on server starts only once it is
-	// ready, and its partition and graph are DDL after readiness, no release work. Make both now.
 	ctx := testwait.Context(t)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make every project's meaning-vector partition: %v", err)
@@ -415,12 +382,13 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	}
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
+	nameServerConnections(t, env)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
-	waitForPostgresStats(t)
+	testwait.Receive(t, "ten seconds of a ready server", time.After(10*time.Second))
 	requireReadyz(t, p.url(""), time.Second)
-	// Allow exactly one build-row update, the registration's serving start stamp.
+	endServerConnectionsToReportStats(t, db)
 	before.tableStats["dashboard_builds"]++
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
 	assertNoDDL()
@@ -429,10 +397,6 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	}
 }
 
-// A step-on server starts no deferred index build, not even one with nothing left to build:
-// `migrate` built the optional indexes before its readiness gate opened, and the build runs the
-// migration runner, whose lock the next release's migrate step takes. The shutdown waits for a
-// started build, so its line is in the output once the process has exited.
 func TestAStepOnServerStartsNoDeferredIndexBuild(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -473,7 +437,7 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, and /readyz must answer within requireReadyz's one second: wall-clock bounds load could make a correct product miss.
+//nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	for _, mode := range []string{"unset", "off"} {
 		t.Run(mode, func(t *testing.T) {
@@ -491,14 +455,12 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			p.WaitForOutput(t, p.listeningLine())
 			requireReadyz(t, p.url(""), time.Second)
 			requireServedAsset(t, p)
-			releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+			releaseWaitSnapshot(t, env, 0, "")
 			migrateEmbeddedVersions(t, db)
 			output := p.Output.String()
 			listening := strings.Index(output, p.listeningLine())
 			for _, line := range []string{
-				`msg="dispatch: filled document_search for the documents stored before this release"`,
-				`msg="dispatch: filled session_titles for the events stored before this release"`,
-				`msg="dispatch: filled issue_sessions"`,
+				`msg="dispatch: filled artifact_version_counts for the artifacts stored before this release"`,
 				`msg="dispatch: published dashboard assets"`,
 			} {
 				if at := strings.Index(output, line); at < 0 || at >= listening {
@@ -507,8 +469,6 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			}
 		})
 	}
-	// A step-off server serves before it builds the optional indexes (store.MigrateDeferredIndexes),
-	// so its /readyz names an optional index's migration until that build records it.
 	t.Run("optional index pending", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := storetest.Open(t)
@@ -516,7 +476,6 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		delete(env, "DISPATCH_MIGRATE_STEP")
 		migrateSQL(t, db, `drop index legion_current_tree_above;
 			delete from schema_migrations where version = 20261221211037;`)
-		// A concurrent index build waits for every older snapshot, so this one holds the build.
 		holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 		if err != nil {
 			t.Fatal(err)
@@ -546,6 +505,43 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		}
 		waitReadyz(t, p)
 	})
+}
+
+func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `delete from release_pass_receipts where pass <> all($1::text[])`, []string{
+		readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair,
+	})
+	seedReleaseFill(t, db, 1)
+	const doc = "00000000-0000-0000-0000-000000000001"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, doc, task)
+	migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, $2)`, doc, task)
+	const stored = `
+		select jsonb_object_agg(v.number, f.task_run_starts)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`
+	const none = `{"1": null, "2": null}`
+
+	p := stepProcess(t, db, env)
+	p.WaitForOutput(t, p.listeningLine())
+	readyz := testwait.Until(t, "/readyz to answer ready or to name a release pass", func() (readyzObservation, bool) {
+		got := readReadyz(t, p.url(""), 2*time.Second)
+		return got, got.Ready || slices.ContainsFunc(got.Missing, func(missing string) bool { return strings.HasPrefix(missing, "pass ") })
+	})
+	if !readyz.Ready {
+		t.Errorf("/readyz with task run starts owed = %+v, want ready", readyz)
+	}
+	if got := migrateRead[string](t, db, stored, doc); got != none {
+		t.Errorf("task run starts by version once the server is ready = %s, want none stored", got)
+	}
+	releaseResult(t, env, 0, "", "migrate")
+	if got := migrateRead[string](t, db, stored, doc); got != none {
+		t.Errorf("task run starts by version after migrate = %s, want none stored", got)
+	}
 }
 
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
@@ -592,7 +588,6 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	// A non-commit stamp changes the binary but leaves releaseBuild on the executable-hash path.
 	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
 	aID, err := hashReleaseExecutable(a)
 	if err != nil {
@@ -604,9 +599,10 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	// Only the decisions receipt tells A from B: B's version-counts fill has nothing to fill after A's.
-	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassVersionCountsFill, bID); err != nil {
-		t.Fatal(err)
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill} {
+		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	unlock := holdServingRegistry(t, db)
@@ -633,8 +629,6 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	default:
 	}
 
-	// An older build can create an ask in the same instant B's receipt becomes visible.
-	// The held registry keeps B's catch-up tick from marking that row while both readers run.
 	migrateSQL(t, db, migrateProject+`
 		create function leave_old_ask() returns trigger language plpgsql as $$
 		begin
@@ -643,8 +637,6 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 		end $$;
 		create trigger leave_old_ask after insert on release_pass_receipts for each row
 			when (new.pass = 'decisions-phase-1') execute function leave_old_ask();`)
-	// Publication commits before prune tries to take the held registry lock. Check the receipt
-	// and readiness while prune waits, then wait for migrate to exit after releasing the lock.
 	step := startForReleaseBuild(t, b, env, "migrate")
 	releaseProcessExit(t, wait, 0)
 	requireDecisionsReceipts(t, db, aID, bID)

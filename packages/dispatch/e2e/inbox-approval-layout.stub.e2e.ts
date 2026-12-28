@@ -11,9 +11,25 @@ import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
 import { inboxApprovalDrawn } from "./review-routes";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/cda8b6e7-73de-4706-9d3c-d384175cff72",
+    row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/cda8b6e7-73de-4706-9d3c-d384175cff72/text",
+    row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
+  }
+);
+
 const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
+
+test.use({ abortsUnanswered });
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -96,7 +112,6 @@ test("a resize of an opened approval raises no window error, at 360 and 1440 px"
       await openApproval(page, scene, open);
 
       const heights = await heightsResized(page, resized);
-      // Read before the next phase opens a new document, which takes the record with it.
       const errors = await page.locator("html").getAttribute("data-window-errors");
       for (const [step, read] of Object.entries(heights)) {
         if (new Set(read.map(Math.round)).size === 1) {
