@@ -87,3 +87,18 @@ func TestTheAnswerToAnOldReleaseLeavesTheNewOne(t *testing.T) {
 		t.Errorf("after the answer for epoch 7 the release of epoch %d is owed, and the role is held %t under epoch %d, want both for 8", h.releasing, h.held, h.epoch)
 	}
 }
+
+func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.held, h.epoch = true, 7
+	h.row.flow()
+	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	_, started, given, _ := h.row.next()
+	h.release(7, now.Add(-time.Minute))
+	h.row.answer(started, given, Handled)
+	h.connected(&link{}, false)
+	if c := h.nextAsk(time.Now()); c != nil {
+		t.Errorf("a %s goes out beside the receipt of what the host had handled before the connection came", c.verb)
+	}
+}

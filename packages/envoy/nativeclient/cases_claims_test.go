@@ -2307,10 +2307,7 @@ func TestTheSilenceOfALookOutlastsTheClaims(t *testing.T) {
 			return nil
 		}
 		r.start(t)
-		for begun := time.Now(); len(r.svc.sent(native.RoleCallVerbRead, reviewer)) == 0 && time.Since(begun) < time.Hour; {
-			after(time.Second)
-		}
-		first := r.svc.nth(native.RoleCallVerbRead, reviewer, 1)
+		first := r.svc.await(native.RoleCallVerbRead, reviewer, 1, time.Second)
 		after(15 * time.Minute)
 		words := wordsOf(r, reviewer, nativeclient.WordStill, nativeclient.WordMoves)
 		if len(words) != 1 || words[0].Kind != nativeclient.WordStill {
@@ -2899,5 +2896,50 @@ func TestALossEndsTheSilenceOfAClaim(t *testing.T) {
 		_ = r.Claim(reviewer, false)
 		after(time.Minute)
 		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordLost)
+	})
+}
+
+func TestANamedWaitIsToldUnderANewHoldToo(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbReceipt && n == 1 {
+				return &treatment{answer: unavailable(q.Verb, 10*time.Minute)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Second)
+		said := time.Now()
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		after(time.Minute)
+		r.svc.with(func() { delete(r.svc.leases, reviewer) })
+		after(7 * time.Minute)
+		if words := wordsOf(r, reviewer, nativeclient.WordStill); len(words) != 1 || !words[0].Since.Equal(said) {
+			t.Errorf("the service told the receipt to wait for ten minutes, and the host heard %+v, want once that the role stands still since %s", words, said)
+		}
+	})
+}
+
+func TestTheHolderIsNotAskedAgainAfterARefusedLook(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, planner)
+		r.start(t)
+		after(3 * time.Second)
+		r.Release(planner)
+		after(3 * time.Second)
+		r.SetRights(rights("narrow"))
+		after(time.Second)
+		before := len(r.svc.sent(native.RoleCallVerbRead, planner))
+		_ = r.Claim(planner, true)
+		after(30 * time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbRead, planner)) - before; n != 1 {
+			t.Errorf("the holder was asked for %d times within 30 seconds after a claim by force, want once, since the rights do not reach the role", n)
+		}
+		wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordNotAllowed)
 	})
 }

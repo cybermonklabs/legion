@@ -756,3 +756,21 @@ func TestAReleaseWithoutAConnectionIsNotSilent(t *testing.T) {
 		}
 	})
 }
+
+func TestAReleaseThatIsOwedWithoutRightsSaysSo(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(10 * time.Second)
+		r.SetRights(nativeclient.Rights{})
+		after(time.Second)
+		r.Release(reviewer)
+		after(3 * time.Minute)
+		if s := statusOf(t, r, reviewer); s.Reason != nativeclient.ReasonNoRights {
+			t.Errorf("the role that waits for its release has the status %+v, want %s", s, nativeclient.ReasonNoRights)
+		}
+	})
+}

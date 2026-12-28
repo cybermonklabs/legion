@@ -516,7 +516,7 @@ func (s *service) last(verb string, r nativeclient.Role) request {
 
 func (s *service) await(verb string, r nativeclient.Role, n int, step time.Duration) request {
 	s.t.Helper()
-	for begun := time.Now(); len(s.sent(verb, r)) < n && time.Since(begun) < time.Minute; {
+	for begun := time.Now(); len(s.sent(verb, r)) < n && time.Since(begun) < time.Hour; {
 		after(step)
 	}
 	return s.nth(verb, r, n)

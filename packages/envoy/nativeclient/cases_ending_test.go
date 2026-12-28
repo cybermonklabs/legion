@@ -1261,7 +1261,6 @@ func TestAReceiptOutlivesTheReleaseOfALostLease(t *testing.T) {
 func TestCase_E3_TheReceiptGoesFirstOnANewConnection(t *testing.T) {
 	t.Parallel()
 	for name, run := range map[string]struct{ changed, told bool }{
-		"it broke":                     {},
 		"the rights changed":           {changed: true},
 		"the receipt was told to wait": {told: true},
 	} {

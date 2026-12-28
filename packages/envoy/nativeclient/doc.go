@@ -56,5 +56,5 @@
 //
 // A program also enters that list only once the role service refuses, with a 403 at the send, every source
 // but "agent" or none from a session, a daemon and an operator. The library hands the source of a message on
-// as it came and checks none.
+// as it came, and does not check who may state it.
 package nativeclient

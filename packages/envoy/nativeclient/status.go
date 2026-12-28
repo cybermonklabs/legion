@@ -170,7 +170,7 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Epoch, s.HeldSince = 0, time.Time{}
 	}
 	switch {
-	case h.link == nil && h.offline.IsZero() && h.wanted:
+	case h.link == nil && h.offline.IsZero() && (h.wanted || h.releasing != 0):
 		s.Reason = ReasonNoRights
 	case h.forbidden && !h.held:
 		s.Reason = ReasonNotAllowed

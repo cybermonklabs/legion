@@ -252,6 +252,9 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 		return
 	}
 	c.react(v)
+	if c.verb == native.RoleCallVerbRead && v.do == forbid {
+		h.checkOwn = false
+	}
 }
 
 func resultOf(raw []byte) string {

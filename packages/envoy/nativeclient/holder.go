@@ -389,7 +389,9 @@ func (h *holder) leased(epoch uint64, now time.Time) {
 	h.epoch, h.leaseless = epoch, false
 	for _, c := range h.ends {
 		c.again(now)
-		c.since = time.Time{}
+		if !c.paused {
+			c.since = time.Time{}
+		}
 	}
 }
 
@@ -791,6 +793,7 @@ func (h *holder) connected(l *link, changed bool) {
 		}
 	}
 	h.askLoss = h.stopLosing() || h.askLoss
+	h.takeAnswers(now)
 	for _, c := range h.ends {
 		c.again(now)
 		if by := now.Add(h.s.times.Repeat); !h.due(c).After(now) && by.After(h.releaseBy) {
