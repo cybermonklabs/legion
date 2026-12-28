@@ -180,35 +180,6 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its reading holds only while the answering filter's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
-func TestTheGitHubCatchUpKnowsTheFirstMessageWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
-	ctx := context.Background()
-	served, stream := testJetStream(t)
-	standIn := &lagStandIn{JetStream: served}
-	spec := consumerSpec(&lockedBuffer{})
-	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
-	sent := publish(t, served, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-	awaitWaiting(t, stream, github, 1)
-	info, err := stream.Consumer(ctx, github)
-	if err != nil {
-		t.Fatalf("read the GitHub consumer: %v", err)
-	}
-	if filters := info.CachedInfo().Config.FilterSubjects; len(filters) < 2 || filtersTake(filters[:1], "notifications.github.sjawhar.legion.pr.1") {
-		t.Fatalf("control: the GitHub consumer's filters are %q, want several, the first not the pull request's, so a read of one filter after another reads one that holds nothing first", filters)
-	}
-	standIn.slowFirstNone = true
-	if got, err := consumers.GitHubCaughtUp(ctx, int64(sent.Sequence)); err != nil || got.CaughtUp || got.Waiting != 1 {
-		t.Fatalf("GitHubCaughtUp(%d) with one filter that holds nothing not answering = %+v, %v; want the message waiting and no error", sent.Sequence, got, err)
-	}
-	if !standIn.slowed.Load() {
-		t.Fatal("control: no filter's read went unanswered")
-	}
-}
-
 func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -298,9 +269,8 @@ type lagStandIn struct {
 	jetstream.JetStream
 	info          error
 	getMsg        func(context.Context) (*jetstream.RawStreamMsg, error)
-	slowFirstNone bool
-	slowed        atomic.Bool
 	uncounted     bool
+	maskedPending atomic.Uint64
 }
 
 func (s *lagStandIn) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
@@ -324,16 +294,18 @@ func (s lagStandInStream) Consumer(ctx context.Context, name string) (jetstream.
 	if err != nil || !s.standIn.uncounted {
 		return consumer, err
 	}
-	return uncountedConsumer{Consumer: consumer}, nil
+	return uncountedConsumer{Consumer: consumer, maskedPending: &s.standIn.maskedPending}, nil
 }
 
 type uncountedConsumer struct {
 	jetstream.Consumer
+	maskedPending *atomic.Uint64
 }
 
 func (c uncountedConsumer) CachedInfo() *jetstream.ConsumerInfo {
 	info := *c.Consumer.CachedInfo()
-	info.NumPending, info.NumAckPending = 0, 0
+	c.maskedPending.Add(info.NumPending)
+	info.NumPending = 0
 	return &info
 }
 
@@ -341,12 +313,7 @@ func (s lagStandInStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstr
 	if s.standIn.getMsg != nil {
 		return s.standIn.getMsg(ctx)
 	}
-	message, err := s.Stream.GetMsg(ctx, seq, opts...)
-	if s.standIn.slowFirstNone && errors.Is(err, jetstream.ErrMsgNotFound) && s.standIn.slowed.CompareAndSwap(false, true) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	return message, err
+	return s.Stream.GetMsg(ctx, seq, opts...)
 }
 
 func publishStored(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, subject string, data []byte) time.Time {

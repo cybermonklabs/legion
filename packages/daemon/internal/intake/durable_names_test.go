@@ -662,12 +662,12 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	ctx := context.Background()
 
 	waiting := publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-	position, err := consumers.DispatchPosition(ctx)
+	position, err := consumers.DispatchPosition(ctx, int64(waiting.Sequence))
 	if err != nil {
 		t.Fatalf("DispatchPosition: %v", err)
 	}
-	if !position.Idle {
-		t.Fatalf("DispatchPosition = %+v, want the Dispatch consumer idle: nothing was published on its filter", position)
+	if !position.Reached(int64(waiting.Sequence)) {
+		t.Fatalf("DispatchPosition = %+v, want to cover %d because nothing was published on the Dispatch filters", position, waiting.Sequence)
 	}
 	awaitWaiting(t, stream, currentName(t, pool, github), 1)
 	lags := consumers.Lag(ctx)

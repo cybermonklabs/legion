@@ -159,7 +159,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: selected, Title: "Fresh issue", ResolvedRepo: "acme/widgets", Status: "todo", Rank: "m", HandedOver: true, LastSeq: 2},
 		{Key: operatorTree, Title: "Existing operator tree", ResolvedRepo: "acme/widgets", Status: "todo", Rank: "n", HandedOver: true, LastSeq: 3},
-	}, 0, intake.DispatchConsumerPosition{Idle: true})
+	}, 0, intake.DispatchConsumerPosition{})
 	if got := readIssue(t, pool, selected); got.Key != selected || got.Generation != 1 {
 		t.Fatalf("first Legion admission: %+v", got)
 	}

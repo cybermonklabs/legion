@@ -213,7 +213,7 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 		handled := make(chan struct{})
 		go func() {
 			if testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
-				position, err := consumers.DispatchPosition(ctx)
+				position, err := consumers.DispatchPosition(ctx, 0)
 				return err == nil && position.AckFloorStream >= int64(ack.Sequence)
 			}) {
 				close(handled)

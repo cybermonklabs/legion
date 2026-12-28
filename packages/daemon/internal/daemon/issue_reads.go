@@ -366,6 +366,9 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if i == 0 {
+			w.log.Info("boot_read_started", "backlog_caught_up", caughtUp)
+		}
 		computing, err := w.readStartRead(ctx, read)
 		if err == nil {
 			if computing {

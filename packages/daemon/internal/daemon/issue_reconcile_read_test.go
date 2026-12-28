@@ -171,7 +171,7 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 func (r *issueReconcileRig) release(t *testing.T) {
 	t.Helper()
 	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release",
-		intake.DispatchConsumerPosition{AckFloorStream: 1 << 40, Idle: true}, r.w.handlers...); err != nil {
+		intake.DispatchConsumerPosition{AckFloorStream: 1 << 40}, r.w.handlers...); err != nil {
 		t.Fatalf("release the hold: %v", err)
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)

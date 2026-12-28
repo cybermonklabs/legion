@@ -166,18 +166,18 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal("the saved failure did not move to the rank durable")
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(issueSent.Sequence) {
-		t.Fatalf("target = %d, %v; want %d, the last message on the Dispatch filters: the GitHub, wake and other project's private messages after it (through %d) are on none of them",
-			target, err, issueSent.Sequence, foreignSent.Sequence)
+	if err != nil || target != int64(foreignSent.Sequence) {
+		t.Fatalf("target = %d, %v; want the shared stream cut %d beyond the last Dispatch event %d",
+			target, err, foreignSent.Sequence, issueSent.Sequence)
 	}
 	point, err := consumers.StreamPoint(ctx)
 	if err != nil || point.Seq != foreignSent.Sequence {
 		t.Fatalf("stream point = %+v, %v; want sequence %d", point, err, foreignSent.Sequence)
 	}
-	if caught, err := consumers.GitHubCaughtUp(ctx, int64(point.Seq)); err != nil || caught.CaughtUp {
+	if caught, err := consumers.GitHubCaughtUp(ctx, int64(point.Seq), new(GitHubCatchUpProbe)); err != nil || caught.CaughtUp || caught.Probed {
 		t.Fatalf("GitHub backlog = %+v, %v, want behind without a read error", caught, err)
 	}
-	if position, err := consumers.ReconcilePosition(ctx); err != nil || position.Idle {
+	if position, err := consumers.DispatchPosition(ctx, target); err != nil || position.Reached(target) {
 		t.Fatalf("Dispatch position = %+v, %v, want pending backlog", position, err)
 	}
 	waiting := 0
@@ -220,11 +220,11 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		}
 		want[kind]--
 	}
-	if caught, err := consumers.GitHubCaughtUp(ctx, int64(point.Seq)); err != nil || !caught.CaughtUp {
+	if caught, err := consumers.GitHubCaughtUp(ctx, int64(point.Seq), new(GitHubCatchUpProbe)); err != nil || !caught.CaughtUp {
 		t.Fatalf("GitHub after acknowledgement = %+v, %v", caught, err)
 	}
-	if pos, err := consumers.ReconcilePosition(ctx); err != nil || !pos.Idle {
-		t.Fatalf("idle Dispatch read = %+v, %v", pos, err)
+	if pos, err := consumers.DispatchPosition(ctx, target); err != nil || !pos.Reached(target) || pos.Reached(int64(privateWake.Sequence)) {
+		t.Fatalf("quiet Dispatch position = %+v, %v, want it to cover the captured cut %d and exclude the later private wake", pos, err, target)
 	}
 	stop()
 	select {
@@ -724,7 +724,7 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	}
 	reached := func(target int64) (bool, DispatchConsumerPosition) {
 		t.Helper()
-		position, err := consumers.DispatchPosition(ctx)
+		position, err := consumers.DispatchPosition(ctx, target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -756,8 +756,8 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	})
 }
 
-//nolint:paralleltest // its second read opens a probe under the name of the first and waits for that one to expire inside scopedProbeReadBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	served := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, served, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
@@ -777,18 +777,60 @@ func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *tes
 	if err := message.DoubleAck(ctx); err != nil {
 		t.Fatal(err)
 	}
-	publish(t, served, "notifications.dispatch.project.CAPTURE.project.updated", []byte(`{}`))
+	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), issue)
+	watcher := testnats.Connect(t, served.Conn().ConnectedUrl())
+	probes, err := watcher.SubscribeSync("$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	readGets := observePositionGets(t, served)
+	rank := publish(t, served, "notifications.dispatch.project.CAPTURE.project.updated", []byte(`{}`))
+	awaitWaiting(t, stream, "legion-go-CAPTURE-project", 1)
 	standIn.uncounted = true
-	for name, read := range map[string]func(context.Context) (DispatchConsumerPosition, error){
-		"DispatchPosition": consumers.DispatchPosition, "ReconcilePosition": consumers.ReconcilePosition,
-	} {
-		position, err := read(ctx)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+	for range 3 {
+		position, err := consumers.DispatchPosition(ctx, int64(rank.Sequence))
+		count := standIn.maskedPending.Swap(0)
+		if err != nil || position.Reached(int64(rank.Sequence)) || count != 1 {
+			t.Errorf("position = %+v, %v with %d masked pending, want it short of the uncounted rank event at %d",
+				position, err, count, rank.Sequence)
 		}
-		if position.Idle || position.AckFloorStream != int64(issue.Sequence) {
-			t.Errorf("%s = %+v with an uncounted rank event after the issue event; want not idle at %d", name, position, issue.Sequence)
+	}
+	if err := watcher.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	for _, request := range queued(t, probes) {
+		if seen[request.Subject] {
+			t.Fatalf("repeated reads of one cut created another probe on %s", request.Subject)
 		}
+		seen[request.Subject] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("the scoped cut observed only %d lane probes", len(seen))
+	}
+	rankLane, err := stream.Consumer(ctx, "legion-go-CAPTURE-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rankMessage, err := rankLane.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rankMessage.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertAcknowledgedThrough(t, stream, "legion-go-CAPTURE-project", rank)
+	if position, err := consumers.DispatchPosition(ctx, int64(rank.Sequence)); err != nil || !position.Reached(int64(rank.Sequence)) {
+		t.Fatalf("acknowledging the rank event left the scoped position at %+v, %v, want the captured cut %d reached", position, err, rank.Sequence)
+	}
+	if gets := readGets(); len(gets) != 0 {
+		t.Fatalf("the scoped position used %d stored-message GETs, want none", len(gets))
+	}
+	if more := queued(t, probes); len(more) != 0 {
+		t.Fatalf("acknowledging the rank event caused %d new probe requests for the same cut", len(more))
 	}
 }
 

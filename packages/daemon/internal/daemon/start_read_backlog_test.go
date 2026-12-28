@@ -29,7 +29,7 @@ func (b *standInBacklog) StreamPoint(context.Context) (intake.StreamPoint, error
 	return intake.StreamPoint{Seq: uint64(b.last)}, nil
 }
 
-func (b *standInBacklog) GitHubCaughtUp(_ context.Context, through int64) (intake.GitHubCatchUp, error) {
+func (b *standInBacklog) GitHubCaughtUp(_ context.Context, through int64, _ *intake.GitHubCatchUpProbe) (intake.GitHubCatchUp, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reads++
@@ -105,6 +105,44 @@ func TestTheStartReadReadsAfterItsBoundAndSaysSo(t *testing.T) {
 	assertBacklogLines(t, logs, false)
 }
 
+func TestTheStartReadBoundsAnUnansweredPollAfterTheQuietProbeFails(t *testing.T) {
+	t.Parallel()
+	backlog := &quietFailedProbe{}
+	logs, _ := startAfterBacklog(t, backlog, func() bool { return true }, 100*time.Millisecond)
+	if backlog.probes != 1 || backlog.polls == 0 || !backlog.bounded {
+		t.Fatalf("startup made %d probes and %d later polls, bounded=%t, want one failed probe followed by a poll that receives the startup deadline",
+			backlog.probes, backlog.polls, backlog.bounded)
+	}
+	assertBacklogLines(t, logs, false)
+}
+
+type quietFailedProbe struct {
+	probe   *intake.GitHubCatchUpProbe
+	probes  int
+	polls   int
+	bounded bool
+}
+
+func (*quietFailedProbe) StreamPoint(context.Context) (intake.StreamPoint, error) {
+	return intake.StreamPoint{Seq: 1}, nil
+}
+
+func (b *quietFailedProbe) GitHubCaughtUp(ctx context.Context, _ int64, probe *intake.GitHubCatchUpProbe) (intake.GitHubCatchUp, error) {
+	if probe != nil && probe != b.probe {
+		b.probe = probe
+		b.probes++
+		return intake.GitHubCatchUp{Probed: true}, errors.New("the leader did not confirm the cut")
+	}
+	b.polls++
+	select {
+	case <-ctx.Done():
+		b.bounded = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		return intake.GitHubCatchUp{}, ctx.Err()
+	case <-time.After(2 * time.Second):
+		return intake.GitHubCatchUp{}, errors.New("the metadata request did not receive the startup deadline")
+	}
+}
+
 func TestTheStartReadReadsAtOnceWhereTheStreamCannotBeRead(t *testing.T) {
 	t.Parallel()
 	logs, _ := startAfterBacklog(t, unreadableStream{}, func() bool { return true }, time.Minute)
@@ -120,7 +158,7 @@ func (unreadableStream) StreamPoint(context.Context) (intake.StreamPoint, error)
 	return intake.StreamPoint{}, errors.New("nats: timeout")
 }
 
-func (unreadableStream) GitHubCaughtUp(context.Context, int64) (intake.GitHubCatchUp, error) {
+func (unreadableStream) GitHubCaughtUp(context.Context, int64, *intake.GitHubCatchUpProbe) (intake.GitHubCatchUp, error) {
 	return intake.GitHubCatchUp{}, errors.New("GitHubCaughtUp is read after StreamPoint answered")
 }
 

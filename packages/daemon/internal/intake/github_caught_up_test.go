@@ -49,9 +49,12 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 	}
 	caughtUp := func(through int64, want bool, when string) {
 		t.Helper()
-		read, err := consumers.GitHubCaughtUp(ctx, through)
+		read, err := consumers.GitHubCaughtUp(ctx, through, new(intake.GitHubCatchUpProbe))
 		if err != nil {
 			t.Fatalf("GitHubCaughtUp(%d) %s: %v", through, when, err)
+		}
+		if read.Waiting != 0 && read.Probed {
+			t.Fatalf("GitHubCaughtUp(%d) %s ran a store probe with %d waiting", through, when, read.Waiting)
 		}
 		if read.CaughtUp != want {
 			t.Fatalf("GitHubCaughtUp(%d) %s = %+v, want caught up %t", through, when, read, want)
@@ -118,7 +121,7 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 	if naked != 1 {
 		t.Fatalf("UNKNOWN: the GitHub consumer delivered %d messages, want the sixth: the case's premise", naked)
 	}
-	caughtUp(later, true, "with a GitHub message after the position naked for a retry")
+	caughtUp(later, false, "with a later unacknowledged delivery and the ack floor short of the cut")
 	latest, err := consumers.DispatchTarget(ctx)
 	if err != nil || latest != 6 {
 		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 6: the case's premise", latest, err)

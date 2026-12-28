@@ -439,7 +439,10 @@ func reconcile(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries
 
 func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
-	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
+	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream}
+	if idle {
+		position.CoveredThrough = target
+	}
 	listed := make([]intake.DispatchIssue, len(summaries))
 	for i, summary := range summaries {
 		listed[i] = intake.ListedIssue(summary)

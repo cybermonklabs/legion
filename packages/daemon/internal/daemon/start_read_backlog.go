@@ -9,13 +9,13 @@ import (
 )
 
 const (
-	startReadCatchUpBound = 30 * time.Minute
+	startReadCatchUpBound = 30 * time.Second
 	startReadCatchUpEvery = time.Second
 )
 
 type githubBacklog interface {
 	StreamPoint(ctx context.Context) (intake.StreamPoint, error)
-	GitHubCaughtUp(ctx context.Context, through int64) (intake.GitHubCatchUp, error)
+	GitHubCaughtUp(ctx context.Context, through int64, probe *intake.GitHubCatchUpProbe) (intake.GitHubCatchUp, error)
 }
 
 func (w *workflowRuntime) backlog() githubBacklog {
@@ -33,7 +33,11 @@ func (w *workflowRuntime) awaitGitHubBacklog(ctx context.Context) bool {
 	if backlog == nil {
 		return true
 	}
-	point, err := backlog.StreamPoint(ctx)
+	bound := min(cmp.Or(w.catchUpBound, startReadCatchUpBound), startReadCatchUpBound)
+	every := cmp.Or(w.catchUpEvery, startReadCatchUpEvery)
+	catchUp, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	point, err := backlog.StreamPoint(catchUp)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("start read: the notification stream's last sequence could not be read, so the start reads without waiting for the GitHub backlog", "error", err)
@@ -41,27 +45,36 @@ func (w *workflowRuntime) awaitGitHubBacklog(ctx context.Context) bool {
 		return false
 	}
 	through := int64(point.Seq)
-	bound, every := cmp.Or(w.catchUpBound, startReadCatchUpBound), cmp.Or(w.catchUpEvery, startReadCatchUpEvery)
-	deadline := time.Now().Add(bound)
+	probe := new(intake.GitHubCatchUpProbe)
+	var waiting uint64
+	var lastErr error
 	tick := time.NewTicker(every)
 	defer tick.Stop()
-	for {
-		read, err := backlog.GitHubCaughtUp(ctx, through)
+	for catchUp.Err() == nil {
+		read, err := backlog.GitHubCaughtUp(catchUp, through, probe)
+		if err == nil || read.Probed {
+			waiting = read.Waiting
+		}
+		if err != nil {
+			lastErr = err
+		}
 		if err == nil && read.CaughtUp {
 			return true
 		}
-		if !time.Now().Before(deadline) {
-			attrs := []any{"through", through, "pending", read.Waiting, "bound", bound.String()}
-			if err != nil {
-				attrs = append(attrs, "error", err)
-			}
-			w.log.Warn("start read: the GitHub backlog was not caught up; reading anyway", attrs...)
-			return false
+		if catchUp.Err() != nil {
+			break
 		}
 		select {
-		case <-ctx.Done():
-			return false
+		case <-catchUp.Done():
 		case <-tick.C:
 		}
 	}
+	if ctx.Err() == nil {
+		attrs := []any{"through", through, "pending", waiting, "bound", bound.String()}
+		if lastErr != nil {
+			attrs = append(attrs, "error", lastErr)
+		}
+		w.log.Warn("start read: the GitHub backlog was not caught up; reading anyway", attrs...)
+	}
+	return false
 }

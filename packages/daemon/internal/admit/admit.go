@@ -2448,7 +2448,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	if caughtUp {
 		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: the Dispatch consumer has caught up; releasing held roots",
-				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
+				"count", len(releasing), "ack_floor", position.AckFloorStream, "covered_through", position.CoveredThrough, "admitted", admitted)
 		})
 	}
 	admitted, returned, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent)

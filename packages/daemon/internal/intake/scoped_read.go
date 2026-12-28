@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -132,8 +133,11 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 }
 
 func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
-	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
-		return 0, errors.New("a scoped last-message read needs a named consumer with one FilterSubject")
+	if info == nil || info.Name == "" || info.Stream == "" {
+		return 0, errors.New("a last-message read needs a named consumer")
+	}
+	if (info.Config.FilterSubject != "") == (len(info.Config.FilterSubjects) != 0) {
+		return 0, errors.New("a last-message read needs either FilterSubject or FilterSubjects")
 	}
 	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
 	defer cancel()
@@ -147,7 +151,7 @@ func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, in
 	}
 	answer, err := leaderProbe(ctx, js, info, name+"-leader", jetstream.DeliverLastPolicy, 0)
 	if err != nil {
-		return 0, fmt.Errorf("read the last message on %s with the stream leader: %w", info.Config.FilterSubject, err)
+		return 0, fmt.Errorf("read the last message for %s with the stream leader: %w", info.Name, err)
 	}
 	if answer.NumPending == 0 {
 		return 0, nil
@@ -174,7 +178,8 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 	conn := js.Conn()
 	inbox := conn.NewInbox()
 	cfg := directConfig{ConsumerConfig: jetstream.ConsumerConfig{
-		Name: name, Description: inbox, FilterSubject: info.Config.FilterSubject, DeliverSubject: inbox,
+		Name: name, Description: inbox, FilterSubject: info.Config.FilterSubject,
+		FilterSubjects: info.Config.FilterSubjects, DeliverSubject: inbox,
 		DeliverPolicy: policy, OptStartSeq: start,
 		AckPolicy: jetstream.AckNonePolicy, HeadersOnly: true, Replicas: 1, MemoryStorage: true,
 		InactiveThreshold: 100 * time.Millisecond,
@@ -187,7 +192,10 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 	if err != nil {
 		return nil, err
 	}
-	subject := "$JS.API.CONSUMER.CREATE." + info.Stream + "." + name + "." + cfg.FilterSubject
+	subject := "$JS.API.CONSUMER.CREATE." + info.Stream + "." + name
+	if cfg.FilterSubject != "" {
+		subject += "." + cfg.FilterSubject
+	}
 	for {
 		reply, err := conn.RequestWithContext(ctx, subject, body)
 		if err != nil {
@@ -213,8 +221,8 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 			}
 		}
 		if answer.Name != name || answer.Config.Description != inbox || answer.Config.FilterSubject != cfg.FilterSubject ||
-			answer.Config.DeliverPolicy != policy || answer.Delivered.Consumer != 0 {
-			return nil, fmt.Errorf("the stream leader's answer is not the probe %s this call made on %s", name, cfg.FilterSubject)
+			!slices.Equal(answer.Config.FilterSubjects, cfg.FilterSubjects) || answer.Config.DeliverPolicy != policy || answer.Delivered.Consumer != 0 {
+			return nil, fmt.Errorf("the stream leader's answer is not the probe %s this call made", name)
 		}
 		return &answer.ConsumerInfo, nil
 	}

@@ -572,13 +572,13 @@ func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true 
 
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
-	Idle           bool
+	CoveredThrough int64
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
 func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return p.AckFloorStream >= target || p.Idle
+	return max(p.AckFloorStream, p.CoveredThrough) >= target
 }
 
 type IssueStatus struct {

@@ -125,6 +125,8 @@ type Consumers struct {
 	remade      *remadeFailures
 	sweepEvery  time.Duration
 	scopedReads scopedReads
+	positionMu  sync.Mutex
+	dispatchGen atomic.Uint64
 
 	mu             sync.Mutex
 	repos          []ghrepo.Repository
@@ -137,6 +139,7 @@ type intakeLane struct {
 	consumer jetstream.Consumer
 	progress *consumerProgress
 	dispatch bool
+	coverage *dispatchCoverage
 }
 
 type consumerNaming interface {
@@ -213,6 +216,7 @@ func (c *Consumers) openLane(ctx context.Context, config jetstream.ConsumerConfi
 	}
 	c.lanes = append(c.lanes, intakeLane{
 		consumer: consumer, progress: newConsumerProgress(config.Durable), dispatch: dispatch,
+		coverage: new(dispatchCoverage),
 	})
 	return nil
 }
@@ -407,6 +411,8 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 		c.dispatchTopics = config.FilterSubjects
 		return nil
 	}
+	c.dispatchGen.Add(1)
+	defer c.dispatchGen.Add(1)
 	dispatch, err := c.open(ctx, config)
 	if err != nil {
 		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
@@ -564,191 +570,225 @@ func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) er
 	return nil
 }
 
-// DispatchTarget is the reconcile target. A scoped daemon's Dispatch lanes each read one filter,
-// and a filtered consumer never acknowledges a message on another filter, so its target is the
-// last message stored on those filters: a later message of another project or family must not
-// hold the reconcile. It reads each lane's last message through the lane's probe, as the scoped
-// grant allows no stored-message read.
+// DispatchTarget captures one stream cut for every Dispatch lane.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
+	point, err := c.StreamPoint(ctx)
+	return int64(point.Seq), err
+}
+
+// DispatchPosition reads the confirmed consumer position and can prove coverage
+// of a quiet cut beyond what CONSUMER.INFO reports. Target zero reads metadata only.
+func (c *Consumers) DispatchPosition(ctx context.Context, target int64) (DispatchConsumerPosition, error) {
+	c.positionMu.Lock()
+	defer c.positionMu.Unlock()
+
+	cut := sync.OnceValues(func() (StreamPoint, error) {
+		read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
+		defer cancel()
+		return c.StreamPoint(read)
+	})
 	if !c.spec.Scoped {
-		stream, err := readNotificationStream(ctx, c.js)
-		if err != nil {
-			return 0, fmt.Errorf("read notification stream info: %w", err)
+		generation := c.dispatchGen.Load()
+		if target > 0 && generation%2 != 0 {
+			return DispatchConsumerPosition{}, nil
 		}
-		return int64(stream.CachedInfo().State.LastSeq), nil
+		position, err := c.dispatchLanePosition(ctx, &c.lanes[0], target, cut)
+		if target > 0 && generation != c.dispatchGen.Load() {
+			return DispatchConsumerPosition{}, err
+		}
+		return position, err
 	}
+
 	var group errgroup.Group
-	lasts := make([]uint64, len(c.lanes))
+	positions := make([]DispatchConsumerPosition, len(c.lanes))
 	for i := range c.lanes {
 		lane := &c.lanes[i]
 		if !lane.dispatch {
 			continue
 		}
 		group.Go(func() error {
-			info, err := c.consumerInfo(ctx, lane.progress.name)
-			if err != nil {
-				return fmt.Errorf("read the Dispatch consumer %s: %w", lane.progress.name, err)
-			}
-			last, err := c.scopedReads.lastStored(ctx, c.js, info)
-			if err != nil {
-				return fmt.Errorf("read the last message on the Dispatch consumer %s's filter: %w", lane.progress.name, err)
-			}
-			lasts[i] = last
-			return nil
+			position, err := c.dispatchLanePosition(ctx, lane, target, cut)
+			positions[i] = position
+			return err
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return 0, err
+		return DispatchConsumerPosition{}, err
 	}
-	var target uint64
-	for _, last := range lasts {
-		target = max(target, last)
-	}
-	return int64(target), nil
-}
-
-func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	return c.dispatchPosition(ctx, false)
-}
-
-// ReconcilePosition treats an idle count the store could not confirm as not idle.
-func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	return c.dispatchPosition(ctx, true)
-}
-
-func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
-	if !c.spec.Scoped {
-		return c.dispatchLanePosition(ctx, dispatchConsumerName(c.spec.Project), reconcile)
-	}
-	var group errgroup.Group
-	var mu sync.Mutex
-	var idleFloor, busyFloor int64
-	var hasIdle, hasBusy bool
-	for i := range c.lanes {
-		lane := &c.lanes[i]
-		if !lane.dispatch {
+	var combined DispatchConsumerPosition
+	first := true
+	for i, position := range positions {
+		if !c.lanes[i].dispatch {
 			continue
 		}
-		group.Go(func() error {
-			position, err := c.dispatchLanePosition(ctx, lane.progress.name, reconcile)
-			if err != nil {
-				return err
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if position.Idle {
-				if !hasIdle || position.AckFloorStream < idleFloor {
-					idleFloor, hasIdle = position.AckFloorStream, true
-				}
-			} else if !hasBusy || position.AckFloorStream < busyFloor {
-				busyFloor, hasBusy = position.AckFloorStream, true
-			}
-			return nil
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return DispatchConsumerPosition{}, err
-	}
-	if hasBusy {
-		return DispatchConsumerPosition{AckFloorStream: busyFloor}, nil
-	}
-	return DispatchConsumerPosition{AckFloorStream: idleFloor, Idle: hasIdle}, nil
-}
-
-func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, reconcile bool) (DispatchConsumerPosition, error) {
-	position, _, info, unconfirmed, err := c.consumerPosition(ctx, name, "Dispatch")
-	if err != nil {
-		return DispatchConsumerPosition{}, err
-	}
-	if c.spec.Scoped && !position.Idle {
-		return c.busyLanePosition(ctx, position, info)
-	}
-	if unconfirmed != nil {
-		if reconcile {
-			position.Idle = false
-			c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log"+c.positionReadDetail(),
-				"consumer", name, "error", unconfirmed)
-		} else if c.spec.Scoped {
-			position.Idle = false
-			c.spec.Logger.Warn("intake: the scoped Dispatch probe did not confirm idle",
-				"consumer", name, "error", unconfirmed)
+		covered := max(position.AckFloorStream, position.CoveredThrough)
+		if first {
+			combined = DispatchConsumerPosition{AckFloorStream: position.AckFloorStream, CoveredThrough: covered}
+			first = false
 		} else {
-			c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet"+c.positionReadDetail(),
-				"consumer", name, "error", unconfirmed)
+			combined.AckFloorStream = min(combined.AckFloorStream, position.AckFloorStream)
+			combined.CoveredThrough = min(combined.CoveredThrough, covered)
 		}
+	}
+	return combined, nil
+}
+
+func positionFromConsumerInfo(info *jetstream.ConsumerInfo) DispatchConsumerPosition {
+	position := DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream)}
+	if info.NumAckPending == 0 {
+		position.CoveredThrough = int64(info.Delivered.Stream)
+	}
+	return position
+}
+
+func (c *Consumers) dispatchLanePosition(ctx context.Context, lane *intakeLane, target int64, cut func() (StreamPoint, error)) (DispatchConsumerPosition, error) {
+	info, err := c.consumerInfo(ctx, lane.progress.name)
+	if err != nil {
+		return DispatchConsumerPosition{}, fmt.Errorf("read Dispatch consumer %s info: %w", lane.progress.name, err)
+	}
+	position := positionFromConsumerInfo(info)
+	if target <= 0 || position.Reached(target) {
+		return position, nil
+	}
+	if info.NumPending != 0 || info.NumAckPending != 0 {
+		if c.spec.Scoped {
+			return c.busyLanePosition(ctx, position, info, target)
+		}
+		return position, nil
+	}
+	known := max(position.AckFloorStream, position.CoveredThrough)
+	if c.dispatchCovers(ctx, lane.coverage, info, target, known, cut) {
+		position.CoveredThrough = target
 	}
 	return position, nil
 }
 
-func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsumerPosition, info *jetstream.ConsumerInfo) (DispatchConsumerPosition, error) {
+const dispatchCoverageRetry = 10 * time.Second
+
+type dispatchCoverage struct {
+	name    string
+	created time.Time
+	filters []string
+	cut     int64
+	latest  uint64
+	retryAt time.Time
+}
+
+func (c *Consumers) dispatchCovers(ctx context.Context, coverage *dispatchCoverage, info *jetstream.ConsumerInfo, target, known int64, cut func() (StreamPoint, error)) bool {
+	filters := consumerFilters(info)
+	if len(filters) == 0 {
+		return false
+	}
+	if coverage.name != info.Name || !coverage.created.Equal(info.Created) || !slices.Equal(coverage.filters, filters) {
+		*coverage = dispatchCoverage{name: info.Name, created: info.Created, filters: filters}
+	}
+	if target > coverage.cut {
+		if ctx.Err() != nil || c.spec.Clock.Now().Before(coverage.retryAt) {
+			return false
+		}
+		point, latest, err := c.readDispatchCoverage(ctx, info, target, cut)
+		if err != nil {
+			coverage.retryAt = c.spec.Clock.Now().Add(dispatchCoverageRetry)
+			if ctx.Err() == nil {
+				c.spec.Logger.Warn("read Dispatch stream coverage for a quiet consumer",
+					"consumer", info.Name, "target", target, "error", err)
+			}
+			return false
+		}
+		if int64(point.Seq) < target {
+			return false
+		}
+		coverage.cut, coverage.latest = int64(point.Seq), latest
+	}
+	return coverage.latest <= uint64(known)
+}
+
+func (c *Consumers) readDispatchCoverage(ctx context.Context, info *jetstream.ConsumerInfo, target int64, cut func() (StreamPoint, error)) (StreamPoint, uint64, error) {
+	point, err := cut()
+	if err != nil || int64(point.Seq) < target {
+		return point, 0, err
+	}
+	if !point.Created.Equal(c.created) {
+		return StreamPoint{}, 0, errors.New("the notification stream changed since intake opened")
+	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
 	defer cancel()
-	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
+	latest, err := c.scopedReads.lastStored(read, c.js, info)
+	return point, latest, err
+}
+
+func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsumerPosition, info *jetstream.ConsumerInfo, target int64) (DispatchConsumerPosition, error) {
+	read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
+	defer cancel()
+	first, err := c.scopedReads.firstStoredAfter(read, c.js, info, info.AckFloor.Stream)
 	switch {
 	case ctx.Err() != nil:
 		return DispatchConsumerPosition{}, fmt.Errorf("read the first open message of %s: %w", info.Name, ctx.Err())
 	case err != nil:
-		c.spec.Logger.Warn("intake: a scoped Dispatch consumer's first open message could not be read, so its position is its ack floor, which can hold the roots longer",
-			"consumer", info.Name, "error", err)
+		c.spec.Logger.Warn("intake: a scoped Dispatch consumer's first open message could not be read",
+			"consumer", info.Name, "ack_floor", position.AckFloorStream, "covered_through", position.CoveredThrough, "error", err)
 	case first != nil:
-		position.AckFloorStream = int64(first.Sequence) - 1
+		position.CoveredThrough = max(position.CoveredThrough, min(target, int64(first.Sequence)-1))
 	}
 	return position, nil
-}
-
-func (c *Consumers) positionReadDetail() string {
-	if c.spec.Scoped {
-		return ""
-	}
-	return "; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET." + notificationStream
 }
 
 type GitHubCatchUp struct {
 	CaughtUp bool
 	Waiting  uint64
+	Probed   bool
 }
 
-func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCatchUp, error) {
-	position, waiting, info, unconfirmed, err := c.consumerPosition(ctx, githubConsumerName(c.spec.Project), "GitHub")
-	if err != nil {
-		return GitHubCatchUp{}, err
-	}
-	if unconfirmed != nil {
-		position.Idle = false
-	}
-	if position.Reached(through) {
-		return GitHubCatchUp{CaughtUp: true, Waiting: waiting}, nil
-	}
-	read, cancel := context.WithTimeout(ctx, c.storedReadBound())
-	defer cancel()
-	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
-	if err != nil {
-		return GitHubCatchUp{Waiting: waiting}, fmt.Errorf("read the GitHub consumer's first message after its ack floor: %w", err)
-	}
-	return GitHubCatchUp{CaughtUp: first == nil || int64(first.Sequence) > through, Waiting: waiting}, nil
+// GitHubCatchUpProbe holds one startup wait's attempt and any successful proof.
+type GitHubCatchUpProbe struct {
+	attempted bool
+	proof     *githubCatchUpProof
 }
 
-func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (position DispatchConsumerPosition, waiting uint64, info *jetstream.ConsumerInfo, unconfirmed, err error) {
-	info, err = c.consumerInfo(ctx, name)
+type githubCatchUpProof struct {
+	through int64
+	stream  string
+	name    string
+	created time.Time
+	filters []string
+	latest  uint64
+}
+
+// GitHubCaughtUp checks the startup cut. Pass nil to use consumer metadata only.
+func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64, probe *GitHubCatchUpProbe) (GitHubCatchUp, error) {
+	info, err := c.consumerInfo(ctx, githubConsumerName(c.spec.Project))
 	if err != nil {
-		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read %s consumer info: %w", label, err)
+		return GitHubCatchUp{}, fmt.Errorf("read GitHub consumer info: %w", err)
 	}
-	waiting = info.NumPending + uint64(info.NumAckPending)
-	position = DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Idle: waiting == 0}
-	if !position.Idle {
-		return position, waiting, info, nil, nil
+	position := positionFromConsumerInfo(info)
+	result := GitHubCatchUp{CaughtUp: position.Reached(through), Waiting: info.NumPending + uint64(info.NumAckPending)}
+	if probe == nil {
+		return result, nil
 	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
-	defer cancel()
-	stored, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
-	if err != nil {
-		if ctx.Err() != nil {
-			return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read the %s consumer's next stored message: %w", label, err)
+	if proof := probe.proof; proof != nil && (proof.through != through || proof.stream != info.Stream ||
+		proof.name != info.Name || !proof.created.Equal(info.Created) || !slices.Equal(proof.filters, consumerFilters(info))) {
+		probe.proof = nil
+	}
+	if result.CaughtUp || info.NumPending != 0 || info.NumAckPending != 0 {
+		return result, nil
+	}
+	if !probe.attempted {
+		probe.attempted = true
+		result.Probed = true
+		read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
+		defer cancel()
+		latest, err := c.scopedReads.lastStored(read, c.js, info)
+		if err != nil {
+			return result, fmt.Errorf("read the GitHub consumer's last stored message: %w", err)
 		}
-		return position, waiting, info, err, nil
+		probe.proof = &githubCatchUpProof{
+			through: through, stream: info.Stream, name: info.Name, created: info.Created,
+			filters: consumerFilters(info), latest: latest,
+		}
 	}
-	position.Idle = stored == nil
-	return position, waiting, info, nil, nil
+	known := max(position.AckFloorStream, position.CoveredThrough)
+	result.CaughtUp = probe.proof != nil && probe.proof.latest <= uint64(known)
+	return result, nil
 }
 
 func (c *Consumers) storedReadBound() time.Duration {
@@ -767,8 +807,6 @@ const (
 	consumerLagBound = 2 * time.Second
 
 	consumerOldestBound = time.Second
-
-	consumerOldestReads = 8
 
 	consumerStallAfter = 60 * time.Second
 )
@@ -946,54 +984,6 @@ func filterTakes(filter, subject string) bool {
 		filter, subject = filterRest, subjectRest
 	}
 }
-
-func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
-	if c.spec.Scoped {
-		return c.scopedReads.firstStoredAfter(ctx, c.js, info, after)
-	}
-	filters := consumerFilters(info)
-	var (
-		mu     sync.Mutex
-		first  *jetstream.RawStreamMsg
-		failed error
-	)
-	stream := c.stream
-	group, reading := errgroup.WithContext(ctx)
-	group.SetLimit(consumerOldestReads)
-	for _, filter := range filters {
-		group.Go(func() error {
-			message, err := stream.GetMsg(reading, after+1, jetstream.WithGetMsgSubject(filter))
-			eventline.APIError("Consumers.firstStoredAfter", "STREAM.MSG.GET", err)
-			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-				return nil
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			switch {
-			case err != nil:
-				if failed == nil {
-					failed = err
-				}
-			case first == nil || message.Sequence < first.Sequence:
-				first = message
-			}
-			if first != nil && first.Sequence == after+1 {
-				return errFirstStoredFound
-			}
-			return nil
-		})
-	}
-	_ = group.Wait()
-	switch {
-	case first != nil && first.Sequence == after+1:
-		return first, nil
-	case failed != nil:
-		return nil, failed
-	}
-	return first, nil
-}
-
-var errFirstStoredFound = errors.New("the first stored message was found")
 
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	group, consumeContext := errgroup.WithContext(ctx)

@@ -361,15 +361,18 @@ issue is away;
 a return reads only open pull requests, so the start's read of the issue's task branches finds
 the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing.
 
+The daemon logs `boot_read_started` when it begins the first startup read.
 The start logs `boot_read_summary` with the number of recorded open pull requests it schedules
 (`owed`), current records it skips (`skipped`), and scheduled reads that failed or that a rate
 limit left unread (`failed`). A read interrupted by shutdown is not counted as failed.
 
-The start waits for the GitHub consumer to finish the events that were queued when the daemon
-started, so those events can settle a record before the daemon decides whether to read it.
-After 30 minutes it reads anyway and logs `start read: the GitHub backlog was not caught up;
-reading anyway`. The `boot_read_summary` field `backlog_caught_up` says whether the consumer
-caught up before the reads.
+At startup the daemon gives the GitHub consumer up to 30 seconds to catch up to the stream
+position captured at the beginning of the wait. It reads the consumer's position while messages
+are pending or unacknowledged. If the consumer reports both counts at zero and its position
+still falls short, the daemon can make one bounded lookup for the latest message matching its
+filters. If coverage is still unconfirmed at the deadline, the daemon logs
+`start read: the GitHub backlog was not caught up; reading anyway` and starts the reconciled
+read. The `boot_read_summary` field `backlog_caught_up` reports whether coverage was confirmed.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub lists for each App the daemon can list.
 The daemon lists installations with the App's key, or through Cipher for an App on `token_command` that sets `app_operations_url`.

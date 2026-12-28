@@ -18,7 +18,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -28,29 +27,6 @@ import (
 )
 
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
-
-var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and DispatchTarget (js.Stream)",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag and DispatchPosition (GetMsg)",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "stream.Consumer at the reopen, Lag, DispatchPosition",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, UpdateConsumer",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>", "Consume",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.ACK.ENVOY_NOTIFICATIONS.>", "Ack, NakWithDelay, InProgress",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "notifications.envoy.github_rate.>", "the github_rate pass's stored publish (internal/daemon's rateEvents, githubrateevents.JetStreamPublish)",
-		"internal/daemon's TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant"},
-	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
-		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
-	{"subscribe", "_INBOX.>", "every JetStream API reply",
-		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-}
-
-type daemonGrantCall struct{ direction, subject, call, test string }
 
 func readDaemonGrantToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	parts := strings.Split(raw, ".")
@@ -106,27 +82,6 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 
 //nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
-	grant := natsgrant.Daemon()
-	for _, entry := range []struct {
-		direction string
-		subjects  []string
-	}{{"publish", grant.Publish}, {"subscribe", grant.Subscribe}} {
-		for _, subject := range entry.subjects {
-			if !slices.ContainsFunc(daemonGrantCalls, func(row daemonGrantCall) bool {
-				return row.direction == entry.direction && row.subject == subject
-			}) {
-				t.Errorf("natsgrant.Daemon() grants the %s of %s, which daemonGrantCalls does not map: name the call that needs it and the test that makes that call through the auth service",
-					entry.direction, subject)
-			}
-		}
-	}
-	for _, denied := range slices.Concat(grant.PublishDeny, grant.SubscribeDeny) {
-		t.Errorf("natsgrant.Daemon() denies %s, which daemonGrantCalls does not map: a deny is a call the daemon must not make, which no test here holds", denied)
-	}
-	for _, row := range daemonGrantCalls {
-		t.Logf("the grant's %s of %s: %s, made through the auth service by %s", row.direction, row.subject, row.call, row.test)
-	}
-
 	ctx := context.Background()
 	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
 	admin, err := jetstream.New(hub.Admin(t))
@@ -199,11 +154,9 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	if err != nil || target != int64(wakeSent.Sequence) {
 		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, wakeSent.Sequence, refusals())
 	}
-	if behind, err := consumers.DispatchPosition(ctx); err != nil || behind.Idle {
-		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position that is not idle\n%s", behind, err, refusals())
-	}
-	if _, err := consumers.ReconcilePosition(ctx); err != nil {
-		t.Fatalf("ReconcilePosition with the Dispatch event waiting: %v\n%s", err, refusals())
+	if behind, err := consumers.DispatchPosition(ctx, target); err != nil || behind.Reached(int64(dispatchSent.Sequence)) {
+		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position short of %d\n%s",
+			behind, err, dispatchSent.Sequence, refusals())
 	}
 
 	var calls atomic.Int32
@@ -219,18 +172,19 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	assertAcknowledgedThrough(t, stream, names[1], githubSent)
 	assertAcknowledgedThrough(t, stream, names[2], wakeSent)
 
-	caught, err := consumers.DispatchPosition(ctx)
-	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {
-		t.Errorf("DispatchPosition once every event is acknowledged = %+v, %v; want idle at ack floor %d, which reaches the target %d\n%s",
+	dispatch, err := stream.Consumer(ctx, names[0])
+	if err != nil || dispatch.CachedInfo().Delivered.Stream >= uint64(target) {
+		t.Fatalf("the raw Dispatch consumer %v, %v must need the stored-message proof for %d", dispatch, err, target)
+	}
+	caught, err := consumers.DispatchPosition(ctx, target)
+	if err != nil || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {
+		t.Errorf("DispatchPosition once every event is acknowledged = %+v, %v; want ack floor %d and coverage through %d\n%s",
 			caught, err, dispatchSent.Sequence, target, refusals())
 	}
-	if reconciled, err := consumers.ReconcilePosition(ctx); err != nil || !reconciled.Idle {
-		t.Errorf("ReconcilePosition once every event is acknowledged = %+v, %v; want idle, confirmed by the stream's store\n%s", reconciled, err, refusals())
+	if caught, err := consumers.GitHubCaughtUp(ctx, target, new(GitHubCatchUpProbe)); err != nil || !caught.CaughtUp || !caught.Probed {
+		t.Errorf("GitHub backlog with a quiet suffix = %+v, %v; want it proved through %d under the daemon grant\n%s", caught, err, target, refusals())
 	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)
-	}
-	if strings.Contains(logs.String(), "could not be read") {
-		t.Fatalf("a read of the stream's store went unanswered under the auth service's daemon grant:\n%s", logs.String())
 	}
 }

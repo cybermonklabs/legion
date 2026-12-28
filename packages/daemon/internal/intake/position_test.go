@@ -3,8 +3,8 @@ package intake
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
@@ -20,6 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -74,98 +77,361 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	}
 	positionRead, cancelPosition := read()
 	defer cancelPosition()
-	position, err := consumers.DispatchPosition(positionRead)
+	position, err := consumers.DispatchPosition(positionRead, target)
 	if err != nil {
 		t.Fatalf("DispatchPosition: %v", err)
 	}
-	if !position.Idle {
-		t.Fatalf("idle = false for a freshly (re)created consumer with nothing it can ever deliver from before it existed, want true: ack floor %d, target %d",
-			position.AckFloorStream, target)
+	if !position.Reached(target) || position.Reached(target+1) {
+		t.Fatalf("position for the recreated consumer = %+v, want coverage exactly through %d", position, target)
+	}
+}
+
+func TestDispatchPositionBoundsStoredGetsOnASparseStream(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(migratedPool(t)), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	const dispatchSubject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	envelope := capturedIssueUpdatedEnvelope(t)
+	first := publish(t, js, dispatchSubject, envelope)
+	name := dispatchConsumerName(spec.Project)
+	consumer, err := stream.Consumer(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := consumer.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatalf("fetch the first Dispatch message: %v", err)
+	}
+	if err := message.DoubleAck(ctx); err != nil {
+		t.Fatalf("acknowledge the first Dispatch message: %v", err)
+	}
+	assertAcknowledgedThrough(t, stream, name, first)
+
+	const unrelated = 250_000
+	const unrelatedSubject = "notifications.github.acme.widgets.pr.86"
+	testnats.PublishRepeated(t, ctx, js, unrelatedSubject, nil, unrelated)
+	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(unrelatedSubject))
+	if err != nil || info.State.LastSeq-first.Sequence != unrelated || info.State.Subjects[unrelatedSubject] != unrelated {
+		t.Fatalf("stream after sequence %d = %+v, %v, want %d later messages on %s", first.Sequence, info, err, unrelated, unrelatedSubject)
+	}
+	target := int64(info.State.LastSeq)
+	readGets := observePositionGets(t, js)
+	readProbes := observePositionRequests(t, js, legacyPositionProbeSubject(name))
+	if _, err := stream.GetMsg(ctx, first.Sequence); err != nil {
+		t.Fatalf("send the control GET: %v", err)
+	}
+	if got := len(readGets()); got != 1 {
+		t.Fatalf("saw %d %s requests for one control GET, want 1", got, positionGetSubject)
+	}
+	checkCursor := func(when string) {
+		t.Helper()
+		info, err := consumer.Info(ctx)
+		if err != nil || info.Delivered.Stream >= uint64(target) || info.NumPending != 0 || info.NumAckPending != 0 {
+			t.Fatalf("consumer info %s = %+v, %v, want delivered stream sequence below %d with nothing pending or unacknowledged", when, info, err, target)
+		}
+	}
+	checkCursor("before the quiet pull")
+	pullThroughQuietTail(t, consumer)
+	checkCursor("after the quiet pull")
+	if position, err := consumers.DispatchPosition(ctx, 0); err != nil || position.Reached(target) {
+		t.Fatalf("diagnostic position = %+v, %v, want only consumer info short of %d", position, err, target)
+	}
+	if got := len(readGets()); got != 0 {
+		t.Errorf("saw %d stored-message requests for a diagnostic position, want zero", got)
+	}
+	if got := len(readProbes()); got != 0 {
+		t.Errorf("saw %d leader probe requests for a diagnostic position, want zero", got)
+	}
+	checkPosition := func(through int64, wantReached bool) {
+		t.Helper()
+		position, err := consumers.DispatchPosition(ctx, through)
+		if err != nil || position.Reached(through) != wantReached || position.AckFloorStream != int64(first.Sequence) {
+			t.Errorf("DispatchPosition = %+v, %v, want Reached(%d)=%t with ack floor %d", position, err, through, wantReached, first.Sequence)
+		}
+	}
+	for range 3 {
+		checkPosition(target, true)
+		checkPosition(target+1, false)
+	}
+	quietGets := len(readGets())
+	quietProbes := readProbes()
+	t.Logf("quiet Dispatch consumer: %d STREAM.MSG.GET requests and %d leader probe requests with %d unrelated messages",
+		quietGets, len(quietProbes), unrelated)
+	if quietGets != 0 {
+		t.Errorf("quiet Dispatch consumer made %d STREAM.MSG.GET requests over repeated position observations, want zero", quietGets)
+	}
+	if got := distinctLastProbes(t, quietProbes, consumer.CachedInfo().Config.FilterSubjects); got != 1 || len(quietProbes) != 1 {
+		t.Errorf("quiet Dispatch consumer made %d distinct leader probes in %d create requests, want one probe and one request", got, len(quietProbes))
+	}
+
+	pending := publish(t, js, dispatchSubject, envelope)
+	awaitWaiting(t, stream, name, 1)
+	pendingInfo, err := consumer.Info(ctx)
+	if err != nil || pendingInfo.NumPending != 1 || pendingInfo.NumAckPending != 0 {
+		t.Fatalf("consumer info before pulling the new message = %+v, %v, want 1 pending and 0 unacknowledged", pendingInfo, err)
+	}
+	checkPosition(int64(pending.Sequence), false)
+	if got := len(readGets()); got != 0 {
+		t.Errorf("Dispatch consumer with a pending message made %d %s requests, want 0", got, positionGetSubject)
+	}
+	if got := len(readProbes()); got != 0 {
+		t.Errorf("Dispatch consumer with a pending message made %d leader probe requests, want zero", got)
+	}
+	if _, err := consumer.Next(jetstream.FetchContext(ctx)); err != nil {
+		t.Fatalf("fetch the pending Dispatch message: %v", err)
+	}
+	delivered, err := consumer.Info(ctx)
+	if err != nil || delivered.Delivered.Stream != pending.Sequence || delivered.NumAckPending != 1 {
+		t.Fatalf("consumer info after pulling sequence %d = %+v, %v, want that delivery awaiting acknowledgement", pending.Sequence, delivered, err)
+	}
+	checkPosition(int64(pending.Sequence), false)
+	if got := len(readGets()); got != 0 {
+		t.Errorf("Dispatch consumer with an unacknowledged message made %d %s requests, want 0", got, positionGetSubject)
+	}
+	if got := len(readProbes()); got != 0 {
+		t.Errorf("Dispatch consumer with an unacknowledged message made %d leader probe requests, want zero", got)
 	}
 }
 
 func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	served, _ := testJetStream(t)
-	standIn := &lagStandIn{JetStream: served}
-	logs := &lockedBuffer{}
-	clock := clocktest.New(time.Now())
-	spec := consumerSpec(logs)
-	spec.Clock = clock
-	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
+	served, stream := testJetStream(t)
+	masked := &lagStandIn{JetStream: served}
+	spec := consumerSpec(&lockedBuffer{})
+	consumers, err := OpenConsumers(ctx, masked, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
+		t.Fatal(err)
 	}
-	standIn.uncounted = true
-	reading := func(read func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition {
+	t.Cleanup(consumers.Close)
+	name := dispatchConsumerName(spec.Project)
+	consumer, err := stream.Consumer(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	masked.uncounted = true
+	other := publish(t, served, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
+	pullThroughQuietTail(t, consumer)
+	firstCut := int64(other.Sequence)
+	first, err := consumers.DispatchPosition(ctx, firstCut)
+	if err != nil || !first.Reached(firstCut) || first.Reached(firstCut+1) {
+		t.Fatalf("position on the first quiet cut = %+v, %v, want coverage exactly through %d", first, err, firstCut)
+	}
+	event := publish(t, served, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	awaitWaiting(t, stream, name, 1)
+	position, err := consumers.DispatchPosition(ctx, int64(event.Sequence))
+	if masked.maskedPending.Load() != 1 || err != nil || position.Reached(int64(event.Sequence)) {
+		t.Fatalf("position for the stored matching event = %+v, %v, masked %d pending, want it short of %d with one masked pending",
+			position, err, masked.maskedPending.Load(), event.Sequence)
+	}
+	awaitWaiting(t, stream, name, 1)
+}
+
+func TestDispatchPositionReusesFilterLookupsForAQuietCut(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	served, stream := testJetStream(t)
+	masked := &lagStandIn{JetStream: served}
+	spec := consumerSpec(&lockedBuffer{})
+	consumers, err := OpenConsumers(ctx, masked, testpg.ForProject(migratedPool(t)), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	masked.uncounted = true
+	name := dispatchConsumerName(spec.Project)
+	consumer, err := stream.Consumer(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readGets := observePositionGets(t, served)
+	readProbes := observePositionRequests(t, served, legacyPositionProbeSubject(name))
+	wantFilters := consumer.CachedInfo().Config.FilterSubjects
+	checkProbe := func() {
 		t.Helper()
-		bounded, cancel := rowRead(t)()
-		defer cancel()
-		position, err := read(bounded)
-		if err != nil {
-			t.Fatalf("reading the Dispatch consumer's position: %v", err)
+		if got := distinctLastProbes(t, readProbes(), wantFilters); got != 1 {
+			t.Fatalf("found %d distinct leader probes for one cut, want 1", got)
 		}
-		return position
+		if got := len(readGets()); got != 0 {
+			t.Fatalf("found %d STREAM.MSG.GET requests for one cut, want zero", got)
+		}
 	}
-	position := func() DispatchConsumerPosition { return reading(consumers.DispatchPosition) }
-	readingCut := func(read func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition {
+	const outside = "notifications.dispatch.project.OTHER.project.updated"
+	const inside = "notifications.dispatch.project.CAPTURE.project.updated"
+	first := int64(publish(t, served, outside, nil).Sequence)
+	for range 3 {
+		position, err := consumers.DispatchPosition(ctx, first)
+		if err != nil || !position.Reached(first) || position.Reached(first+1) {
+			t.Fatalf("with only an outside-project event: position = %+v, %v, want coverage exactly through %d", position, err, first)
+		}
+	}
+	checkProbe()
+
+	matching := publish(t, served, inside, nil)
+	second := int64(publish(t, served, outside, nil).Sequence)
+	awaitWaiting(t, stream, name, 1)
+	for range 3 {
+		position, err := consumers.DispatchPosition(ctx, second)
+		count := masked.maskedPending.Swap(0)
+		if count != 1 || err != nil || position.Reached(int64(matching.Sequence)) {
+			t.Fatalf("with a matching event before the outside-project tail: position = %+v, %v, masked %d, want it short of %d with one masked pending",
+				position, err, count, matching.Sequence)
+		}
+	}
+	checkProbe()
+	message, err := consumer.Next(jetstream.FetchContext(ctx))
+	if err != nil || message.Subject() != inside {
+		t.Fatalf("pull delivered %v, %v, want matching rank event", message, err)
+	}
+	if position, err := consumers.DispatchPosition(ctx, second); err != nil || position.Reached(int64(matching.Sequence)) {
+		t.Fatalf("position before acknowledgement = %+v, %v, want it short of %d", position, err, matching.Sequence)
+	}
+	if err := message.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertAcknowledgedThrough(t, stream, name, matching)
+	for range 3 {
+		position, err := consumers.DispatchPosition(ctx, second)
+		if err != nil || !position.Reached(second) || position.Reached(second+1) || position.AckFloorStream != int64(matching.Sequence) {
+			t.Fatalf("position after acknowledgement = %+v, %v, want coverage exactly through %d with ack floor %d", position, err, second, matching.Sequence)
+		}
+	}
+	if got := len(readGets()); got != 0 {
+		t.Fatalf("made %d more stored-message requests across delivery and acknowledgement, want to reuse the quiet cut", got)
+	}
+	if got := len(readProbes()); got != 0 {
+		t.Fatalf("made %d more leader probe requests across delivery and acknowledgement, want to reuse the quiet cut", got)
+	}
+}
+
+func TestDispatchPositionStaysShortWhenTheLeaderReadIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	daemonSeed, daemonPublic := testnkeys.User(t)
+	adminSeed, adminPublic := testnkeys.User(t)
+	_, uri := testnats.StartNkeyAuthorizedUsersInProcess(t,
+		testnats.NkeyUser{Public: daemonPublic, Permissions: `{ publish: { deny: ["` + legacyPositionProbeSubject("legion-go-CAPTURE-dispatch") + `"] } }`},
+		testnats.NkeyUser{Public: adminPublic})
+	admin := jetStreamAs(t, uri, adminSeed, "admin")
+	stream := testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+	daemon := jetStreamAs(t, uri, daemonSeed, "daemon")
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	consumers, err := OpenConsumers(ctx, daemon, testpg.ForProject(migratedPool(t)), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	event := publish(t, admin, "notifications.github.acme.widgets.pr.86", nil)
+	raw, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project))
+	if err != nil {
+		t.Fatalf("read the fixture's Dispatch consumer as admin: %v", err)
+	}
+	if last, err := new(scopedReads).lastStored(ctx, admin, raw.CachedInfo()); err != nil || last != 0 {
+		t.Fatalf("the admin's leader probe = %d, %v, want no matching stored event", last, err)
+	}
+	target := int64(event.Sequence)
+	for range 3 {
+		position, err := consumers.DispatchPosition(ctx, target)
+		if err != nil || position.Reached(target) {
+			t.Fatalf("position with the leader lookup refused = %+v, %v, want it short of %d", position, err, target)
+		}
+	}
+	var warnings int
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		var entry struct {
+			Level    string          `json:"level"`
+			Consumer string          `json:"consumer"`
+			Target   int64           `json:"target"`
+			Error    json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry.Level == slog.LevelWarn.String() && entry.Consumer == dispatchConsumerName(spec.Project) &&
+			entry.Target == target && entry.Error != nil {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Fatalf("after three reads with the leader probe refused, saw %d coverage warnings, want one failed attempt:\n%s", warnings, logs.String())
+	}
+}
+
+const positionGetSubject = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
+
+func legacyPositionProbeSubject(name string) string {
+	return "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + name + "-probe-leader"
+}
+
+func observePositionGets(t *testing.T, js jetstream.JetStream) func() []*nats.Msg {
+	t.Helper()
+	return observePositionRequests(t, js, positionGetSubject)
+}
+
+func observePositionRequests(t *testing.T, js jetstream.JetStream, subject string) func() []*nats.Msg {
+	t.Helper()
+	ctx := testwait.Context(t)
+	watcher := testnats.Connect(t, js.Conn().ConnectedUrl())
+	requests, err := watcher.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return func() []*nats.Msg {
 		t.Helper()
-		bounded, cancel := rowRead(t)()
-		defer cancel()
-		type answer struct {
-			Position DispatchConsumerPosition
-			Err      error
-		}
-		got := answerOnceArmed(t, clock, "the reading", fmt.Sprintf("the stored-message get armed at its %s bound", consumerOldestBound),
-			[]time.Time{clock.Now().Add(consumerOldestBound)}, func() answer {
-				position, err := read(bounded)
-				return answer{position, err}
-			})
-		if got.Err != nil {
-			t.Fatalf("reading the Dispatch consumer's position: %v", got.Err)
-		}
-		return got.Position
-	}
-
-	publish(t, served, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-	if got := position(); !got.Idle {
-		t.Fatalf("position with only a GitHub message stored = %+v, want idle: the Dispatch consumer's filter never matches it", got)
-	}
-
-	publish(t, served, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	if got := position(); got.Idle {
-		t.Fatalf("position with a Dispatch message stored and not yet counted = %+v, want not idle", got)
-	}
-
-	never := func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	for _, failing := range []struct {
-		name   string
-		getMsg func(context.Context) (*jetstream.RawStreamMsg, error)
-		err    string
-		read   func(func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition
-	}{
-		{"refused", func(context.Context) (*jetstream.RawStreamMsg, error) {
-			return nil, errors.New("nats: permissions violation")
-		}, "nats: permissions violation", reading},
-		{"never answered", never, context.DeadlineExceeded.Error(), readingCut},
-	} {
-		standIn.getMsg = failing.getMsg
-		logs.Reset()
-		if got := failing.read(consumers.DispatchPosition); !got.Idle {
-			t.Fatalf("the poller's position with the stored-message get %s = %+v, want the counts' idle", failing.name, got)
-		}
-		if got := failing.read(consumers.ReconcilePosition); got.Idle {
-			t.Fatalf("a reconcile's position with the stored-message get %s = %+v, want not idle", failing.name, got)
-		}
-		for _, wants := range [][]string{{"its idle is its own count alone"}, {"a reconcile reads the consumer as not idle"}} {
-			if line := logLine(logs.String(), append(wants, "level=WARN", "on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", failing.err)...); line == "" {
-				t.Fatalf("logs with the stored-message get %s = %q, want a WARN line saying %q, naming both causes and the error", failing.name, logs.String(), wants[0])
+		for _, conn := range []*nats.Conn{js.Conn(), watcher} {
+			if err := conn.FlushWithContext(ctx); err != nil {
+				t.Fatalf("flush before counting %s requests: %v", subject, err)
 			}
 		}
+		return queued(t, requests)
+	}
+}
+
+func distinctLastProbes(t *testing.T, requests []*nats.Msg, wantFilters []string) int {
+	t.Helper()
+	descriptions := make(map[string]struct{})
+	for _, request := range requests {
+		var create struct {
+			Config struct {
+				jetstream.ConsumerConfig
+				Direct bool `json:"direct"`
+			} `json:"config"`
+		}
+		if err := json.Unmarshal(request.Data, &create); err != nil {
+			t.Fatalf("decode leader probe request %s: %v", request.Data, err)
+		}
+		config := create.Config
+		if !config.Direct || config.DeliverPolicy != jetstream.DeliverLastPolicy || config.Description == "" ||
+			config.FilterSubject != "" || !slices.Equal(config.FilterSubjects, wantFilters) {
+			t.Fatalf("leader probe request = %s, want a direct last-message probe with the consumer's filters %q", request.Data, wantFilters)
+		}
+		descriptions[config.Description] = struct{}{}
+	}
+	return len(descriptions)
+}
+
+func pullThroughQuietTail(t *testing.T, consumer jetstream.Consumer) {
+	t.Helper()
+	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(time.Second))
+	if err != nil {
+		t.Fatalf("pull through the quiet tail: %v", err)
+	}
+	for message := range batch.Messages() {
+		t.Fatalf("the quiet tail delivered %s", message.Subject())
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatalf("finish the pull through the quiet tail: %v", err)
 	}
 }
 

@@ -505,7 +505,7 @@ func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 			return err
 		}
 		ctx, settle := intake.OpenSettlers(ctx, r.admission)
-		if _, err := r.admission.Reconcile(ctx, tx, listed, 1, intake.DispatchConsumerPosition{Idle: true}); err != nil {
+		if _, err := r.admission.Reconcile(ctx, tx, listed, 1, intake.DispatchConsumerPosition{CoveredThrough: 1}); err != nil {
 			return err
 		}
 		return settle(ctx, tx)

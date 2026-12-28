@@ -153,10 +153,10 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				}
 			})
 			var position intake.DispatchConsumerPosition
-			testwait.Eventually(t, "the event is applied", func() bool {
+			testwait.Eventually(t, "the event is applied and acknowledged", func() bool {
 				var err error
-				position, err = consumers.DispatchPosition(ctx)
-				return err == nil && position.Idle
+				position, err = consumers.DispatchPosition(ctx, 0)
+				return err == nil && position.AckFloorStream >= int64(ack.Sequence)
 			})
 			if _, err := intake.ApplyFact(ctx, pool, "test", "release", position, engine, admission); err != nil {
 				t.Fatal(err)

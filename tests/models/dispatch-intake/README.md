@@ -102,7 +102,15 @@ So every order of those steps is checked, also orders that the real timings make
 - A consumer made again starts at the daemon's stored position, the last message it applied or gave up, and delivers that message again; one with no stored position starts at the next message.
 - The open failures are kept in Postgres and survive a restart; the issue reconcile's owed reads and admission's held rows are kept in memory and are lost at a restart, and the boot listing reads every issue in their place.
 - The reconcile reads Dispatch's row and applies it, or holds it, in one step: a row it reads is applied before any event that comes after the read. The Go reads the rows and then applies them in a transaction of its own; the transaction's own check (`reconcileIssues`, `issue_reconcile.go`) is the model's single step.
-- A held row is released once the consumer has delivered and acknowledged every message up to the stream's last at the hold's time, which the Go reads as the consumer's position against its target (`DispatchTarget`, `ReconcilePosition`).
+- A held row is released once the consumer covers the stream sequence captured for the hold.
+  `DispatchPosition` uses the acknowledgement floor and, with no acknowledgements outstanding, the reported delivery position.
+  A one-replica consumer can skip unrelated messages during a pull without advancing its reported delivery position.
+  If a quiet consumer's reported position falls short, the daemon samples the stream tail before creating a short-lived probe consumer on the stream leader with the same filters.
+  The probe identifies the latest matching stored message.
+  Scoped intake checks every Dispatch lane against a common stream cut.
+  It combines their confirmed positions by taking the lowest coverage.
+  A quiet observation applies only through its sampled tail and can be reused for the same consumer and filters.
+  The model represents this as `caughtUpTo` and has no separate action for inspecting the store.
 - A replay checks admission's hold and applies its event in one step (`replay` with `replayWaits`). The Go does not: `GiveUps.Replay` reads the hold from admission's memory, outside the fact's transaction (`intake/replay.go`, the `Records.Held` check in `replayOne`), so the hold can change between the check and the apply. This is a known window the model does not check, and it is left open. A release in between refuses a replay that needs no refusing, and the operator's next replay applies it. A listing that holds the issue in between lets the replay through above the record's old sequence, which is `replay-while-held` for that interval. The refusal is explicit and nothing is lost; closing the window would need the hold kept in Postgres, for a race nobody has seen happen.
 
 ## What the model leaves out
