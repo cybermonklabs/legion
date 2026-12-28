@@ -135,3 +135,29 @@ create table public.search_upkeep_window_slots (
   slot int primary key,
   touched bigint not null
 ) with (fillfactor = 50);
+
+-- A database can run 20261224052013, which grants the read role these columns where the tables
+-- stand, before this migration, so this one grants them too. Where the role does not exist yet,
+-- 20261224052013 makes it and grants them.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (attempt_count, confirmed_failures, content_hash, covers, dead, dead_model, id, kind,
+    next_attempt_at, pending_since, project_key, text_snapshot)
+    on public.embedding_queue to dispatch_reader;
+  grant select (dead, items, kind, matched, model) on public.search_upkeep_counts to dispatch_reader;
+  grant select (content_hash, id, kind, outcome, write_xid, written_at)
+    on public.search_upkeep_enqueues to dispatch_reader;
+  grant select (dead, has_text, key, matched, model, waited_since)
+    on public.search_upkeep_issues to dispatch_reader;
+  grant select (mark_id, markdown) on public.search_upkeep_mark_texts to dispatch_reader;
+  grant select (id, items, key, kind, source, spec_version, title, version_id, written_at, xid)
+    on public.search_upkeep_marks to dispatch_reader;
+  grant select (activated_at, ages_cursor, ages_filled_at, holder, id, marking, older_seen_at)
+    on public.search_upkeep_state to dispatch_reader;
+  grant select (id, kind, model, written_at) on public.search_upkeep_window_ages to dispatch_reader;
+  grant select (slot, touched) on public.search_upkeep_window_slots to dispatch_reader;
+end
+$$;
