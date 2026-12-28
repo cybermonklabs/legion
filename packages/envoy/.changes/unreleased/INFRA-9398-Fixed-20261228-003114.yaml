@@ -6,8 +6,11 @@ body: |-
   answer on a document is written on the document. The outbox sends it to whoever asked, the ask's
   followers, and each agent and role the answer names, and the write's `write_recipients` name them. It
   sends no copy on a topic of the file, since nobody can follow such a file, and none to the agent
-  whose conversation holds the file unless it is one of those recipients. The answer of an ask on a
-  document is unchanged.
+  whose conversation holds the file unless it is one of those recipients. As with any Dispatch event
+  that names no project and no issue, other than a direct message to the session, a listener that
+  serves only named projects withholds the copy, and so does any listener, for a session registered
+  with a broker token, while a private project exists that the token does not name. The answer of an
+  ask on a document is unchanged.
 time: 2026-12-28T00:31:14Z
 custom:
   Issue: INFRA-9398

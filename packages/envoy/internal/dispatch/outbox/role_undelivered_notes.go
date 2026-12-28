@@ -40,7 +40,7 @@ func noteUndelivered(ctx context.Context, tx pgx.Tx, record model.RoleUndelivere
 	case about.documentIssue != nil:
 		issueKey = *about.documentIssue
 	case about.documentID != nil:
-		slog.Info("dispatch outbox: an event recorded undelivered to a role is of a project document, where no message is posted; the role.undelivered record in the document's history is the only notice",
+		slog.Info("dispatch outbox: an event recorded undelivered to a role is of a document on no issue, a project's or one an agent's conversation holds, where no message is posted; the role.undelivered record in the document's history is the only notice",
 			"event_id", record.EventID, "role", record.Role, "document_id", *about.documentID)
 		return nil
 	default:

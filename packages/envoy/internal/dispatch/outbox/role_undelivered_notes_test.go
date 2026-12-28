@@ -384,7 +384,7 @@ func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone
 	if logged := logs.Lines("is of neither an issue nor an issue's document"); logged != "" {
 		t.Fatalf("the outbox logged the project document's event at Error:\n%s", logged)
 	}
-	notice := logs.Lines("is of a project document")
+	notice := logs.Lines("is of a document on no issue")
 	for _, want := range []string{"level=INFO", fmt.Sprintf("event_id=%d", event), "role=" + role, "document_id=" + artifactID} {
 		if !strings.Contains(notice, want) {
 			t.Fatalf("the outbox's line about the project document's event does not say %q:\n%s", want, notice)

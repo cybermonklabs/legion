@@ -28,8 +28,8 @@ var _ = declareRoute(routeDecl{
 		"conversation artifacts take no new document comments, asks or subscribers. Their document item " +
 		"routes under /api/v1/artifacts/{id}/ return 400 ARTIFACT_AGENT_OWNED. An ask on such a file that an earlier build " +
 		"opened can still be answered (POST /api/v1/asks/{id}/answer, PUT /api/v2/asks/{id}/state): its ask.answered event " +
-		"is the file's, names no project, and reaches whoever asked, the ask's followers and each agent and role its text " +
-		"names, as an answer on a document does, but no topic of the file, which nobody can follow. A session_id that is empty or " +
+		"is the file's, names no project, and is sent to whoever asked, the ask's followers and each agent and role its text " +
+		"names, as an answer on a document is, but on no topic of the file, which nobody can follow. A session_id that is empty or " +
 		"holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
 		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route. On this one, a caller that " +
 		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +

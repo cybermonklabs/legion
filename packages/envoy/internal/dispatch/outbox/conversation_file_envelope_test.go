@@ -1,11 +1,18 @@
 package outbox
 
 import (
+	"context"
+	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // An event on a file an agent's conversation holds is published on no subject of the file:
@@ -42,5 +49,100 @@ func TestAnEventOnAConversationsFileIsPublishedOnNoSubjectOfTheFile(t *testing.T
 					row.name, item.Topic, item.PayloadSummary, owners, row.topic, row.summary, row.owners)
 			}
 		})
+	}
+}
+
+// An answer on an ask of a file an agent's conversation holds, opened before such an ask was
+// refused, that names a role no session holds ends as an answer on a project document's ask
+// ends: the outbox keeps the role's copy to its bound, records role.undelivered on the file and
+// on no issue, posts no message, and logs at Info that the event is of a document on no issue.
+// The record is then published like any event of the file. Before the owner lock read a file
+// with no project, the ask's opening event failed to be written.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnAnswerOnAConversationsFileNamingARoleNoSessionHoldsEndsInItsRecordAlone(t *testing.T) {
+	logs := &storetest.LockedLog{}
+	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "conversation-file-answer-role"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	asker := model.Actor{Kind: "session", ID: "session-asker"}
+	var fileID string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text
+	`, asker.ID).Scan(&fileID); err != nil {
+		t.Fatalf("create the conversation's file: %v", err)
+	}
+	const question = "Which photo goes on the cover?"
+	var askID string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into asks (artifact_id, author, question) values ($1::uuid, '{"kind":"session","id":"session-asker"}', $2)
+		returning id::text
+	`, fileID, question).Scan(&askID); err != nil {
+		t.Fatalf("create the file's ask: %v", err)
+	}
+	seedFollower(t, rig.database, askID, asker.ID)
+	appendEvent(t, rig.database, rig.broker, model.Event{
+		ArtifactID: new(fileID), Type: "ask.opened", Actor: asker,
+		Payload: model.NewAskEventPayload(model.Ask{
+			ID: askID, ArtifactID: new(fileID), Author: asker, Question: question, State: "open",
+		}, model.ReferenceChanges{}, ""),
+	})
+	answerAs(t, answerRoute(t, rig.database, rig.broker), askID, "alice",
+		"The second one. [@Reviewer](dispatch://role/"+role+") takes it from here.")
+	event := answeredEvent(t, rig.database, askID)
+
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	if lane := keptLane(t, rig.client, role); len(lane) != 1 || envelopeOf(t, lane[0]).SourceEventID != fmt.Sprint(event) {
+		t.Fatalf("role %s's kept lane holds %d copies, want the answer's one", role, len(lane))
+	}
+	expireToTheBound(t, rig, outbox, role, event)
+	endWindows(t, rig.database, role)
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	var record int64
+	var recordIssue, recordFile *string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select id, issue_key, artifact_id::text from events where type = $1 and (payload ->> 'event_id')::bigint = $2
+	`, model.RoleUndeliveredEventType, event).Scan(&record, &recordIssue, &recordFile); err != nil {
+		t.Fatalf("read event %d's role.undelivered record: %v", event, err)
+	}
+	if recordIssue != nil || recordFile == nil || *recordFile != fileID {
+		t.Fatalf("event %d's role.undelivered record is on issue %v, file %v; want the file %s alone", event, recordIssue, recordFile, fileID)
+	}
+	if last := expiryRows(t, rig.database, event, role); len(last) != maxRoleKeeps || last[len(last)-1].outcome == nil || *last[len(last)-1].outcome != expiryUndelivered {
+		t.Fatalf("the outbox recorded expiries %+v of event %d, want %d ending %s", last, event, maxRoleKeeps, expiryUndelivered)
+	}
+	var notes, messages int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select (select count(*) from outbox_role_undelivered_notes),
+		       (select count(*) from messages where author ->> 'kind' = 'system')
+	`).Scan(&notes, &messages); err != nil {
+		t.Fatalf("count the notes and system messages: %v", err)
+	}
+	if notes != 0 || messages != 0 {
+		t.Fatalf("the outbox wrote %d notes and %d system messages, want none", notes, messages)
+	}
+	if logged := logs.Lines("is of neither an issue nor an issue's document"); logged != "" {
+		t.Fatalf("the outbox logged the conversation file's event at Error:\n%s", logged)
+	}
+	notice := logs.Lines("is of a document on no issue")
+	for _, want := range []string{"level=INFO", fmt.Sprintf("event_id=%d", event), "role=" + role, "document_id=" + fileID} {
+		if !strings.Contains(notice, want) {
+			t.Fatalf("the outbox's line about the conversation file's event does not say %q:\n%s", want, notice)
+		}
+	}
+
+	outbox.scan(ctx, unfenced{})
+	var published bool
+	if err := rig.database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, record).Scan(&published); err != nil {
+		t.Fatalf("read whether role.undelivered record %d is published: %v", record, err)
+	}
+	if !published {
+		t.Fatalf("role.undelivered record %d on the conversation's file is unpublished after a scan", record)
 	}
 }
