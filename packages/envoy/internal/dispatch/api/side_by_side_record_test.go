@@ -111,7 +111,7 @@ func TestSideBySideRecord(t *testing.T) {
 		record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount, Reason: unsent[mount]})
 	}
 	if len(sent) > 0 || len(steps) > 0 {
-		recordSideBySideWorld(t, dir, building, sent, steps, requests, &record)
+		recordSideBySideWorld(t, dir, building, selection, sent, steps, requests, &record)
 	}
 	sideBySideKeys.Lock()
 	for id, key := range sideBySideKeys.byID {
@@ -129,7 +129,7 @@ func TestSideBySideRecord(t *testing.T) {
 }
 
 // recordSideBySideWorld builds the world and runs the drives of its mounts and then its tour steps.
-func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, sent []callerMount, steps map[string][]tourStep,
+func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, selection sidebyside.Selection, sent []callerMount, steps map[string][]tourStep,
 	requests map[string]callerRequest, record *sidebyside.Record) {
 	t.Helper()
 	create := func(name string) *os.File {
@@ -160,6 +160,13 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 			answers := rec.callers(t, world, mount, requests[mount.name()])
 			if building.generates() {
 				rec.generate(t, world, mount, requests[mount.name()], answers)
+			}
+			if plan := selection.Plan; plan != nil && building.mixes() {
+				for _, route := range plan.Routes {
+					if route.Name() == mount.name() {
+						rec.mix(t, world, mount, requests[mount.name()], route, answers)
+					}
+				}
 			}
 		}) {
 			record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount.name(),

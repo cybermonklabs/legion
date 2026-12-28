@@ -151,6 +151,8 @@ type Selection struct {
 	Form   int      `json:"form"`
 	World  string   `json:"world"`
 	Mounts []string `json:"mounts"`
+	// Plan is the plan the recorder sends requests of, or nil.
+	Plan *Plan `json:"plan,omitempty"`
 }
 
 // Request is one line of RequestsFile: one request the recorder's own server served, as a drive

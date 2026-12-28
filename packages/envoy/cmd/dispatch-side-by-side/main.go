@@ -18,7 +18,13 @@
 // Usage:
 //
 //	go build -o <file> ./cmd/dispatch-side-by-side && <file> --base <checkout> --head <checkout> --out <dir>
-//		[--database-url <url>] [--subject <file>] [--route '<METHOD> <pattern>']...
+//		[--database-url <url>] [--subject <file>] [--plan <file>] [--route '<METHOD> <pattern>']...
+//	<file> plan --mix <file> --out <plan> [--checkout <checkout>]
+//
+// The plan step makes a plan out of a request mix (INFRA-7159's mix-*.json of schema 1), which holds
+// production's path values: it runs where the mix may lie, and the plan holds the shares alone, so
+// that a run elsewhere may read it. With --plan the recorder also sends each route of the plan 20
+// requests in those shares.
 //
 // The run sends every route a drive holds. --subject names a JSON file of the subject a pull request
 // moves, {"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...]}: the
@@ -56,7 +62,7 @@ import (
 )
 
 type options struct {
-	base, head, out, databaseURL, subject string
+	base, head, out, databaseURL, subject, plan string
 	routes                                []string
 	recordBound, bootBound                time.Duration
 }
@@ -66,6 +72,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "plan" {
+		return planMain(args[1:], stdout, stderr)
+	}
 	flags := flag.NewFlagSet("dispatch-side-by-side", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var opts options
@@ -75,6 +84,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.out, "out", "", "the directory the run writes its logs, its record and its report to")
 	flags.StringVar(&opts.databaseURL, "database-url", os.Getenv("DISPATCH_TEST_DATABASE_URL"), "a Postgres server's URL whose login may create databases")
 	flags.StringVar(&opts.subject, "subject", "", "a JSON file of the subject's name, routes and tables, to which the report's lists of what it did not cover keep")
+	flags.StringVar(&opts.plan, "plan", "", "the plan of a request mix (the plan step's), whose requests the recorder also sends")
 	flags.Var(&routes, "route", "'<METHOD> <pattern>' of the routes the run sends, a filter for debugging; repeat it")
 	flags.DurationVar(&opts.recordBound, "record-bound", 30*time.Minute, "the longest the base's binary may take to make a world and to record its drives")
 	flags.DurationVar(&opts.bootBound, "boot-bound", 30*time.Minute, "the longest each side's binary may take to serve a world")
@@ -177,7 +187,14 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		}
 	}
 	of.filter = opts.routes
+	given, err := readPlan(opts.plan)
+	if err != nil {
+		return report{}, err
+	}
 	selection := sidebyside.Selection{Form: sidebyside.Form}
+	if given != nil {
+		selection.Plan = &given.plan
+	}
 	for _, mount := range selected {
 		selection.Mounts = append(selection.Mounts, mount.Name())
 	}

@@ -247,16 +247,6 @@ func (r kindReport) sections(line func(format string, args ...any)) {
 		line("| %s | %d | %d | %d |", total.Kind, total.Requests, total.Routes, total.Setups)
 	}
 	line("")
-	line("## Requests by route and kind (%d routes)", len(r.RouteKinds))
-	line("")
-	for _, sent := range r.RouteKinds {
-		var counts []string
-		for _, kind := range slices.Sorted(maps.Keys(sent.Kinds)) {
-			counts = append(counts, fmt.Sprintf("%s %d", kind, sent.Kinds[kind]))
-		}
-		line("- %s: %s", sent.Route, strings.Join(counts, "; "))
-	}
-	line("")
 	line("## Kinds of request a route was not sent (%d)", len(r.Unmade))
 	line("")
 	for _, missing := range r.Unmade {
@@ -273,6 +263,20 @@ func (r kindReport) sections(line func(format string, args ...any)) {
 		line("- %s: %s: %s", missing.Refusal, missing.Why, routesSaid(missing.Routes))
 	}
 	line("")
+}
+
+// byRoute writes the count of each kind for each route, the summary's longest part.
+func (r kindReport) byRoute(line func(format string, args ...any)) {
+	line("")
+	line("## Requests by route and kind (%d routes)", len(r.RouteKinds))
+	line("")
+	for _, sent := range r.RouteKinds {
+		var counts []string
+		for _, kind := range slices.Sorted(maps.Keys(sent.Kinds)) {
+			counts = append(counts, fmt.Sprintf("%s %d", kind, sent.Kinds[kind]))
+		}
+		line("- %s: %s", sent.Route, strings.Join(counts, "; "))
+	}
 }
 
 // shownRoutes is how many routes a line of the summary names; report.json names each.
