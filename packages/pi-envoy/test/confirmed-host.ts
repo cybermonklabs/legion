@@ -299,6 +299,7 @@ export interface RecordedHostOptions {
   readonly leaving?: Promise<void>;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
+  readonly sendUserInput?: PiApi["sendUserInput"];
 }
 
 interface QueuedInput {
@@ -525,7 +526,7 @@ export async function bootRecordedHost(
     },
     getCommands: () => [],
     sendMessage,
-    sendUserInput,
+    sendUserInput: options.sendUserInput ?? sendUserInput,
     get sendMessageConfirmed() {
       return started && confirms ? sendMessageConfirmed : undefined;
     },

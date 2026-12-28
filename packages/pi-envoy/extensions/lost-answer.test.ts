@@ -13,10 +13,12 @@ import {
 } from "@legion/envoy-client/test/direct-reply-stand-in";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { commentFrame } from "@legion/pi-shared/test/comment-frames";
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
 import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
+import { bootRecordedHost, ConfirmedJournal, personMail } from "../test/confirmed-host";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import {
   onPassClock,
@@ -671,7 +673,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
   );
 
   test(
-    "a session that closed stops the tries of its answer, is told nothing, and nothing is kept for it",
+    "the session that is open is told nothing of another session's answer, which is sent until Dispatch stores it",
     inRow(async () => {
       const standIn = directReplyStandIn(() => "older build");
       const session = await boot("lost-answer-closed", standIn);
@@ -684,9 +686,13 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
           { ...sessionContext("ses_after"), hasPendingMessages: () => false, isIdle: () => true }
         );
         await clock.steps(2 * MINUTE, 1_000);
+        const tried = standIn.tries.length;
+        expect(tried).toBeGreaterThan(ROUTE_TRIES);
 
-        expect(standIn.tries).toHaveLength(1);
-
+        standIn.answers = () => "stored";
+        await clock.steps(4 * MINUTE, 1_000);
+        expect(standIn.tries).toHaveLength(tried + 1);
+        expect(standIn.tries.at(-1)?.body).toBe(ANSWER);
         expect(notices(session)).toEqual([]);
         expect(
           session.fixture.entries.filter(({ customType }) => customType === REPLAY_NOTICE_ENTRY)
@@ -737,4 +743,162 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
       });
     })
   );
+});
+
+const DOWN = { status: 503, code: "UNAVAILABLE" } as const;
+const FORBIDDEN = { status: 403, code: "REPLY_FORBIDDEN" } as const;
+
+async function hostWithNoReply(label: string) {
+  const dispatch = new RecordedDispatch();
+  dispatch.refusesReplies = DOWN;
+  const left = new ConfirmedJournal();
+  const other = new ConfirmedJournal([], "ses_other");
+  const runs: string[] = [];
+  const host = await bootRecordedHost(label, left, {
+    cwd: makeHome(),
+    dispatch,
+    runEphemeralTurn: async () => {
+      runs.push("side question");
+      return { replyText: ANSWER };
+    },
+    sendUserInput: async () => {
+      runs.push("command");
+      return { handled: "command", output: OUTCOME };
+    },
+  });
+  const leave = async (clock: PassClock, raw: string): Promise<void> => {
+    const inbox = host.relay(1, raw);
+    await clock.wait("the answer's first try", () => dispatch.refusedReplies.length > 0);
+    await clock.stepping("the session's leaving", host.switchTo(other, "new"), MINUTE);
+    expect(host.settled(inbox)).toEqual(["nak"]);
+    await clock.steps(2 * MINUTE, 1_000);
+  };
+  const comeBack = async (clock: PassClock, raw: string) => {
+    const back = left.reopened();
+    await clock.stepping("the session's return", host.switchTo(back, "resume"), MINUTE);
+    const inbox = host.relay(1, raw, { delivered: 2 });
+    const settled = (): Promise<void> =>
+      clock.steppingUntil(
+        "the second delivery's end",
+        () => host.settled(inbox).length > 0,
+        5 * MINUTE,
+        1_000
+      );
+    return { back, inbox, settled };
+  };
+  return { comeBack, dispatch, host, leave, other, runs };
+}
+
+describe("an answer that waits belongs to its session, not to the time that the session is open", () => {
+  for (const { name, label, mail, said, outcome, ran } of [
+    {
+      name: "a side question's answer",
+      label: "question",
+      mail: { mode: "btw", body: QUESTION },
+      said: { body: ANSWER },
+      outcome: "answered-side-question",
+      ran: ["side question"],
+    },
+    {
+      name: "a slash command's outcome",
+      label: "slash",
+      mail: { body: COMMAND },
+      said: { body: OUTCOME, command_outcome: "ran" },
+      outcome: "answered-command",
+      ran: ["command"],
+    },
+    {
+      name: "a shell command's report",
+      label: "shell",
+      mail: { body: "!echo one" },
+      said: { body: expect.stringContaining("one"), command_outcome: "ran" },
+      outcome: "answered-command",
+      ran: [],
+    },
+  ] as const) {
+    for (const stored of ["while it is away", "after it came back"] as const) {
+      test(
+        `${name} waits when its session is left, and Dispatch gets it once, ${stored}`,
+        inRow(async () => {
+          const { comeBack, dispatch, host, leave, runs } = await hostWithNoReply(
+            `left-${label}-${stored.replaceAll(" ", "-")}`
+          );
+          const raw = personMail(mail);
+
+          await onPassClock(async (clock) => {
+            await leave(clock, raw);
+            if (stored === "while it is away") {
+              dispatch.refusesReplies = undefined;
+              await clock.steppingUntil(
+                "the answer at Dispatch",
+                () => dispatch.replies.length > 0,
+                5 * MINUTE,
+                1_000
+              );
+            }
+            const { back, inbox, settled } = await comeBack(clock, raw);
+            if (stored === "after it came back") {
+              await clock.steps(MINUTE, 1_000);
+              expect(host.settled(inbox)).toEqual([]);
+              dispatch.refusesReplies = undefined;
+            }
+            await settled();
+            await clock.steps(2 * MINUTE, 1_000);
+
+            expect(host.settled(inbox)).toEqual(["done"]);
+            expect(dispatch.replies.map(({ body }) => body)).toEqual([
+              expect.objectContaining(said),
+            ]);
+            expect(runs).toEqual([...ran]);
+            expect(completionsIn(back.rows).map((saved) => saved.outcome.kind)).toEqual([outcome]);
+            expect(host.shown(QUESTION)).toEqual([]);
+          });
+        })
+      );
+    }
+  }
+
+  for (const { name, label, mail, said } of [
+    {
+      name: "a side question's answer",
+      label: "question",
+      mail: { mode: "btw", body: QUESTION },
+      said: ANSWER,
+    },
+    { name: "a slash command's outcome", label: "slash", mail: { body: COMMAND }, said: OUTCOME },
+  ] as const) {
+    test(
+      `${name} that Dispatch refuses for good while its session is left is told in that session alone, once it is back, and then recorded`,
+      inRow(async () => {
+        const { comeBack, dispatch, host, leave, other } = await hostWithNoReply(
+          `left-refused-${label}`
+        );
+        const raw = personMail(mail);
+        const told = () => host.shown("did not store");
+
+        await onPassClock(async (clock) => {
+          await leave(clock, raw);
+          dispatch.refusesReplies = FORBIDDEN;
+          await clock.steppingUntil(
+            "the refusal",
+            () => dispatch.refusedReplies.some(({ code }) => code === FORBIDDEN.code),
+            5 * MINUTE,
+            1_000
+          );
+          await clock.steps(MINUTE, 1_000);
+          expect(told()).toEqual([]);
+
+          const { back, inbox, settled } = await comeBack(clock, raw);
+          await settled();
+          await clock.steps(MINUTE, 1_000);
+
+          expect(host.settled(inbox)).toEqual(["done"]);
+          expect(told()).toHaveLength(1);
+          expect(told()[0]?.content).toContain(said);
+          expect(other.cards("did not store")).toEqual([]);
+          expect(completionsIn(back.rows).map((saved) => saved.outcome.kind)).toEqual(["failed"]);
+        });
+      })
+    );
+  }
 });

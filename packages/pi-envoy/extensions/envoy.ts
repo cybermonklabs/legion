@@ -1236,7 +1236,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     later
   );
   const controllerRequestsPart = installControllerRequests(
-    { ...setup, ...inboundDialPart, ...dispatchReplyPart },
+    { ...setup, ...inboundDialPart, ...dispatchReplyPart, ...personTurnsPart },
     later
   );
   const deliveryPart = installDelivery(
@@ -1298,6 +1298,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...sessionRestorePart,
       ...dispatchSessionPart,
       ...inboundDialPart,
+      ...dispatchReplyPart,
       ...unwrittenFramesPart,
       ...deliveryPart,
       ...agentStreamPublishersPart,
@@ -2049,6 +2050,24 @@ function installDispatchReply(
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
   });
 
+  const stopping = new AbortController();
+  const sessionsAwaited = new Map<string, PromiseWithResolvers<void>>();
+  const untilOpen = async (session: string): Promise<void> => {
+    while (!sessionOpen(session)) {
+      stopping.signal.throwIfAborted();
+      const back = sessionsAwaited.get(session) ?? Promise.withResolvers<void>();
+      sessionsAwaited.set(session, back);
+      await back.promise;
+    }
+  };
+  const sessionBack = (session: string): void => {
+    sessionsAwaited.get(session)?.resolve();
+    sessionsAwaited.delete(session);
+  };
+  const stopAnswers = (): void => {
+    stopping.abort(new Error("the process is stopping"));
+    for (const session of [...sessionsAwaited.keys()]) sessionBack(session);
+  };
   const sendAnswer = (
     delivery: DispatchDelivery,
     session: string,
@@ -2058,8 +2077,9 @@ function installDispatchReply(
       delivery,
       result,
       post: (client) => postReply(delivery, result, session, client),
-      signal: relayOf({ vars, session })?.closing.signal ?? AbortSignal.abort(),
-      tell: ({ id, text }) => {
+      signal: stopping.signal,
+      tell: async ({ id, text, beforeRecord }) => {
+        if (beforeRecord) await untilOpen(session);
         if (vars.shuttingDown || !sessionOpen(session)) {
           throw new Error("the session that Dispatch's refusal concerns is closed");
         }
@@ -2070,7 +2090,7 @@ function installDispatchReply(
       log: (line) => logger.warn(`envoy: ${line}`),
     });
 
-  return { postDispatchReply, sendAnswer, typedPictures };
+  return { postDispatchReply, sendAnswer, sessionBack, stopAnswers, typedPictures };
 }
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
@@ -2441,18 +2461,25 @@ function installPersonTurns(
     return failedOutcome(messageFor(end.error));
   };
 
-  const answeringCommands = new Map<string, Promise<HandledOutcome>>();
-  const commandAnswerKey = (address: CommandAddress): string =>
+  const answers = new Map<string, Promise<HandledOutcome>>();
+  const answerKey = (address: CommandAddress): string =>
     `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
-  const answerCommand = (
+  const answerOnce = (
     address: CommandAddress,
     post: () => Promise<HandledOutcome>
   ): Promise<HandledOutcome> => {
-    const key = commandAnswerKey(address);
-    const existing = answeringCommands.get(key);
+    const key = answerKey(address);
+    const existing = answers.get(key);
     if (existing !== undefined) return existing;
-    const answer = underWay(address.session_id, post).finally(() => answeringCommands.delete(key));
-    answeringCommands.set(key, answer);
+    const owner = relayOf({ vars, session: address.session_id });
+    const answer = underWay(address.session_id, post);
+    answers.set(key, answer);
+    const forget = (): void => {
+      answers.delete(key);
+    };
+    answer.then(() => {
+      if (owner !== undefined && relayOpen(owner)) forget();
+    }, forget);
     return answer;
   };
 
@@ -2462,7 +2489,7 @@ function installPersonTurns(
     body: string,
     outcome: DeliveryReplyArgs["command_outcome"]
   ): Promise<HandledOutcome> =>
-    answerCommand(address, async () => {
+    answerOnce(address, async () => {
       typedPictures.withdraw(address.message_id);
       const failed = await sendCommandOutcome(
         delivery,
@@ -2525,7 +2552,7 @@ function installPersonTurns(
       void refuseReturnedCommand(delivery, address, SHELL_COMMAND_LATE_REPLY);
       return;
     }
-    const scoped = commandAnswerKey(address);
+    const scoped = answerKey(address);
     holdSession(address.session_id);
     const timer = setTimeout(
       () => {
@@ -2571,7 +2598,7 @@ function installPersonTurns(
     const { messageId, body: line } = turn;
     typedPictures.withdraw(messageId);
     const address = { session_id: session, message_id: messageId, attempt: delivery.attempt };
-    return await answerCommand(address, async () => {
+    return await answerOnce(address, async () => {
       const closed = (): string | undefined =>
         vars.shuttingDown
           ? shellCommandShutdownReport(line)
@@ -2738,9 +2765,32 @@ function installPersonTurns(
         });
         return;
       }
-      let failed: HandledOutcome | undefined;
+      const address = {
+        session_id: replySessionID,
+        message_id: delivery.id,
+        attempt: delivery.attempt,
+      };
+      let outcome: HandledOutcome;
       try {
-        failed = await sendCommandOutcome(delivery, replySessionID, reply);
+        if (submitted) {
+          await sendCommandOutcome(delivery, replySessionID, reply);
+          return;
+        }
+        outcome = await answerOnce(address, async () => {
+          const failed = await sendCommandOutcome(delivery, replySessionID, reply);
+          if (failed !== undefined) return failed;
+          const said = reply.body ?? "Oh My Pi did not run the input";
+          if (!command) return failedOutcome(said);
+          if (reply.command_outcome === "refused") return refusedOutcome(said);
+          return {
+            kind: "answered-command",
+            shown: false,
+            answer: {
+              ...owner.records.answered(delivery),
+              commandOutcome: reply.command_outcome === "ran" ? "completed" : "not-known",
+            },
+          };
+        });
       } catch (error) {
         logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
           attempt: delivery.attempt,
@@ -2750,24 +2800,7 @@ function installPersonTurns(
         if (!submitted) unwritten.releaseTurn(turn.messageId);
         return;
       }
-      if (submitted) return;
-      const said = reply.body ?? "Oh My Pi did not run the input";
-      await unwritten.turnEnded(
-        turn.messageId,
-        failed ??
-          (!command
-            ? failedOutcome(said)
-            : reply.command_outcome === "refused"
-              ? refusedOutcome(said)
-              : {
-                  kind: "answered-command",
-                  shown: false,
-                  answer: {
-                    ...owner.records.answered(delivery),
-                    commandOutcome: reply.command_outcome === "ran" ? "completed" : "not-known",
-                  },
-                })
-      );
+      await unwritten.turnEnded(turn.messageId, outcome);
     });
   };
 
@@ -3043,7 +3076,7 @@ function installPersonTurns(
       answer: owner.records.answered(delivery),
     };
     try {
-      const answering = answeringCommands.get(commandAnswerKey(address));
+      const answering = answers.get(answerKey(address));
       if (answering !== undefined) return await answering;
       const older = olderReceiptOf(address);
       if (older?.state === "answered") return answered;
@@ -3055,7 +3088,7 @@ function installPersonTurns(
         shown === undefined ? undefined : stopOutcome(shown, owner.sessionID, delivery);
       if (stopped !== undefined) return stopped;
       if (shown?.delivery.reply_id != null) return answered;
-      return await answerCommand(
+      return await answerOnce(
         address,
         async () =>
           (await sendCommandOutcome(delivery, owner.sessionID, {
@@ -3080,8 +3113,9 @@ function installPersonTurns(
     btwEvents,
     noteBtw,
     runningShellCommands,
-    answeringCommands,
-    commandAnswerKey,
+    answers,
+    answerKey,
+    answerOnce,
     refuseCommand,
     sendCommandOutcome,
     returnedCommandReplies,
@@ -3110,10 +3144,13 @@ function installPersonTurns(
 type PersonTurnsPart = ReturnType<typeof installPersonTurns>;
 
 function installControllerRequests(
-  scope: EnvoyExtensionSetup & InboundDialPart & DispatchReplyPart,
+  scope: EnvoyExtensionSetup &
+    InboundDialPart &
+    DispatchReplyPart &
+    Pick<PersonTurnsPart, "answerOnce">,
   later: EnvoyExtensionLater
 ) {
-  const { logger, publishedInterface, underWay, sendAnswer } = scope;
+  const { logger, publishedInterface, underWay, sendAnswer, answerOnce } = scope;
   const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
   const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
     later.closedRelayRefusal(...args);
@@ -3138,7 +3175,17 @@ function installControllerRequests(
       return sendAgain("other");
     };
     const refuse = (error: string): undefined => {
-      refuseOffWorker({ sendAnswer, underWay, logger, owner, relayed, claim, delivery, error });
+      refuseOffWorker({
+        answerOnce,
+        sendAnswer,
+        underWay,
+        logger,
+        owner,
+        relayed,
+        claim,
+        delivery,
+        error,
+      });
       return undefined;
     };
     if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
@@ -3421,8 +3468,9 @@ function* acceptPersonTurn(
     Pick<DispatchReplyPart, "sendAnswer"> &
     Pick<
       PersonTurnsPart,
-      | "answeringCommands"
-      | "commandAnswerKey"
+      | "answers"
+      | "answerKey"
+      | "answerOnce"
       | "refuseCommand"
       | "holdCommand"
       | "shellTimeLeft"
@@ -3459,8 +3507,9 @@ function* acceptPersonTurn(
     acceptingDispatchAttempts,
     underWay,
     sendAnswer,
-    answeringCommands,
-    commandAnswerKey,
+    answers,
+    answerKey,
+    answerOnce,
     refuseCommand,
     holdCommand,
     shellTimeLeft,
@@ -3493,7 +3542,7 @@ function* acceptPersonTurn(
     const { address } = held;
     const { delivery } = rendered;
     const key = handledAttemptKey(address.message_id, address.attempt);
-    const scoped = commandAnswerKey(address);
+    const scoped = answerKey(address);
     const canWithdraw = typeof vars.activeSessionContext?.withdrawQueued === "function";
     const endAsStopped = (stopped: StopOutcome): void => {
       releaseWaitingHandoff({ owner, claim });
@@ -3515,7 +3564,7 @@ function* acceptPersonTurn(
     };
     const inFlight = acceptingDispatchAttempts.get(scoped);
     if (inFlight !== undefined) yield* awaited(inFlight);
-    const answering = answeringCommands.get(scoped);
+    const answering = answers.get(scoped);
     if (answering !== undefined) {
       finishCommand(answering);
       return undefined;
@@ -3538,7 +3587,7 @@ function* acceptPersonTurn(
       const body = queued?.command ?? taken ?? delivery.body;
       const kind = commandKind(body);
       if (kind !== undefined) {
-        const replying = answeringCommands.get(scoped);
+        const replying = answers.get(scoped);
         cancelReturnedShell(scoped);
         if (replying !== undefined) {
           finishCommand(replying);
@@ -3591,6 +3640,7 @@ function* acceptPersonTurn(
         if (pendingInputCount({ owner }) >= AGENT_STREAM_LIMITS.withdrawnMessages) {
           const error = `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
           refuseOffWorker({
+            answerOnce,
             sendAnswer,
             underWay,
             logger,
@@ -3642,22 +3692,26 @@ function* acceptPersonTurn(
 }
 
 function dispatchRefusalFor(
-  scope: Pick<DispatchReplyPart, "sendAnswer"> & {
-    readonly claim: FrameClaim;
-    readonly session: string;
-  }
+  scope: Pick<DispatchReplyPart, "sendAnswer"> &
+    Pick<PersonTurnsPart, "answerOnce"> & {
+      readonly claim: FrameClaim;
+      readonly session: string;
+    }
 ): (delivery: DispatchDelivery, error: string) => Promise<void> {
-  const { sendAnswer, claim, session } = scope;
+  const { answerOnce, sendAnswer, claim, session } = scope;
   return async (delivery: DispatchDelivery, error: string): Promise<void> => {
-    const end = await sendAnswer(delivery, session, { error });
-    void claim.settle(
-      end.kind === "refused" ? failedOutcome(messageFor(end.error)) : refusedOutcome(error)
-    );
+    const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+    const outcome = await answerOnce(address, async () => {
+      const end = await sendAnswer(delivery, session, { error });
+      return end.kind === "refused" ? failedOutcome(messageFor(end.error)) : refusedOutcome(error);
+    });
+    void claim.settle(outcome);
   };
 }
 
 function refuseOffWorker(
   scope: Pick<DispatchReplyPart, "sendAnswer"> &
+    Pick<PersonTurnsPart, "answerOnce"> &
     Pick<InboundDialPart, "underWay"> & {
       readonly logger: EnvoyExtensionSetup["logger"];
       readonly owner: Relay;
@@ -3667,11 +3721,12 @@ function refuseOffWorker(
       readonly error: string;
     }
 ): void {
-  const { sendAnswer, underWay, logger, owner, relayed, claim, delivery, error } = scope;
+  const { answerOnce, sendAnswer, underWay, logger, owner, relayed, claim, delivery, error } =
+    scope;
   const session = owner.sessionID;
   releaseWaitingHandoff({ owner, claim });
   relayed.release();
-  const refuse = dispatchRefusalFor({ sendAnswer, claim, session });
+  const refuse = dispatchRefusalFor({ answerOnce, sendAnswer, claim, session });
   void underWay(session, () => refuse(delivery, error)).catch((failure: unknown) => {
     logger.warn("envoy: the refusal of a person's message did not reach Dispatch", {
       error: messageFor(failure),
@@ -3772,39 +3827,44 @@ function showLateBtw(
 }
 
 function startBtwSideTurn(
-  scope: Pick<DispatchReplyPart, "sendAnswer"> & {
-    readonly vars: EnvoyExtensionState;
-    readonly owner: Relay;
-    readonly claim: RelayDeliveryClaim;
-    readonly session: string;
-    readonly delivery: DispatchDelivery;
-    readonly offWorker: (work: () => Promise<void>) => void;
-    readonly refuse: (delivery: DispatchDelivery, error: string) => Promise<void>;
-  }
+  scope: Pick<DispatchReplyPart, "sendAnswer"> &
+    Pick<PersonTurnsPart, "answerOnce"> & {
+      readonly vars: EnvoyExtensionState;
+      readonly owner: Relay;
+      readonly claim: RelayDeliveryClaim;
+      readonly session: string;
+      readonly delivery: DispatchDelivery;
+      readonly offWorker: (work: () => Promise<void>) => void;
+      readonly refuse: (delivery: DispatchDelivery, error: string) => Promise<void>;
+    }
 ): void {
-  const { sendAnswer, vars, owner, claim, session, delivery, offWorker, refuse } = scope;
+  const { answerOnce, sendAnswer, vars, owner, claim, session, delivery, offWorker, refuse } =
+    scope;
   const answer = sideTurn(vars.activeSessionContext);
   if (answer === undefined) {
     offWorker(() => refuse(delivery, "This OMP host does not support BTW delivery"));
   } else {
     offWorker(async () => {
-      let said: string;
-      try {
-        said = (await answer({ prompt: delivery.body })).replyText;
-      } catch (error) {
-        await refuse(delivery, messageFor(error));
-        return;
-      }
-      const end = await sendAnswer(delivery, session, { body: said });
-      void claim.settle(
-        end.kind === "refused"
-          ? failedOutcome(messageFor(end.error))
-          : {
-              kind: "answered-side-question",
-              shown: true,
-              answer: owner.records.answered(delivery),
-            }
-      );
+      const address = {
+        session_id: session,
+        message_id: delivery.id,
+        attempt: delivery.attempt,
+      };
+      const outcome = await answerOnce(address, async () => {
+        const result = await answer({ prompt: delivery.body }).then(
+          ({ replyText }) => ({ body: replyText }),
+          (error: unknown) => ({ error: messageFor(error) })
+        );
+        const end = await sendAnswer(delivery, session, result);
+        if (end.kind === "refused") return failedOutcome(messageFor(end.error));
+        if ("error" in result) return refusedOutcome(result.error);
+        return {
+          kind: "answered-side-question",
+          shown: true,
+          answer: owner.records.answered(delivery),
+        };
+      });
+      void claim.settle(outcome);
     });
   }
 }
@@ -4021,14 +4081,16 @@ function installDelivery(
     underWay,
     postDispatchReply,
     sendAnswer,
+    stopAnswers,
     sendCommandOutcome,
     cardNotShown,
     unwritten,
     sendNotice,
     btwEvents,
     noteBtw,
-    answeringCommands,
-    commandAnswerKey,
+    answers,
+    answerKey,
+    answerOnce,
     refuseCommand,
     shellTimeLeft,
     cancelReturnedShell,
@@ -4303,8 +4365,9 @@ function installDelivery(
         acceptingDispatchAttempts,
         underWay,
         sendAnswer,
-        answeringCommands,
-        commandAnswerKey,
+        answers,
+        answerKey,
+        answerOnce,
         refuseCommand,
         holdCommand,
         shellTimeLeft,
@@ -4438,7 +4501,7 @@ function installDelivery(
       }
       return unwritten.sendCard(session, content, deliverAs, identity, claim, rendered.delivery);
     };
-    const refuse = dispatchRefusalFor({ sendAnswer, claim, session });
+    const refuse = dispatchRefusalFor({ answerOnce, sendAnswer, claim, session });
     const offWorker = (work: () => Promise<void>): void => {
       void underWay(session, work).catch((error: unknown) => {
         logger.warn(`envoy: failed to deliver envelope ${envelope?.event_id ?? "unknown"}`, {
@@ -4484,7 +4547,16 @@ function installDelivery(
         refusedDispatchDelivery({ logger, publishedInterface, rendered, claim, offWorker, refuse })
       )
         return;
-      if (rendered.delivery?.mode === "btw" && relayed.late === true) {
+      const isAnswering =
+        rendered.delivery !== undefined &&
+        answers.has(
+          answerKey({
+            session_id: session,
+            message_id: rendered.delivery.id,
+            attempt: rendered.delivery.attempt,
+          })
+        );
+      if (rendered.delivery?.mode === "btw" && relayed.late === true && !isAnswering) {
         if (relayOpen(owner) && (await sideQuestionAnswered(session, rendered.delivery))) {
           void claim.settle({
             kind: "answered-side-question",
@@ -4499,6 +4571,7 @@ function installDelivery(
         owner.waitingHandoffs.delete(claim);
         const delivery = rendered.delivery;
         startBtwSideTurn({
+          answerOnce,
           sendAnswer,
           vars,
           owner,
@@ -5255,6 +5328,7 @@ function installDelivery(
   };
 
   const closeRelay = (): void => {
+    if (vars.shuttingDown) stopAnswers();
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
@@ -7237,6 +7311,7 @@ function installReconcile(
     SessionRestorePart &
     DispatchSessionPart &
     InboundDialPart &
+    DispatchReplyPart &
     UnwrittenFramesPart &
     DeliveryPart &
     AgentStreamPublishersPart &
@@ -7260,6 +7335,7 @@ function installReconcile(
     restoreLocalSessionState,
     bindDispatchSession,
     heldSessions,
+    sessionBack,
     unwritten,
     followed,
     pendingSubagentRemovals,
@@ -7852,6 +7928,7 @@ function installReconcile(
       void records.confirmLateRows().catch(() => undefined);
       void vars.relay.tellUntold();
     }
+    sessionBack(host);
     let inboundFailure: unknown;
     const visit = registrations.visit();
     const opening = inbound && registrationState.inboundOpenVisit() !== visit;

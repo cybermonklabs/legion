@@ -66,7 +66,9 @@ claude-envoy is the same design for Claude Code.
   This build decides nothing by its own mark.
 
 - A Stop's notice that Dispatch did not take and did not refuse for good stays owed, and is sent again at a later heartbeat.
-  The answer to a side question, a refusal of a message and a command's outcome are sent again by `sendDispatchAnswer` (`packages/envoy-client/ARCHITECTURE.md`) until the relay closes, and then the frame goes back to the stream.
+  The answer to a side question, a refusal of a message and a command's outcome are sent again by `sendDispatchAnswer` (`packages/envoy-client/ARCHITECTURE.md`) for as long as the process runs.
+  Such an answer belongs to its session, not to the time that the session is open: it is still sent while the process has another session open, and the message, which comes back once its own session is open again, joins that answer and is neither asked nor run again.
+  Where Dispatch refuses it for good meanwhile, the notice waits for its session, and the message is recorded only after the notice.
 
 - A role's topics stay registered after the role ends until the posts stored before that end have come.
   The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
