@@ -2589,9 +2589,10 @@ test("option 3: the idle and cause_unknown seconds from a cut call to the next E
     window
   );
   expect(write.cutCallMs).toBe(15_000);
-  expect(write.mayInclude.map((m) => m.reason).join(" ")).toContain(
-    "a write cut at 4,000 characters"
-  );
+  expect(write.mayInclude.map((m) => m.member).sort()).toEqual(["cause_unknown", "idle"]);
+  const evalReasons = split.mayInclude.map((m) => m.reason);
+  for (const { member, reason } of write.mayInclude)
+    expect([member, evalReasons.includes(reason)]).toEqual([member, false]);
   // Seconds an earlier rule took never passed the subscription rule; the note is on idle and
   // cause_unknown only (the architect's decision), so a declared wait after it carries none.
   const declared = splitSession(

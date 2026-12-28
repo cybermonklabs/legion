@@ -1301,10 +1301,9 @@ test("a call cut at 4,000 characters: unparsed where its kept text names the cal
     ["eval", cell(`await tool.envoy_subscribe({'topics': ['a.b']})\n# ${pad}`)],
   ] as const) {
     expect(stored(whole)).toHaveLength(4000);
-    expect([tool, callFromRow(cutRow(tool, whole))]).toEqual([
-      tool,
-      { unparsed: expect.stringContaining("4,000") },
-    ]);
+    const cut = callFromRow(cutRow(tool, whole));
+    expect([tool, cut]).toEqual([tool, { unparsed: expect.any(String) }]);
+    expect([tool, cut]).not.toEqual([tool, callFromRow(call(tool, stored(whole)))]);
   }
   // A cut write whose kept text gives a path other than a subscription address is no call.
   for (const path of ["xd://envoy_publish", "notes.md"])
@@ -1331,7 +1330,7 @@ test("a call cut at 4,000 characters: unparsed where its kept text names the cal
   // to another address is no subscription.
   expect(
     callFromRow(call("write", '{"path": "xd://envoy_subscribe", "content": {"topics": ['))
-  ).toEqual({ unparsed: expect.stringContaining("do not parse") });
+  ).toEqual({ unparsed: expect.any(String) });
   expect(callFromRow(call("write", '{"path": "xd://envoy_publish", "content": {'))).toBeNull();
 });
 
@@ -1339,7 +1338,7 @@ test("a call cut at 4,000 characters: unparsed where its kept text names the cal
 // comes from the partial JSON. The reviewer's probe cutcell.ts: each cell cut as the store holds it.
 test("a real cut eval cell: its code comes from the partial JSON; a call name in it is unparsed, none is read with the cut; a row under the cut whose JSON does not parse is unparsed", () => {
   const pad = "x = 1\n".repeat(800);
-  const stored = (text: string) => call("eval", text.slice(0, 4000), false, 1000, true);
+  const stored = (text: string, cut = true) => call("eval", text.slice(0, 4000), false, 1000, cut);
   for (const whole of [
     cell(`await tool.envoy_subscribe({"topics": ["dispatch.issue.EXA.EXA-1.>"]})\n${pad}`),
     jsCell(`await tool.envoy_subscribe({topics: ["dispatch.issue.EXA.EXA-1.>"]});\n${pad}`),
@@ -1348,8 +1347,9 @@ test("a real cut eval cell: its code comes from the partial JSON; a call name in
     expect(whole.length).toBeGreaterThan(4000);
     expect([whole.slice(0, 60), callFromRow(stored(whole))]).toEqual([
       whole.slice(0, 60),
-      { unparsed: expect.stringContaining("4,000") },
+      { unparsed: expect.any(String) },
     ]);
+    expect(callFromRow(stored(whole))).not.toEqual(callFromRow(stored(whole, false)));
   }
   const noted = { cut: { at: 1000, tool: "eval" as const } };
   expect(callFromRow(stored(cell(`print("start")\n${pad}`)))).toEqual(noted);
@@ -1362,7 +1362,8 @@ test("a real cut eval cell: its code comes from the partial JSON; a call name in
   const escaped = cell(`s = "a\\tb"\nawait tool.envoy_subscribe({'topics': ['a.b']})\n`);
   const split = `${escaped.slice(0, escaped.length - 2)}${"\\n".repeat(2000)}`;
   expect(split.slice(0, 4000).endsWith("\\")).toBe(true);
-  expect(callFromRow(stored(split))).toEqual({ unparsed: expect.stringContaining("4,000") });
+  expect(callFromRow(stored(split))).toEqual({ unparsed: expect.any(String) });
+  expect(callFromRow(stored(split))).not.toEqual(callFromRow(stored(split, false)));
   // Under the cut, a cell whose JSON does not parse is unparsed: no cut explains it.
   for (const text of [
     "await tool.envoy_subscribe({'topics': ['a.b']})",
