@@ -1541,7 +1541,7 @@ class CopyJob:
                         stop_child(self.server)
                         self.server = None
         with self.stage("clear-processes", build=name):
-            self.psql("DELETE FROM public.server_processes;")
+            self.psql("SET statement_timeout = '30s';\nDELETE FROM public.server_processes;")
         if self.cache:
             counts = self.cache.counts()
             if self.public:
