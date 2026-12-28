@@ -51,6 +51,8 @@ pub struct World {
     fresh: Cell<Option<SystemTime>>,
     /// Whether a stamp was taken that was not among those remembered.
     learned: Cell<bool>,
+    /// The answer to each [`Question::Load`], as the engine found it.
+    loads: RefCell<BTreeMap<String, Answer>>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -257,6 +259,16 @@ impl World {
             looked: RefCell::default(),
             fresh: Cell::new(None),
             learned: Cell::new(false),
+            loads: RefCell::default(),
+        }
+    }
+
+    /// Sets the answer to the load with this name ([`Question::Load`]): it is the same for the whole run, until it is set
+    /// anew.
+    pub fn set_load(&self, name: &str, answer: Answer) {
+        self.loads.borrow_mut().insert(name.to_owned(), answer);
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            looks.answers.remove(&Question::Load(name.to_owned()));
         }
     }
 
@@ -479,6 +491,7 @@ impl World {
             Question::Accepted(what) if accepts(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
+            Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
             Question::Program(name) => self.program(name),
             Question::Output(..)
             | Question::Made(())
@@ -512,7 +525,8 @@ impl World {
         | Question::Variables(())
         | Question::Arguments(())
         | Question::Accepted(_)
-        | Question::Place(_) = question
+        | Question::Place(_)
+        | Question::Load(_) = question
         {
             return Since::Same;
         }

@@ -167,6 +167,22 @@ pub enum Question {
     MayKeep(String),
     /// `{"own": ["kind", "of what"]}`: a question of the plug-in. The engine only compares its two texts.
     Own(String, String),
+    /// `{"load": "project"}`: all that the load program read ([`Reply::Plugin::load`]), with what it started. A plug-in
+    /// names it among what an answer rests on, where that answer comes from its load of the project. The engine answers it.
+    Load(String),
+}
+
+/// The program that loads the project, in the first line of the plug-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Load {
+    /// The program and its arguments. It starts in the root, with the variables of the plug-in. Its first line is that of
+    /// the plug-in, with the same name and version; then it answers `answer` requests until its input ends. It marks nothing.
+    pub command: Vec<String>,
+    /// The paths of what it reads and does not count, each with all below it, such as a directory that each run writes to.
+    /// A path is from the root, or absolute. A question of an answer that names a path there still counts.
+    #[serde(default)]
+    pub leaves_out: Vec<String>,
 }
 
 /// A question with its answer: `[question, answer]`.
@@ -329,6 +345,11 @@ pub enum Reply {
         /// An output below one of them is named `{"path": ["lib", "…"]}`, and is put back wherever the place is then.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         places: BTreeMap<String, String>,
+        /// A program that loads the project as the plug-in does, and answers the questions whose answers rest on
+        /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, where what it
+        /// read last time is not all the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load: Option<Load>,
     },
     /// The next questions of the plug-in that have numbers.
     Names(Vec<Question>),

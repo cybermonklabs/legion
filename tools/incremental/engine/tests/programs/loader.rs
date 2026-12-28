@@ -1,0 +1,127 @@
+//! A plug-in that loads its project before it answers, as a pipeline tool does, and vouches for its units. Its answers rest
+//! on the load. With the argument `--load` its first line names a load program: itself with the argument `load`, which
+//! loads the project in the same way, answers the same questions, and runs no unit.
+//!
+//! The project is `pipeline.txt`, with a line `unit=param` for each unit. A unit writes its param and the content of
+//! `in/<unit>.txt` to `out/<unit>.txt`. The load also reads `extra.txt`. Each time it starts, it adds a line to
+//! `state/loads.log`, which it leaves out.
+//!
+//! Faults for the tests: where `differ.txt` is there, the load gives another param. Where `printed.txt` is there, it says that
+//! its answers are not all that they rest on. Where `gap.txt` is there, it does something that the recorder cannot see. The
+//! unit `touch` waits until a load has read the project, and then writes `extra.txt` anew.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, Write, stdin, stdout};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn say(reply: &Value) {
+    let mut out = stdout().lock();
+    writeln!(out, "{reply}").and_then(|()| out.flush()).expect("the engine reads");
+}
+
+/// The units with their params.
+fn load() -> Vec<(String, String)> {
+    let text = std::fs::read_to_string("pipeline.txt").unwrap_or_default();
+    let line = |line: &str| line.split_once('=').map(|(unit, param)| (unit.trim().to_owned(), param.trim().to_owned()));
+    text.lines().filter_map(line).collect()
+}
+
+fn param<'a>(units: &'a [(String, String)], unit: &str) -> Option<&'a str> {
+    units.iter().find(|(name, _)| name == unit).map(|(_, param)| param.as_str())
+}
+
+/// The answer to a question, from what was loaded.
+fn answer(units: &[(String, String)], question: &Value, complete: &Value, odd: bool) -> Value {
+    let full = |key: &str, what: Value| json!({key: what, "rests_on": [{"load": "project"}], "complete": complete});
+    if question.get("units").is_some() {
+        let all: Vec<Value> = units.iter().map(|(unit, _)| json!({"unit": unit})).collect();
+        return full("value", json!(all));
+    }
+    if let Some(unit) = question.get("asks").and_then(Value::as_str) {
+        return full("value", json!({"asks": [{"own": ["param", unit]}], "complete": true}));
+    }
+    if question.get("may_keep").is_some() {
+        return full("answer", json!("yes"));
+    }
+    let own = question.get("own").and_then(Value::as_array);
+    if let Some([kind, unit]) = own.map(Vec::as_slice)
+        && kind == "param"
+    {
+        let param = param(units, unit.as_str().unwrap_or_default());
+        return full("answer", param.map_or(json!(false), |param| json!(if odd { format!("{param}x") } else { param.to_owned() })));
+    }
+    json!(null)
+}
+
+fn hello(load: Option<Value>) {
+    let mut hello = json!({"speaks": 3, "name": "loader", "version": "1"});
+    if let Some(load) = load {
+        hello["load"] = load;
+    }
+    say(&json!({"plugin": hello}));
+}
+
+/// Waits until a load has read the project, and writes `extra.txt` anew.
+fn touch() {
+    let began = Instant::now();
+    while !Path::new("state/loaded").exists() && began.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::write("extra.txt", "touched").expect("extra.txt");
+}
+
+/// The load program: it answers and runs nothing.
+fn load_alone() {
+    std::fs::create_dir_all("state").expect("its state");
+    let log = std::fs::OpenOptions::new().create(true).append(true).open("state/loads.log");
+    writeln!(log.expect("its log"), "load").expect("its log");
+    let units = load();
+    let _ = std::fs::read_to_string("extra.txt");
+    let odd = Path::new("differ.txt").exists();
+    let complete = if Path::new("printed.txt").exists() { json!("it printed something") } else { json!(true) };
+    if Path::new("gap.txt").exists() {
+        let _ = std::process::Command::new("/bin/sh").args(["-c", "df . > /dev/null"]).status();
+    }
+    std::fs::write("state/loaded", "").expect("its state");
+    hello(None);
+    for request in stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
+        let asked = request["answer"]["questions"].as_array().expect("only questions");
+        say(&json!({"answers": asked.iter().map(|one| answer(&units, one, &complete, odd)).collect::<Vec<_>>()}));
+    }
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|one| one == "load") {
+        return load_alone();
+    }
+    let this = std::env::current_exe().expect("this").display().to_string();
+    let load = json!({"command": [this, "load"], "leaves_out": ["state"]});
+    hello(arguments.iter().any(|one| one == "--load").then_some(load));
+    let units = load();
+    for request in stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
+        if let Some(asked) = request["answer"]["questions"].as_array() {
+            say(&json!({"answers": asked.iter().map(|one| answer(&units, one, &json!(true), false)).collect::<Vec<_>>()}));
+            continue;
+        }
+        for unit in request["run"]["units"].as_array().into_iter().flatten() {
+            let name = unit["unit"].as_str().expect("its name");
+            if name == "touch" {
+                touch();
+            }
+            let param = param(&units, name).unwrap_or_default().to_owned();
+            let (input, out) = (format!("in/{name}.txt"), format!("out/{name}.txt"));
+            std::fs::create_dir_all("out").expect("out");
+            std::fs::write(&out, format!("{param}{}", std::fs::read_to_string(&input).unwrap_or_default())).expect("out");
+            incremental::clock::settle(&[PathBuf::from(&out)]);
+            let asked = json!([[{"own": ["param", name]}, param], {"file": input}]);
+            let ran = json!({"unit": name, "ended": "done", "outputs": {"out": {"path": out}}, "asked": asked,
+                "complete": true, "observed_by": "plug-in"});
+            say(&json!({"ran": ran}));
+        }
+        say(&json!({"done": request["run"]["id"]}));
+    }
+}

@@ -99,6 +99,11 @@ pub trait Started {
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
+    /// What it and all that it started used, for a program that marks no unit, or `None` where nobody watched. The arguments
+    /// with which it started are not in it: whoever starts it knows them.
+    fn whole(&mut self) -> Option<Seen> {
+        None
+    }
     /// Ends it, and where it is watched also all that it started.
     fn kill(&mut self);
     /// Waits until it ends. Gives how it failed, or `None` where it did not.
@@ -262,6 +267,19 @@ mod watched {
                 (one.path, (Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime }, one.content))
             });
             Some(Seen { own, lists, names: seen.names, missing, moved, stamps: stamps.collect() })
+        }
+
+        fn whole(&mut self) -> Option<Seen> {
+            let seen = self.process.whole();
+            let missing = seen.missing();
+            let kind = ["moved".to_owned()];
+            let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
+            let mut own = facts(seen.asked);
+            own.extend(self.born.iter().filter(|(question, _)| *question == Question::Variables(())).cloned());
+            let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
+            own.extend(seen.accepted.into_iter().map(accepted));
+            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
+            Some(Seen { own, lists, names: seen.names, missing, moved, stamps: Stamps::default() })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {

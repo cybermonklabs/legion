@@ -30,6 +30,11 @@ name = "marked-plugin"
 path = "tests/programs/marked.rs"
 test = false
 
+[[bin]]
+name = "loader-plugin"
+path = "tests/programs/loader.rs"
+test = false
+
 [dependencies]
 memchr = "2"
 serde = { version = "1", features = ["derive", "rc"] }

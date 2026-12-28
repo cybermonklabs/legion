@@ -2,11 +2,11 @@
 
 use crate::clock::Clock;
 use crate::message::{
-    Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply,
+    Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Load, Named, Observer, Output, Part, Question, Ran, Reply,
     Request, SPEAKS,
 };
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
+use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
@@ -151,6 +151,7 @@ pub struct Program {
     takes: usize,
     askers: bool,
     places: BTreeMap<String, String>,
+    load: Option<Load>,
     ended: u64,
     /// Where the thread that reads its lines takes the times of each `ran` line.
     clock: Arc<Mutex<Option<Clock>>>,
@@ -164,12 +165,21 @@ impl Program {
     }
 
     /// The same, started in this way.
-    pub fn start_with(mut starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
-        let clock = Arc::new(Mutex::new(None));
+    pub fn start_with(starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
         let began = Instant::now();
+        let mut plugin = Self::launch(starter, command, root)?;
+        plugin.greet()?;
+        profile::event("plug-in started", 0, began.elapsed());
+        Ok(plugin)
+    }
+
+    /// Starts the program in this way, and does not wait for its first line: that comes when it is first asked something
+    /// ([`Program::greet`]). A load program starts so, beside the plug-in.
+    pub fn launch(mut starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
+        let clock = Arc::new(Mutex::new(None));
         let (process, to, from) = spawn(&mut *starter, &command, &root, &clock)?;
         let name = command[0].display().to_string();
-        let mut plugin = Self {
+        Ok(Self {
             command,
             root,
             starter,
@@ -186,18 +196,26 @@ impl Program {
             askers: false,
             places: BTreeMap::new(),
             ended: 0,
+            load: None,
             clock,
-        };
-        plugin.greet()?;
-        profile::event("plug-in started", 0, began.elapsed());
-        Ok(plugin)
+        })
     }
 
-    fn greet(&mut self) -> Result<()> {
+    /// Lets the program end, and gives how it failed, if it did, with what the recorder saw it and all that it started use
+    /// where it was watched. `parts` are the paths, with all below them, that count for nothing. Such a program marks no
+    /// unit: one that does is not seen whole.
+    pub fn end_seen(mut self, parts: &[PathBuf]) -> Result<(Option<String>, Option<Seen>)> {
+        self.to = None;
+        let failed = self.process.wait()?;
+        Ok((failed, self.process.seen("", &[], parts)))
+    }
+
+    /// Takes the first line of the program, which says which plug-in it is.
+    pub fn greet(&mut self) -> Result<()> {
         match self.next(None)? {
-            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places }) => {
+            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, load }) => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
-                self.places = places;
+                (self.places, self.load) = (places, load);
                 self.sent = numbers.then(HashMap::new);
                 Ok(())
             }
@@ -206,6 +224,11 @@ impl Program {
             }
             _ => Err(self.wrong("its first line does not say which plug-in it is")),
         }
+    }
+
+    /// Its load program, where its first line names one ([`Reply::Plugin::load`]).
+    pub fn load(&self) -> Option<&Load> {
+        self.load.as_ref()
     }
 
     /// What the program itself used, and counts for no unit ([`Started::beside`]).
