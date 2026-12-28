@@ -54,11 +54,14 @@ var hiddenNodeJoin = regexp.MustCompile(`\bhidden_node(_\d+)?\.`)
 // made for the values, so each test reads the plan the route runs on its shape: this one
 // blockyShape, and the two below it linkedShape and sparseShape.
 //
-// seedReferencesShape writes with the deferred triggers that keep the comment lists' storage (api's
-// commentListStorageSQL) and issue_resolved off, and turns each back to the mode it holds before
-// its commit: neither the references read nor its loaders read either, and at the commit those
-// triggers take about 1.5 ms for each comment, ask and message written, 4 ms for each document and
-// 1 ms for each issue, which would put the dense shapes past the case time cap
+// seedReferencesShape writes with each row trigger that runs after the row on a table it writes
+// off (afterRowTriggerSteps), and turns each back to the mode it held before its commit. Those
+// triggers fill the queues, the search's tables, the comment lists' storage (api's
+// commentListStorageSQL), issue_resolved and the other tables a write derives, none of which the
+// references read or its loaders read. They take about 0.4 ms for each comment written, 0.5 ms for
+// each message, 0.9 ms for each ask and 1.5 ms for each issue, and those deferred to the commit
+// about 1.5 ms more for each comment, ask and message, 4 ms for each document and 1 ms for each
+// issue, which would put the shapes past the case time cap
 // (docs/testing/running-tests-with-bazel.md).
 func TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt(t *testing.T) {
 	t.Parallel()

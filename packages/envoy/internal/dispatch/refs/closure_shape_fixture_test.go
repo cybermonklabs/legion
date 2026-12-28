@@ -2,9 +2,13 @@ package refs
 
 import (
 	"context"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,11 +29,6 @@ var (
 )
 
 const referencesShapeSQL = `
-alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks;
-alter table asks disable trigger asks_scope_marks;
-alter table messages disable trigger messages_scope_marks;
-alter table artifacts disable trigger artifacts_scope_marks;
-alter table issues disable trigger issues_issue_resolved_insert;
 insert into projects (key, name, default_assignee) values ('SHAPE', 'SHAPE', 'alice'), ('NEAR', 'NEAR', 'alice') on conflict do nothing;
 insert into issues (key, project_key, number, title, created_by, rank)
   values ('{key}', 'SHAPE', {number}, 'The issue', '{"kind":"user","id":"alice"}', 'U');
@@ -162,11 +161,6 @@ insert into refs (from_kind, from_id, to_kind, to_id, kind)
   select 'artifact', md5('{key}-own-doc-' || n)::uuid::text, 'artifact', 'NEAR-' || ((n % greatest({citedocs}, 1) + 1) % {near} + 1) || '/{key}-cite' || (n % greatest({citedocs}, 1) + 1), 'mentions'
   from generate_series(1, {docs}) n where {citedocs} > 0;
 set constraints all immediate;
-alter table comments enable always trigger comments_watermark, enable always trigger comments_scope_marks;
-alter table asks enable always trigger asks_scope_marks;
-alter table messages enable always trigger messages_scope_marks;
-alter table artifacts enable always trigger artifacts_scope_marks;
-alter table issues enable trigger issues_issue_resolved_insert;
 `
 
 func seedReferencesShape(t *testing.T, pool *store.Pool, key string, number int, shape referencesShape) {
@@ -180,7 +174,9 @@ func seedReferencesShape(t *testing.T, pool *store.Pool, key string, number int,
 		"{citers}", strconv.Itoa(shape.citingComments), "{citedocs}", strconv.Itoa(shape.citingDocuments),
 		"{citeblocks}", strconv.Itoa(shape.citingDocumentBlocks),
 	).Replace(referencesShapeSQL)
-	seedInOneTransaction(t, ctx, pool, "seed of "+shape.name, scriptSteps("seed "+shape.name, sql))
+	steps := scriptSteps("seed "+shape.name, sql)
+	off, on := afterRowTriggerSteps(t, ctx, pool, insertedTables(sql))
+	seedInOneTransaction(t, ctx, pool, "seed of "+shape.name, slices.Concat(off, steps, on))
 	if _, err := pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the seed of %s: %v", shape.name, err)
 	}
@@ -194,6 +190,47 @@ func scriptSteps(what, script string) []struct{ what, statement string } {
 		}
 	}
 	return steps
+}
+
+var insertInto = regexp.MustCompile(`(?m)^insert into (\w+)`)
+
+func insertedTables(script string) []string {
+	var tables []string
+	for _, match := range insertInto.FindAllStringSubmatch(script, -1) {
+		if !slices.Contains(tables, match[1]) {
+			tables = append(tables, match[1])
+		}
+	}
+	return tables
+}
+
+func afterRowTriggerSteps(t *testing.T, ctx context.Context, pool *store.Pool, tables []string) (off, on []struct{ what, statement string }) {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select format('alter table %s disable trigger %I', g.tgrelid::regclass, g.tgname),
+		       format('alter table %s %s %I', g.tgrelid::regclass,
+		              case g.tgenabled when 'A' then 'enable always trigger' when 'R' then 'enable replica trigger' else 'enable trigger' end, g.tgname)
+		from pg_trigger g
+		where g.tgrelid = any($1::text[]::regclass[]) and not g.tgisinternal and g.tgenabled <> 'D'
+		  and g.tgtype & 1 = 1 and g.tgtype & 66 = 0
+		order by g.tgrelid::regclass::text, g.tgname
+	`, tables)
+	if err != nil {
+		t.Fatalf("list the row triggers after the rows of %v: %v", tables, err)
+	}
+	steps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var step [2]string
+		err := row.Scan(&step[0], &step[1])
+		return step, err
+	})
+	if err != nil {
+		t.Fatalf("list the row triggers after the rows of %v: %v", tables, err)
+	}
+	for _, step := range steps {
+		off = append(off, struct{ what, statement string }{step[0], step[0]})
+		on = append(on, struct{ what, statement string }{step[1], step[1]})
+	}
+	return off, on
 }
 
 func linksIntoOwnContent(t *testing.T, pool *store.Pool, key string) int {
