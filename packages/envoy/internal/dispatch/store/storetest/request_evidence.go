@@ -99,23 +99,24 @@ type deferredFunctionEvidence struct {
 	Statements []int  `json:"statements"`
 }
 
-func evidenceOf(statements []requestStatement, owner, request []statementSearches, called [][]string, reads []map[string]tableReads, catalog checkCatalog, found faultList, deferred deferredList) *indexEvidence {
+func evidenceOf(statements []requestStatement, answers []statementAnswer, catalog checkCatalog, found faultList, deferred deferredList) *indexEvidence {
 	evidence := &indexEvidence{}
 	position := map[string]int{}
 	for index, statement := range statements {
 		position[statement.sql] = index
+		answer := answers[index]
 		kept := statementEvidence{
 			SQL: statement.sql, Role: store.RequestRole, Routes: slices.Sorted(slices.Values(statement.routes)), Place: statement.place,
-			Skipped: owner[index].skipped, OwnerPlans: plansOf(owner[index]), RequestPlans: plansOf(request[index]),
+			Skipped: answer.owner.skipped, OwnerPlans: plansOf(answer.owner), RequestPlans: plansOf(answer.request),
 		}
-		for _, function := range called[index] {
+		for _, function := range answer.called {
 			kept.OwnerFunctions = append(kept.OwnerFunctions, catalog.bodies[function].Name)
 		}
-		if len(called[index]) > 0 {
+		if len(answer.called) > 0 {
 			kept.Arguments = argumentsOf(statement.args)
 		}
-		for _, table := range slices.Sorted(maps.Keys(reads[index])) {
-			if read := reads[index][table]; read != (tableReads{}) {
+		for _, table := range slices.Sorted(maps.Keys(answer.call.reads)) {
+			if read := answer.call.reads[table]; read != (tableReads{}) {
 				kept.CallReads = append(kept.CallReads, readEvidence{
 					Table: table, OneRow: catalog.protected[table].oneRow, WholeScans: read.wholeScans, IndexScans: read.indexScans,
 					IndexEntries: read.found, MostInAScan: read.widest, Inserted: read.inserted,
@@ -175,27 +176,31 @@ func argumentsOf(args []any) []argumentEvidence {
 	return arguments
 }
 
-func (e *indexEvidence) describe(ctx context.Context, tx pgx.Tx, catalog checkCatalog, proved, notApplicable []string) error {
-	e.Calibration = calibrationEvidence{Mode: calibrationMode, Proved: proved, NotApplicable: notApplicable}
-	e.Closed = catalog.closed
-	e.Rows, e.OneRow, e.Settings = map[string]int64{}, map[string]string{}, map[string]string{}
-	for table, rows := range catalog.protected {
+func (e *indexEvidence) describe(asked askedStatements) {
+	e.Calibration = calibrationEvidence{Mode: calibrationMode, Proved: asked.proved, NotApplicable: asked.notApplicable}
+	e.Closed, e.Settings = asked.catalog.closed, asked.settings
+	e.Rows, e.OneRow = map[string]int64{}, map[string]string{}
+	for table, rows := range asked.catalog.protected {
 		e.Rows[table] = rows.held
 		if rows.oneRow != "" {
 			e.OneRow[table] = rows.oneRow
 		}
 	}
-	settings, err := collected[struct{ Name, Setting string }](ctx, tx, `
+}
+
+func evidenceSettings(ctx context.Context, tx pgx.Tx) (map[string]string, error) {
+	read, err := collected[struct{ Name, Setting string }](ctx, tx, `
 		select name, setting from pg_settings
 		where (category like 'Query Tuning%' or name in ('search_path', 'server_version', 'session_replication_role', 'work_mem'))
 			and name <> 'enable_bitmapscan'`)
 	if err != nil {
-		return fmt.Errorf("read the settings for the evidence: %w", err)
+		return nil, fmt.Errorf("read the settings for the evidence: %w", err)
 	}
-	for _, setting := range settings {
-		e.Settings[setting.Name] = setting.Setting
+	settings := map[string]string{}
+	for _, setting := range read {
+		settings[setting.Name] = setting.Setting
 	}
-	return nil
+	return settings, nil
 }
 
 var evidenceRun = sync.OnceValues(func() (string, error) {

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,7 +102,7 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 	}
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
-	report, err := judgeRequestStatements(testwait.Context(t), statements, rows, end, bounded, nil)
+	report, err := judgeRequestStatements(testwait.Context(t), statements, rows, end, bounded, nil, 1)
 	if unwritten := keepEvidence(t.Name(), report, err); unwritten != nil {
 		t.Errorf("storetest: %v", unwritten)
 	}
@@ -329,42 +330,86 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	if report.tooOld {
 		return report, nil
 	}
-	return judgeRequestStatements(ctx, statements, nil, bound, true, ownerFunctionProofs)
+	return judgeRequestStatements(ctx, statements, nil, bound, true, ownerFunctionProofs, min(mostClones, 1+len(statements)/statementsForAClone))
 }
 
-func judgeRequestStatements(ctx context.Context, statements []requestStatement, rows []string, end time.Time, bounded bool, proofs map[string]OwnerFunctionProof) (indexReport, error) {
+// The runner of a pull request has four processors, and a clone and its rows cost what some 50 statements cost.
+const (
+	mostClones          = 4
+	statementsForAClone = 50
+)
+
+// judgeRequestStatements asks clones databases at once, each about its share of the statements, and judges all the
+// answers together, so the number of databases changes no answer.
+func judgeRequestStatements(ctx context.Context, statements []requestStatement, rows []string, end time.Time, bounded bool, proofs map[string]OwnerFunctionProof, clones int) (indexReport, error) {
 	template, err := makeOpen(end, bounded)
 	if err != nil {
 		return indexReport{}, fmt.Errorf("prepare Open's template: %w", err)
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		asking sync.WaitGroup
+		failed sync.Once
+		cause  error
+	)
+	shares := make([]askedStatements, clones)
+	for share := range shares {
+		var mine []requestStatement
+		for index := share; index < len(statements); index += clones {
+			mine = append(mine, statements[index])
+		}
+		asking.Go(func() {
+			var err error
+			if shares[share], err = askClone(ctx, template, mine, rows, end, bounded); err != nil {
+				failed.Do(func() {
+					cause = err
+					cancel()
+				})
+			}
+		})
+	}
+	asking.Wait()
+	if cause != nil {
+		return indexReport{}, cause
+	}
+	asked := shares[0]
+	asked.answers = make([]statementAnswer, len(statements))
+	for index := range statements {
+		asked.answers[index] = shares[index%clones].answers[index/clones]
+	}
+	return asked.judge(statements, proofs), nil
+}
+
+func askClone(ctx context.Context, template string, statements []requestStatement, rows []string, end time.Time, bounded bool) (askedStatements, error) {
 	name, err := runDatabaseName(testDatabasePrefix)
 	if err != nil {
-		return indexReport{}, err
+		return askedStatements{}, err
 	}
 	again := func() (string, error) { return resolveOpenTiming(end, bounded, false) }
 	if _, err := createFrom(template, again, func(from string) error {
 		return adminExecUntil(end, bounded, cloneStatement(name, from))
 	}); err != nil {
-		return indexReport{}, fmt.Errorf("clone Open's template: %w", err)
+		return askedStatements{}, fmt.Errorf("clone Open's template: %w", err)
 	}
 	defer dropDatabase(name)
 	if err := productionSettings(end, bounded, name, "the request index check's database"); err != nil {
-		return indexReport{}, err
+		return askedStatements{}, err
 	}
 	connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
 	if err != nil {
-		return indexReport{}, err
+		return askedStatements{}, err
 	}
 	config, err := store.ConnConfig(connect)
 	if err != nil {
-		return indexReport{}, err
+		return askedStatements{}, err
 	}
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return indexReport{}, fmt.Errorf("connect to the request index check's database: %w", err)
+		return askedStatements{}, fmt.Errorf("connect to the request index check's database: %w", err)
 	}
 	defer closeWithin(conn)
-	return checkStatementsWithProofs(ctx, conn, statements, rows, proofs)
+	return askDatabase(ctx, conn, statements, rows)
 }
 
 func checkStatements(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (indexReport, error) {
@@ -372,25 +417,60 @@ func checkStatements(ctx context.Context, conn *pgx.Conn, statements []requestSt
 }
 
 func checkStatementsWithProofs(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string, proofs map[string]OwnerFunctionProof) (indexReport, error) {
+	asked, err := askDatabase(ctx, conn, statements, rows)
+	if err != nil {
+		return indexReport{}, err
+	}
+	return asked.judge(statements, proofs), nil
+}
+
+// askedStatements is what one database of the check answered, with an answer for each statement it was asked about.
+type askedStatements struct {
+	server                string
+	catalog               checkCatalog
+	proved, notApplicable []string
+	settings              map[string]string
+	answers               []statementAnswer
+}
+
+type statementAnswer struct {
+	owner, request statementSearches
+	called, unseen []string
+	unread         error
+	call           callAnswer
+}
+
+func askDatabase(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (askedStatements, error) {
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		return indexReport{}, fmt.Errorf("begin the check's transaction: %w", err)
+		return askedStatements{}, fmt.Errorf("begin the check's transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	catalog, err := prepareTables(ctx, tx, rows)
-	if err != nil {
-		return indexReport{}, err
+	asked := askedStatements{server: conn.PgConn().ParameterStatus("server_version")}
+	if asked.catalog, err = prepareTables(ctx, tx, rows); err != nil {
+		return askedStatements{}, err
 	}
-	proved, notApplicable, err := proveControls(ctx, tx, catalog)
-	if err != nil {
-		return indexReport{}, err
+	if asked.proved, asked.notApplicable, err = proveControls(ctx, tx, asked.catalog); err != nil {
+		return askedStatements{}, err
 	}
-	report, err := judgeStatements(ctx, tx, statements, catalog, true, proofs)
-	report.server, report.notApplicable = conn.PgConn().ParameterStatus("server_version"), notApplicable
-	if err == nil && report.evidence != nil {
-		err = report.evidence.describe(ctx, tx, catalog, proved, notApplicable)
+	if asked.answers, err = askStatements(ctx, tx, statements, asked.catalog, true); err != nil {
+		return askedStatements{}, err
 	}
-	return report, err
+	if evidenceDirectory() != "" {
+		if asked.settings, err = evidenceSettings(ctx, tx); err != nil {
+			return askedStatements{}, err
+		}
+	}
+	return asked, nil
+}
+
+func (a askedStatements) judge(statements []requestStatement, proofs map[string]OwnerFunctionProof) indexReport {
+	report := judgeAnswers(statements, a.answers, a.catalog, true, proofs)
+	report.server, report.notApplicable = a.server, a.notApplicable
+	if report.evidence != nil {
+		report.evidence.describe(a)
+	}
+	return report
 }
 
 func closedRefusal(owner, request statementSearches, catalog checkCatalog) bool {
@@ -405,63 +485,86 @@ func closedRefusal(owner, request statementSearches, catalog checkCatalog) bool 
 	return false
 }
 
-func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStatement, catalog checkCatalog, execute bool, proofs map[string]OwnerFunctionProof) (indexReport, error) {
+func askStatements(ctx context.Context, tx pgx.Tx, statements []requestStatement, catalog checkCatalog, execute bool) ([]statementAnswer, error) {
 	if _, err := tx.Exec(ctx, "set local role none"); err != nil {
-		return indexReport{}, fmt.Errorf("become the tables' owner: %w", err)
+		return nil, fmt.Errorf("become the tables' owner: %w", err)
 	}
 	owner, err := searchesOf(ctx, tx, statements, catalog.partial)
 	if err != nil {
-		return indexReport{}, fmt.Errorf("plan the statements as the owner: %w", err)
+		return nil, fmt.Errorf("plan the statements as the owner: %w", err)
 	}
 	if _, err := tx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
-		return indexReport{}, fmt.Errorf("become %s: %w", store.RequestRole, err)
+		return nil, fmt.Errorf("become %s: %w", store.RequestRole, err)
 	}
 	if err := store.SetViewer(ctx, tx, store.Viewer{Open: true, Sees: catalog.projects}); err != nil {
-		return indexReport{}, fmt.Errorf("give the plans a viewer: %w", err)
+		return nil, fmt.Errorf("give the plans a viewer: %w", err)
 	}
 	request, err := searchesOf(ctx, tx, statements, catalog.partial)
 	if err != nil {
-		return indexReport{}, fmt.Errorf("plan the statements as %s: %w", store.RequestRole, err)
+		return nil, fmt.Errorf("plan the statements as %s: %w", store.RequestRole, err)
 	}
 
-	report := indexReport{oneRow: oneRowReads{}}
-	found := faultList{}
-	deferred := deferredList{}
-	called := make([][]string, len(statements))
-	reads := make([]map[string]tableReads, len(statements))
+	answers := make([]statementAnswer, len(statements))
+	var counts map[string]scanCount
 	for index, statement := range statements {
-		if owner[index].skipped != "" {
-			report.skip(statement, owner[index].skipped)
+		answer := &answers[index]
+		answer.owner, answer.request = owner[index], request[index]
+		if answer.owner.skipped != "" {
 			continue
 		}
 		functions, unread := catalog.calledIn(statement.sql)
-		if unread != nil {
-			found.add(statement, IndexFault{Refused: unread})
-		}
+		answer.unread = unread
 		for _, function := range functions {
 			if body := catalog.bodies[function]; body.OwnerRun {
-				called[index] = append(called[index], function)
+				answer.called = append(answer.called, function)
 			} else {
-				report.unseen = append(report.unseen, body.Name)
+				answer.unseen = append(answer.unseen, body.Name)
 			}
 		}
-		if closedRefusal(owner[index], request[index], catalog) {
-			for table := range owner[index].tables {
+		if !execute || len(answer.called) == 0 || closedRefusal(answer.owner, answer.request, catalog) || planRefusal(answer.owner.refused, answer.request.refused) != nil {
+			continue
+		}
+		if counts == nil {
+			if counts, err = scanCounts(ctx, tx); err != nil {
+				return nil, err
+			}
+		}
+		if answer.call, counts, err = askCall(ctx, tx, statement, counts); err != nil {
+			return nil, err
+		}
+	}
+	return answers, nil
+}
+
+func judgeAnswers(statements []requestStatement, answers []statementAnswer, catalog checkCatalog, execute bool, proofs map[string]OwnerFunctionProof) indexReport {
+	report := indexReport{oneRow: oneRowReads{}}
+	found := faultList{}
+	deferred := deferredList{}
+	for index, statement := range statements {
+		answer := answers[index]
+		if answer.owner.skipped != "" {
+			report.skip(statement, answer.owner.skipped)
+			continue
+		}
+		if answer.unread != nil {
+			found.add(statement, IndexFault{Refused: answer.unread})
+		}
+		report.unseen = append(report.unseen, answer.unseen...)
+		if closedRefusal(answer.owner, answer.request, catalog) {
+			for table := range answer.owner.tables {
 				if slices.Contains(catalog.closed, table) {
 					found.add(statement, IndexFault{Table: table, Closed: true})
 				}
 			}
 			continue
 		}
-		if refused := planRefusal(owner[index].refused, request[index].refused); refused != nil {
+		if refused := planRefusal(answer.owner.refused, answer.request.refused); refused != nil {
 			found.add(statement, IndexFault{Refused: refused})
 			continue
 		}
-		comparePlans(statement, owner[index], request[index], catalog, found, report.oneRow)
+		comparePlans(statement, answer.owner, answer.request, catalog, found, report.oneRow)
 		if execute {
-			if reads[index], err = judgeCalls(ctx, tx, statement, called[index], request[index], catalog, found, report.oneRow, proofs, deferred); err != nil {
-				return indexReport{}, err
-			}
+			judgeCalls(statement, answer, catalog, found, report.oneRow, proofs, deferred)
 		}
 	}
 	slices.Sort(report.unseen)
@@ -469,9 +572,9 @@ func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStateme
 	report.faults = found.sorted()
 	report.deferred = deferred.sorted()
 	if execute && evidenceDirectory() != "" {
-		report.evidence = evidenceOf(statements, owner, request, called, reads, catalog, found, deferred)
+		report.evidence = evidenceOf(statements, answers, catalog, found, deferred)
 	}
-	return report, nil
+	return report
 }
 
 func planRefusal(owner, request error) error {
