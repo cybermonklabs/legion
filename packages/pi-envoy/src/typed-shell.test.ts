@@ -380,7 +380,7 @@ describe("running a person's command", () => {
         });
         expect(result.status).toBe("The command was killed by 36.");
         const report = shellCommandReport("!kill -36 $$", result);
-        expect(completedShellOutput(report, "!kill -36 $$")).toBe(
+        expect(readShellCommandReport(report, "!kill -36 $$")?.report).toBe(
           "The command printed nothing.\n\nThe command was killed by 36."
         );
       } finally {

@@ -85,7 +85,6 @@ describe("a row under isolatePaneEnvironment", () => {
         id: "66666666-6666-4666-8666-666666666666",
         attempt: 1,
         mode: "btw",
-        replyPath,
         replyFields: {},
         issueKey: null,
         body: "A question the router took.",

@@ -25,6 +25,7 @@ function writer() {
     storeSet: async () => {},
   }
   const written = createMessageWriter({
+    claudeVersion: () => undefined,
     engine: () => engine,
     send: (event) => void sent.push(event),
     sleep: () => new Promise(() => {}),

@@ -92,7 +92,6 @@ const OpenAsksInput = z.object({
   session_title: z.string().optional(),
 })
 const DispatchFirstInput = z.object({
-  session_id: z.string().optional(),
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
   session_id: z.string().optional(),
   cwd: z.string().optional(),

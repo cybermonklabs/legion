@@ -490,7 +490,9 @@ test("a pane handover or refusal does not attribute copies that the bridge did n
     await settle()
 
     const messages = conversation(live.frames(SESSION))
-    expect(messages.map(({ id, parts }) => [id, parts[0]?.["text"]])).toEqual([
+    expect(
+      messages.map(({ id, parts: [first] }) => [id, first?.type === "text" && first.text]),
+    ).toEqual([
       ["e:old-ack", `${PANE_SENDER_NOT_RECORDED}:`],
       ["e:old-pending", `${PANE_SENDER_NOT_RECORDED}:`],
       ["e:new-native", "Envoy message from sample-sender:"],
