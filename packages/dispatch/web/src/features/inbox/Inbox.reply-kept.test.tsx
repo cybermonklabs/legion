@@ -707,6 +707,9 @@ function doneThreads() {
   };
 }
 
+// Below 1280 px an opened item's controls stand in the menu of its strip, beside the pane and not in it.
+const STRIP_VIEW = "[data-inbox-reading-row]";
+
 test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
   "in Done at %i px, a dismissed thread whose box holds words keeps its box when a reply of someone else's takes it back into the Inbox, and the page says it left Done",
   async (px) => {
@@ -719,17 +722,17 @@ test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
         expect([...rowIds()].sort()).toEqual(["reply:comment-1", "reply:comment-9"])
       );
       await user.click(shortRow(THREAD));
-      const phoneView = screen.queryByTestId("inbox-reading-view");
-      const shown = phoneView ?? screen.getByTestId("inbox-pane");
+      const strip = document.querySelector<HTMLElement>(STRIP_VIEW);
+      const shown = strip ?? screen.getByTestId("inbox-pane");
       const box = await within(shown).findByRole("textbox", { name: "Reply" });
       await user.click(box);
       await user.keyboard("Raise it");
-      if (phoneView !== null) {
-        await user.click(within(phoneView).getByRole("button", { name: "More" }));
+      if (strip !== null) {
+        await user.click(within(strip).getByRole("button", { name: "More" }));
       }
       expect(within(shown).getByRole("button", { name: /^Move to Inbox/ })).toBeTruthy();
-      if (phoneView !== null) {
-        await user.click(within(phoneView).getByRole("button", { name: "More" }));
+      if (strip !== null) {
+        await user.click(within(strip).getByRole("button", { name: "More" }));
         await user.click(box);
       }
 
@@ -738,8 +741,8 @@ test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
       expect(within(shown).getByRole("textbox", { name: "Reply" })).toBe(box);
       expect(box).toHaveFocus();
       expect(box).toHaveValue("Raise it");
-      if (phoneView !== null) {
-        await user.click(within(phoneView).getByRole("button", { name: "More" }));
+      if (strip !== null) {
+        await user.click(within(strip).getByRole("button", { name: "More" }));
       }
       expect(within(shown).queryByRole("button", { name: /^Move to Inbox/ })).toBeNull();
       expect(screen.getByText(LEFT_DONE).getAttribute("role")).toBe("status");
@@ -921,7 +924,7 @@ test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
     const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a");
     try {
       const shown = await waitFor(
-        () => screen.queryByTestId("inbox-reading-view") ?? screen.getByTestId("inbox-pane")
+        () => document.querySelector<HTMLElement>(STRIP_VIEW) ?? screen.getByTestId("inbox-pane")
       );
       const answer = await within(shown).findByLabelText("Your answer");
       await user.click(answer);
