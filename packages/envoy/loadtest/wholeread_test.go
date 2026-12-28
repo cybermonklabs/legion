@@ -235,6 +235,7 @@ func declaredV1ListKeys(t *testing.T) []string {
 // TestARowTakenInTurnGoesRoundItsValues: a mix with a list read whole takes its rows in turn, and a
 // row that goes round the priorities sends the next one each time it is taken.
 func TestARowTakenInTurnGoesRoundItsValues(t *testing.T) {
+	t.Parallel()
 	mix := mustMix(t, "1 v1-all token GET /api/v1/issues identity whole\n1 v2-priority token GET /api/v2/issues?priority=0&limit=2&offset={il_page_offset} identity cycle-priority")
 	if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
 		t.Fatal(err)

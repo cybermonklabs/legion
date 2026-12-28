@@ -1533,13 +1533,19 @@ DATABASE_URL='<your database URL>' envoy-dispatch census --issue-lists
 It exits `0` when both tables are right, `1` when a row is not, and `2` when it could not compare them.
 For `issue_resolved` and `priority_members` it prints how many rows are `missing`, `differing` and `unexpected`, and names up to 20 on each side.
 For `priority_members` it also prints `fields_differing`, the rows whose copy of an issue's status, rank or dates is out of date, and `issue_gone`, the rows whose issue does not exist.
-A list answers a row that differs with its old value and reports no error, so this command is what finds one.
-A row whose issue is gone makes the list of its priority (`GET /api/v1/issues?advances=<id>`) answer `500`.
+A row that differs is named on both sides, so one such row prints `differing=1` and ends in `REFUSED (2 difference(s))`.
+
+A list mostly reports no error for such a row, so this command is what finds it. What a list does:
+
+- **A row that differs:** the list shows its old value, leaves the issue out (with `priority=`) or puts it in the wrong place. A wrong `repo_too_deep` makes the list answer an error.
+- **A row of `priority_members` that is missing:** the list of that priority (`GET /api/v1/issues?advances=<id>`) leaves the issue out.
+- **A row whose issue is gone:** the list of its priority answers `500`, or, once it has written, ends its body early.
 
 The command changes nothing and takes no lock that holds up a write.
 It reads both tables whole: about half a second at 30,000 issues, and 4 seconds at 163,710, where it also writes about 220 MB of temporary files on the database's disk.
 
-Where the query above answers `0` and the command still names a few issues, write their rows again, and delete the rows whose issue is gone:
+Where the query above answers `0` and the command still names issues, write their rows again, and delete the rows whose issue is gone.
+Then run the command again, and repeat both until it exits `0`, since it names only 20 rows on each side:
 
 ```sql
 select issue_resolved_recompute(array['CORE-12'], false);

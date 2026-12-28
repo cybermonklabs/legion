@@ -5149,6 +5149,7 @@ mode, which the script's header describes in full:
   Both use the Job's own PostgreSQL 18, as `check-stream` starts it, and seed their own corpora.
   A part that fails does not keep the later ones from running, and the last line names each that failed.
   `ISSUE_LIST_PROFILE=tenth`, given to `render`, seeds part 1 at a tenth of production's size, to try the harness: the `check:` rows of the values `Tenfold` holds are then not judged.
+  The rule of the load fails at that size: the mix sends each list as often as its full size asks, and the judge wants a list of up to 5,000 issues every 10 s.
 - `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
   run against the Job's own PostgreSQL 18
   (an `initdb` of its own, with pgvector,

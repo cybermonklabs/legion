@@ -68,9 +68,7 @@ type PriorityMembersReport struct {
 	tableWalkReport[PriorityMemberDifference]
 	FieldsDiffering         int64
 	ReportedFieldsDiffering []PriorityMemberFieldsDifference
-	// IssueGone counts the rows whose issue does not exist. OnlyInTable counts them too. The list of
-	// such a row's priority answers an error, since a stream finds no issue for one of its keys.
-	IssueGone int64
+	IssueGone               int64
 }
 
 func (r *PriorityMembersReport) Differences() int64 {

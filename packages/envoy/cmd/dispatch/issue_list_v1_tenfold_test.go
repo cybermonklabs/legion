@@ -44,9 +44,7 @@ type v1ListForm struct {
 	where       string
 	arguments   []any
 	fullTime    bool
-	// baseEnds marks a list that the base ends as a 500 at Tenfold, so its reading there may be left
-	// out. A base that ends another list fails the pair.
-	baseEnds bool
+	baseEnds    bool
 
 	listenerDown bool
 }
