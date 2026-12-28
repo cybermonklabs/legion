@@ -52,12 +52,12 @@ func run(args []string) (err error) {
 	base := filepath.Join(work, "output-base")
 	for _, command := range [][]string{
 		{"build", "--disk_cache=" + disk, "//:gazelle"},
-		{"vendor", "--vendor_dir=" + vendor, "--repo=@@hermetic_cc_toolchain++toolchains+zig_config"},
+		{"vendor", "--vendor_dir=" + vendor, "--repo=@@hermetic_cc_toolchain++toolchains+zig_config", "--repo=@@gazelle++non_module_deps+bazel_gazelle_go_repository_tools"},
 		{"clean", "--expunge"},
 	} {
 		cmd := exec.Command(bazel, append([]string{"--output_base=" + base}, command...)...)
 		cmd.Dir = checkout
-		cmd.Env = append(os.Environ(), "PATH="+sealed.Path, "HOME="+sealed.Home)
+		cmd.Env = append(os.Environ(), "PATH="+sealed.Path, "HOME="+sealed.Home, "GOCACHE=", "GOPATH=")
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("bazel %s: %w", strings.Join(command, " "), err)

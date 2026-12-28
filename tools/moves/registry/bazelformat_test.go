@@ -47,7 +47,7 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := io.WriteString(rc, "build --build_event_json_file="+events+"\n"); err != nil {
+		if _, err := io.WriteString(rc, "build --build_event_json_file="+events+"\ncommon --repo_env=GOCACHE= --repo_env=GOPATH=\n"); err != nil {
 			rc.Close()
 			t.Fatal(err)
 		}
