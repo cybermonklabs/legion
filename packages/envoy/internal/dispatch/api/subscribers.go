@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/routing dispatch://INFRA-7347
 package api
 
 import (
@@ -525,6 +526,12 @@ func (s *server) unsubscribeSession(
 		return
 	}
 
+	if own.IssueKey != nil {
+		if err := s.refuseMissingIssueOnPool(r.Context(), *own.IssueKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

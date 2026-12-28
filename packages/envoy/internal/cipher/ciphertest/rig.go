@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -150,6 +151,7 @@ type rigConfig struct {
 	rereadBudget         *ratelimit.Limit
 	storeCheck           func(ctx context.Context) error
 	observe              func(*http.Request)
+	renewalAnswer        time.Duration
 }
 
 const (
@@ -207,6 +209,13 @@ func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
 
 func WithLease(lease time.Duration) Option {
 	return func(c *rigConfig) { c.lease = lease }
+}
+
+// WithRenewalAnswer has the broker answer each renewal of an enrollment with a lease that ends
+// after lease, while its store keeps the one WithLease gives. A client paces its renewals by the
+// answer, so it renews often, and a machine that stands still ends no enrollment.
+func WithRenewalAnswer(lease time.Duration) Option {
+	return func(c *rigConfig) { c.renewalAnswer = lease }
 }
 
 func WithPoolMaxConns(n int) Option {
@@ -342,6 +351,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			config.observe(r)
 			mux.ServeHTTP(w, r)
 		})
+	}
+	if config.renewalAnswer > 0 {
+		handler = answerRenewals(t, handler, config.renewalAnswer)
 	}
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
@@ -974,4 +986,31 @@ func (r *Rig) SetPodOperator(account, person string) {
 		return
 	}
 	r.podOperators[account] = person
+}
+
+func answerRenewals(t testing.TB, broker http.Handler, lease time.Duration) http.Handler {
+	routes := http.NewServeMux()
+	routes.Handle("/", broker)
+	routes.HandleFunc("POST /v1/enrollments/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
+		answer := httptest.NewRecorder()
+		broker.ServeHTTP(answer, r)
+		body := answer.Body.Bytes()
+		if answer.Code == http.StatusOK {
+			var renewed struct {
+				LeaseExpiresAt time.Time `json:"lease_expires_at"`
+			}
+			err := json.Unmarshal(body, &renewed)
+			if err != nil || !renewed.LeaseExpiresAt.After(time.Now()) {
+				t.Errorf("ciphertest: the broker answered a renewal %q (%v); want a lease_expires_at still to come", body, err)
+			}
+			if body, err = json.Marshal(map[string]any{"lease_expires_at": time.Now().Add(lease)}); err != nil {
+				t.Errorf("ciphertest: encode a renewal's answer: %v", err)
+			}
+		}
+		maps.Copy(w.Header(), answer.Header())
+		w.Header().Del("Content-Length")
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(body)
+	})
+	return routes
 }
