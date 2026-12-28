@@ -25,6 +25,9 @@ const (
 	staticParty    = "twobuild-static-party"
 )
 
+// staticCopyWait is how long the outbox of either build has to send each copy.
+const staticCopyWait = 120 * time.Second
+
 // Copies can arrive before recordBatch commits their recipient rows. The wait
 // also allows one catch-up interval for publishes no outbox of this build recorded;
 // the margin covers the commit and answers-view reads.
@@ -194,12 +197,12 @@ func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.
 		{"the person's answer to the ask " + staticFollower + " follows", staticCopy{answerEvent, staticFollower}},
 		{"the person's answer, which names " + staticParty, staticCopy{answerEvent, staticParty}},
 	}
-	copiesBy := time.Now().Add(intentRelayWait)
+	copiesBy := time.Now().Add(staticCopyWait)
 	if missing := testwait.Until(t, "each static recipient's copy of each event", func() (string, bool) {
 		missing := copies.missing(recipients)
 		return missing, missing == "" || !time.Now().Before(copiesBy)
 	}); missing != "" {
-		t.Fatalf("within %v of the writes, %s", intentRelayWait, missing)
+		t.Fatalf("within %v of the writes, %s", staticCopyWait, missing)
 	}
 	arrived := time.Now()
 
