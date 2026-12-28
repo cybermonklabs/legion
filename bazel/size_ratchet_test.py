@@ -21,6 +21,18 @@ MOVED = "//pkg:moved_test"
 SHORT = "//pkg:short_deadline"
 SHARDED = "//pkg:sharded_test"
 BASE = "a" * 40
+NATIVE_REFILL_ARGS = (
+    "3600",
+    "$(rootpath //bazel/sh:harness.sh)",
+    "packages/envoy/scripts/e2e-refill.sh",
+    "--binaries",
+    "$(rootpath :e2e_refill_binaries)",
+    "--listener-bin",
+    "$(rootpath //packages/envoy/cmd/listener:listener)",
+    "--original-fixtures",
+    "--scenario",
+    "all",
+)
 
 
 def workflow(pin=WORKFLOW_PIN):
@@ -69,6 +81,9 @@ def rule(
     deadline=None,
     tags=(),
     shards=1,
+    srcs=(),
+    args=(),
+    platforms=(),
 ):
     attrs = [
         {"name": name, "stringValue": value}
@@ -80,6 +95,9 @@ def rule(
     attrs.extend(
         (
             {"name": "tags", "stringListValue": list(tags)},
+            {"name": "srcs", "stringListValue": list(srcs)},
+            {"name": "args", "stringListValue": list(args)},
+            {"name": "target_compatible_with", "stringListValue": list(platforms)},
             {"name": "shard_count", "intValue": shards},
         )
     )
@@ -89,6 +107,26 @@ def rule(
             "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs},
         }
     )
+
+
+def native_refill_rule(**overrides):
+    settings = dict(
+        size="small", timeout="eternal", deadline=3600, tags=("manual",), shards=0,
+        srcs=("//bazel/sh:deadline.sh",), args=NATIVE_REFILL_ARGS,
+        platforms=("@@platforms//os:linux", "@@platforms//cpu:aarch64"),
+    )
+    record = json.loads(rule("//packages/envoy/scripts:e2e_refill_native", **(settings | overrides)))
+    record["rule"]["attribute"].extend((
+        {
+            "name": "env", "type": "STRING_DICT", "explicitlySpecified": True,
+            "stringDictValue": [{
+                "key": "REFILL_LEGACY_NATS_RUNFILE",
+                "value": "$(rlocationpath //bazel/tools:nats_server_2_14_10)",
+            }],
+        },
+        {"name": "env_inherit", "type": "STRING_LIST", "explicitlySpecified": False},
+    ))
+    return json.dumps(record)
 
 
 BASE_RULES = (rule(deadline=180), rule(SHORT, size="small", deadline=30))
@@ -273,6 +311,215 @@ class SizeRatchetTest(unittest.TestCase):
             row(MOVED, deadline=None),
             errors=("exception added after the change base",),
         )
+
+    def test_native_refill_allowance_does_not_admit_another_target(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        original = "//packages/envoy/scripts:e2e_refill"
+        sanctioned = dict(
+            size="small", timeout="eternal", deadline=3600, tags=("manual",), shards=0,
+            srcs=("//bazel/sh:deadline.sh",), args=NATIVE_REFILL_ARGS,
+            platforms=("@@platforms//os:linux", "@platforms//cpu:aarch64"),
+        )
+        old_rule = rule(original, size="small", shards=7)
+        old_row = row(original, size="small", timeout="short", deadline=None)
+        self.base_list.write_text(old_row)
+        self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
+
+        def entry(label=native, deadline=3600):
+            return row(label, size="small", timeout="eternal", deadline=deadline)
+
+        self.enterContext(patch("bazel_patterns.query_lines", return_value=[native_refill_rule()]))
+        self.check([old_rule, native_refill_rule()], old_row + entry(), base=[old_rule])
+        self.check(
+            [old_rule, native_refill_rule()], old_row, base=[old_rule],
+            errors=("unlisted test budget",),
+        )
+        self.check(
+            [old_rule, native_refill_rule()], old_row + entry(),
+            base=[old_rule, rule(native, size="small")],
+            errors=("exception added after the change base",),
+        )
+        other = "//packages/envoy/scripts:e2e_refill_other"
+        self.check(
+            [old_rule, native_refill_rule(), rule(other, **sanctioned)],
+            old_row + entry() + entry(other), base=[old_rule],
+            errors=(f"{other}: exception added after the change base",),
+        )
+        self.check(
+            [rule(original, **sanctioned), native_refill_rule()],
+            old_row + entry(), base=[old_rule],
+            errors=("timeout rose from short to eternal", "exception disagrees with target"),
+        )
+        self.check(
+            [old_rule, native_refill_rule(deadline=3601)],
+            old_row + entry(deadline=3601), base=[old_rule],
+            errors=("exception added after the change base", "native refill budget requires"),
+        )
+        for change in (
+            {"tags": ()},
+            {"tags": ("manual", "no-sandbox")},
+            {"platforms": ("@platforms//os:linux",)},
+            {"srcs": ("//pkg:other.sh",)},
+            {"args": ("3601", *NATIVE_REFILL_ARGS[1:])},
+        ):
+            with self.subTest(change=change):
+                self.check(
+                    [old_rule, native_refill_rule(**change)], old_row + entry(),
+                    base=[old_rule], errors=("native refill budget requires",),
+                )
+        self.check(
+            [old_rule, native_refill_rule(shards=2)], old_row + entry(),
+            base=[old_rule], errors=("native refill budget requires", "shard_count rose"),
+        )
+
+    def test_native_refill_rejects_substitutions_in_both_query_results(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        for first, last, replacement in (
+            (1, 2, ("$(rootpath //pkg:other.sh)",)),
+            (2, 3, ("packages/envoy/scripts/other.sh",)),
+            (4, 5, ("$(rootpath :other_binaries)",)),
+            (6, 7, ("$(rootpath :other_listener)",)),
+            (7, 8, ()),
+            (9, 10, ("ci-reconnect",)),
+            (10, 10, ("--scenario", "ci-reconnect")),
+        ):
+            with self.subTest(first=first, last=last, replacement=replacement):
+                args = NATIVE_REFILL_ARGS[:first] + replacement + NATIVE_REFILL_ARGS[last:]
+                changed = native_refill_rule(args=args)
+                with patch("bazel_patterns.query_lines", return_value=[changed]):
+                    self.check(
+                        [*BASE_RULES, changed],
+                        row() + row(SHORT, deadline=30) + row(native, size="small", timeout="eternal", deadline=3600),
+                        errors=("native refill budget requires",),
+                    )
+
+    def test_service_wrapper_cannot_hide_the_native_refill_budget(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        ordinary = "//pkg:ordinary_service"
+
+        def wrapped_test(label, wrapper):
+            inner = rule(
+                label, size="small", timeout="eternal", deadline=3600,
+                tags=("manual", "ci-service-inner"), shards=0,
+                srcs=("//bazel/sh:deadline.sh",), args=NATIVE_REFILL_ARGS,
+                platforms=("@platforms//os:linux", "@platforms//cpu:aarch64"),
+            )
+            outer = json.loads(rule(wrapper, size="small", deadline=60))
+            outer["rule"]["ruleClass"] = "timed_service_test"
+            outer["rule"]["attribute"].append({"name": "service", "stringValue": label})
+            return inner, json.dumps(outer)
+
+        self.check(
+            [*BASE_RULES, *wrapped_test(native, "//pkg:native_wrapper"),
+             *wrapped_test(ordinary, "//pkg:ordinary_wrapper")],
+            row() + row(SHORT, deadline=30),
+            errors=(f"{native}: native refill budget requires", f"{native}: unlisted test budget"),
+        )
+
+    def test_native_refill_allowance_cannot_be_transferred(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        other = "//pkg:replacement"
+        original = native_refill_rule()
+        self.base_list.write_text(row(native, size="small", timeout="eternal", deadline=3600))
+        self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
+        self.check(
+            [rule(other, size="small", timeout="eternal", deadline=3600)],
+            row(other, size="small", timeout="eternal", deadline=3600, moved_from=native),
+            base=[original], errors=("native refill budget cannot be transferred",),
+        )
+
+    def test_native_refill_requires_independent_literal_attributes_and_keeps_flat_data(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        owned = "//pkg:refill.test.sh"
+        flat = json.loads(native_refill_rule())
+        flat["rule"]["attribute"].append({"name": "data", "type": "LABEL_LIST", "stringListValue": [owned]})
+        flat_answer = [*BASE_RULES, json.dumps(flat)]
+        saved = self.work / "saved-native.rules"
+        saved.write_text("\n".join(flat_answer) + "\n")
+        self.addCleanup(saved.unlink)
+        self.head_list.write_text(row() + row(native, size="small", timeout="eternal", deadline=3600))
+        self.base_graph.return_value = RuleGraph(BASE_RULES)
+        for shape, use_saved in (
+            ("conditional", True), ("conditional", False), ("duplicate", False),
+            ("literal", True), ("literal", False), ("empty", True), ("changed args", True),
+        ):
+            with self.subTest(shape=shape, use_saved=use_saved):
+                raw = json.loads(native_refill_rule())
+                attrs = {attr["name"]: attr for attr in raw["rule"]["attribute"]}
+                select = {"type": "LABEL_LIST", "elements": [{"entries": [
+                    {"label": "//pkg:arm", "stringListValue": [owned]},
+                    {"label": "//conditions:default", "stringListValue": []},
+                ]}]}
+                raw["rule"]["attribute"].append({"name": "data", "type": "SELECTOR_LIST", "selectorList": select})
+                if shape == "conditional":
+                    platforms = attrs["target_compatible_with"].pop("stringListValue")
+                    attrs["target_compatible_with"].update({
+                        "type": "SELECTOR_LIST",
+                        "selectorList": {"type": "LABEL_LIST", "elements": [{"entries": [
+                            {"label": "//pkg:arm", "stringListValue": platforms},
+                            {"label": "//conditions:default", "stringListValue": []},
+                        ]}]},
+                    })
+                elif shape == "duplicate":
+                    attrs["target_compatible_with"]["stringListValue"].append("@platforms//os:linux")
+                elif shape == "changed args":
+                    attrs["args"]["stringListValue"].append("extra")
+
+                def query(pattern, output, flags, **kwargs):
+                    if pattern == "//...":
+                        return flat_answer
+                    self.assertEqual(pattern, native)
+                    self.assertIn("--noproto:flatten_selects", flags)
+                    return [] if shape == "empty" else [json.dumps(raw)]
+
+                with patch("bazel_patterns.query_lines", side_effect=query):
+                    graph = RuleGraph.load(saved if use_saved else None)
+                    result = size_ratchet.check(graph, self.work)
+                self.assertEqual(graph.values(native, "data"), (owned,))
+                if shape == "literal":
+                    self.assertEqual(result.errors, [])
+                else:
+                    self.assertEqual(len(result.errors), 1, result.errors)
+                    diagnostic = "could not verify the literal native refill attributes" if shape == "empty" else "native refill budget requires"
+                    self.assertIn(diagnostic, result.errors[0])
+
+    def test_native_refill_requires_typed_literal_environment_in_both_queries(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        entries = row() + row(SHORT, deadline=30) + row(native, size="small", timeout="eternal", deadline=3600)
+        baseline = native_refill_rule()
+        attrs = json.loads(baseline)["rule"]["attribute"]
+        env, inherit = attrs[-2:]
+        wrong_runfile = {"key": "REFILL_LEGACY_NATS_RUNFILE", "value": "$(rlocationpath //tools:other_nats)"}
+        extra_hook = {"key": "BASH_ENV", "value": "test-bootstrap.sh"}
+        conditional = {
+            "name": "env", "type": "SELECTOR_LIST",
+            "selectorList": {"type": "STRING_DICT", "elements": [{"entries": [
+                {"label": "//tools:arm", "stringDictValue": env["stringDictValue"]},
+                {"label": "//conditions:default", "stringDictValue": []},
+            ]}]},
+        }
+
+        def with_environment(*environment):
+            record = json.loads(baseline)
+            record["rule"]["attribute"] = [*attrs[:-2], *environment]
+            return json.dumps(record)
+
+        with patch("bazel_patterns.query_lines", return_value=[baseline]):
+            self.check([*BASE_RULES, baseline], entries)
+        for name, flattened, exact in (
+            ("wrong runfile", with_environment(env | {"stringDictValue": [wrong_runfile]}, inherit), None),
+            ("extra hook", with_environment(env | {"stringDictValue": [*env["stringDictValue"], extra_hook]}, inherit), None),
+            ("inherited hook", with_environment(env, inherit | {"stringListValue": ["BASH_ENV"]}), None),
+            ("flattened selector agrees", baseline, with_environment(conditional, inherit)),
+            ("query disagreement", with_environment(env | {"stringDictValue": [wrong_runfile]}, inherit), baseline),
+            ("missing inherited list", with_environment(env), None),
+            ("wrong type", with_environment(env, inherit | {"type": "LABEL_LIST"}), None),
+            ("malformed dictionary", with_environment(env | {"stringDictValue": {"key": "value"}}, inherit), None),
+            ("duplicate env attribute", with_environment(conditional, env, inherit), None),
+            ("duplicate dictionary key", with_environment(env | {"stringDictValue": env["stringDictValue"] * 2}, inherit), None),
+        ):
+            with self.subTest(name=name), patch("bazel_patterns.query_lines", return_value=[exact or flattened]):
+                self.check([*BASE_RULES, flattened], entries, errors=(f"{native}: native refill budget requires",))
 
     def test_a_finding_the_base_already_has_is_the_bases(self):
         inherited = [

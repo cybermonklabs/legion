@@ -10,6 +10,7 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
+import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
 from ratchet_moves import consume_move
 
@@ -128,6 +129,22 @@ class ExceptionRow:
     moved_from: str | None
 
 
+NATIVE_REFILL = "//packages/envoy/scripts:e2e_refill_native"
+NATIVE_REFILL_ROW = ExceptionRow(Budget("small", "eternal", 3600), None)
+NATIVE_REFILL_ARGS = (
+    "3600",
+    "$(rootpath //bazel/sh:harness.sh)",
+    "packages/envoy/scripts/e2e-refill.sh",
+    "--binaries",
+    "$(rootpath :e2e_refill_binaries)",
+    "--listener-bin",
+    "$(rootpath //packages/envoy/cmd/listener:listener)",
+    "--original-fixtures",
+    "--scenario",
+    "all",
+)
+
+
 def scalar(rule, attr, default, allowed):
     observed = values(rule.attrs[attr]) if attr in rule.attrs else (default,)
     if len(observed) != 1 or observed[0] not in allowed:
@@ -161,6 +178,7 @@ def public_tests(graph):
                     inners.add(inner)
                     if marker == "ci-service-inner":
                         stack.append(inner)
+    inners.discard(NATIVE_REFILL)
     return sorted(tags.keys() - inners)
 
 
@@ -324,9 +342,17 @@ def compare(head, budgets, before, caps, problems, earlier):
         if old is None:
             source = row.moved_from
             if source is None:
+                if (
+                    label == NATIVE_REFILL and label not in earlier
+                    and row == NATIVE_REFILL_ROW and budgets.get(label) == row.budget
+                ):
+                    continue
                 problems.append(
                     f"{label}: exception added after the change base; make the test small/short/60 s"
                 )
+                continue
+            if source == NATIVE_REFILL:
+                problems.append(f"{label}: from {source}: native refill budget cannot be transferred")
                 continue
             if source in head:
                 problems.append(
@@ -476,6 +502,51 @@ class Earlier:
         )
 
 
+def native_refill_literal_attributes(rule, names):
+    attrs = [
+        attr for attr in json.loads(rule.line)["rule"]["attribute"]
+        if attr["name"] in names
+    ]
+    if len(attrs) != len({attr["name"] for attr in attrs}):
+        return False
+    if any("selectorList" in attr or attr.get("type") == "SELECTOR_LIST" for attr in attrs):
+        return False
+    env = rule.attrs.get("env", {})
+    inherit = rule.attrs.get("env_inherit", {})
+    metadata = {"name", "type", "explicitlySpecified", "nodep", "sourceAspectName"}
+    return (
+        env.keys() <= metadata | {"stringDictValue"}
+        and env.get("type") == "STRING_DICT"
+        and env.get("stringDictValue") == [{
+            "key": "REFILL_LEGACY_NATS_RUNFILE",
+            "value": "$(rlocationpath //bazel/tools:nats_server_2_14_10)",
+        }]
+        and inherit.keys() <= metadata | {"stringListValue"}
+        and inherit.get("type") == "STRING_LIST"
+        and inherit.get("stringListValue", []) == []
+    )
+
+
+def native_refill_literals_match(rule):
+    """Verify the native exception with a separate query that preserves selectors."""
+    attributes = ("size", "timeout", "target_compatible_with", "tags", "srcs", "args")
+    names = (*attributes, "shard_count", "env", "env_inherit")
+    flags = ("--noproto:locations", "--noproto:flatten_selects", "--proto:default_values",
+             f"--proto:output_rule_attrs={','.join(names)}")
+    lines = list(bazel_patterns.query_lines(NATIVE_REFILL, "streamed_jsonproto", flags))
+    exact = RuleGraph(lines)
+    if len(lines) != 1 or set(exact.rules) != {NATIVE_REFILL}:
+        raise ValueError("expected one native refill rule with its selectors intact")
+    native = exact.rules[NATIVE_REFILL]
+    return (
+        native.kind == rule.kind
+        and shard_count(native) == shard_count(rule)
+        and native_refill_literal_attributes(native, names)
+        and native_refill_literal_attributes(rule, names)
+        and all(values(native.attrs.get(name)) == values(rule.attrs.get(name)) for name in attributes)
+    )
+
+
 def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
     expected = set()
     for label, budget in budgets.items():
@@ -489,6 +560,28 @@ def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
         expected.add(label)
         shown = ", ".join(budget.fields())
         row = rows.get(label)
+        if label == NATIVE_REFILL:
+            rule = graph.rules[label]
+            platforms = tuple(platform.lstrip("@") for platform in graph.values(label, "target_compatible_with"))
+            valid = (
+                budget == NATIVE_REFILL_ROW.budget
+                and rule.kind == "sh_test"
+                and shards == 0
+                and set(graph.values(label, "tags")) == {"manual", "deadline:3600"}
+                and sorted(platforms) == ["platforms//cpu:aarch64", "platforms//os:linux"]
+                and graph.values(label, "srcs") == (DEADLINE_RUNNER,)
+                and graph.values(label, "args") == NATIVE_REFILL_ARGS
+                and (row is None or row.moved_from is None)
+            )
+            try:
+                if not valid or not native_refill_literals_match(rule):
+                    problems.append(
+                        f"{label}: native refill budget requires the unsharded manual Linux Arm64 "
+                        "e2e-refill.sh invocation under deadline.sh 3600 with --original-fixtures --scenario all, "
+                        "the NATS 2.14.10 runfile environment, and no declared inherited environment names"
+                    )
+            except (QueryFailed, KeyError, TypeError, ValueError) as error:
+                problems.append(f"{label}: could not verify the literal native refill attributes: {error}")
         if row is None:
             if budget.exceptional():
                 deadline_fix = (
