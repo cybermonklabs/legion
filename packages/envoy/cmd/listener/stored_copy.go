@@ -27,10 +27,11 @@ type requestSender struct {
 	proven                   bool
 	tokenSession             string
 	readsKeyTaken            bool
+	repeats                  func(held contracts.Envelope) bool
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
-	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
+	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r), repeats: passedRepeat(r.Context(), item)}
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
 	}
@@ -68,7 +69,7 @@ func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope
 }
 
 func (s requestSender) mayRead(held contracts.Envelope) bool {
-	if held.EventID == s.eventID {
+	if held.EventID == s.eventID || s.repeats != nil && s.repeats(held) {
 		return true
 	}
 	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
@@ -97,6 +98,7 @@ func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.
 	rec.held = held.EventID
 	rec.item = nil
 	*item = sender.answer(held, *item)
+	rec.hidesHeld = duplicate && item.Source == ""
 	return duplicate
 }
 

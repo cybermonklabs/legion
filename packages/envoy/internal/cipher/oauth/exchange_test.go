@@ -387,7 +387,7 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	want := oauthwire.Introspection{
 		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed,
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
-		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority,
 	}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -420,7 +420,7 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	key := newKey(t)
 	token := f.exchanged(t, f.readPodForm(t), key)
 	answer := f.introspected(t, token)
-	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -518,7 +518,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			lifetimeHolds(t, answer.ExpiresAt, before, after)
 			want := today[kind]
-			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
+			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor, want.Authority = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor, answer.Authority
 			withRecordedAccount(t, f, kind, answer, &want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -548,7 +548,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
 			lifetimeHolds(t, answer.ExpiresAt, before, after)
-			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
+			c.want.ExpiresAt, c.want.ValidFor, c.want.Authority = answer.ExpiresAt, answer.ValidFor, answer.Authority
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
@@ -2021,7 +2021,7 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 			answer := f.introspected(t, f.exchanged(t, c.form, key))
 			want := oauthwire.Introspection{
 				Active: true, Session: c.session, Service: c.service, ProjectScope: c.scope, Projects: c.projects,
-				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority,
 			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v: a job's token names its identity as its service, no person and no OAuth scope, and carries its entry's scope and whole list", answer, want)
@@ -2258,6 +2258,7 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 				Projects:     []string{project},
 				ExpiresAt:    answer.ExpiresAt,
 				ValidFor:     answer.ValidFor,
+				Authority:    answer.Authority,
 				ClientID:     oauthwire.ExchangeClientID,
 				Thumbprint:   jkt,
 			}
@@ -2281,6 +2282,7 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 			Projects:     []string{project},
 			ExpiresAt:    answer.ExpiresAt,
 			ValidFor:     answer.ValidFor,
+			Authority:    answer.Authority,
 			ClientID:     oauthwire.ExchangeClientID,
 			Thumbprint:   jkt,
 		}
