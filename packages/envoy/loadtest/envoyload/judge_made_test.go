@@ -962,6 +962,13 @@ func rewriteParts(m jobj, edit func(line jobj) bool) {
 	m[judgeTestStoreKey] = store
 }
 
+func addRow(m jobj, kind string, value any) {
+	ref, store := first(m["event_parts"]), maps.Clone(m[judgeTestStoreKey].(judgeTestStore))
+	name := ref["object"].(string)
+	data := slices.Concat(store[name], workloadRaw(workloadEventLine{madeAt(0), kind, value}), []byte("\n"))
+	store[name], ref["bytes"], ref["sha256"], m[judgeTestStoreKey] = data, len(data), sha256Hex(data), store
+}
+
 func endPhase(m jobj, i int, after time.Duration) {
 	p := phaseOf(m, i)
 	p["ended_at"] = made(time.Parse(time.RFC3339Nano, p["ramp_end_at"].(string))).Add(after)
@@ -1095,6 +1102,12 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 			{"a role claim left out", "whole", "1 follows of a role that their session never claimed", func(m jobj) {
 				changes := m["recipient_changes"].(jobj)
 				changes["role_claims"] = changes["role_claims"].([]any)[1:]
+			}},
+			{"a role claim that was not made, since its kept send was refused", "", "", func(m jobj) {
+				changes := m["recipient_changes"].(jobj)
+				claim := changes["role_claims"].([]any)[0].(jobj)
+				changes["role_claims"] = changes["role_claims"].([]any)[1:]
+				addRow(m, loadErrorRow, LoadError{Action: actionKeepClaim, SessionID: new(claim["session_id"].(string))})
 			}},
 			{"a role hand-back left out", "whole", "1 hand-backs of a stop or of a stored release that the role claims leave out", func(m jobj) {
 				changes := m["recipient_changes"].(jobj)
@@ -1460,7 +1473,7 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 				ownDriveListener(m, mentionDrive, time.Hour)
 				answerThrough(m, "_INBOX.made")
 			}},
-			{"a lost delivery", "drives.no-loss", "lost 1 deliveries with no planted fault", func(m jobj) { unreceived(m, "lost_deliveries", "lost") }},
+			{"a lost delivery", "drives.no-loss", "lost 1 deliveries, and no fault planted there loses one", func(m jobj) { unreceived(m, "lost_deliveries", "lost") }},
 			{"a message called unreadable that no listener refused", "whole", "unreadable, and no listener's line refuses it", func(m jobj) {
 				first(phaseOf(m, 0)["stored_messages"])["Unreadable"] = true
 			}},

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ const (
 	consumersRow      = "consumers"
 	serviceReadersRow = "profile_service_readers"
 	roleReleaseRow    = "profile_role_release"
+	loadErrorRow      = "load_error"
 
 	serviceReadersDrained = "drained"
 )
@@ -89,6 +91,8 @@ type eventRows struct {
 	sampled   []R3Process
 	sightings map[serviceConsumerKey][]consumerSighting
 	released  []roleRelease
+	// unclaimed are the sessions whose claim of a role was not made, since its kept send was refused.
+	unclaimed map[string]bool
 }
 
 type roleRelease struct {
@@ -114,13 +118,14 @@ type consumerSighting struct {
 func (in *JudgeInput) eventRows(ctx context.Context) eventRows {
 	refs := in.Record.EventParts
 	return cached(in.cache, "event rows", inputOf(refs), func() eventRows {
-		all := eventRows{sightings: map[serviceConsumerKey][]consumerSighting{}}
+		all := eventRows{sightings: map[serviceConsumerKey][]consumerSighting{}, unclaimed: map[string]bool{}}
 		for _, part := range readAtOnce(refs, func(ref ObjectRef) eventRows {
 			return cached(in.cache, "event part", inputOf(ref), func() eventRows { return in.readEventPart(ctx, ref) })
 		}) {
 			all.issues = append(all.issues, part.issues...)
 			all.starts = append(all.starts, part.starts...)
 			all.released = append(all.released, part.released...)
+			maps.Copy(all.unclaimed, part.unclaimed)
 			if part.sampledAt.After(all.sampledAt) {
 				all.sampledAt, all.sampled = part.sampledAt, part.sampled
 			}
@@ -136,7 +141,7 @@ func (in *JudgeInput) eventRows(ctx context.Context) eventRows {
 }
 
 func (in *JudgeInput) readEventPart(ctx context.Context, ref ObjectRef) eventRows {
-	rows := eventRows{sightings: map[serviceConsumerKey][]consumerSighting{}}
+	rows := eventRows{sightings: map[serviceConsumerKey][]consumerSighting{}, unclaimed: map[string]bool{}}
 	data, err := in.citedObject(ctx, &ref)
 	if err != nil {
 		rows.issues.addf("the event part %s: %v", ref.Object, err)
@@ -196,6 +201,14 @@ func (r *eventRows) read(kind string, at time.Time, value json.RawMessage) error
 			return err
 		}
 		r.released = append(r.released, release)
+	case loadErrorRow:
+		var failed LoadError
+		if err := json.Unmarshal(value, &failed); err != nil {
+			return err
+		}
+		if failed.Action == actionKeepClaim {
+			r.unclaimed[deref(failed.SessionID)] = true
+		}
 	case serviceReadersRow:
 		var event profileServiceEvent
 		if err := json.Unmarshal(value, &event); err != nil {

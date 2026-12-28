@@ -515,7 +515,7 @@ func (w *loadWorkload) emitLoadErrors(ctx context.Context, failed []LoadError) e
 	for part := range slices.Chunk(failed, replayLinesPerPart) {
 		lines := make([]json.RawMessage, len(part))
 		for i, one := range part {
-			lines[i] = workloadRaw(workloadEventLine{one.EndedAt, "load_error", one})
+			lines[i] = workloadRaw(workloadEventLine{one.EndedAt, loadErrorRow, one})
 		}
 		if _, err := w.writePart(ctx, lines); err != nil {
 			return err

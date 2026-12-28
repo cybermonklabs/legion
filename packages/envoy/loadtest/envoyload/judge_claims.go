@@ -90,7 +90,8 @@ func (v *judgeView) claimIssues(rows eventRows) []string {
 			claimed[key] = true
 			continue
 		}
-		wrong.note(!claimed[key], "hand-backs of a role that their session had not claimed", c.SessionID, c.AskedAt)
+		_, follows := followed[key]
+		wrong.note(!claimed[key] && !(follows && rows.unclaimed[c.SessionID]), "hand-backs of a role that their session had not claimed", c.SessionID, c.AskedAt)
 		at := slices.IndexFunc(shown[key], func(h handBack) bool { return h.shows(c) })
 		wrong.note(at < 0, "hand-backs that no stop and no stored release shows", c.SessionID, c.AskedAt)
 		if at >= 0 {
@@ -98,7 +99,7 @@ func (v *judgeView) claimIssues(rows eventRows) []string {
 		}
 	}
 	for key, at := range followed {
-		wrong.note(quiet && !claimed[key], "follows of a role that their session never claimed", key.session, at)
+		wrong.note(!claimed[key] && !rows.unclaimed[key.session], "follows of a role that their session never claimed", key.session, at)
 	}
 	for key, left := range shown {
 		for _, h := range left {
