@@ -1,7 +1,7 @@
 """Dispatch web tests: one Bun target per directory, over their declared import and file inputs."""
 
 load("//bazel/bun:defs.bzl", "bun_test")
-load(":e2e/import-closure.bzl", "e2e_import_closure")
+load(":e2e/import-closure.bzl", "e2e_import_closure", "e2e_import_closures")
 load(":web/test-reads.bzl", "WEB_DYNAMIC_READERS", "WEB_READS", "WEB_WIDE_READS")
 
 _CONFIG = [
@@ -14,41 +14,41 @@ _CONFIG = [
     "web/tsconfig.test.json",
 ]
 
-def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = []):
-    """Run only the named files, with the closure copied at its workspace paths."""
-    closure = name + "_closure"
-    e2e_import_closure(
-        name = closure,
-        testonly = True,
-        srcs = srcs,
-        specs = files,
-        stack = "none",
-        roots = [
-            "web/src/__tests__/register-dom.ts",
-            "web/src/__tests__/setup.ts",
-            "@legion/test-fixtures/row-deadline",
-        ],
-        workspaces = {
-            "@legion/cipher-client": "packages/cipher-client",
-            "@legion/contracts": "packages/contracts",
-            "@legion/design": "packages/design",
-            "@legion/envoy-client": "packages/envoy-client",
-            "@legion/proof-editor": "packages/proof-editor",
-            "@legion/test-fixtures": "packages/test-fixtures",
-        },
-        dynamic_readers = WEB_DYNAMIC_READERS,
-        unit_reads = WEB_READS,
-    )
+_WALK = {
+    "dynamic_readers": WEB_DYNAMIC_READERS,
+    "roots": [
+        "web/src/__tests__/register-dom.ts",
+        "web/src/__tests__/setup.ts",
+        "@legion/test-fixtures/row-deadline",
+    ],
+    "stack": "none",
+    "unit_reads": WEB_READS,
+    "workspaces": {
+        "@legion/cipher-client": "packages/cipher-client",
+        "@legion/contracts": "packages/contracts",
+        "@legion/design": "packages/design",
+        "@legion/envoy-client": "packages/envoy-client",
+        "@legion/proof-editor": "packages/proof-editor",
+        "@legion/test-fixtures": "packages/test-fixtures",
+    },
+}
+
+def _web_test(name, files, tags = [], size = "medium", bun_args = []):
     bun_test(
         name = name,
         size = size,
         srcs = files,
         bun_args = bun_args + files,
         data = _CONFIG,
-        overlay = ":" + closure,
+        overlay = ":" + name + "_closure",
         script = "test:web",
         tags = tags,
     )
+
+def web_test_shard(name, files, srcs, **kwargs):
+    """Run only the named files, with the closure copied at its workspace paths."""
+    e2e_import_closure(name = name + "_closure", srcs = srcs, specs = files, **_WALK)
+    _web_test(name, files, **kwargs)
 
 def web_test_shards(name, files, srcs, small = []):
     """Each file runs once; keep source-tree scans apart from their directory's other tests."""
@@ -64,22 +64,24 @@ def web_test_shards(name, files, srcs, small = []):
     stray = [directory for directory in small if directory not in groups]
     if stray:
         fail("%s: small names directories with no test of the suite: %s" % (name, stray))
-    labels = []
+    tags = ["cpu:4", "resources:memory:2800"]
+    _web_test(name = "bun_test_web_wide", files = wide, tags = tags)
+    labels = [":bun_test_web_wide"]
+    walks = {name + "_walk": {"bun_test_web_wide_closure": wide}}
     for directory, tests in groups.items():
         suffix = directory.removeprefix("web/src/").replace("/", "_")
         target = name + "_" + (suffix if directory != "web/src" else "root")
-        web_test_shard(
+        _web_test(
             name = target,
             files = sorted(tests),
-            srcs = srcs,
-            tags = ["cpu:4", "resources:memory:2800"],
+            tags = tags,
             size = "small" if directory in small else "medium",
         )
         labels.append(":" + target)
-    web_test_shard(
-        name = "bun_test_web_wide",
-        files = wide,
-        srcs = srcs,
-        tags = ["cpu:4", "resources:memory:2800"],
-    )
-    native.test_suite(name = name, tests = sorted(labels + [":bun_test_web_wide"]))
+
+        # CI runs the small tests that an edit selects: an edit of any other test selects none.
+        walk = name + ("_small_walk" if directory in small else "_walk")
+        walks.setdefault(walk, {})[target + "_closure"] = sorted(tests)
+    for walk, closures in walks.items():
+        e2e_import_closures(name = walk, srcs = srcs, groups = closures, **_WALK)
+    native.test_suite(name = name, tests = sorted(labels))

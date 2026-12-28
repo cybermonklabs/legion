@@ -11,6 +11,11 @@ holds the directory's contents, not every file the action read: an edit to a mod
 group's files import runs the action again, which writes the same directory, and the test's key
 stays as it was.
 
+e2e_import_closures walks many groups in one action, which parses each file once and writes each
+group's directory as an output of its own. A group that imports another group's spec fails the
+build. In Bazel's target graph each of these groups depends on the specs of all of them, so
+bazel-diff selects them all for an edit of one spec; e2e_import_closure keeps a group apart.
+
 With stack "none", the roots are web unit tests and their preloads. The action also walks
 workspace package exports and copies the files listed in web/test-reads.bzl for each module.
 
@@ -19,8 +24,8 @@ reads are in its input set. The original files stay at their ordinary runfiles p
 rig can start the shell launcher and resolve package imports from its copied checkout.
 """
 
-def _e2e_import_closure_impl(ctx):
-    files = {file.short_path: file for file in ctx.files.srcs + ctx.files.specs}
+def _e2e_import_walk_impl(ctx):
+    files = {file.short_path: file for file in ctx.files.srcs}
     reads = {}
     for target, modules in ctx.attr.reads.items():
         read = target[DefaultInfo].files.to_list()
@@ -28,33 +33,30 @@ def _e2e_import_closure_impl(ctx):
             files[file.short_path] = file
         for module in modules.split(" "):
             reads[module] = reads.get(module, []) + [file.short_path for file in read]
-    directory = ctx.attr.directory or ctx.label.package
-    prefix = directory + "/"
-    specs = []
-    for file in ctx.files.specs:
-        if not file.short_path.startswith(prefix):
-            fail("%s: the spec %s is not under %s" % (ctx.label, file.short_path, directory))
-        specs.append(file.short_path[len(prefix):])
     runtime_only = ctx.attr.stack == "runtime"
-    out = ctx.actions.declare_file(ctx.label.name + ".validated") if runtime_only else ctx.actions.declare_directory(ctx.label.name)
+    outs = {
+        group: ctx.actions.declare_file(group + ".validated") if runtime_only else ctx.actions.declare_directory(group)
+        for group in ctx.attr.groups
+    }
     request = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(request, json.encode({
-        "directory": directory,
+        "directory": ctx.label.package,
         "files": {path: file.path for path, file in files.items()},
-        "out": out.path,
+        "groups": {group: {"out": outs[group].path, "specs": specs} for group, specs in ctx.attr.groups.items()},
         "reads": reads,
-        "specs": specs,
+        "specs": {file.short_path: file.path for file in ctx.files.specs},
         "stack": ctx.attr.stack,
         "roots": ctx.attr.roots,
         "workspaces": ctx.attr.workspaces,
         "unit_reads": ctx.attr.unit_reads,
         "dynamic_readers": ctx.attr.dynamic_readers,
     }))
+    inputs = files.values() + ctx.files.specs
     ctx.actions.run(
         executable = ctx.file._bun,
         arguments = [ctx.file._generator.path, request.path],
-        inputs = depset([request, ctx.file._generator, ctx.file._typescript, ctx.file._unit_reads] + files.values()),
-        outputs = [out],
+        inputs = depset([request, ctx.file._generator, ctx.file._typescript, ctx.file._unit_reads] + inputs),
+        outputs = outs.values(),
         env = {
             "BROWSER_IMPORT_TYPESCRIPT": ctx.file._typescript.path,
             "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0",
@@ -65,18 +67,15 @@ def _e2e_import_closure_impl(ctx):
         progress_message = "Walking the imports of %{label}",
     )
     if runtime_only:
-        inputs = depset(files.values())
-        return [
-            DefaultInfo(files = inputs, runfiles = ctx.runfiles(transitive_files = inputs)),
-            OutputGroupInfo(_validation = depset([out])),
-        ]
-    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+        return [OutputGroupInfo(_validation = depset(outs.values()), **{group: depset(inputs) for group in outs})]
+    return [OutputGroupInfo(**{group: depset([out]) for group, out in outs.items()})]
 
-e2e_import_closure = rule(
-    implementation = _e2e_import_closure_impl,
+_e2e_import_walk = rule(
+    implementation = _e2e_import_walk_impl,
     attrs = {
-        "directory": attr.string(
-            doc = "The directory, from the root, that holds the harness's e2e/ directory and the specs; this package's when empty.",
+        "groups": attr.string_list_dict(
+            mandatory = True,
+            doc = "Each group's name, and its specs as paths from the package.",
         ),
         "reads": attr.label_keyed_string_dict(
             allow_files = True,
@@ -89,12 +88,12 @@ e2e_import_closure = rule(
         "specs": attr.label_list(
             allow_files = [".ts", ".tsx"],
             mandatory = True,
-            doc = "The group's specs, files under the directory.",
+            doc = "The specs of every group: a group may import its own and no other's.",
         ),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
-            doc = "Every file an import may name: the walk reads these and the specs, and no other file.",
+            doc = "Every file an import may name beside its group's specs: the walk reads these and the specs, and no other file.",
         ),
         "stack": attr.string(
             mandatory = True,
@@ -125,5 +124,35 @@ e2e_import_closure = rule(
             allow_single_file = True,
         ),
     },
-    doc = "A browser spec group's import closure and the files it reads, copied into one directory.",
+    doc = "Each group's import closure and the files it reads, copied into a directory of its own.",
 )
+
+def e2e_import_closures(name, groups, testonly = True, visibility = None, **kwargs):
+    """Walk the imports of all the groups in one action.
+
+    Args:
+      name: the walk's target.
+      groups: the target of each group's directory, and the group's specs as paths from the package.
+      testonly: of each target.
+      visibility: of the groups' targets.
+      **kwargs: the walk's attributes.
+    """
+    _e2e_import_walk(
+        name = name,
+        testonly = testonly,
+        groups = groups,
+        specs = {spec: None for specs in groups.values() for spec in specs}.keys(),
+        **kwargs
+    )
+    for group in groups:
+        native.filegroup(
+            name = group,
+            testonly = testonly,
+            srcs = [":" + name],
+            output_group = group,
+            visibility = visibility,
+        )
+
+def e2e_import_closure(name, specs, **kwargs):
+    """Walk one group's imports in an action of its own."""
+    e2e_import_closures(name + "_walk", {name: specs}, **kwargs)

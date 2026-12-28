@@ -7,7 +7,7 @@ load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWS
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
-load(":e2e/import-closure.bzl", "e2e_import_closure")
+load(":e2e/import-closure.bzl", "e2e_import_closure", "e2e_import_closures")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
@@ -184,6 +184,18 @@ bun_test(
     ],
     script = "test:harness",
     tools = ["tar"],
+)
+
+bun_test(
+    name = "browser_imports_test",
+    size = "small",
+    srcs = [
+        "e2e/browser-imports.test.ts",
+        "e2e/browser-imports.ts",
+        "e2e/web-unit-reads.ts",
+    ],
+    bun_args = ["e2e/browser-imports.test.ts"],
+    script = "test:harness",
 )
 
 bun_test(
@@ -780,16 +792,27 @@ _E2E_READERS = {
     for path in {read: None for reads in _E2E_READ_INPUTS.values() for read in reads}
 }
 
+# CI runs the small tests that an edit selects. Their groups have a walk of their own, so that an
+# edit of any other spec selects none of them.
+_E2E_WALK_OF = {
+    group["id"]: group["mode"] + ("_small" if group.get("size") == "small" else "")
+    for group in _BROWSER_GROUPS_RUN
+}
+
 [
-    e2e_import_closure(
-        name = "e2e_%s_closure" % group["id"],
+    e2e_import_closures(
+        name = "e2e_%s_walk" % walk,
         testonly = True,
         srcs = [":e2e_closure_srcs"],
+        groups = {
+            "e2e_%s_closure" % group["id"]: group["specs"]
+            for group in _BROWSER_GROUPS_RUN
+            if _E2E_WALK_OF[group["id"]] == walk
+        },
         reads = _E2E_READERS,
-        specs = group["specs"],
-        stack = group["mode"],
+        stack = walk.removesuffix("_small"),
     )
-    for group in _BROWSER_GROUPS_RUN
+    for walk in {walk: None for walk in _E2E_WALK_OF.values()}
 ]
 
 _NIGHTLY_LEGS = 6

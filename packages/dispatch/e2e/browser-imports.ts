@@ -1,12 +1,4 @@
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import type * as TypeScript from "typescript";
@@ -441,27 +433,6 @@ export function moduleClosure(
   return [...seen].sort();
 }
 
-function specsIn(dir: string): string[] {
-  const result: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      if (
-        ![
-          "__tests__",
-          "node_modules",
-          "test-results",
-          "playwright-report",
-          "__recordings__",
-          "__screenshots__",
-        ].includes(entry.name)
-      )
-        result.push(...specsIn(join(dir, entry.name)));
-    } else if (entry.isFile() && /\.(?:e2e|spec)\.ts$/.test(entry.name))
-      result.push(join(dir, entry.name));
-  }
-  return result.sort();
-}
-
 export type Stack = "stub" | "real";
 
 function stackRoots(e2e: string, stack: Stack, read: Read, optionsOf: OptionsOf): string[] {
@@ -498,27 +469,6 @@ export function groupClosure(
   );
 }
 
-export function harnessModules(e2e: string): string[] {
-  const files = new Map<string, string | undefined>();
-  const read: Read = (path) => {
-    if (!files.has(path))
-      files.set(
-        path,
-        existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined
-      );
-    return files.get(path);
-  };
-  const specs = specsIn(e2e);
-  if (!specs.length) throw new Error(`No browser specs found in ${e2e}`);
-  const cache = new Map<string, string[]>();
-  const optionsOf = programOptions(e2e, read);
-  const modules = new Set([
-    ...groupClosure(e2e, specs, "stub", read, cache, optionsOf),
-    ...groupClosure(e2e, specs, "real", read, cache, optionsOf),
-  ]);
-  return [...modules].map((path) => relative(dirname(e2e), path)).sort();
-}
-
 export interface ClosureRequest {
   readonly directory: string;
   readonly stack: Stack | "none" | "runtime";
@@ -532,11 +482,23 @@ export interface ClosureRequest {
   readonly out: string;
 }
 
+interface WalkRequest extends Omit<ClosureRequest, "specs" | "out"> {
+  readonly specs: Readonly<Record<string, string>>;
+  readonly groups: Readonly<Record<string, Pick<ClosureRequest, "specs" | "out">>>;
+}
+
+interface Walked {
+  readonly imports: Map<string, string[]>;
+  readonly reads: Map<string, ReturnType<typeof fileReads>>;
+  readonly optionsOf: OptionsOf;
+}
+
 function webUnitInputs(
   request: ClosureRequest,
   root: string,
   packageDir: string,
-  read: Read
+  read: Read,
+  walked: Walked
 ): string[] {
   const workspaces = new Map(
     Object.entries(request.workspaces ?? {}).map(([name, dir]) => [name, join(root, dir)])
@@ -575,7 +537,9 @@ function webUnitInputs(
       return [...workspaceModule(preload, workspace, read)];
     }),
   ];
-  const closure = moduleClosure(roots, read, new Map(), () => bundler, unit);
+  // A dynamic reader's computed imports name the tests of the group that reads it.
+  for (const module of dynamic) walked.imports.delete(join(packageDir, module));
+  const closure = moduleClosure(roots, read, walked.imports, walked.optionsOf, unit);
   const inputs = new Set(closure.map((file) => relative(root, file)));
   const imported = new Set(inputs);
   const errors: string[] = [];
@@ -599,7 +563,9 @@ function webUnitInputs(
         if (paths === undefined) {
           errors.push(`${module}: declare its filesystem or process inputs in web/test-reads.bzl`);
         }
-        for (const found of fileReads(ts, source, path, packageDir, workspaces)) {
+        const reads = walked.reads.get(path) ?? fileReads(ts, source, path, packageDir, workspaces);
+        walked.reads.set(path, reads);
+        for (const found of reads) {
           if ("unresolved" in found) {
             if (!dynamic.has(module)) errors.push(`${module}: cannot resolve ${found.unresolved}`);
             continue;
@@ -625,14 +591,15 @@ function webUnitInputs(
   return [...inputs].sort();
 }
 
-export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
+function groupInputs(request: ClosureRequest, root: string, read: Read, walked: Walked): string[] {
   const packageDir = join(root, request.directory);
-  if (request.stack === "none") return webUnitInputs(request, root, packageDir, read);
+  if (request.stack === "none") return webUnitInputs(request, root, packageDir, read, walked);
+  const { imports, optionsOf } = walked;
   const specs = request.specs.map((spec) => join(packageDir, spec));
   const closure =
     request.stack === "runtime"
-      ? moduleClosure(specs, read, undefined, undefined, undefined, true)
-      : groupClosure(join(packageDir, "e2e"), specs, request.stack, read);
+      ? moduleClosure(specs, read, imports, optionsOf, undefined, true)
+      : groupClosure(join(packageDir, "e2e"), specs, request.stack, read, imports, optionsOf);
   const inputs = new Set<string>();
   for (const path of closure) {
     inputs.add(relative(root, path));
@@ -641,32 +608,55 @@ export function groupInputs(request: ClosureRequest, root: string, read: Read): 
   return [...inputs].sort();
 }
 
-function writeGroupInputs(request: ClosureRequest, root: string): string[] {
-  const sources = new Map<string, string | undefined>();
-  const read: Read = (path) => {
-    const name = relative(root, path);
-    if (!sources.has(name)) {
-      const file = request.files[name];
-      sources.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
-    }
-    return sources.get(name);
-  };
-  const inputs = groupInputs(request, root, read);
+function writeGroupInputs(request: ClosureRequest, root: string, read: Read, walked: Walked): void {
+  const inputs = groupInputs(request, root, read, walked);
   for (const path of inputs) {
     const file = request.files[path];
     if (file === undefined)
-      throw new Error(`${path} is read by the closure but is no input of the action`);
+      throw new Error(`${path} is read by the closure but is not among the group's declared files`);
     if (request.stack === "runtime") continue;
     const target = join(root, request.out, path);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(root, file), target);
   }
   if (request.stack === "runtime") writeFileSync(join(root, request.out), `${inputs.join("\n")}\n`);
-  return inputs;
+}
+
+function writeClosures(request: WalkRequest, root: string): void {
+  const sources = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    const name = relative(root, path);
+    if (!sources.has(name)) {
+      const file = request.files[name] ?? request.specs[name];
+      sources.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
+    }
+    return sources.get(name);
+  };
+  const browser = request.stack === "real" || request.stack === "stub";
+  const walked: Walked = {
+    imports: new Map(),
+    reads: new Map(),
+    optionsOf: browser ? programOptions(join(root, request.directory, "e2e"), read) : () => bundler,
+  };
+  const refusals: string[] = [];
+  for (const [name, group] of Object.entries(request.groups)) {
+    // The walk reads the specs of every group, and each group may import only its own.
+    const files = { ...request.files };
+    for (const spec of group.specs) {
+      const path = join(request.directory, spec);
+      files[path] = request.specs[path];
+    }
+    try {
+      writeGroupInputs({ ...request, ...group, files }, root, read, walked);
+    } catch (error) {
+      refusals.push(`${name}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+  if (refusals.length) throw new Error(refusals.join("\n"));
 }
 
 if (import.meta.main) {
   const [requestPath] = process.argv.slice(2);
   if (!requestPath) throw new Error("usage: bun browser-imports.ts <request.json>");
-  writeGroupInputs(JSON.parse(readFileSync(requestPath, "utf8")) as ClosureRequest, process.cwd());
+  writeClosures(JSON.parse(readFileSync(requestPath, "utf8")) as WalkRequest, process.cwd());
 }
