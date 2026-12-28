@@ -191,7 +191,7 @@ For heavy runs, use the deployment's runner: `"$LEGION_REMOTE_TEST" --ref "$comm
 Set `commit` to the full pushed commit ID and `label` to the Bazel test label.
 Run `"$LEGION_REMOTE_TEST" --help` for other modes.
 If the path is unset or is not executable, ask the deployment operator for the runner.
-Pull requests build affected targets and run their small tests.
+Pull requests run affected small tests and build only what those tests need.
 On a push to main, continuous integration runs the full suite on native x86-64 and Arm runners.
 Follow the project's deployment instructions if they specify a different place for heavy runs.
 

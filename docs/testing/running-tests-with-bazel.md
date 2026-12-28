@@ -16,7 +16,8 @@ Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a 
 For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launcher's API test command](gos-package-deadline.md).
 
 The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
-It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
+It runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
+On a pull request it builds only what those tests need; on a staging push it first builds every affected target.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 

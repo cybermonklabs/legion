@@ -1,6 +1,6 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds affected targets and runs affected small tests.
+On a GitHub pull request, `ci` runs affected small tests and builds only what they need.
 The `bazel-bep` artifact contains `bep.json`, Bazel's Build Event Protocol (BEP) records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.

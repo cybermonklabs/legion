@@ -148,7 +148,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         bazel.write_text(
             "#!/usr/bin/env bash\n"
             'for arg in "$@"; do case $arg in --target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;; esac; done\n'
-            '[[ $1 == test ]] && exit "$BAZEL_TEST_EXIT"\nexit 0\n'
+            'echo "$1" >> "$RUNNER_TEMP/commands"\n[[ $1 == test ]] && exit "$BAZEL_TEST_EXIT"\nexit 0\n'
         )
         bazel.chmod(0o755)
 
@@ -206,14 +206,16 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(JOBS["main-cache"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.select.outputs.parts) }}")
         return temp / "selection", json.loads(parts)
 
-    def take(self, selection, part, test_exit=0):
+    def take(self, selection, part, test_exit=0, event=None):
         self.git(self.tree, "fetch", "-q", "--depth=1", "origin")
-        machine = self.machine(f"{part}-{test_exit}", PART=part, BAZEL_TEST_EXIT=str(test_exit), **JOBS["main-cache"]["env"])
+        given = {"GITHUB_EVENT_NAME": event} if event else {}
+        given |= JOBS["main-cache"]["env"]
+        machine = self.machine(f"{part}-{test_exit}-{event}", PART=part, BAZEL_TEST_EXIT=str(test_exit), **given)
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
         return self.step("main-cache", "Take this part of the selection", machine), machine
 
-    def build(self, selection, part, test_exit=0):
-        taken, machine = self.take(selection, part, test_exit)
+    def build(self, selection, part, test_exit=0, event=None):
+        taken, machine = self.take(selection, part, test_exit, event)
         self.assertEqual(taken.returncode, 0, taken.stderr)
         self.assertEqual(machine["LEGION_BASE_SHA"], self.commits[0])
         self.assertEqual(self.git(self.tree, "rev-parse", "refs/remotes/origin/main^"), self.commits[0])
@@ -235,6 +237,18 @@ class MainCacheWorkflowTest(unittest.TestCase):
             with self.subTest(test_exit=test_exit):
                 self.assertEqual(self.build(selection, "rest", test_exit), want)
                 self.assertEqual((self.saw / "rest.test").read_text(), "")
+
+    def test_only_a_pull_request_skips_the_build_of_every_target(self):
+        selection, _ = self.select()
+        for event, test_exit, commands in (
+            ("pull_request", 0, ["test"]),
+            ("pull_request", 3, ["test"]),
+            ("push", 0, ["build", "test"]),
+            (None, 0, ["build", "test"]),
+        ):
+            with self.subTest(event=event, test_exit=test_exit):
+                self.assertEqual(self.build(selection, "rest", test_exit, event), test_exit)
+                self.assertEqual((self.work / f"rest-{test_exit}-{event}" / "commands").read_text().split(), commands)
 
     def test_a_part_refuses_the_selection_of_another_commit(self):
         selection, _ = self.select("//lint:x")

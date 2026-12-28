@@ -10,7 +10,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Merge through a pull request.
   `ci` is the required check for `main`.
 
-- On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
+- On a pull request, the `ci` job runs the affected tests in Bazel's `small` size category and builds only what they need.
+  A compile or lint error in a larger test, or in a program that no small test uses, first shows when the merge train or the merge bot tests the group.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
