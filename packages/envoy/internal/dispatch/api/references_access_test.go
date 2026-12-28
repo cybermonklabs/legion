@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // referencesAccessConcurrentReads is how many of the comparison's read pairs are in flight at once:
@@ -224,9 +225,14 @@ func referencesAccessArms(
 	return full, without
 }
 
+// referencesAccessServer serves a database over connections that keep the plan of each statement. A
+// read sends about 20 statements, and on a seed of a few rows PostgreSQL spends the read's time
+// planning them. An answer does not depend on the plan.
 func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, referencesAccessClient) {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	database := storetest.Open(t)
+	database = planCacheStore(t, database, "force_generic_plan", database.Pool.Config().MaxConns)
+	handler, _, _ := newTestServer(t, testServerOptions{store: database})
 	return database.Pool, referencesAccessClient{handler: handler}
 }
 
