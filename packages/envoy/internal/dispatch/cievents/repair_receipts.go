@@ -289,8 +289,7 @@ const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestam
 // receipts: the earliest of their answer_after, the earliest time the answer can have been stored,
 // or NULL, unknown, where any of them has none or holds no lease of the claim (lease_through is not
 // its claimed_through), since what that receipt holds may belong to another boundary.
-const answerStart = `case when bool_or(answer_after is null or lease_through is distinct from claimed_through) then null
-		else min(answer_after) end`
+const answerStart = `min(answer_after)`
 
 // lapsedClaims are the claims whose lease lapsed, the longest lapsed first, each with the start of
 // the search for its read's answer (answerStart) over every unanswered receipt of the claim, those
