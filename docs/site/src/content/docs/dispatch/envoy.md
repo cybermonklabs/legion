@@ -99,18 +99,24 @@ author `id` and `type` and assignees' `login`, and a review author's `id` and `t
 readiness envelope gets no copy. A reader that needs the whole body reads that subject. The copy
 is the whole projection, or the `github_body_omitted` marker where the copy does not fit within the
 hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's own envelope went
-as the marker; each own envelope keeps its cut body where the cut fits. The listener logs
-`github body copy omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes`
-and the reason when it stores a marker copy. A copy write that fails for any other cause than its
-size fails the delivery (HTTP 503), so a redelivery can store the copy. A redelivery stores it also
-where `ENVOY_GITHUB_BODIES` is off by then: where the stream holds the delivery's own envelope with
-a `github_body` or the marker, the listener reads that envelope and publishes its copy as above,
-with the whole projection of the redelivered body; where the stream holds it with neither, it
-publishes no copy. A copy that the hub refuses even as the marker (its limit fell since the
-delivery's own envelope was stored) is left out, and the delivery still goes. After the delivery's
-required work, the merge-state record included, and only with the time that work left, the
-listener then logs `github body copy omitted` (`copy=left_out`) once, unless the stream already
-holds the copy from the attempt that stored the delivery, in which case it sends nothing.
+as the marker. The omission is shared across a delivery's own envelopes: once one goes as the
+marker, each one after it takes the same marker, even where its own cut would fit (a mentioning
+review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the ones before
+it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`) with the
+delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy. A copy
+write that fails for any other cause than its size fails the delivery (HTTP 503), so a redelivery
+can store the copy. A redelivery stores it also where `ENVOY_GITHUB_BODIES` is off by then: where
+the stream holds the delivery's own envelope with a `github_body` or the marker, the listener reads
+that envelope and publishes its copy as above, with the whole projection of the redelivered body;
+where the stream holds it with neither, it publishes no copy. An attempt whose copy the hub refuses
+even as the marker (its limit fell since the delivery's own envelope was stored) adds no copy, and
+the delivery still goes; a copy an earlier attempt stored stays. After the delivery's required
+work, the merge-state record included, and only with the time that work left, the listener then
+logs `github body copy omitted` (`copy=left_out`) once, unless a bounded lookup finds a copy the
+stream already holds. That lookup reads the body subject only over the time of the attempt that
+stored the delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a
+copy a later attempt stored, a lookup that fails and one with no time left read as no copy, and the
+line is logged.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.

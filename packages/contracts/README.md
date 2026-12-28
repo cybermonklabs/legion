@@ -229,9 +229,12 @@ readiness envelope carries `github_event` and GitHub's whole body as `github_bod
   each commit's `added`, `removed` and `modified` lists. It leaves out a pull request's and a
   review's `html_url` and a push's `compare`. The body copy below carries the whole projection.
 - `github_body_omitted`: replaces `github_body` if the projected envelope is within 8 KiB of the
-  hub's limit or the hub refuses it as too large. The marker records the reason and `body_bytes`
-  (the incoming webhook size). It identifies the delivery and its object using the repository,
-  pull request number, review ID or push ref, as applicable.
+  hub's limit or the hub refuses it as too large. The omission is shared across a delivery's own
+  envelopes: once one takes the marker, each one after it takes the same marker, even where its own
+  cut would fit (a mentioning review's `….pr.{n}.mention` envelope comes before its
+  `….pr.{n}.review` envelope); the ones before it keep their cut body. The marker records the reason
+  and `body_bytes` (the incoming webhook size). It identifies the delivery and its object using the
+  repository, pull request number, review ID or push ref, as applicable.
 
 The capped `payload` is unchanged. With the setting on, a `repository_ruleset` delivery from the
 readiness App also carries `github_event` and, as `github_body`, GitHub's ruleset body whole, on its
@@ -253,18 +256,21 @@ author `id` and `type` and assignees' `login`, and a review author's `id` and `t
 one copy. Only a topic that names `body` in the kind position receives it; the owner and
 repository may be wildcards. The copy is the whole projection, or the `github_body_omitted` marker
 where the copy is within 8 KiB of the hub's limit, the hub refuses it as too large, or the
-delivery's own envelope went as the marker, so its reader knows to read the object from GitHub;
-each own envelope keeps its cut body where the cut fits. The listener logs
-`github body copy omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes`
-and the reason when it stores a marker copy. A copy write that fails for any other cause than its
-size fails the delivery, so a redelivery can store the copy. A redelivery to a listener with the
-setting off stores it too: where the stream holds the delivery's own envelope with a
-`github_body` or the marker, the listener reads that envelope and publishes its copy as above,
-with the whole projection of the redelivered body; where the stream holds it with neither, it
-publishes no copy. A copy that the hub refuses even as the marker (its limit fell since the
-delivery's own envelope was stored) is left out, the delivery still goes, and after the
-delivery's required work the listener logs `github body copy omitted` (`copy=left_out`) once,
-unless the stream already holds the copy, when it sends nothing.
+delivery's own envelope went as the marker, so its reader knows to read the object from GitHub. The
+listener logs `github body copy omitted` (`copy=marker`) with the delivery, the topic, the marker's
+`body_bytes` and the reason when it stores a marker copy. A copy write that fails for any other
+cause than its size fails the delivery, so a redelivery can store the copy. A redelivery to a
+listener with the setting off stores it too: where the stream holds the delivery's own envelope
+with a `github_body` or the marker, the listener reads that envelope and publishes its copy as
+above, with the whole projection of the redelivered body; where the stream holds it with neither,
+it publishes no copy. An attempt whose copy the hub refuses even as the marker (its limit fell
+since the delivery's own envelope was stored) adds no copy, and the delivery still goes; a copy an
+earlier attempt stored stays. After the delivery's required work the listener logs
+`github body copy omitted` (`copy=left_out`) once, unless a bounded lookup finds a copy the stream
+already holds. That lookup reads the body subject only over the time of the attempt that stored the
+delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a copy a later
+attempt stored, a lookup that fails and one with no time left read as no copy, and the line is
+logged.
 
 ### Subscription granularity
 
