@@ -16,11 +16,8 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "headsreads",
-	Doc: "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, a heads read whose statement its one function does not reach or another exported function reaches, other than a snapshot reader snapshotReaders names for it, and a snapshotReaders entry whose function does not run its statement. " +
-		"Only an exported function is checked as a second entry point; an unexported one is reported through the exported functions that reach it. " +
-		"snapshotReaders holds the one reviewed exception, ReadCloseFacts: a close decides its checks again from one statement snapshot of every stored fact its decision reads, " +
-		"so ReadCloseFacts runs headsAttributedQuery and mergeOfIssueQuery inside that statement, where their one functions would each read a snapshot of its own",
-	Run: run,
+	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, and a heads read whose statement its one function does not reach or another exported function reaches",
+	Run:  run,
 }
 
 const (
@@ -34,10 +31,6 @@ const (
 )
 
 var censusNames = []string{readsCensus, answeredCensus, shapesCensus, holdsCensus}
-
-var snapshotReaders = map[string][]string{
-	"ReadCloseFacts": {"headsAttributedQuery", "mergeOfIssueQuery"},
-}
 
 type headsRead struct {
 	read, function, statement       string
@@ -174,7 +167,7 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Absence(pass, function.decl.Pos(), "%s does not run %s, the one statement of the read %s", read.function, read.statement, read.read)
 		}
 		for _, other := range source.functions {
-			if other.key == read.function || !token.IsExported(other.decl.Name.Name) || slices.Contains(snapshotReaders[other.key], read.statement) {
+			if other.key == read.function || !token.IsExported(other.decl.Name.Name) {
 				continue
 			}
 			if source.reaches(other.key, read.statement, read.function) {
@@ -183,19 +176,6 @@ func run(pass *analysis.Pass) (any, error) {
 					"Give the read one function, which a writer calls with no answers",
 					other.key, read.statement, read.read, read.function)
 			}
-		}
-	}
-	for _, reader := range slices.Sorted(maps.Keys(snapshotReaders)) {
-		function := source.function(reader)
-		for _, statement := range snapshotReaders[reader] {
-			if function != nil && source.reaches(reader, statement, "") {
-				continue
-			}
-			at := token.NoPos
-			if function != nil {
-				at = function.decl.Pos()
-			}
-			report.Absence(pass, at, "%s does not run %s, which snapshotReaders lets it run inside a statement of its own: drop the entry", reader, statement)
 		}
 	}
 	return nil, nil

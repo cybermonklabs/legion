@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs"
@@ -23,6 +25,7 @@ import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { timeLeft, until as untilAtGuard } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
@@ -45,14 +48,25 @@ const {
   LEGION_TEST_CODEX_SHARED_CASE: activeCase,
   LEGION_TEST_CODEX_SHARED_BINARY: codex,
   LEGION_TEST_CODEX_SHARED_OLD_BINARY: oldCodex,
-  LEGION_TEST_CODEX_SHARED_SOURCE: source,
   LEGION_TEST_CODEX_SHARED_NO_TRUST: noTrust,
+  LEGION_TEST_CODEX_SHARED_PLUGIN: prebuiltPlugin,
   DISPATCH_TEST_DATABASE_URL: database,
   PATH = "",
 } = process.env
-const packageRoot = source ?? resolve(import.meta.dir, "..")
+const packageRoot = resolve(import.meta.dir, "..")
 const tmux = hostTool("tmux") ?? "tmux"
-const work = temporaryDirectory("codex-shared")
+const workPrefix = "codex-shared"
+const longestHomeLabel = "own-daemon"
+const codexHomeIn = (base: string) => join(base, "c")
+const controlSocketOf = (codexHome: string) =>
+  join(codexHome, "app-server-control", "app-server-control.sock")
+const work = temporaryDirectory(workPrefix, {
+  root: socketRoot("the real Codex app server's control socket", (root) =>
+    socketPathRefusal(
+      controlSocketOf(codexHomeIn(join(root, `${workPrefix}-XXXXXXXX`, longestHomeLabel))),
+    ),
+  ),
+})
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
 const enabled = activeCase !== undefined && codex !== undefined && database !== undefined
@@ -358,7 +372,7 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   }
   const base = join(work, label)
   const home = join(base, "home")
-  const codexHome = join(base, "c")
+  const codexHome = codexHomeIn(base)
   const cwd = join(base, "work")
   const temp = join(base, "tmp")
   const config = join(home, ".config", "legion")
@@ -524,7 +538,7 @@ async function daemon(home: Home) {
       LOG_FORMAT: "json",
     },
   })
-  const path = join(home.codexHome, "app-server-control", "app-server-control.sock")
+  const path = controlSocketOf(home.codexHome)
   const route = `/${crypto.randomUUID()}`
   const server = createServer((_request, response) => response.writeHead(404).end())
   server.on("upgrade", (request, downstream, head) => {
@@ -1294,13 +1308,22 @@ async function setup() {
   market = join(work, "market")
   const plugin = join(market, "plugins", "codex-envoy")
   mkdirSync(join(market, ".agents", "plugins"), { recursive: true })
-  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--codex-out", plugin], {
-    cwd: packageRoot,
-    env: { ...NO_TRANSPILER_CACHE, PATH },
-    stderr: "pipe",
-    stdout: "pipe",
-  })
-  if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  if (prebuiltPlugin) {
+    if (statSync(prebuiltPlugin, { throwIfNoEntry: false })?.isDirectory() !== true) {
+      throw new Error(
+        `LEGION_TEST_CODEX_SHARED_PLUGIN=${JSON.stringify(prebuiltPlugin)} names no directory`,
+      )
+    }
+    cpSync(realpathSync(prebuiltPlugin), plugin, { recursive: true })
+  } else {
+    const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--codex-out", plugin], {
+      cwd: packageRoot,
+      env: { ...NO_TRANSPILER_CACHE, PATH },
+      stderr: "pipe",
+      stdout: "pipe",
+    })
+    if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  }
   writeFileSync(
     join(market, ".agents", "plugins", "marketplace.json"),
     JSON.stringify({
