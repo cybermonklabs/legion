@@ -995,6 +995,9 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 	if err != nil {
 		return err
 	}
+	if refusal := unstorableJSON("", fields); refusal != nil {
+		return refusal
+	}
 	value := reflect.New(d.bodyType)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
 		return errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)

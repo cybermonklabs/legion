@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -232,10 +231,10 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 			shares := accesslog.NewShares(metrics.New(), clock.Real())
 			var mu sync.Mutex
 			var charges []accesslogtest.Charge
-			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
+			shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
 				mu.Lock()
 				defer mu.Unlock()
-				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
 			})
 			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 				if row.configure != nil {
@@ -259,9 +258,8 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Milliseconds: accesslogtest.Timings(t, lines[0])[0]}}
-			if !slices.Equal(charges, want) {
-				t.Fatalf("the request (answered %d) charged %+v, want %+v; its line: %s", response.Code, charges, want, lines[0])
+			if len(charges) != 1 || charges[0].Kind != row.kind || charges[0].Key != row.key || charges[0].Spent.Milliseconds() != accesslogtest.Timings(t, lines[0])[0] {
+				t.Fatalf("the request (answered %d) charged %+v, want one charge to %s %q of the time its line writes as db_ms; its line: %s", response.Code, charges, row.kind, row.key, lines[0])
 			}
 		})
 	}

@@ -313,8 +313,9 @@
 // route and a priorities read refused before it chose one, adds nothing. Its bounds are
 // metrics.LimitBuckets, from 5 ms to 60 s, with 300 ms among them.
 //
-// envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
-// caller kind: person, session, token or address. It has no series for an individual caller.
+// envoy_dispatch_caller_database_seconds_total{caller_kind} counts the database time of each
+// request that writes an access-log line, charged by caller kind: person, session, token or address.
+// It has no series for an individual caller.
 // Caller share of database time, below, says which caller a request's time is charged to and
 // describes the per-minute caller-share log.
 //
@@ -789,14 +790,20 @@
 //
 // # Caller share of database time
 //
-// Each access-log line's db_ms is charged to its caller (accesslog.Shares) as the line is written.
+// The database time of each request that writes an access-log line is charged to its caller
+// (accesslog.Shares) as that line is written; the line's db_ms is that time cut to the millisecond.
 // The time is counted by caller kind in envoy_dispatch_caller_database_seconds_total (Prometheus
 // metrics, above). Once a minute, each caller that held more than a tenth of it is logged. The
 // caller is the first of these that applies:
 //
-//   - person: a signed-in person, by the login the line names.
+//   - person: a signed-in person, by the login the line names, and the person whose run an agent
+//     call's read, approved command-bar write or routed reversal serves (accesslog.WithCaller),
+//     by that person's login.
 //   - session: a session, by the id the line names, whether the request named it or a
-//     broker-issued token proved it.
+//     broker-issued token proved it; for a delegated broker token, the session that acts for the
+//     token's subject. A personal token's request that names its session, in its session parameter
+//     or its body's actor, on a route that acts for the token's person is charged to that session,
+//     not to the token.
 //   - token: a personal token or a service-account token, by the token's own id (agent_tokens.id or
 //     agent_read_tokens.id, or the verified jti, else the bound pod's uid), never its owner or
 //     subject.
@@ -808,15 +815,30 @@
 // no request.
 //
 // A broker-issued token that proves a session is logged as that session on every route the token
-// reaches, a read included: caller_kind=session, caller=<session> and
+// reaches, a read included, and a delegated one as the session that acts for its subject:
+// caller_kind=session, caller=<session> and
 // credential=broker-token:<writer>. A line with caller_kind=broker-token is for a broker-issued
 // token that proved no session. Its caller is the person the token acts for, or service:<service>
-// for a token that names no person.
+// for a token that names no person. A personal token's request that names its session on a route
+// that acts for the token's person is logged as that session with credential=token:<owner>
+// (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline. A
+// repeat of a keyed request that its key answers once it has matched the repeat's content, with a
+// run's stored answer, with KEY_COMMITTED or, once a run committed a write, with KEY_IN_FLIGHT, is
+// logged, where its token proves no session, as the session that the key holds: the one that the
+// request names and that the last run to commit a write or store its answer accepted, a run by a
+// broker token that proved that session included. The key stores it, or none, when a run commits a
+// write and when it stores its answer (request_keys.charged_session); where the key holds none, the
+// repeat is logged as its own caller: its credential or, on a definition's recovered replay, which
+// resolves its caller again, the session that repeat's ?session= names. A direct-conversation read by the shared token, or by a
+// personal or service-account token without the person scope, is logged as the session it reads the
+// conversation as.
 //
-// accesslog.Caller supplies each search record's caller_kind and caller_id. They match the
-// access-log line's caller except where accesslog.NoteBrokerToken noted a broker token that proves
-// a session and no later note replaced it. The line then names the session with
-// credential=broker-token:<writer>, while the record keeps broker-token and the writer.
+// accesslog.Caller supplies each search record's caller_kind and caller_id, and a command run's
+// origin, which its answerer's search records carry. They match the access-log line's caller
+// except where accesslog.NoteBrokerToken noted a broker token that proves a session, or
+// accesslog.NoteActingSession the session a personal token's request named, and no later note
+// replaced it. The line then names the session with credential=broker-token:<writer> or
+// credential=token:<owner>, while the record keeps the token's kind and its writer or owner.
 //
 // At each UTC minute boundary the server logs, at INFO, one line for each caller whose time in the
 // minute that ended is more than a tenth of the time charged in that minute, largest first:
@@ -824,13 +846,15 @@
 //	time=2026-10-25T05:56:00.003Z level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
 //
 // minute is the minute's start. caller_kind and caller are the caller as charged. db_ms is the
-// caller's time in that minute. share is that time over process_db_ms, the process's time, to three
-// places. A caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
+// caller's time in that minute and process_db_ms the process's, each cut to the millisecond. share
+// is the caller's time over the process's, divided before the cut and rounded to three places. A
+// caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
 //
 // The ledger holds the current minute and the one before. When a boundary passed while the process
-// could not run, each held minute that has ended is logged once, oldest first. A stopping process
-// logs no more lines; the counter holds the time of the minute it did not report. Each process
-// keeps its own ledger, so a caller's share is a share of the process that served it.
+// could not run, each held minute that has ended is logged once, oldest first. A process that is
+// told to stop logs each minute that ends before it exits. The minute in which it exits has no line;
+// the counter holds that minute's time. Each process keeps its own ledger, so a caller's share is a
+// share of the process that served it.
 //
 // [Operating limits]: https://cybermonklabs.github.io/legion/dispatch/reference/limits/
 package main
