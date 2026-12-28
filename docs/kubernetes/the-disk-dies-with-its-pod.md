@@ -80,7 +80,8 @@ The line says what ended, and nothing of what any claim got for it.
 Two readings say something outside the pod ended it, `pod_end_not_ours`:
 
 - the informer saw the pod carrying a deletion timestamp that no act of the daemon's own accounts for, while the pod was not yet terminal.
-  The daemon ends a pod itself only with the `policy/v1` eviction of the one pod a decision names, by its uid (`evictPod`); for every other end it writes the pod's Sandbox, and the Agent Sandbox controller deletes the pod. Before each such act of its own it records the pod the act ends, so an end no record of its own answers for was made by something else, but for the three ends of its own below that no record answers for.
+  The daemon ends a pod itself only with the `policy/v1` eviction of the one pod a decision names, by its uid (`evictPod`); for every other end it writes the pod's Sandbox, and the Agent Sandbox controller deletes the pod.
+  Before each such act of its own it records the pod the act ends, so an end no record of its own answers for was made by something else, but for the three ends of its own below that no record answers for.
   It finds that pod in its informer's store, or, where the store has not yet seen it, as for a pod the controller made a moment before, it reads the pod from the API server (`meanToEndPodOf`).
   A read that fails records nothing: the daemon logs `sandbox runtime: could not read the pod an act of the daemon's is about to end; its end is not recorded as the daemon's own` at warning level, naming the Sandbox and the error, makes the act all the same, and reads the pod's end as an end from outside the pod.
   The suspension of the Sandbox of a launch that failed after its `Running` patch looks in the store alone (`suspendFailedLaunch`), because a read before its patch would spend the patch's one 30 s bound and could leave the Sandbox `Running`; a pod the store has not yet seen then gets no record, and no role's process had started in the pod of that launch.
@@ -277,7 +278,8 @@ A Sandbox under the replacement's name that carries another project's label is r
 After it marks, it keeps the pod's lock until the daemon's store holds the mark (`awaitMarkStored`), because the sweep reads that store and would otherwise open a second round over a pod already decided; a store that does not show the mark within the worker boot timeout or the caller's deadline makes the replacement answer that its mark landed with that wait, so the round stays open.
 A mark whose write answers an error is read back from the API server; where it landed all the same, as when only the answer was lost, the mark stands and the replacement answers that it landed, with that error (`markLanded`), so a retry finds it and writes it no second time.
 A launch that carries out the round keeps the round's operation (`legion.dev/round-operation`) beside the mark until another pod stands, so a caller whose launch failed before the replacement landed still finds its own round, under its fence and on its checked retry.
-It suspends nothing and evicts nothing: the next launch into the Sandbox writes the template and then sends a `policy/v1` eviction of that recorded uid (`evictWithin`, `evictPod`), whose uid precondition the API server refuses for any other pod, so a pod that took the recorded one's place is never stopped by the round. `EvictIssuePod` is the same eviction by issue, for a caller that holds the identity itself.
+It suspends nothing and evicts nothing: the next launch into the Sandbox writes the template and then sends a `policy/v1` eviction of that recorded uid (`evictWithin`, `evictPod`), whose uid precondition the API server refuses for any other pod, so a pod that took the recorded one's place is never stopped by the round.
+`EvictIssuePod` is the same eviction by issue, for a caller that holds the identity itself.
 The old pod therefore ends at that next launch, not at the round, and after a round over a pod with no process in it the idle pod keeps its node until then.
 A disruption budget that refuses the eviction holds the pod; the launch asks again within its bound and then fails, and nothing falls back to a suspension.
 A pod that the cluster puts in the recorded one's place, as a node drain does, is judged at the launch by the drift the sweep reads over it (`adoptSuccessor`), against the template the Sandbox records, which is the one it was built from: where no reason of a kind that breaks stands, the launch adopts it, binds its launchers to it, writes no template and asks no eviction, exactly as a pod the daemon never ended is kept under compatible drift; where a reason breaks, the launch is refused with a wait that names it (`ErrAwaitingPodRound`), writes nothing, and the sweep's own round over that pod records its uid for the launch after it.
@@ -311,6 +313,9 @@ A replacement that keeps the Sandbox targets the pod.
 A launch that deletes a Sandbox-owned volume targets the Sandbox UID and also records a live pod it will take.
 If a launch replaces the same pod first, the round can finish as that launch's act.
 A later finish settles overlapping records for the same target so the round does not start another replacement for it.
+The finish keeps a record that names a round, marked finished (a `finished` key in its `record`), and deletes every other.
+A finished record no longer stands: no finish takes it, no sweep waits on it, and no standing read returns it.
+It stays until no stored claim holds its round, and the first sweep after that forgets it (`settleFinishedRounds`, at the start of every sweep).
 
 After a failed call or daemon restart, the daemon settles standing records from Kubernetes.
 It reads the target under the pod's launch turn and uses the API server rather than a potentially stale informer cache.
@@ -404,7 +409,10 @@ The end goes to the members of that round alone, so a claim already in a round o
 The sweep decides a round's end once (dispatch://INFRA-4109 R6).
 The end is posted to each member's machine, and a machine in a relaunch takes it only once the relaunch is done, so that member's claim still records the round until then.
 The sweep keeps the round it ended (`podUpdateEnded`), and while a claim still records that round, the sweep reads the claim as the end leaves it: it decides, logs, posts and writes on the issue nothing of that round again, and the round holds no slot under the limits above (`reconcileIssuePodUpdate`, `beginPodUpdateSweep`).
+The one end it posts again is a replacement's: while the round's finished record stands and a claim still records the round, each sweep sends that claim the end again, since a member whose machine saved the round only after the replacement read the issue's claims was never sent it (`settleFinishedRounds`).
 A restart forgets that record and every post not yet taken, so the next boot makes the end once more for each claim the store still holds in the round (dispatch://INFRA-3276 R5).
+Where a replacement ended the round, the boot makes that end from the round's finished record, with the reasons the record holds, and tells nobody (`settleFinishedRounds`).
+A member whose open of the round is saved only after the sweep that forgot that record holds a round no record names, and the walk ends that round later as a gone pod's round ends, which writes nothing on the issue.
 The first sweep that decides a stale round on a claim that `fresh_session` started again in a new session ends that round too, whatever session the claim runs.
 Round membership records whether a claim answered before leaving.
 A role that first starts in the next pod is not a member of the old round.

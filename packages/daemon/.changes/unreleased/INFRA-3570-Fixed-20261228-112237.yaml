@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A pod update round whose pod a replacement took now ends once, with the reasons it ended with,
+  across a daemon restart. The finish deleted the round's record, and the members left the round
+  only later, so a daemon that stopped between the two ended the round again at its next boot as a
+  gone pod's round, with the reasons saved on the claims and not the ones the round was restated
+  with. The finish now keeps a round's record in `pod_replacements`, marked finished in its
+  `record`, until no claim holds the round. A boot ends the round from that record for the claims
+  that still hold it and tells nobody, and a running daemon sends the end again to a member that
+  saved the round after its end. Rollback: a release before this one reads a finished record as
+  standing and finishes it again, which ends its round once more; before it starts, run
+  `delete from pod_replacements where record ? 'finished';`.
+time: 2026-12-28T11:22:37Z
+custom:
+    Issue: INFRA-3570
