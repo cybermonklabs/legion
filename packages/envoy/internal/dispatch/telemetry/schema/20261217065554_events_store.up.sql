@@ -676,7 +676,7 @@ CREATE TABLE IF NOT EXISTS events.bus_in (
 ) ENGINE = Null;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.bus_in_mv TO events.bus
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+AS
 SELECT stream, subject, body
 FROM events.bus_in;
 
