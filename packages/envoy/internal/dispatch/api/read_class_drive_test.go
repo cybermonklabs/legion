@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime/pprof"
 	"slices"
 	"sort"
 	"strings"
@@ -612,6 +614,15 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		if file, err := os.Create(filepath.Join(dir, "profile-drive.pprof")); err == nil {
+			if pprof.StartCPUProfile(file) == nil {
+				defer func() { pprof.StopCPUProfile(); file.Close() }()
+			} else {
+				t.Logf("PROBE: another test holds the CPU profile")
+			}
+		}
+	}
 	rows, drives := drivenRows(t, readWritesNothing)
 	worlds := max(1, min(len(rows), driveWorlds))
 	driven := make([]int, worlds)
@@ -620,9 +631,16 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 		for first := range worlds {
 			running.Go(func() {
 				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
+					probeStart := time.Now()
+					pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "phase", "rig")))
 					world := newDriveWorld(t)
+					probeWorld := time.Since(probeStart)
+					pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "phase", "calibrate")))
 					world.calibrate(t)
+					pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "phase", "precheck")))
 					world.precheck(t)
+					probePre := time.Since(probeStart)
+					pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "phase", "rows")))
 					tally := driveTally{writes: map[string]int{}}
 					for at := first; at < len(rows); at += worlds {
 						name := rows[at]
@@ -630,7 +648,10 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 							world.driveRead(t, name, drives[name], &tally)
 						})
 					}
+					probeRows := time.Since(probeStart)
+					pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "phase", "tail")))
 					tail := world.tracer.window(t, "after the world's last row", driveCalibrationWindow, func() {})
+					t.Logf("PROBE world %d: newDriveWorld %.2fs, precheck done %.2fs, rows done %.2fs, tail done %.2fs", first+1, probeWorld.Seconds(), probePre.Seconds(), probeRows.Seconds(), time.Since(probeStart).Seconds())
 					requireReadsWrites(t, "after the world's last row", nonOracleStatements(tail))
 					writes := make([]string, 0, len(tally.writes))
 					for _, write := range slices.Sorted(maps.Keys(tally.writes)) {

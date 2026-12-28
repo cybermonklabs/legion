@@ -1,13 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime/pprof"
 	"slices"
 	"sort"
 	"strings"
@@ -399,6 +403,8 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 // Every part's server must list the same rows; the rows walked, the test hooks left out, the blind
 // rows and the report rows walked are summed over the parts.
 func walkSightPart(t *testing.T, part int) sightWalkTally {
+	probeStart := time.Now()
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "sight", "part", fmt.Sprint(part+1), "phase", "setup")))
 	tour := newRouteTour(t)
 	var seenChild, reportIssue string
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
@@ -441,11 +447,20 @@ func walkSightPart(t *testing.T, part int) sightWalkTally {
 	child := f.seen
 	child.issue = seenChild
 	routes := f.rig.served.routes()
+	t.Logf("PROBE part %d setup %.2fs", part+1, time.Since(probeStart).Seconds())
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "sight", "part", fmt.Sprint(part+1), "phase", "walk")))
+	var probeName string
+	var probeAt time.Time
 	for at, route := range routes {
+		if probeName != "" {
+			t.Logf("PROBE row %s %.3f", probeName, time.Since(probeAt).Seconds())
+			probeName = ""
+		}
 		if sightWalkPartOf(at, route) != part {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
+		probeName, probeAt = name, time.Now()
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
 			continue
@@ -589,6 +604,10 @@ func walkSightPart(t *testing.T, part int) sightWalkTally {
 			}
 		}
 	}
+	if probeName != "" {
+		t.Logf("PROBE row %s %.3f", probeName, time.Since(probeAt).Seconds())
+	}
+	t.Logf("PROBE part %d done %.2fs", part+1, time.Since(probeStart).Seconds())
 	rows := make([]string, 0, len(routes))
 	for _, route := range routes {
 		rows = append(rows, route.Method+" "+route.Pattern)
@@ -629,6 +648,15 @@ type sightWalkTally struct {
 // (walkSightPart says what each walks) and holds their sums to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		if file, err := os.Create(filepath.Join(dir, "profile-sight.pprof")); err == nil {
+			if pprof.StartCPUProfile(file) == nil {
+				defer func() { pprof.StopCPUProfile(); file.Close() }()
+			} else {
+				t.Logf("PROBE: another test holds the CPU profile")
+			}
+		}
+	}
 	parts := make([]sightWalkTally, sightWalkParts)
 	t.Run("parts", func(t *testing.T) {
 		var running sync.WaitGroup
