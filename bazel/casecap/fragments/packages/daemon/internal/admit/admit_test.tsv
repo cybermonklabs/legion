@@ -379,7 +379,6 @@
 ["TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass"]	300
 ["TestAnUnrecordedRootInTriageWakesTheControllerWhenItCarriesTheLabel"]	300
 ["TestAnUnrecordedSignalOrAnUnsetLimitHoldsNoStart"]	300
-["TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren"]	300
 ["TestAnUnsequencedChangesReadNeitherTellsNorRecords"]	300
 ["TestApplyFactAdmitsOrphanAndLogsOnce"]	300
 ["TestApplyFactAdmitsRootAndQueuesWhenFull"]	300

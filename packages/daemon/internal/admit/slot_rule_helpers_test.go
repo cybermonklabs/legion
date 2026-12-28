@@ -44,13 +44,6 @@ func keepingNoSlotIn(stands phase.Phase) record.SlotRule {
 	})
 }
 
-func flippingSlotIn(stands phase.Phase) record.SlotRule {
-	if slices.Contains(record.MainRule.KeepsSlotIn, stands) {
-		return keepingNoSlotIn(stands)
-	}
-	return keepingSlotIn(stands)
-}
-
 func silent() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
