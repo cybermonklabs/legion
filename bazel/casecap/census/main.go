@@ -197,7 +197,7 @@ func collect(req request, cache map[string]parsed, matched map[string]bool) ([]s
 			}
 			cache[file] = p
 		}
-		eligible := req.ExactTag == "" || req.ExactTag == p.constraint || req.Run != ""
+		eligible := req.ExactTag == "" || req.ExactTag == p.constraint || p.constraint == req.ExactTag+" && testhooks" || req.Run != ""
 		add := func(name string) error {
 			if !eligible || (len(run) > 0 && !matches(run, name)) || matches(skip, name) {
 				return nil

@@ -59,9 +59,9 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	var agentStream agentstream.Source
 	if natsClient == nil {
 		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
-		} else {
+			agentStream = testHookAgentStream()
+		}
+		if agentStream == nil {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {

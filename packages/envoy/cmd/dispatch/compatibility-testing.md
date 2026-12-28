@@ -33,7 +33,7 @@ Then run:
 DISPATCH_SERVED_BUILD="$TMPDIR/dispatch-served" DISPATCH_FAILED_BUILD="$TMPDIR/dispatch-failed" \
 DISPATCH_REPAIR_BUILD="$TMPDIR/dispatch-repair" DISPATCH_BROKER_BUILD="$TMPDIR/dispatch-broker" \
 DISPATCH_FORWARD_REPAIR_EVIDENCE="$TMPDIR/forward-repair.json" \
-  go test -tags twobuild -count=1 -timeout 30m -run '^TestForwardRepair' ./cmd/dispatch
+  go test -tags twobuild,testhooks -count=1 -timeout 30m -run '^TestForwardRepair' ./cmd/dispatch
 ```
 
 Setting `DISPATCH_FORWARD_REPAIR_EVIDENCE` requires a nonempty SHA256 `DIGEST` for every input before any process starts; source-build CI leaves it unset.
@@ -94,7 +94,7 @@ Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
   name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
   mkdir -p "$EVIDENCE_DIR"
   log="$EVIDENCE_DIR/native.log"
-  go test -tags basebuild -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
+  go test -tags basebuild,testhooks -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
     grep -q "^--- PASS: ${name} " "$log" &&
     ! grep -q -- '--- SKIP' "$log"
 )
@@ -142,7 +142,7 @@ A missing database or runtime fails the test; it never skips.
 
 ```sh
 cd packages/envoy
-go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^TestStandaloneVersionReadersRefuseStoredFiles$' -count=1 -v
+go test -tags basebuild,testhooks -timeout 45m ./cmd/dispatch -run '^TestStandaloneVersionReadersRefuseStoredFiles$' -count=1 -v
 ```
 
 The test builds this checkout's Dispatch with `cmdtest.BuildStamped`, using its actual commit, and builds `./loadtest` with `cmdtest.BuildCommand`.
