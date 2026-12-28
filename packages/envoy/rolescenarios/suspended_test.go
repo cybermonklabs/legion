@@ -1,6 +1,7 @@
 package rolescenarios
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -70,6 +71,20 @@ func (r *rig) lastOn(stream, subject string) *nats.RawStreamMsg {
 		}
 		return last, err == nil
 	})
+}
+
+func (r *rig) alarmShows(when string, hours int) {
+	r.t.Helper()
+	const series = "envoy_role_service_suspended_oldest_unread_seconds"
+	for i, p := range r.replicas {
+		var seconds float64
+		for line := range strings.Lines(string(p.series.Text(series))) {
+			fmt.Sscanf(line, series+" %g", &seconds)
+		}
+		if int(seconds)/3600 != hours || hours == 0 && seconds != 0 {
+			r.t.Errorf("%s: %s of replica %d is %v, want %d hours", when, series, i, seconds, hours)
+		}
+	}
 }
 
 func (a *agent) lastMail() *nats.RawStreamMsg {
@@ -444,14 +459,7 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 
 		r.clock.Pass(time.Hour)
 		r.pass()
-		const oldest = "envoy_role_service_suspended_oldest_unread_seconds"
-		var seconds float64
-		for line := range strings.Lines(string(r.replicas[0].series.Text(oldest))) {
-			fmt.Sscanf(line, oldest+" %g", &seconds)
-		}
-		if seconds < 3600 {
-			t.Errorf("after an hour %s is %v", oldest, seconds)
-		}
+		r.alarmShows("after an hour", 1)
 
 		r.clock.Pass(72 * time.Hour)
 		r.pass()
@@ -482,6 +490,35 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 		if got, err := native.DecodeAnswer(answers[len(answers)-1].Data); err != nil || got.ID != a.mark || got.State != mailWaits || !got.Since.Equal(told.Since) {
 			t.Errorf("an owner that starts reads %+v (%v), want mail since %v", got, err, told.Since)
 		}
+	})
+	t.Run("the alarm counts only mail that the agent may read", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.privateProjects("PRIV")
+		a := r.holder("ses_a", "reviewer")
+		r.suspends(a)
+		r.sent(r.dispatch, "of no known project", func(ask *native.RoleSendRequest) {
+			ask.Envelope = append(bytes.TrimSuffix(ask.Envelope, []byte("}")), `,"role":"ACME.reviewer","role":"PRIV.reviewer"}`...)
+		})
+		r.clock.Pass(time.Hour)
+		r.dispatches("hidden", issueEvent(t, "PRIV", "secret"))
+		r.clock.Pass(time.Hour)
+		r.pass()
+		if n := r.inMailbox(); n != 2 {
+			t.Fatalf("the mailbox holds %d copies, want the 2 that the agent may not read", n)
+		}
+		r.alarmShows("mail that the agent may not read", 0)
+
+		r.dispatches("readable", issueEvent(t, "CORE", "public"))
+		r.clock.Pass(time.Hour)
+		r.pass()
+		r.alarmShows("a readable message behind it", 1)
+
+		rolestoretest.Drop(t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+		r.forgetProjects()
+		r.clock.Pass(time.Hour)
+		r.pass()
+		r.alarmShows("nobody can say that the hidden message is private", 3)
 	})
 	t.Run("a message is stored after the answer", func(t *testing.T) {
 		t.Parallel()
