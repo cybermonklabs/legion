@@ -5,6 +5,7 @@ package main
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,6 +23,9 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
+	began := time.Now()
+	t.Cleanup(func() { testwait.ProbeSince(t, "case", "newTwoBuilds to its first cleanup", began) })
+	defer testwait.ProbeSince(t, "setup", "newTwoBuildsOf", began)
 	current := twoBuildCurrentBeside(t, build)
 	b := twoBuildsOn(t, build, current, laneDatabaseAfter(t, build, current))
 	requireEarlierBuildFirst(t, b.database, build.commit)

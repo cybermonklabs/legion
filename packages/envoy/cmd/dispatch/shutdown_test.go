@@ -1585,8 +1585,12 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
+	slotBegan := time.Now()
 	releaseSlot := dispatchSlots.take(t)
+	testwait.ProbeSince(t, "slot", "dispatchSlots.take", slotBegan)
+	ceilingBegan := time.Now()
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
+	testwait.ProbeSince(t, "slot", "requireConnectionCeiling", ceilingBegan)
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		t.Fatalf("parse the database URL the process is given: %v", err)
@@ -1683,6 +1687,7 @@ func (p *dispatchProcess) listeningLine() string {
 
 func (p *dispatchProcess) waitHealthy(t *testing.T) {
 	t.Helper()
+	defer testwait.ProbeSince(t, "boot", "waitHealthy", time.Now())
 	if err := p.healthy(t); err != nil {
 		t.Fatal(err)
 	}

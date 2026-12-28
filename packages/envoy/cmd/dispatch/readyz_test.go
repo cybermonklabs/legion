@@ -69,6 +69,7 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
+	defer testwait.ProbeSince(t, "boot", "waitReadyz", time.Now())
 	p.WaitForOutput(t, p.listeningLine())
 	got := testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
 		select {
