@@ -1,7 +1,7 @@
 import { EmptyState, Row } from "@legion/design/compositions";
 import { Status } from "@legion/design/forms";
 import { Button, Dialog, DialogPopup } from "@legion/design/ui";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -26,9 +26,10 @@ import {
   timelinePageSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity } from "../../api";
-import { useActivityPages } from "../../pages";
+import { activityPageOptions, useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { previousWindow, useReadAhead, WindowPending } from "../../window-change";
 import { timelineFirstRead } from "./first-read";
 import {
   type Group,
@@ -58,8 +59,12 @@ import {
 export const minimapChunk = { load: () => import("./minimap") };
 type MinimapModule = typeof import("./minimap");
 
-/** What the page shows where the chart would be, when its code does not load. */
-function ChartUnavailable(_: ComponentProps<MinimapModule["default"]>) {
+/**
+ * What the page shows where the chart would be, when its code does not load. With nothing to draw,
+ * it is drawn at once.
+ */
+function ChartUnavailable({ density, drawn }: ComponentProps<MinimapModule["default"]>) {
+  useEffect(() => drawn?.(density), [drawn, density]);
   return (
     <p className="minimap-plot chart-unavailable" role="note">
       The activity chart could not load. Reload the page to try again.
@@ -646,15 +651,22 @@ function TimelineRows({
   );
 }
 
-function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
-  const pageRead = timelineFirstRead.read(selection);
-  const query = useActivityPages(
-    pageRead.path,
+/** The Timeline's first read: the page's query and its read ahead both take these options. */
+function timelinePages(selection: Selection) {
+  const read = timelineFirstRead.read(selection);
+  return activityPageOptions(
+    read.path,
     timelinePageSchema,
-    pageRead.selection,
-    pageRead.query,
+    read.selection,
+    read.query,
     (page) => page.experiments ?? page.issues
   );
+}
+
+function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
+  const pages = timelinePages(selection);
+  const query = useInfiniteQuery({ ...pages, placeholderData: previousWindow(pages.queryKey) });
+  const pending = query.isPlaceholderData;
   // The chart's chunk loads while the data is on its way, not after it: on a cold page the two
   // would otherwise follow one another.
   useEffect(() => {
@@ -671,7 +683,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     panel.open = true;
     panel.querySelector("summary")?.focus();
   };
-  const availableWindow = first?.receipt.window;
+  // While the old window's answer stands in, the window read is not this selection's.
+  const availableWindow = pending ? undefined : first?.receipt.window;
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
   }, [availableWindow, onWindowRead, selection]);
@@ -705,6 +718,15 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     first !== undefined &&
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
+  // The page's first content is its rows and the chart, which draws after them; the read ahead
+  // waits for both.
+  const [drawnDensity, setDrawnDensity] = useState<number[]>();
+  const chartShown = densityAvailable && groups.length > 0;
+  useReadAhead(
+    selection,
+    first !== undefined && !pending && (!chartShown || drawnDensity === first.density),
+    (client, other) => client.prefetchInfiniteQuery(timelinePages(other))
+  );
   const legacyNotConfigured =
     experimentScope &&
     first?.receipt.coverage.some(
@@ -730,7 +752,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
       ));
 
   return (
-    <main className="timeline">
+    <main className="timeline" aria-busy={pending || undefined}>
+      {pending && <WindowPending window={selection.window} />}
       {coverage && (
         <header className="timeline-head">
           <CoverageNotice
@@ -827,6 +850,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                         bucketMs={first.bucketMs}
                         density={first.density}
                         activityThrough={first.totals.activityThrough}
+                        drawn={setDrawnDensity}
                         zoom={(window) => {
                           setZoomState({
                             scope: zoomScope,
@@ -847,7 +871,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   reload={reload}
                   ask={ask}
                 />
-                {query.hasNextPage && !query.isFetchNextPageError && (
+                {/* The old window's rows, while the new window is read, read no more pages. */}
+                {query.hasNextPage && !query.isFetchNextPageError && !pending && (
                   <div className="lane-message">
                     <Button
                       pending={query.isFetchingNextPage}

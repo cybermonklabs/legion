@@ -104,6 +104,11 @@ button:disabled {
   color: var(--color-attention-text);
   font-size: 13px;
 }
+/* A window change whose answer is not ready: the old window's content stays under the pending
+   status (`WindowPending` in window-change.tsx), dimmed, until the new window's data come. */
+main[aria-busy="true"] > :not([data-window-pending]) {
+  opacity: 0.6;
+}
 .data-age {
   color: var(--color-text-muted);
 }

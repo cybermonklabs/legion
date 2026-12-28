@@ -1,5 +1,5 @@
 // The speed check c-speed on a running preview: each page for one experiment over 1 day and
-// 7 days, at 1280x800 and 390x844, cold and warm, with its two controls.
+// 7 days, at 1280x800 and 390x844, cold and warm, with its three controls.
 //
 //   bun perf/c-speed.ts <origin> [--experiment ID] [--pages experiment,timeline,overview]
 //     [--hours 24,168] [--sizes 1280x800,390x844] [--samples N] [--revision COMMIT]
@@ -15,34 +15,59 @@
 // Warm: two reloads in the same context after each cold load.
 // First useful content: navigation start to the first frame with the page's data in the viewport
 // and no loading or warming message (the Timeline also needs its rows and the bars of its chart).
-// Interaction: a press on the first collapsed row of the page to the first frame that shows the
-// row open with its content (on the Timeline, the rows under the group, which the page reads from
-// the server; `stateMs` is the frame that first shows the row as open); a change of the window to
-// the first frame with the new window's data. Each load also lists its reads, and as
-// `unusedPreloads` any read the HTML answer started that the page did not take by first content,
-// and any read the load sent again after an answer other than 503.
-// The bounds: 2,000 ms for first content and for a change of window, 300 ms for a press.
+// Each load also lists its reads, and as `unusedPreloads` any read the HTML answer started that
+// the page did not take by first content, and any read the load sent again after an answer other
+// than 503. A page reads the window control's other windows ahead once its first content is on
+// the page: each load records `firstContentMs` and `readAheadStartMs`, the first read the page sent
+// for another window than the address's (waiting for it at most 10 s after first content).
+// Interaction: a press on the first collapsed row of the page (on the Overview a check-in row's
+// disclosure: a done issue's further merged pull requests or an earlier summary; on the Experiment
+// page a role; on the Timeline a group) to the first frame that shows the row open with its
+// content (on the Timeline, the rows under the group, which the page reads from the server;
+// `stateMs` is the frame that first shows the row as open); and a change of the window: `ms` to
+// the first frame with the new window's data (the address names the window, no pending status is
+// on the page, and the page shows content), and `pendingMs` to the first frame where the control
+// shows the new window and the page shows either its pending status (`pendingShown`) or the new
+// data. A change between windows read ahead sends no read.
+// The bounds: 2,000 ms for first content, 300 ms for an interaction (a press or a change of window).
 //
-// Two controls run with the samples:
+// Three controls run with the samples:
 //   - The delay control: the same pages with every /api/ read held back 3,000 ms (--delay-ms)
-//     must fail the bound. If they pass, the instrument cannot see a slow page and the run fails.
+//     must fail the load bound. If they pass, the instrument cannot see a slow page.
+//   - The window control: the same pages, with each /api/ read for another window than the one
+//     the page loaded held until the address names that window and 500 ms more; so the read ahead
+//     cannot fill the cache, and the new window's data come at least 500 ms after the change. Each
+//     change of window must show its pending status first and its data after the interaction
+//     bound; otherwise the instrument cannot tell a change that waits for its data from one that
+//     does not.
 //   - The setup control separates the measuring setup from the page: a new context opens a data:
 //     page (no network: the browser's own cost of a new context) and /healthz (the connection's
 //     cost: name lookup, TCP, TLS, and a 1 ms answer); with curl on PATH, curl times the same
 //     connection without a browser. A cold load's time before its request leaves the browser is
 //     the setup's; the rest is the page's.
+// --no-control skips the delay and window controls.
 //
 // --network emulates a laptop (40 ms, 50 Mbit/s) or a phone (150 ms, 12 Mbit/s, CPU slowed 4x)
 // for a run on the preview host or a local build; a run from a real client uses none.
 // --cdp attaches to a running browser, which must allow a new context for each sample: the
 // script never clears the cookies or cache of a browser someone uses.
-// Verdict: FAIL when a sample is over its bound or a load read the same data twice; UNKNOWN when
-// the experiment has no sessions, a press reached no row, the delay control did not draw its
-// content after the bound, or no --restart ran; PASS otherwise. Exit status 0 only on PASS.
+// Verdict (perf/speed-verdict.ts): FAIL when a sample is over its bound, a load read the same data
+// twice, or a load started its read ahead before its first content; UNKNOWN when the experiment
+// has no sessions, a press reached no row, a load on an offered window sent no read ahead, the
+// delay or window control did not fail as it must, or no --restart ran; PASS otherwise. Exit
+// status 0 only on PASS.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, type Cdp, openBrowser } from "./cdp";
+import {
+  interactionBoundMs,
+  loadBoundMs,
+  type PageName,
+  type Sample,
+  speedVerdict,
+  timeoutAsText,
+} from "./speed-verdict";
 
 const { values, positionals } = parseArgs({
   args: Bun.argv.slice(2),
@@ -76,9 +101,11 @@ const identity: Record<string, string> = loopback
   ? { "Tailscale-User-Login": "activity-preview-probe@localhost" }
   : {};
 
-const loadBoundMs = 2_000;
-const pressBoundMs = 300;
 const pageWaitMs = 30_000;
+// A page sends its read ahead a frame after its first content, once its own reads are done.
+const readAheadWaitMs = 10_000;
+// The window control answers a held read this long after the address names its window.
+const windowHoldMs = 500;
 const pages = values.pages.split(",") as PageName[];
 const hoursList = values.hours.split(",").map(Number);
 const sizes = values.sizes.split(",").map((size) => {
@@ -96,7 +123,6 @@ const networks = {
 const network = networks[values.network as keyof typeof networks];
 if (network === undefined) throw new Error(`Unknown --network ${values.network}`);
 
-type PageName = "experiment" | "timeline" | "overview";
 const pagePaths: Record<PageName, string> = {
   experiment: "/experiment",
   timeline: "/timeline",
@@ -111,20 +137,36 @@ function pageUrl(page: PageName, hours: number) {
 
 // --- In the page -------------------------------------------------------------------------------
 
-// Runs before the page's own scripts in every document of a context.
-function pageScript(page: PageName, apiDelayMs: number) {
+// Runs before the page's own scripts in every document of a context. It notes the first read the
+// page sends for another window than the address's: its read ahead. The delay control holds every
+// /api/ read --delay-ms; the window control holds each /api/ read for another window than the one
+// the page loaded until the address names that window, and then `windowHoldMs` more.
+function pageScript(page: PageName, control?: "delay" | "window") {
   return `(() => {
-  const apiDelayMs = ${apiDelayMs};
-  if (apiDelayMs > 0) {
-    const fetch = window.fetch.bind(window);
-    window.fetch = async (input, init) => {
-      const url = String(input instanceof Request ? input.url : input);
-      if (new URL(url, location.href).pathname.startsWith("/api/")) {
-        await new Promise((done) => setTimeout(done, apiDelayMs));
+  const apiDelayMs = ${control === "delay" ? delayMs : 0};
+  const holdWindows = ${control === "window"};
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const hoursOf = (href) => new URL(href, location.href).searchParams.get("hours");
+  const loadedHours = hoursOf(location.href);
+  let readAhead;
+  window.__speedReadAhead = new Promise((done) => { readAhead = done; });
+  const fetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const url = new URL(String(input instanceof Request ? input.url : input), location.href);
+    if (url.pathname.startsWith("/api/")) {
+      const hours = url.searchParams.get("hours");
+      if (hours !== null && hours !== hoursOf(location.href) && window.__speedReadAheadAt === undefined) {
+        window.__speedReadAheadAt = performance.now();
+        readAhead(window.__speedReadAheadAt);
       }
-      return fetch(input, init);
-    };
-  }
+      if (apiDelayMs > 0) await sleep(apiDelayMs);
+      if (holdWindows && hours !== null && hours !== loadedHours) {
+        while (hoursOf(location.href) !== hours) await sleep(5);
+        await sleep(${windowHoldMs});
+      }
+    }
+    return fetch(input, init);
+  };
   const visible = (element) => {
     const box = element.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 &&
@@ -301,14 +343,39 @@ async function firstContent(cdp: Cdp, tab: Tab) {
     if (answered.has(read)) repeated.push(read);
     if (status !== 503) answered.add(read);
   }
+  // The page reads the other windows ahead a frame after its first content, once its own reads
+  // are done, so a load that drew its content waits for that read, at most readAheadWaitMs.
+  const readAhead = await evaluate<number | null>(
+    cdp,
+    tab,
+    paint?.state === "content"
+      ? `Promise.race([window.__speedReadAhead, new Promise((done) => setTimeout(() => done(null), ${readAheadWaitMs}))])`
+      : "window.__speedReadAheadAt ?? null"
+  );
+  // Both on the page's clock, to a tenth of a millisecond, so their order is kept.
+  const tenth = (value: number | null | undefined) =>
+    value == null ? null : Math.round(value * 10) / 10;
   return {
     ms: paint?.ms === null || paint === null ? null : Math.round(paint.ms),
     state: paint?.state,
+    firstContentMs: tenth(paint?.ms),
+    readAheadStartMs: tenth(readAhead),
     timings,
     reads: reads.map(({ path, query }) => `${path}${query ?? ""}`),
     unusedPreloads: [...untaken, ...repeated],
   };
 }
+
+// The collapsed rows a press opens on each page: on the Overview a disclosure that is a check-in
+// row's own child (`li.overview-item` in web/src/surfaces/overview/checkin.tsx: a done issue's
+// "Show N more" or an earlier summary, whichever is first on the page), on the Experiment page the
+// roles, and on the Timeline the groups. The selectors leave out every other disclosure, such as
+// the coverage notice or the Experiment page's merged pull requests.
+const pressRows: Record<PageName, string> = {
+  overview: "main li.overview-item > details:not([open]) > summary",
+  experiment: 'main section[aria-labelledby="experiment-roles"] li > details:not([open]) > summary',
+  timeline: '[data-testid="timeline-result"] button[aria-label^="Expand"]',
+};
 
 // A press on the first collapsed row of the page, to the first frame that shows the open row's
 // content: the details' body, or on the Timeline the rows under the group (which the page reads
@@ -317,8 +384,8 @@ async function firstContent(cdp: Cdp, tab: Tab) {
 async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[number]) {
   const target =
     page === "timeline"
-      ? `document.querySelector('[data-testid="timeline-result"] button[aria-label^="Expand"]')`
-      : `[...document.querySelectorAll("main details:not([open]) > summary")].find((s) => {
+      ? `document.querySelector(${JSON.stringify(pressRows.timeline)})`
+      : `[...document.querySelectorAll(${JSON.stringify(pressRows[page])})].find((s) => {
           const b = s.getBoundingClientRect(); return b.width > 0 && b.height > 0; })`;
   const box = await evaluate<{ x: number; y: number } | null>(
     cdp,
@@ -390,65 +457,51 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
   };
 }
 
-// A change of the window, to the first frame with the new window's data.
+// A change of the window. `ms`: to the first frame with the new window's data: the address names
+// it, no pending status is on the page, and the page shows content (or an error, which is not
+// done). `pendingMs`: to the first frame where the control shows the new window and the page shows
+// its pending status or the new data; `pendingShown` says which. A change to a window the page
+// read ahead sends no read, so the check waits for no read.
 async function changeWindow(cdp: Cdp, tab: Tab, hours: number) {
   const next = hours === 24 ? 168 : 24;
-  const result = await evaluate<{ ms: number | null; state?: string }>(
+  const result = await evaluate<{
+    pendingMs: number | null;
+    pendingShown: boolean;
+    ms: number | null;
+    state: string;
+  } | null>(
     cdp,
     tab,
     `(async () => {
       const select = document.querySelector('select[aria-label="Window"]');
-      if (!select) return { ms: null };
+      if (!select) return null;
+      const pending = () => document.querySelector("[data-window-pending]") !== null;
+      const named = () => new URLSearchParams(location.search).get("hours") === "${next}";
       const at = performance.now();
       select.value = "${next}";
       select.dispatchEvent(new Event("change", { bubbles: true }));
-      // The new window's data: its read has answered, and the page shows content again.
-      const answered = () => performance.getEntriesByType("resource").some((entry) => {
-        const url = new URL(entry.name);
-        return entry.startTime >= at && url.pathname.startsWith("/api/") &&
-          url.searchParams.get("hours") === "${next}";
-      });
-      // The first frame with the new window's data or an error; only content counts as done.
-      const frame = await window.__speedFrame(() => {
-        if (new URLSearchParams(location.search).get("hours") !== "${next}") return false;
-        if (!answered()) return false;
-        return window.__speedState();
-      }, ${pageWaitMs});
-      return { ms: frame.ms === null ? null : frame.ms - at, state: frame.value };
+      const [feedback, data] = await Promise.all([
+        window.__speedFrame(() => select.value === "${next}" &&
+          (pending() ? "pending" : named() && window.__speedState() === "content" && "data"),
+          ${pageWaitMs}),
+        window.__speedFrame(() => named() && !pending() && window.__speedState(), ${pageWaitMs}),
+      ]);
+      const since = ({ ms }) => (ms === null ? null : ms - at);
+      return { pendingMs: since(feedback), pendingShown: feedback.value === "pending",
+        ms: since(data), state: data.value };
     })()`
   );
+  const time = (ms: number | null | undefined) =>
+    ms == null ? Number.POSITIVE_INFINITY : Math.round(ms);
   return {
-    ms: result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms),
-    state: result.state ?? "no window control",
+    pendingMs: time(result?.pendingMs),
+    pendingShown: result?.pendingShown ?? false,
+    ms: time(result?.ms),
+    state: result?.state ?? "no window control",
   };
 }
 
 // --- The run -----------------------------------------------------------------------------------
-
-interface Sample {
-  kind: "load" | "press" | "window" | "setup-data" | "setup-healthz" | "curl";
-  page?: PageName;
-  hours?: number;
-  size?: string;
-  phase?: "cold" | "warm";
-  control?: "delay";
-  ms: number;
-  bound?: number;
-  state?: string;
-  timings?: unknown;
-  /** The API reads of a load, path and query, in the order the browser sent them. */
-  reads?: string[];
-  /** Reads the server preloaded and the page sent again: each cost the server a second read. */
-  unusedPreloads?: string[];
-  /** A press: the first frame that shows the row open, and the control the press reached. */
-  stateMs?: number | null;
-  clicked?: string | null;
-}
-
-/** A `JSON.stringify` replacer: a sample that never reached its frame reads "timeout", not null. */
-function timeoutAsText(_key: string, item: unknown) {
-  return item === Number.POSITIVE_INFINITY ? "timeout" : item;
-}
 
 const results: Sample[] = [];
 function record(sample: Sample) {
@@ -529,7 +582,7 @@ async function measureCell(
   page: PageName,
   hours: number,
   size: (typeof sizes)[number],
-  control?: "delay"
+  control?: "delay" | "window"
 ) {
   const { cdp } = browser;
   const where = {
@@ -539,9 +592,11 @@ async function measureCell(
     ...(control ? { control } : {}),
   };
   if (!control) await readyAfterRestart();
-  const tab = await newTab(browser, size, pageScript(page, control ? delayMs : 0));
+  const tab = await newTab(browser, size, pageScript(page, control));
   try {
-    for (const phase of ["cold", "warm", "warm"] as const) {
+    // The window control needs one load before it changes the window.
+    const phases = control === "window" ? (["cold"] as const) : (["cold", "warm", "warm"] as const);
+    for (const phase of phases) {
       await navigate(cdp, tab, phase === "cold" ? pageUrl(page, hours) : null);
       const paint = await firstContent(cdp, tab);
       record({
@@ -554,6 +609,8 @@ async function measureCell(
         timings: paint.timings,
         reads: paint.reads,
         unusedPreloads: paint.unusedPreloads,
+        firstContentMs: paint.firstContentMs,
+        readAheadStartMs: paint.readAheadStartMs,
       });
       if (control || paint.state !== "content") continue;
       const pressed = await press(cdp, tab, page, size);
@@ -564,19 +621,19 @@ async function measureCell(
               ...where,
               phase,
               ms: Number.NaN,
-              bound: pressBoundMs,
+              bound: interactionBoundMs,
               state: "no target",
             }
-          : { kind: "press", ...where, phase, bound: pressBoundMs, ...pressed }
+          : { kind: "press", ...where, phase, bound: interactionBoundMs, ...pressed }
       );
     }
-    if (!control) {
+    if (control !== "delay") {
       record({
         kind: "window",
         ...where,
-        phase: "warm",
+        phase: control ? "cold" : "warm",
         ...(await changeWindow(cdp, tab, hours)),
-        bound: loadBoundMs,
+        bound: interactionBoundMs,
       });
     }
   } finally {
@@ -632,7 +689,10 @@ try {
   }
   if (!values["no-control"]) {
     for (const size of sizes) {
-      for (const page of pages) await measureCell(browser, page, hoursList[0] ?? 24, size, "delay");
+      for (const page of pages) {
+        await measureCell(browser, page, hoursList[0] ?? 24, size, "delay");
+        await measureCell(browser, page, hoursList[0] ?? 24, size, "window");
+      }
     }
   }
 } finally {
@@ -641,95 +701,17 @@ try {
 
 // --- The verdict -------------------------------------------------------------------------------
 
-const measured = results.filter((r) => r.bound !== undefined && !r.control);
-// A press that found no row has no time (NaN): it is unknown, not over its bound.
-const unknown = measured.filter((r) => Number.isNaN(r.ms));
-const over = measured.filter(
-  (r) =>
-    !Number.isNaN(r.ms) &&
-    (!(r.ms <= (r.bound ?? 0)) ||
-      ((r.kind === "load" || r.kind === "window") && r.state !== "content"))
-);
-// The delay control fails as it must only by drawing its content after the bound: a delayed load
-// that ends on an error, or never draws, says nothing about the check.
-const controls = results.filter((r) => r.control === "delay");
-const controlFailedRight = controls.filter((r) => r.state === "content" && r.ms > loadBoundMs);
-const controlPassed = controls.filter((r) => r.state === "content" && r.ms <= loadBoundMs);
-const loads = measured.filter((r) => r.kind === "load");
-const presses = measured.filter((r) => r.kind === "press" && !Number.isNaN(r.ms));
-const quantile = (list: number[], q: number) => {
-  const sorted = [...list].sort((a, b) => a - b);
-  return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : null;
-};
-const summary = {
-  loads: loads.length,
-  loadsOver: loads.filter((r) => over.includes(r)).length,
-  coldMedianMs: quantile(
-    loads.filter((r) => r.phase === "cold").map((r) => r.ms),
-    0.5
-  ),
-  coldMaxMs: quantile(
-    loads.filter((r) => r.phase === "cold").map((r) => r.ms),
-    1
-  ),
-  warmMaxMs: quantile(
-    loads.filter((r) => r.phase === "warm").map((r) => r.ms),
-    1
-  ),
-  presses: presses.length,
-  pressesOver: presses.filter((r) => over.includes(r)).length,
-  pressMaxMs: quantile(
-    presses.map((r) => r.ms),
-    1
-  ),
-  pressesWithoutTarget: unknown.length,
-  // A load that sent a read twice, or left a read the HTML started untaken: the server read twice.
-  loadsWithUnusedPreload: loads.filter(({ unusedPreloads = [] }) => unusedPreloads.length > 0)
-    .length,
-  windowChanges: measured.filter((r) => r.kind === "window").length,
-  windowChangesOver: measured.filter((r) => r.kind === "window" && over.includes(r)).length,
-  restart: values.restart ? "before each cell" : "none: cold loads are new browser contexts only",
-  experimentSessions: sessions,
-  delayControl: values["no-control"]
-    ? "not run"
-    : controls.length === 0
-      ? "UNKNOWN: no control sample"
-      : controlFailedRight.length === controls.length
-        ? `fails as it must: ${controls.length} of ${controls.length} drew content after ${loadBoundMs} ms`
-        : controlPassed.length > 0
-          ? `BROKEN: ${controlPassed.length} of ${controls.length} delayed loads within the bound`
-          : `UNKNOWN: ${controls.length - controlFailedRight.length} of ${controls.length} delayed loads drew no content`,
-};
+const { summary, verdict } = speedVerdict(results, {
+  experiment: values.experiment,
+  sessions,
+  restart: Boolean(values.restart),
+  controls: !values["no-control"],
+});
 console.log(JSON.stringify({ summary }, timeoutAsText));
 if (values.out) {
   await mkdir(values.out, { recursive: true });
   await writeFile(join(values.out, "samples.json"), JSON.stringify(results, timeoutAsText, 1));
   await writeFile(join(values.out, "summary.json"), JSON.stringify(summary, timeoutAsText, 1));
 }
-const failures = [
-  ...(over.length > 0 ? [`${over.length} samples over their bound`] : []),
-  ...(summary.loadsWithUnusedPreload > 0
-    ? [`${summary.loadsWithUnusedPreload} loads read the same data twice`]
-    : []),
-];
-const unknowns = [
-  ...(loads.length === 0 ? ["no load was measured"] : []),
-  ...(sessions === null || sessions === 0
-    ? [`the experiment ${values.experiment} has no sessions in the last 7 days`]
-    : []),
-  ...(unknown.length > 0
-    ? [`${unknown.length} presses found no row to press, or no click reached the page`]
-    : []),
-  ...(summary.delayControl.startsWith("fails as it must")
-    ? []
-    : [`the delay control: ${summary.delayControl}`]),
-  ...(values.restart ? [] : ["no --restart, so no load was cold after a restart"]),
-];
-const verdict =
-  failures.length > 0
-    ? `FAIL: ${failures.join("; ")}`
-    : unknowns.length > 0
-      ? `UNKNOWN: ${unknowns.join("; ")}`
-      : "PASS";
 console.log(verdict);
 process.exit(verdict === "PASS" ? 0 : 1);

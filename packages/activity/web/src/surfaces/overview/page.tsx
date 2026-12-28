@@ -2,6 +2,7 @@ import type { Checkin } from "../../../../server/surfaces/overview/checkin/contr
 import type { Overview } from "../../../../server/surfaces/overview/contract";
 import { type Coverage, type Selection, selectionParams } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
+import { WindowPending } from "../../window-change";
 import {
   CheckinColumns,
   DoneFigure,
@@ -49,7 +50,8 @@ function unknownPulls(checkin: Checkin | undefined) {
  * The Overview page for one read of `/api/overview` and its check-in. Three figures come first:
  * what got done since the checkpoint, the open pull requests by why each is not merged, and open
  * work. One line under them states each gap once. Done and Not merged follow side by side, then
- * Open work and the changes. Every figure shows its claim.
+ * Open work and the changes. Every figure shows its claim. While a window change reads
+ * `pendingWindow`, the page shows the old window's answer under its pending status.
  */
 export function OverviewPage({
   overview,
@@ -62,6 +64,7 @@ export function OverviewPage({
   observedAt,
   apply,
   reload,
+  pendingWindow,
 }: {
   overview: Overview;
   checkin: Checkin | undefined;
@@ -73,6 +76,7 @@ export function OverviewPage({
   observedAt: string | null;
   apply: (since: string | null) => void;
   reload: () => void;
+  pendingWindow?: Selection["window"];
 }) {
   const { activity, work, claims, receipt } = overview;
   const scope = receipt.scope;
@@ -83,10 +87,12 @@ export function OverviewPage({
   return (
     <main
       className="overview"
+      aria-busy={pendingWindow ? true : undefined}
       data-overview-ready=""
       data-issue-count={activity.issues}
       data-session-count={activity.linkedSessions ?? "unknown"}
     >
+      {pendingWindow && <WindowPending window={pendingWindow} />}
       <div className="overview-intro">
         <div>
           <p className="overview-muted">

@@ -39,6 +39,7 @@ import {
 } from "../../shared/contract";
 import { pageHref, readAddress, replaceParameters } from "./address";
 import { watchActivityRevision } from "./api";
+import { offeredWindows } from "./offered-windows";
 import { resolveSurface, surfaces } from "./routes";
 import type { SurfaceProps } from "./surface";
 import { AskDrawer, type AskRequest } from "./surfaces/ask/drawer";
@@ -217,8 +218,11 @@ function WindowPicker({
             else commit(new URLSearchParams({ hours: event.target.value }));
           }}
         >
-          <option value="24">Last 24 hours</option>
-          <option value="168">Last 7 days</option>
+          {offeredWindows.map(({ hours, label }) => (
+            <option key={hours} value={hours}>
+              {label}
+            </option>
+          ))}
           <option value="custom">Custom dates</option>
         </select>
       </label>

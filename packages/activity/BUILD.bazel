@@ -110,9 +110,11 @@ _CONFIG = [
     "//packages/test-fixtures:srcs",
 ]
 
-# Each test lane holds only its own test files, so `bun test` runs those alone.
+# Each test lane holds only its own test files, so `bun test` runs those alone. The perf scripts'
+# pure parts (the c-prototype font check, the c-speed verdict) have tests in the main lane, so the
+# lanes' data hold perf/ too; the app's typecheck and build do not need it.
 _TEST_DATA = glob(
-    _SOURCES,
+    _SOURCES + ["perf/**"],
     allow_empty = True,
     exclude = ["web/dist/**"] + _TEST_PATTERNS,
 ) + _CONFIG

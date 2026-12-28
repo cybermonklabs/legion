@@ -15,15 +15,19 @@ export default function Minimap({
   density,
   zoom,
   activityThrough,
+  drawn,
 }: {
   window: Window;
   bucketMs: number;
   density: number[];
   zoom: (window: Window) => void;
   activityThrough?: string | null;
+  /** Called with `density` once the chart has drawn it, or at once when there is nothing to draw. */
+  drawn?: (density: number[]) => void;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const applyZoom = useRef(zoom);
+  const reportDrawn = useRef(drawn);
   const from = Date.parse(window.from);
   const to = Date.parse(window.to);
   const duration = to - from;
@@ -41,9 +45,14 @@ export default function Minimap({
   }
   useEffect(() => {
     applyZoom.current = zoom;
-  }, [zoom]);
+    reportDrawn.current = drawn;
+  }, [zoom, drawn]);
   useEffect(() => {
-    if (!element.current || density.length === 0) return;
+    if (!element.current) return;
+    if (density.length === 0) {
+      reportDrawn.current?.(density);
+      return;
+    }
     const chart = init(element.current, undefined, { renderer: "canvas" });
     const range = Array.from(density, (_, i) => stamp(from + i * bucketMs));
     const setColors = () => {
@@ -77,6 +86,8 @@ export default function Minimap({
       ],
     });
     setColors();
+    // ECharts draws an option it is given at once, so the chart is on the canvas now.
+    reportDrawn.current?.(density);
     const media = matchMedia("(prefers-color-scheme: dark)");
     media.addEventListener("change", setColors);
     const observer = new ResizeObserver(() => chart.resize());
