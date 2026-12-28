@@ -1119,8 +1119,10 @@ consumer per project for each: `legion-go-<project>-dispatch` (filtering
 `notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
 the project works in) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
-subject).
-The listener reports three kinds of wake there: `role_message` for a role with no live holder,
+subject). With `scoped_nats_intake` it opens five more, which read the project events of Dispatch
+and its own private subjects, each under its own filter.
+The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
+role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
 followed-topic wake at most once for a session and a subject in each five minutes, and an edge
@@ -1155,8 +1157,9 @@ So a daemon that reads only
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those three names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
-only: each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
+A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps the names of all those consumers,
+and its hand-off consumer's `legion-go-<token>-answers`, as logical names only: each
+creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
 carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
 own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
 connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,

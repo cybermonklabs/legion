@@ -2583,7 +2583,7 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
   both causes). That count can miss a message the server has stored and not yet counted, so a held
   root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
-  held until a read answers.
+  held until a read answers or the consumer has acknowledged every message up to the hold's target.
 
 While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
 timer. The daemon's read of an issue's pull request
@@ -2603,7 +2603,7 @@ minutes. When GitHub's rate limit names a longer wait, the daemon waits that lon
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. Eleven name a step of the handling. A Dispatch event takes the first five
+the step that failed. Eleven name a step of the handling. A Dispatch event takes the first four
 before every other step, for its read-back
 ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
 
@@ -2617,19 +2617,27 @@ before every other step, for its read-back
   An empty issue-feed page confirms a miss instead, including for a watched foreign issue.
 - `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
   what Dispatch answered for it.
-- `delete the open failure of a Dispatch fact Dispatch does not store`: Dispatch does not store
-  the event, and the database did not take the delete of the message's recorded failure, which
-  the daemon makes before it drops the message.
 
-The next five are the reads and preparations the daemon makes before the event's database
-transaction, and the last is that transaction:
+The next four are the reads and preparations the daemon makes before the event's database
+transaction, and the fifth is that transaction:
 
 - `read whether the pull request is recorded`
 - `prepare the issue's repository`
 - `prepare the review's issue`
-- `restore the review's truncated body`
 - `read the reviewer's repository permission`
 - `retryable intake processing failure`
+
+A hand-off, a message for a stopped agent that the listener gives to its daemon, has one step of its
+own:
+
+- `hand-off not recorded; it is delivered again`: the daemon did not record what it did with the
+  message.
+
+A message that changes nothing takes the last step, such as an event that Dispatch does not store or
+one of a repository that the daemon does not follow:
+
+- `delete the open failure of a message acknowledged unapplied`: the database did not take the
+  delete of the message's recorded failure, which the daemon makes before it acknowledges the message.
 
 Three more name a write of the record itself, which failed, so the message waits for its next
 delivery rather than being given up: `record the give-up of a message that does not decode`,

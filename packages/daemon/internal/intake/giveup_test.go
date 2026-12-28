@@ -22,20 +22,22 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
 	t.Parallel()
 	pool := testpg.ForProject(migratedPool(t)).(*store.Pool)
 	remade := &remadeFailures{seqs: map[remadeFailure]struct{}{{consumer: "consumer", seq: 1}: {}}}
-	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default()}, remade: remade}
-	metadata := &jetstream.MsgMetadata{Consumer: "consumer", Sequence: jetstream.SequencePair{Stream: 1}, Timestamp: time.Now()}
+	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default(), AckWait: time.Minute}, remade: remade}
+	delivery := newDelivery(t, "consumer", "notifications.github.acme.widgets.pr.1", nil, 1, time.Now())
 	before := pool.PG().ClassCounts()
-	run.cleared(context.Background(), metadata)
+	run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, decodedMessage{})
 	after := pool.PG().ClassCounts()
 	if remade.has("consumer", 1) {
 		t.Fatal("the completed clear did not forget the failure")
@@ -125,6 +127,63 @@ func (d *fakeDelivery) asked() (acks, terms int, naks []time.Duration) {
 func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, handlers ...Handler) bool {
 	metadata, _ := d.Metadata()
 	return consumeMessage(ctx, d, metadata, run, handlers)
+}
+
+func refuseFailureDeletes(t *testing.T, pool *pgxpool.Pool) (accept func()) {
+	t.Helper()
+	run := func(statement string) {
+		t.Helper()
+		if _, err := pool.Exec(testwait.Context(t), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`create function refuse_clear() returns trigger language plpgsql as $$ begin raise exception 'the store refuses the delete'; end $$`)
+	run(`create trigger refuse_clear before delete on intake_failures for each row execute function refuse_clear()`)
+	return func() {
+		t.Helper()
+		run(`drop trigger refuse_clear on intake_failures`)
+	}
+}
+
+func TestAMessageThatNeverFailedIsAcknowledgedUnappliedWithoutTheStore(t *testing.T) {
+	t.Parallel()
+	run := productionRun(t, nil, &lockedBuffer{}, clocktest.New(time.Now()))
+	delivery := newDelivery(t, "consumer", "notifications.github.acme.widgets.pr.1", nil, 7, time.Now())
+	if !run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, decodedMessage{}) {
+		t.Fatal("the message did not leave its consumer")
+	}
+	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
+		t.Fatalf("the message asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
+	}
+}
+
+func TestAMessageWhoseOpenFailureTheStoreKeepsIsGivenUpAtTheBound(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	clock := clocktest.New(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
+	run := productionRun(t, pool, &lockedBuffer{}, clock)
+	consumer := githubConsumerName("CAPTURE")
+	first := newDelivery(t, consumer, "notifications.github.acme.widgets.pr.1", []byte("{}"), 7, clock.Now())
+	run.failed(context.Background(), first, &first.metadata, decodedMessage{}, nakOutcome("handle", "nak", errors.New("the first failure")))
+	refuseFailureDeletes(t, pool)
+	clock.Advance(run.spec.GiveUpAfter)
+
+	early := first.deliveredAgain(uint64(run.spec.GiveUpDeliveries) - 1)
+	if run.acknowledgeUnapplied(context.Background(), early, &early.metadata, decodedMessage{}) {
+		t.Fatal("the message left its consumer before the bound, while the store kept its open failure")
+	}
+	if acks, terms, naks := early.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+		t.Fatalf("before the bound the message asked %d acks, %d terms and naks %v, want one nak", acks, terms, naks)
+	}
+	last := first.deliveredAgain(uint64(run.spec.GiveUpDeliveries))
+	run.acknowledgeUnapplied(context.Background(), last, &last.metadata, decodedMessage{})
+	if acks, terms, naks := last.asked(); acks != 0 || terms != 1 || len(naks) != 0 {
+		t.Fatalf("at the bound the message asked %d acks, %d terms and naks %v, want one term", acks, terms, naks)
+	}
+	if failure, found := intakeRecordOf(t, pool, consumer, 7); !found || failure.GiveUpReason != record.GiveUpBound ||
+		!strings.Contains(failure.LastError, "the store refuses the delete") {
+		t.Fatalf("the record = %+v (found %t), want it given up at the bound for the refused delete", failure, found)
+	}
 }
 
 func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {
@@ -688,5 +747,34 @@ func TestAnotherProjectsIssueEventIsNoFactBeforeItsPayloadIsRead(t *testing.T) {
 		case row.neither && !errors.Is(err, errIssueNameInNeitherForm):
 			t.Errorf("decode %s = %v; want a name in neither form", row.subject, err)
 		}
+	}
+}
+
+func TestAnEventOfARepositoryNoLongerFollowedIsAcknowledgedOnceItsFailureIsDeleted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(time.Now()))
+	consumer := githubConsumerName(run.spec.Project)
+	first := newDelivery(t, consumer, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1), 1, time.Now())
+	consumeDelivery(ctx, first, run, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))
+	if _, found := intakeRecordOf(t, pool, consumer, 1); !found {
+		t.Fatal("UNKNOWN: the event left no open failure, so this case tests nothing")
+	}
+	run.repositories = []ghrepo.Repository{ghrepo.MustParse("acme/another")}
+	refuseFailureDeletes(t, pool)
+	refused := first.deliveredAgain(2)
+	handled := consumeDelivery(ctx, refused, run)
+	if acks, _, naks := refused.asked(); handled || acks != 0 || len(naks) != 1 {
+		t.Errorf("while the store refuses the delete: handled %t, %d acks and %d naks; want the event put back", handled, acks, len(naks))
+	}
+	if _, err := pool.Exec(ctx, `drop trigger refuse_clear on intake_failures`); err != nil {
+		t.Fatal(err)
+	}
+	again := first.deliveredAgain(3)
+	handled = consumeDelivery(ctx, again, run)
+	_, found := intakeRecordOf(t, pool, consumer, 1)
+	if acks, _, _ := again.asked(); !handled || acks != 1 || found {
+		t.Errorf("once the store takes the delete: handled %t, %d acks and an open failure: %t; want it acknowledged with none", handled, acks, found)
 	}
 }

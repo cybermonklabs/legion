@@ -838,14 +838,7 @@ func TestAScopedDaemonClearsAMovedFailureBeforeItAcknowledgesAnUnwatchedProject(
 	waitOpenFailures(t, pool, dispatchConsumerName(spec.Project), sent.Sequence)
 	stop()
 
-	for _, statement := range []string{
-		`create function refuse_clear() returns trigger language plpgsql as $$ begin raise exception 'the store refuses the delete'; end $$`,
-		`create trigger refuse_clear before delete on intake_failures for each row execute function refuse_clear()`,
-	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
+	accept := refuseFailureDeletes(t, pool)
 	spec.Scoped = true
 	runConsumers(t, openIntake(t, js, pool, spec), fails)
 	lane := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
@@ -853,9 +846,7 @@ func TestAScopedDaemonClearsAMovedFailureBeforeItAcknowledgesAnUnwatchedProject(
 	if info := consumerInfo(t, stream, lane); info.AckFloor.Stream >= sent.Sequence {
 		t.Fatalf("the consumer passed message %d while its open failure stands: %+v", sent.Sequence, info)
 	}
-	if _, err := pool.Exec(ctx, `drop trigger refuse_clear on intake_failures`); err != nil {
-		t.Fatal(err)
-	}
+	accept()
 	assertAcknowledgedThrough(t, stream, lane, sent)
 	if failure, found := intakeRecordOf(t, pool, lane, sent.Sequence); found {
 		t.Fatalf("the acknowledged message leaves %+v", failure)
