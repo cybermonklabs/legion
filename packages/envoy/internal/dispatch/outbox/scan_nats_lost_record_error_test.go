@@ -42,11 +42,11 @@ func (p *silentConnection) Probe(time.Duration) error {
 const batchRecord = "update events e set"
 
 type recordPastItsTimeout struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 }
 
 func (r *recordPastItsTimeout) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = r.statementTracer.TraceQueryStart(ctx, conn, data)
+	ctx = r.StatementArgsRecorder.TraceQueryStart(ctx, conn, data)
 	if !strings.Contains(data.SQL, batchRecord) {
 		return ctx
 	}
@@ -89,7 +89,7 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 	if probes := publisher.probes.Load(); probes != 1 {
 		t.Fatalf("the batch probed its connection %d times, want once, after NATS acknowledged none of its sends", probes)
 	}
-	if records := len(tracer.matching(batchRecord)); records != 1 {
+	if records := len(tracer.Matching(batchRecord)); records != 1 {
 		t.Fatalf("the batch's record ran %d times, want once", records)
 	}
 	var recorded bool
