@@ -1,5 +1,5 @@
 kind: Fixed
-body: Run 34 telemetry container tests in 60-second targets of their own, 33 of them on a migrated ClickHouse test service, instead of in shared targets where each test after the first applied every migration again. The claims memory test starts on a migrated store too.
+body: Run 35 telemetry container tests in 60-second targets of their own, 34 of them on a migrated ClickHouse test service, instead of in shared targets where each test after the first applied every migration again. The claims memory test starts on a migrated store too.
 time: 2026-12-27T14:05:00Z
 custom:
   Issue: INFRA-9932
