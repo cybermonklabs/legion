@@ -167,6 +167,16 @@ func TestCase_E1_TheGoodbyeKeepsItsShare(t *testing.T) {
 				}
 				return nil
 			}},
+		{name: "the host gives one second and the first end is answered unavailable for 20 seconds", bound: time.Second, within: time.Second,
+			treat: func(_ *rig, q request, ends int) *treatment {
+				if ends == 1 {
+					return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
+						RequestID: q.beat.RequestID,
+						Refusal:   &native.HeartbeatRefusal{Code: native.HeartbeatRefusalUnavailable, RetryAfterMs: 20_000},
+					}))}
+				}
+				return nil
+			}},
 		{name: "the connection breaks under the first end", within: endBound + endFarewell,
 			treat: func(r *rig, _ request, ends int) *treatment {
 				if ends == 1 {

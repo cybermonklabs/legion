@@ -1,9 +1,11 @@
 package nativeclient_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -816,7 +818,7 @@ func TestCase_P13(t *testing.T) {
 		name        string
 		answer      func(q request) *treatment
 		least, most time.Duration // between two heartbeats
-		grows       bool          // the wait does not stay at least
+		drawn       bool          // the wait is a random one that grows
 	}{
 		{"each answer is late", func(q request) *treatment {
 			late := pushUnavailable(q, time.Millisecond)
@@ -845,15 +847,95 @@ func TestCase_P13(t *testing.T) {
 				if len(beats) < 80 {
 					t.Fatalf("%d heartbeats went out in an hour, want one every 40 seconds at least", len(beats))
 				}
-				var longest time.Duration
+				var waits []time.Duration
 				for i := 1; i < len(beats); i++ {
-					wait := beats[i].At.Sub(beats[i-1].At)
-					pushWithin(t, fmt.Sprintf("heartbeat %d goes after", i+1), wait, run.least, run.most)
-					longest = max(longest, wait)
+					waits = append(waits, beats[i].At.Sub(beats[i-1].At))
+					pushWithin(t, fmt.Sprintf("heartbeat %d goes after", i+1), waits[i-1], run.least, run.most)
 				}
-				if run.grows && longest < run.least+10*time.Second {
-					t.Errorf("the longest wait is %s, want one that has grown", longest)
+				if run.drawn {
+					pushGrownAndDrawn(t, waits, run.least)
 				}
+			})
+		})
+	}
+}
+
+// pushGrownAndDrawn checks waits that grow from least and are drawn at random: the ones after the first
+// few reach well past least, and do not stay at one value.
+func pushGrownAndDrawn(t *testing.T, waits []time.Duration, least time.Duration) {
+	t.Helper()
+	if len(waits) < 12 {
+		t.Fatalf("there are %d waits, too few to judge", len(waits))
+	}
+	grown := waits[4:]
+	shortest, longest := slices.Min(grown), slices.Max(grown)
+	if longest < least+10*time.Second {
+		t.Errorf("the longest wait is %s, want one that has grown", longest)
+	}
+	if longest-shortest < 5*time.Second {
+		t.Errorf("the grown waits are all between %s and %s, so no part of them is random", shortest, longest)
+	}
+}
+
+func TestCase_P14(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		hangs bool // an attempt has no answer, or is refused at once
+	}{
+		{"each attempt is refused", false},
+		{"each attempt hangs", true},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				type attempt struct{ begun, ended time.Time }
+				var mu sync.Mutex
+				var attempts []*attempt
+				back := time.Now().Add(10 * time.Minute)
+				r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+					a := &attempt{begun: time.Now()}
+					mu.Lock()
+					attempts = append(attempts, a)
+					mu.Unlock()
+					defer func() {
+						mu.Lock()
+						defer mu.Unlock()
+						a.ended = time.Now()
+					}()
+					if !a.begun.Before(back) {
+						return r.svc.dial(ctx, rights, events)
+					}
+					if run.hangs {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return nil, errors.New("connection refused")
+				}
+				r.start(t)
+				after(11 * time.Minute)
+
+				mu.Lock()
+				defer mu.Unlock()
+				var pauses []time.Duration
+				for i, a := range attempts {
+					if a.ended.IsZero() {
+						t.Fatalf("attempt %d has not ended after %s", i+1, time.Since(a.begun))
+					}
+					pushWithin(t, fmt.Sprintf("attempt %d takes", i+1), a.ended.Sub(a.begun), 0, 20*time.Second)
+					if i > 0 {
+						pauses = append(pauses, a.begun.Sub(attempts[i-1].ended))
+						pushWithin(t, fmt.Sprintf("the pause before attempt %d", i+1), pauses[i-1], time.Second, 30*time.Second)
+					}
+				}
+				pushGrownAndDrawn(t, pauses, time.Second)
+
+				beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
+				if len(beats) == 0 {
+					t.Fatal("no heartbeat went on the new connection")
+				}
+				pushWithin(t, "the heartbeat after the connection stands", beats[0].At.Sub(attempts[len(attempts)-1].ended), 0, lag)
+				pushHeld(t, r, reviewer, r.svc.leaseOf(reviewer).epoch)
 			})
 		})
 	}
