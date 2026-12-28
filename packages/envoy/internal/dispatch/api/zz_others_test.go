@@ -152,10 +152,14 @@ func TestZZSearch(t *testing.T) {
 	database := storetest.Open(t)
 	w := &zzWorld{t: t, database: database, started: time.Now()}
 	database.TextVersionsReachMargin = asOfReachMargin
+	w.exec(`do $$ begin execute format($q$alter role current_user in database %I set statement_timeout = '20min'$q$, current_database()); end $$`)
+	for _, conn := range database.Pool.AcquireAllIdle(t.Context()) {
+		_ = conn.Conn().Close(t.Context())
+		conn.Release()
+	}
 	for _, step := range zzBuildSearchCorpus(t, database, asOfProductionCounts.scaled(zzScale(t)), "4GB", 0) {
 		fmt.Println("ZZSTEP " + step)
 	}
-	w.exec(`do $$ begin execute format($q$alter role current_user in database %I set statement_timeout = '20min'$q$, current_database()); end $$`)
 	seedPeople(t, database, "alice")
 	w.stage("search corpus built")
 	var newest time.Time
@@ -214,4 +218,42 @@ func TestZZSearch(t *testing.T) {
 		}
 	}
 	w.stage("searches measured")
+}
+
+func TestZZAsks(t *testing.T) {
+	w := newZZWorld(t)
+	r := newZZReader(w)
+	projects := w.texts(`select key from public.projects order by key`)
+	sessions := w.texts(`select author->>'id' from public.asks where author->>'kind' = 'session' group by 1 order by count(*) desc, 1 limit 12`)
+	since := url.QueryEscape(w.times[1].at.UTC().Format(time.RFC3339))
+	open := []zzRoute{{"open asks of one project", "/api/v1/asks/open?project=" + url.QueryEscape(w.project)}}
+	others := slices.Concat(zzEach("/api/v1/asks/open?project=", projects, ""), zzEach("/api/v1/asks/open?author_session=", sessions, ""),
+		zzEach("/api/v1/asks/open?project=", projects, "&since="+since))
+	replied := `select a.id::text from public.asks a where a.issue_key %s $1 and a.created_at < $2 order by (select count(*) from public.comments c where c.ask_id = a.id) desc, a.id limit 1`
+	busy := w.texts(fmt.Sprintf(replied, "="), w.key, w.times[0].at)
+	quiet := w.texts(fmt.Sprintf(replied, "<>"), w.key, w.times[0].at)
+	fmt.Printf("ZZCORPUS asks of the large issue read %d, its replies %v\n", len(busy), w.texts(`select count(*)::text from public.comments where ask_id::text = any($1)`, busy))
+	var single []zzRoute
+	for _, id := range busy {
+		single = append(single, zzRoute{"an ask of the large issue", "/api/v1/asks/" + id})
+	}
+	for _, id := range quiet {
+		single = append(single, zzRoute{"an ask of another issue", "/api/v1/asks/" + id})
+	}
+	ids := w.texts(`select a.id::text from public.asks a order by md5(a.id::text) limit 60`)
+	otherSingle := zzEach("/api/v1/asks/", ids, "")
+	labelled := []zzRoute{
+		{"open issues by a label", "/api/v1/issues?label=person-request&open=true&project=" + url.QueryEscape(w.project)},
+		{"open issues, a page of 50", "/api/v1/issues?open=true&limit=50&project=" + url.QueryEscape(w.project)},
+	}
+	asof.ZZSet(0)
+	r.compare("today", true, slices.Concat(open, single, labelled), slices.Concat(others, otherSingle))
+	asof.ZZSet(asof.ZZListGrouped)
+	r.compare("children grouped, that index", false, labelled, nil)
+	asof.ZZSet(asof.ZZAsks)
+	r.compare("found first, then built", false, open, others)
+	w.index(`create index events_comment_receipts on public.events ((payload->>'comment_id'), id desc) where type = 'comment.delivery'`)
+	w.index(`create index events_message_receipts on public.events ((payload->>'message_id'), id desc) where type = 'message.delivery'`)
+	asof.ZZSet(asof.ZZReceipts | asof.ZZMessages)
+	r.compare("both receipts", false, single, otherSingle)
 }

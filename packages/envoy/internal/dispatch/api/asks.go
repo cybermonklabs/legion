@@ -829,15 +829,15 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	var openedSince bool
 	var rawAsks []byte
 	err = s.deps.Store.Pool.QueryRow(r.Context(), `
-		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), mine as (
+		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg)`+zzFound(atCut, clock)+`, mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
-			from asks a
+			from `+zzFrom(atCut)+`
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			where `+inboxsql.InboxAskVisible(inboxViewer)+`
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))`+zzOpenAsks(clock)+`
+				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the

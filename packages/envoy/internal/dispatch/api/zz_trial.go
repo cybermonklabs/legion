@@ -26,9 +26,16 @@ func zzList() string {
 	return listIssuesQueryAtCut
 }
 
-func zzOpenAsks(clock string) string {
-	if !asof.ZZOn(asof.ZZAsks) {
+func zzFound(atCut bool, clock string) string {
+	if !atCut || !asof.ZZOn(asof.ZZAsks) {
 		return ""
 	}
-	return ` and a.id in ` + asof.ZZOpenAskCandidates(clock)
+	return `, found as materialized ` + asof.ZZOpenAskCandidates(clock)
+}
+
+func zzFrom(atCut bool) string {
+	if !atCut || !asof.ZZOn(asof.ZZAsks) {
+		return `asks a`
+	}
+	return `found cross join lateral (select one.* from asks one where one.id = found.id offset 0) a`
 }
