@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  When Azure reranking is configured, full searches of the present reorder their first 50 results before pagination. If the provider fails or times out, search keeps its original order, reports `rerank_fallback`, and records the reranking outcome and time.
+time: 2026-12-23T19:39:55Z
+custom:
+  Issue: INFRA-5540

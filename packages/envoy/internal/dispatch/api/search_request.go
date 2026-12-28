@@ -39,6 +39,7 @@ type searchParameters struct {
 	limit          int
 	offset         int
 	keywordsOnly   bool
+	rerank         bool
 	waitForMeaning bool
 	trees          bool
 	ownKeys        []string

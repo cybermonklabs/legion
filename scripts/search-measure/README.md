@@ -6,6 +6,8 @@ By default, `run_search.py` sends `keywords_only=true`, as the command bar does 
 This measures the keyword path without an embedding call, even if the server has an embedder.
 With `--mode full`, the runner omits `keywords_only` so the server can search by keyword and meaning.
 A server without an embedder runs the same keyword search in both modes and marks the results `degraded`.
+A server with a reranker set adds `rerank_fallback` (`timed_out` or `failed`) to an answer whose reranking did not finish, which then keeps the fused order.
+Both runners record it for each query, and the scorer counts each such full-mode answer as not reranked beside its `degraded` count.
 
 The measurement scripts harvest and measure the server through its read API, with `GET` and no other method.
 

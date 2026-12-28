@@ -126,7 +126,7 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, run_remova
         before, after = (side.per_query for side in sides.values())
         print(f"Mode: {mode}")
         for label, side in sides.items():
-            print_run_details(label, side.degraded, side.agreement)
+            print_run_details(label, side.degraded, side.agreement, side.rerank_fallback)
             _print_failed_queries(label, side.failed_queries)
         for part in "abc":
             rows = [query for query in query_set.queries if query.part == part]

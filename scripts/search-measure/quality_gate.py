@@ -252,6 +252,7 @@ def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), *
             lost.add(qid)
     return {"verdict": "pass" if passed else "fail", "readings": readings, "failed_queries": failures,
             "degraded": {label: side.degraded for label, side in sides.items()},
+            "rerank_fallback": {label: side.rerank_fallback for label, side in sides.items()},
             "agreement": {label: side.agreement for label, side in sides.items()},
             "lost_first_relevant_hit": query_half_summary(kept, lost)}
 
@@ -268,7 +269,7 @@ def print_comparison(numbers):
     totals = format_failed_counts((side, len(value["tuning"]) + value["held_out"])
                                   for side, value in failures.items())
     for side, value in failures.items():
-        print_run_details(side, numbers["degraded"][side], numbers["agreement"][side])
+        print_run_details(side, numbers["degraded"][side], numbers["agreement"][side], numbers["rerank_fallback"][side])
         print(f"  {side} failed queries, tuning: {', '.join(value['tuning']) or 'none'}")
         print(f"  {side} failed queries, held-out: {value['held_out']}")
     for key, label in (("failed_as_misses", "failed queries as misses"), ("failed_left_out", "failed queries left out")):

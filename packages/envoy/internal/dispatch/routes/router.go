@@ -160,6 +160,7 @@ type AppContextOptions struct {
 	SearchHedgeAfter             time.Duration
 	IssueStreamBound             time.Duration
 	SearchAddedIssues            bool
+	SearchReranking              api.SearchReranking
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	PodView                      api.PodReader
@@ -297,6 +298,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
 		IssueStreamBound:             opts.IssueStreamBound,
 		SearchAddedIssues:            opts.SearchAddedIssues,
+		SearchReranking:              opts.SearchReranking,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,

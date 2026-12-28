@@ -464,6 +464,47 @@ func TestConstructTakesAzureInputsFromAnotherResource(t *testing.T) {
 	}
 }
 
+func TestConstructTakesRerankerInputsFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	plain, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	plainEnv := appEnv(t, plain)
+	for _, key := range []string{"DISPATCH_RERANKER", "DISPATCH_AZURE_RERANK_ENDPOINT", "DISPATCH_AZURE_RERANK_DEPLOYMENT", "DISPATCH_RERANK_TIMEOUT"} {
+		require.NotContains(t, plainEnv, key)
+	}
+	require.NotContains(t, appEnv(t, plain), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+
+	for key, value := range map[string]string{
+		"azureRerankEndpoint": "https://rerank.example.com", "azureRerankDeployment": "example-rerank",
+		"azureTenantId": azureTenantID, "azureClientId": azureClientID,
+	} {
+		inputs[key] = property.New(value).WithDependencies([]resource.URN{upstream})
+	}
+	inputs["rerankTimeout"] = property.New("500ms")
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	require.Equal(t, "azure", env["DISPATCH_RERANKER"])
+	require.Equal(t, "https://rerank.example.com", env["DISPATCH_AZURE_RERANK_ENDPOINT"])
+	require.Equal(t, "example-rerank", env["DISPATCH_AZURE_RERANK_DEPLOYMENT"])
+	require.Equal(t, "500ms", env["DISPATCH_RERANK_TIMEOUT"])
+	require.Equal(t, "/var/run/secrets/azure-federation/token", env["DISPATCH_AZURE_FEDERATED_TOKEN_FILE"])
+	require.NotContains(t, env, "DISPATCH_AZURE_EMBED_KEY_FILE")
+	require.NotContains(t, env, "DISPATCH_EMBEDDER")
+
+	preview := newMocks()
+	preview.Preview = true
+	for _, key := range []string{"azureRerankEndpoint", "azureRerankDeployment"} {
+		inputs[key] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
+	}
+	_, err = constructDispatchOnMocks(t, preview, inputs)
+	require.NoError(t, err)
+	previewEnv := appEnv(t, preview)
+	require.Equal(t, "<unknown>", previewEnv["DISPATCH_AZURE_RERANK_ENDPOINT"])
+	require.Equal(t, "<unknown>", previewEnv["DISPATCH_AZURE_RERANK_DEPLOYMENT"])
+}
+
 func TestConstructAcceptsUnknownAzureInputsUnderPreview(t *testing.T) {
 	t.Parallel()
 	for _, form := range azureConstructForms {
