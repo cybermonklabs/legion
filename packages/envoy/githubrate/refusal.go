@@ -52,7 +52,7 @@ func ruleMessage(message string) (said LimitKind, permission bool) {
 	}
 	for _, prefix := range primaryRefusalPrefixes {
 		if hasRefusalPrefix(message, prefix) {
-			return PrimaryLimit, false
+			return SecondaryLimit, false
 		}
 	}
 	for _, prefix := range permissionMessages {
