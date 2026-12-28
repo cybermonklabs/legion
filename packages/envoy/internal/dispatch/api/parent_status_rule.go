@@ -80,19 +80,27 @@ type issueWriter struct {
 }
 
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
+	writer, noted, err := s.resolveRequestWriter(r, supplied)
+	if err == nil {
+		noteActorSession(r, noted)
+	}
+	return writer, err
+}
+
+func (s *server) resolveRequestWriter(r *http.Request, supplied *model.Actor) (issueWriter, string, error) {
 	caller, human, ok := admittedCallerOf(r)
 	if !ok {
-		return issueWriter{}, errNoAdmittedCaller
+		return issueWriter{}, "", errNoAdmittedCaller
 	}
-	actor, err := recordedActor(r, caller, human, supplied)
+	actor, noted, err := resolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
-		return issueWriter{}, err
+		return issueWriter{}, "", err
 	}
 	callerProject, _, err := s.callerProject(r)
 	if err != nil {
-		return issueWriter{}, err
+		return issueWriter{}, "", err
 	}
-	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, nil
+	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, noted, nil
 }
 
 func parentStatusRuleWriter() issueWriter {

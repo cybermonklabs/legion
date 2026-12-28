@@ -1081,7 +1081,7 @@ Dispatch runs as more than one server against one database, so a new version rol
 taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
 serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
 new version does the release work at boot, and its `/readyz` also waits for the optional indexes
-that a process whose roles include `worker` builds after it starts serving. An optional index's migration that `/readyz` still names after
+that a process whose roles include `worker` builds as it starts serving. An optional index's migration that `/readyz` still names after
 a `worker` process logged `dispatch: apply deferred index migrations` as an error means its build failed;
 `envoy-dispatch migrate` or a restart builds it. Wait for `/readyz` to return `200` on the new
 processes before sending them traffic or stopping the old version. Three things have to be true
@@ -1142,7 +1142,7 @@ out.
 A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
-Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
+Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
@@ -1490,7 +1490,7 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and a process whose roles include `worker` builds them after it starts serving (the job `deferred index migrations`).
+With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and a process whose roles include `worker` builds them as it starts serving (the job `deferred index migrations`).
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.

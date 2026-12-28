@@ -25,6 +25,7 @@ type timedSpan struct {
 	timing     *accesslog.Timing
 	started    time.Time
 	statements int
+	ended      bool
 }
 
 type timedSpanKey struct{}
@@ -50,7 +51,8 @@ func timedSpanOf(ctx context.Context) *timedSpan {
 }
 
 func endStatements(ctx context.Context) {
-	if span := timedSpanOf(ctx); span != nil {
+	if span := timedSpanOf(ctx); span != nil && !span.ended {
+		span.ended = true
 		span.timing.AddDatabase(time.Since(span.started), span.statements)
 	}
 }

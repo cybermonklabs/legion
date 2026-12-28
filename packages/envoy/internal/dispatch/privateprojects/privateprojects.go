@@ -29,11 +29,12 @@ const MinGap = time.Second
 const passTimeout = 30 * time.Second
 
 // Writer keeps the private-projects bucket matching the projects the database holds private:
-// every Dispatch process runs one, with no lease, since each pass is cheap and its writes
-// converge however many processes make them (envoybus.PrivateProjects.Sync). A refusal of the
-// bucket by the NATS hub's grant is a state the deployment can be in, an auth service whose build
-// does not yet grant it, and not a failure: the Writer logs it once and runs on. A Dispatch that
-// connects as a static user runs no Writer (cmd/dispatch, startPrivateProjects).
+// every Dispatch process whose roles include worker runs one, with no lease, since each pass is
+// cheap and its writes converge however many processes make them (envoybus.PrivateProjects.Sync).
+// A refusal of the bucket by the NATS hub's grant is a state the deployment can be in, an auth
+// service whose build does not yet grant it, and not a failure: the Writer logs it once and runs
+// on. A Dispatch that runs without NATS (DISPATCH_NATS_DISABLED=1), or that connects as a static
+// user, runs no Writer (cmd/dispatch, startPrivateProjects).
 type Writer struct {
 	// Bucket is the writer of the bucket, on a connection of its own.
 	Bucket *envoybus.PrivateProjects

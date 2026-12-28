@@ -115,27 +115,66 @@ func TestProxyClassifiesANamedStatementReusedByName(t *testing.T) {
 
 func TestProxyCountsTheDocumentAdvisoryLockAsRoomWork(t *testing.T) {
 	for _, tc := range []struct {
+		name string
 		sql  string
-		room bool
+		room int64
 	}{
-		{`select pg_advisory_xact_lock(hashtext($1))`, true},
-		{`select pg_advisory_lock(hashtext($1))`, true},
-		{`select pg_try_advisory_lock(hashtext($1))`, true},
-		{`SELECT pg_advisory_unlock(hashtext($1))`, true},
-		{`select pg_advisory_xact_lock($1)`, false},
-		{`select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, false},
-		{`select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))`, false},
+		{"legacy_transaction_lock", `select pg_advisory_xact_lock(hashtext($1))`, 1},
+		{"legacy_session_lock", `select pg_advisory_lock(hashtext($1))`, 1},
+		{"legacy_try_lock", `select pg_try_advisory_lock(hashtext($1))`, 1},
+		{"legacy_unlock", `SELECT pg_advisory_unlock(hashtext($1))`, 1},
+		{"qualified_transaction_lock", `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1))`, 1},
+		{"qualified_session_lock", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`, 1},
+		{"qualified_try_lock", `select pg_catalog.pg_try_advisory_lock(pg_catalog.hashtext($1))`, 1},
+		{"qualified_unlock", `select pg_catalog.pg_advisory_unlock(pg_catalog.hashtext($1))`, 1},
+		{"final_transaction_lock", `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1::pg_catalog.text))`, 1},
+		{"final_session_lock", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, 1},
+		{"final_try_lock", `select pg_catalog.pg_try_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, 1},
+		{"final_unlock", `select pg_catalog.pg_advisory_unlock(pg_catalog.hashtext($1::pg_catalog.text))`, 1},
+		{"case_and_spacing", " \n SeLeCt PG_CATALOG.pg_advisory_lock ( PG_CATALOG.hashtext ( $12 :: PG_CATALOG.text ) ) ; \n", 1},
+		{"integer_key", `select pg_advisory_xact_lock($1)`, 0},
+		{"qualified_integer_key", `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)`, 0},
+		{"prefixed_key", `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, 0},
+		{"qualified_prefixed_key", `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`, 0},
+		{"two_keys", `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))`, 0},
+		{"qualified_two_keys", `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1::pg_catalog.text), pg_catalog.hashtext($2::pg_catalog.text))`, 0},
+		{"extended_hash", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended($1::pg_catalog.text, 0))`, 0},
+		{"other_lock_schema", `select public.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, 0},
+		{"other_hash_schema", `select pg_catalog.pg_advisory_lock(public.hashtext($1::pg_catalog.text))`, 0},
+		{"other_parameter_type", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.int4))`, 0},
+		{"shared_lock", `select pg_catalog.pg_advisory_lock_shared(pg_catalog.hashtext($1::pg_catalog.text))`, 0},
+		{"function_name_suffix", `select not_pg_advisory_lock(hashtext($1))`, 0},
+		{"query_literal", `select 'pg_advisory_lock(hashtext($1))'`, 0},
+		{"query_comment", `select 1 /* pg_advisory_lock(hashtext($1)) */`, 0},
 	} {
-		counters, c := startedConn(t)
-		msgs := append(statement(tc.sql), &pgproto3.Sync{})
-		feed(c.frontend, wire(t, msgs...), time.Unix(0, 0))
-		want := int64(0)
-		if tc.room {
-			want = 1
-		}
-		if s := counters.snapshot(); s.RoundTrips != 1 || s.RoomRoundTrips != want {
-			t.Errorf("%s: round trips = %d, room = %d; want 1 and %d", tc.sql, s.RoundTrips, s.RoomRoundTrips, want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := startedConn(t)
+			at := time.Unix(0, 0)
+			msgs := append(statement(tc.sql), &pgproto3.Sync{})
+			feed(c.frontend, wire(t, msgs...), at)
+			checkCounts(t, c, 1, tc.room)
+			feed(c.frontend, wire(t,
+				&pgproto3.Parse{Name: "stmtcache_lock", Query: tc.sql},
+				&pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_lock"}, &pgproto3.Sync{},
+				&pgproto3.Parse{Name: "stmtcache_other", Query: `select 1`},
+				&pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_other"}, &pgproto3.Sync{},
+			), at)
+			checkCounts(t, c, 3, 2*tc.room)
+			for i := int64(0); i < 2; i++ {
+				feed(c.frontend, wire(t,
+					&pgproto3.Bind{PreparedStatement: "stmtcache_lock", Parameters: [][]byte{[]byte("p")}},
+					&pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{},
+				), at)
+				checkCounts(t, c, 4+i, (3+i)*tc.room)
+			}
+			feed(c.frontend, wire(t,
+				&pgproto3.Bind{PreparedStatement: "stmtcache_other"},
+				&pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{},
+			), at)
+			checkCounts(t, c, 6, 4*tc.room)
+			feed(c.frontend, wire(t, &pgproto3.Query{String: tc.sql}), at)
+			checkCounts(t, c, 7, 5*tc.room)
+		})
 	}
 }
 

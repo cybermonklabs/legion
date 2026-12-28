@@ -45,7 +45,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	if err != nil {
 		t.Fatalf("acquire the first write's connection: %v", err)
 	}
-	_, err = conn.Exec(ctx, `select pg_advisory_lock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey())
+	_, err = conn.Exec(ctx, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey())
 	conn.Release()
 	if err != nil {
 		t.Fatalf("hold %s at session level on backend %d: %v", owner.LockKey(), firstPID, err)
@@ -63,7 +63,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 		}
 		defer conn.Release()
 		var freed bool
-		if err := conn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
+		if err := conn.QueryRow(ctx, `select pg_catalog.pg_advisory_unlock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
 			t.Errorf("let go of %s on backend %d: freed %t, %v", owner.LockKey(), firstPID, freed, err)
 			return false
 		}

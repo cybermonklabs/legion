@@ -436,11 +436,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, connectionBudget.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "connectionBudget")
 	budget := s.Types["envoy-infra:gcp:DispatchConnectionBudget"]
-	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses"}, slices.Collect(maps.Keys(budget.Properties)))
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses", "previousReplicas"}, slices.Collect(maps.Keys(budget.Properties)))
 	require.Equal(t, "integer", budget.Properties["maxConnections"].Type)
 	require.Equal(t, "integer", budget.Properties["otherDatabases"].Type)
-	require.Equal(t, "object", budget.Properties["roles"].Type)
-	require.Equal(t, "integer", budget.Properties["roles"].AdditionalProperties.Type)
+	for _, field := range []string{"roles", "previousReplicas"} {
+		require.Equal(t, "object", budget.Properties[field].Type, field)
+		require.Equal(t, "integer", budget.Properties[field].AdditionalProperties.Type, field)
+	}
 	require.Equal(t, "array", budget.Properties["otherProcesses"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchProcess", budget.Properties["otherProcesses"].Items.Ref)
 	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles"}, budget.Required)
