@@ -97,8 +97,8 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `lockedComment` (`internal/dispatch/api/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
   - A write that a route makes: can a repeat of the request make it twice and do harm?
-    For a route that `keyedMethod` keys (`internal/dispatch/api/request_keys.go`), a repeat with the same `Idempotency-Key` gets the stored answer.
-    If no answer was stored, only what committed in a transaction of the shared pool is safe from the repeat, and a statement on the pool itself is not.
+    Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
+    A statement on the pool itself marks no key.
 
   - Text that is cut and that Dispatch draws with its links: does each reference in it stay whole, as in `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`)?
     Otherwise a part of an issue key can link to another issue.
