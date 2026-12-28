@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/registry.go b/packages/envoy/internal/dispatch/platform/routing/registry.go
+index 8fdd8a9..4dd21b2 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/registry.go
++++ b/packages/envoy/internal/dispatch/platform/routing/registry.go
+@@ -201,7 +201,6 @@ func followFields(schema *huma.Schema, t reflect.Type) {
+ 		}
+ 		kind := field.Type.Kind()
+ 		if (kind == reflect.Pointer || kind == reflect.Map) && !omitsNil(options) && field.Tag.Get("nullable") != "false" {
+-			member = orNull(member)
+ 		}
+ 		schema.Properties[name] = member
+ 	}

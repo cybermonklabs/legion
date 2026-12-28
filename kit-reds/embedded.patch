@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go b/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
+index 4e59f48..9b23eb5 100644
+--- a/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
++++ b/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
+@@ -19,8 +19,13 @@ type PaintQuery struct {
+ 	Shade string `query:"shade"`
+ }
+ 
++type tint struct {
++	Tint string `json:"tint"`
++}
++
+ // Paint is what every scratch operation answers.
+ type Paint struct {
++	tint
+ 	Name   string `json:"name"`
+ 	Shade  string `json:"shade"`
+ 	Finish Finish `json:"finish"`
