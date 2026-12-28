@@ -660,6 +660,35 @@ impl World {
         }
     }
 
+    /// How many units of the project have a record in this store, and those whose newest record says that an output has the
+    /// time of the line that said that the unit ended: the plug-in did not wait for the clock (contract draft 25; the
+    /// engine's `clock::UNWAITED`, which `check` lists as "unwaited"). A unit whose name starts with `-` cannot be named to
+    /// `show` and is left out.
+    pub fn unwaited(&self, store: &Path, bad: &mut Vec<String>) -> (usize, Vec<(String, String)>) {
+        let mut dirs = vec!["units".to_owned()];
+        for e in fs::read_dir(self.w.join("out")).into_iter().flatten().flatten() {
+            dirs.push(format!("out/{}/made", e.file_name().to_string_lossy()));
+        }
+        let mut units: Vec<String> = vec![];
+        for d in dirs {
+            let named = definitions(&self.w, &d).into_iter().map(|(_, d)| s(&d["unit"]).to_owned());
+            units.extend(named.filter(|u| !u.starts_with('-')));
+        }
+        let o = Command::new(&self.engine).arg("show").arg("--store").arg(store).args(&units).output().unwrap();
+        if !o.status.success() {
+            bad.push(format!("show: {:?} {}", o.status, String::from_utf8_lossy(&o.stderr)));
+            return (0, vec![]);
+        }
+        let (mut newest, mut unwaited) = (BTreeSet::new(), vec![]);
+        for record in String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+            let (unit, complete) = (s(&record["unit"]).to_owned(), s(&record["complete"]).to_owned());
+            if newest.insert(unit.clone()) && complete.contains("has the time of the line that says that its unit ended") {
+                unwaited.push((unit, complete));
+            }
+        }
+        (newest.len(), unwaited)
+    }
+
     pub fn engine(&self, w: &Path, store: &Path, jobs: usize, log: &Path, extra: &[&str]) -> (i32, String, String) {
         let jobs = jobs.to_string();
         let mut all = vec!["--jobs", jobs.as_str()];
@@ -943,6 +972,18 @@ fn main() {
             for l in said.lines().filter(|l| l.contains("panicked at")) {
                 let ours = ["src/plug.rs", "src/model.rs"].iter().any(|f| l.contains(f));
                 side.push(format!("{} panicked in a run with edits: {l}", if ours { "the plug-in" } else { "the engine" }));
+            }
+            // The wait before `ran` (contract draft 25). Nothing edits an output while the engine works (edits 15 and 16
+            // wait for the race to end), so a newest record that says that an output has the time of its unit's line is
+            // a plug-in that did not wait, or the engine's fault. A file system whose clock does not serve keeps nothing.
+            let (looked, unwaited) = world.unwaited(&sd, &mut side);
+            tally(format!("after a run with edits, units with a record: {}", if looked == 0 { "none" } else { "some" }));
+            for (unit, why) in unwaited {
+                tally("after a run with edits, unwaited records".to_owned());
+                side.push(format!("the newest record of {unit:?} after a run with edits (seed {seed} step {step}): {why}"));
+            }
+            if said.contains("nothing here can be kept") {
+                tally("a run with edits: the engine says that a clock does not serve, so nothing there can be kept".to_owned());
             }
         }
         if mode.contains("READONLY") && step > 0 {
