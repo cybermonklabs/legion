@@ -208,7 +208,7 @@ export function AgentConversationPage({
     if (active) views.rememberActivity(sessionId);
   }, [active, sessionId, views]);
   const [panes, setPanes] = useState<HTMLDivElement | null>(null);
-  const width = useColumnWidth(panes);
+  const width = useColumnWidth(front ? panes : null);
   const paneFits = seenActive && width !== null && width >= ACTIVITY_PANE_FITS_PX;
   const [paneOpen, setPaneOpen] = useUserPreference(
     "agents.activity-pane",
@@ -218,11 +218,11 @@ export function AgentConversationPage({
   const paneWanted = width === null ? null : paneFits && paneOpen;
   const [paneDrawn, setPaneDrawn] = useState<boolean | null>(null);
   useLayoutEffect(() => {
-    if (paneWanted === paneDrawn) return;
+    if (!front || paneWanted === paneDrawn) return;
     const release = paneDrawn === null ? undefined : lineHold.current?.();
     setPaneDrawn(paneWanted);
     if (release !== undefined) afterResize(release);
-  }, [paneDrawn, paneWanted]);
+  }, [front, paneDrawn, paneWanted]);
   const paneShown = paneDrawn === true;
   const paneId = useId();
   let stopUnavailable: string | undefined;

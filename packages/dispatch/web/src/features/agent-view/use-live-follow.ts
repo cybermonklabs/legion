@@ -77,6 +77,13 @@ export function atLiveEnd(element: HTMLElement, top = element.scrollTop): boolea
   return end <= 0 || end - top <= END_TOLERANCE_PX;
 }
 
+function cutToItsEnd(element: HTMLElement, from: number | null): boolean {
+  const { clientHeight, scrollHeight, scrollTop } = element;
+  return (
+    from !== null && scrollTop < from && scrollHeight - clientHeight - scrollTop <= END_TOLERANCE_PX
+  );
+}
+
 const pendingKeyboardEnds = new WeakMap<HTMLElement, number>();
 
 export function restoreKeyboardLiveEnd(element: HTMLElement): void {
@@ -242,6 +249,41 @@ export function useLiveFollow({
     if (viewport !== null) moveToLiveEnd(viewport);
   }, [moveToLiveEnd, viewport]);
 
+  const holdPlace = useCallback(
+    (element: HTMLElement) => {
+      const place = remembered.current;
+      if (
+        place === null ||
+        !inFront.current ||
+        following.current ||
+        restoringDispatch.current ||
+        pendingRebuild.current !== null ||
+        scrollLanding(landing.current).kind !== "settled" ||
+        (element.scrollTop !== heldAt.current &&
+          !(line.current !== null && cutToItsEnd(element, heldAt.current))) ||
+        theReaderIsScrolling()
+      ) {
+        return;
+      }
+      const held = line.current;
+      if (held === THE_TOP) return;
+      const kept = held?.find(({ element: on }) => on.isConnected && element.contains(on));
+      if (held != null && kept !== undefined) {
+        line.current = holdTheLine(element, held, kept);
+        heldAt.current = element.scrollTop;
+        const now = rememberTurn(element);
+        if (now?.id !== place.id || now.top !== place.top) remember(now);
+        return;
+      }
+      const turn = placedTurn(element, place);
+      if (turn === undefined) return;
+      const wanted = element.getBoundingClientRect().top + place.top;
+      moveTheBox(element, turn.getBoundingClientRect().top - wanted);
+      heldAt.current = element.scrollTop;
+    },
+    [remember]
+  );
+
   const observe = useCallback(
     (element: HTMLElement, source: "layout" | "resize" | "scroll" = "layout"): boolean => {
       const keyboardTop = pendingKeyboardEnds.get(element);
@@ -253,6 +295,7 @@ export function useLiveFollow({
       ) {
         return false;
       }
+      if (lineHolds.current > 0) holdPlace(element);
       let current = scrollLanding(landing.current);
       if (current.kind === "anchored") {
         if (Math.abs(element.scrollTop - landingTop.current) > END_TOLERANCE_PX) {
@@ -288,7 +331,7 @@ export function useLiveFollow({
       }
       return false;
     },
-    [follow, moveToLiveEnd, remember, setScrollFloor, takeLine]
+    [follow, holdPlace, moveToLiveEnd, remember, setScrollFloor, takeLine]
   );
 
   const settleRebuild = useCallback(
@@ -332,40 +375,6 @@ export function useLiveFollow({
       setPlaced(true);
     },
     [countUnseen, moveToLiveEnd, observe, takeAsSeen, takeLine]
-  );
-
-  const holdPlace = useCallback(
-    (element: HTMLElement) => {
-      const place = remembered.current;
-      if (
-        place === null ||
-        !inFront.current ||
-        following.current ||
-        restoringDispatch.current ||
-        pendingRebuild.current !== null ||
-        scrollLanding(landing.current).kind !== "settled" ||
-        element.scrollTop !== heldAt.current ||
-        theReaderIsScrolling()
-      ) {
-        return;
-      }
-      const held = line.current;
-      if (held === THE_TOP) return;
-      const kept = held?.find(({ element: on }) => on.isConnected && element.contains(on));
-      if (held != null && kept !== undefined) {
-        line.current = holdTheLine(element, held, kept);
-        heldAt.current = element.scrollTop;
-        const now = rememberTurn(element);
-        if (now?.id !== place.id || now.top !== place.top) remember(now);
-        return;
-      }
-      const turn = placedTurn(element, place);
-      if (turn === undefined) return;
-      const wanted = element.getBoundingClientRect().top + place.top;
-      moveTheBox(element, turn.getBoundingClientRect().top - wanted);
-      heldAt.current = element.scrollTop;
-    },
-    [remember]
   );
 
   const holdLine = useCallback((): (() => void) => {

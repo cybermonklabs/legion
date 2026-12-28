@@ -1,7 +1,16 @@
 /** @stack real the pane and the pills are drawn from the to-do frame a session publishes, which the
  *  live relay carries, and only a laid-out page can lose the line a person reads as its width moves */
 
-import { liveAddress, seedWorkspaceAgents, pane as sidePane } from "./agent-workspace";
+import {
+  agentLink,
+  expectPane,
+  liveAddress,
+  openColumn,
+  openFromAgents,
+  seedWorkspaceAgents,
+  pane as sidePane,
+  visitAgents,
+} from "./agent-workspace";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
@@ -13,7 +22,8 @@ const PARAGRAPHS = Array.from(
     `Paragraph ${index}. ${"The importer reads each file in turn and keeps its header row, so a column that moved still lands in the right field. ".repeat(3)}`
 );
 
-const REWRAPPED_LINES_PX = 300;
+const PANE_JUST_FITS_PX = 1_403;
+const LINE_PX = 20;
 
 function middleParagraph(thread: Locator): Promise<{ text: string; top: number }> {
   return thread.evaluate((box) => {
@@ -38,6 +48,13 @@ function topOf(thread: Locator, text: string): Promise<number> {
     if (paragraph === undefined) throw new Error(`no paragraph starts with ${start}`);
     return paragraph.getBoundingClientRect().top - box.getBoundingClientRect().top;
   }, text);
+}
+
+function aboveEnd(thread: Locator, distance: number): Promise<number> {
+  return thread.evaluate(
+    (box, above) => box.scrollHeight - box.clientHeight - above - box.scrollTop,
+    distance
+  );
 }
 
 async function publishLongTurn(sessionId: string): Promise<void> {
@@ -81,6 +98,24 @@ async function readFromTheMiddle(page: Page, view: Locator): Promise<void> {
   await page.waitForTimeout(500);
 }
 
+async function readAcrossAGap(page: Page, view: Locator): Promise<void> {
+  await readFromTheMiddle(page, view);
+  const thread = view.getByTestId("agent-thread");
+  const fromMiddle = () =>
+    thread.evaluate((box) => {
+      const middle = box.getBoundingClientRect().top + box.clientHeight / 2;
+      const paragraphs = [...box.querySelectorAll("p")];
+      const below = paragraphs.findIndex((each) => each.getBoundingClientRect().top > middle);
+      const [above, next] = paragraphs.slice(below - 1, below + 1);
+      if (above === undefined || next === undefined) throw new Error("no gap is below the middle");
+      const gap = (above.getBoundingClientRect().bottom + next.getBoundingClientRect().top) / 2;
+      return gap - middle;
+    });
+  await page.mouse.wheel(0, await fromMiddle());
+  await page.waitForTimeout(500);
+  expect(Math.abs(await fromMiddle())).toBeLessThan(2);
+}
+
 // SLOW(>=2s): a live view opened on a long turn, a frame waited on, and the pane closed and opened
 test("the pane opens with the session's first to-do list, closes to a pill and opens again, and the paragraph being read stays in its place", async ({
   browser,
@@ -120,11 +155,26 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
     await expect(pane).toBeVisible();
     await expect.poll(() => middleParagraph(thread)).toEqual(reading);
 
-    await page.setViewportSize({ height: 900, width: 1_390 });
+    await thread.hover();
+    await page.mouse.wheel(0, await aboveEnd(thread, 900));
+    await page.waitForTimeout(500);
+    const nearEnd = await middleParagraph(thread);
+    await toggle.click();
+    await expect(pane).toHaveCount(0);
+    await expect.poll(() => middleParagraph(thread)).toEqual(nearEnd);
+    await toggle.click();
+    await expect(pane).toBeVisible();
+    await expect.poll(() => middleParagraph(thread)).toEqual(nearEnd);
+
+    await page.setViewportSize({ height: 900, width: PANE_JUST_FITS_PX });
+    await page.waitForTimeout(500);
+    await expect(pane).toBeVisible();
+    const beforeLeaving = await middleParagraph(thread);
+    await page.setViewportSize({ height: 900, width: PANE_JUST_FITS_PX - 4 });
     await expect(pane).toHaveCount(0);
     await expect
-      .poll(async () => Math.abs((await topOf(thread, reading.text)) - reading.top))
-      .toBeLessThan(REWRAPPED_LINES_PX);
+      .poll(async () => Math.abs((await topOf(thread, beforeLeaving.text)) - beforeLeaving.top))
+      .toBeLessThan(LINE_PX);
   } finally {
     await context.close();
   }
@@ -148,6 +198,7 @@ test("Activity pressed in one of two views closes the pane in both, and each kee
       await readFromTheMiddle(page, view);
       await publishPlan(index === 0 ? left.id : right.id);
       await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
+      await readAcrossAGap(page, view);
       readings.push(await middleParagraph(view.getByTestId("agent-thread")));
     }
     await views[0]?.getByRole("button", { name: "Activity" }).click();
@@ -157,6 +208,44 @@ test("Activity pressed in one of two views closes the pane in both, and each kee
         .poll(() => middleParagraph(view.getByTestId("agent-thread")))
         .toEqual(readings[index]);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two live views opened in turn, the pane closed in one and the other opened again
+test("a view that was in the background when the pane closed comes back with the paragraph being read in its place", async ({
+  browser,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  if (first === undefined || second === undefined) throw new Error("two agents were not seeded");
+  for (const { id } of [first, second]) {
+    await publishLongTurn(id);
+  }
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.goto(liveAddress(first));
+    const view = frontLiveView(page);
+    const pane = view.getByRole("complementary", { name: "Activity" });
+    await publishPlan(first.id);
+    await expect(pane).toBeVisible();
+    await readAcrossAGap(page, view);
+    const reading = await middleParagraph(view.getByTestId("agent-thread"));
+
+    await visitAgents(page);
+    await openFromAgents(page, second);
+    await expectPane(view, second);
+    await publishPlan(second.id);
+    await expect(pane).toBeVisible();
+    await view.getByRole("button", { name: "Activity" }).click();
+    await expect(pane).toHaveCount(0);
+
+    await agentLink(openColumn(page), first).click();
+    await expectPane(view, first);
+    await expect(pane).toHaveCount(0);
+    await expect.poll(() => middleParagraph(view.getByTestId("agent-thread"))).toEqual(reading);
   } finally {
     await context.close();
   }
