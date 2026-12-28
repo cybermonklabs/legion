@@ -1,0 +1,18 @@
+--- a/packages/envoy/cmd/cipherd/session_paths_held_live_test.go
++++ b/packages/envoy/cmd/cipherd/session_paths_held_live_test.go
+@@ -363,6 +363,7 @@
+ 			t.Fatalf("the change of %s = %d %v, want 200 with from_path_ends (%v)", p.name, status, answer, err)
+ 		}
+ 		awaitTime(t, fromPathEnds.Add(-life).Truncate(time.Second).Add(time.Second))
++		time.Sleep(300 * time.Millisecond)
+ 		close(read.goOn)
+ 		in := testwait.Receive(t, "the end of the held sign-in", signing)
+ 		if !in.admittedWithin(t, pathLimit) {
+@@ -381,6 +382,7 @@
+ 		signing := p.signInMeanwhile(token)
+ 		testwait.Receive(t, "the sign-in to read its token", read.process)
+ 		awaitTime(t, time.Now().Truncate(time.Second).Add(time.Second))
++		time.Sleep(1500 * time.Millisecond)
+ 		close(read.goOn)
+ 		if in := testwait.Receive(t, "the end of the held sign-in", signing); !in.admittedWithin(t, time.Second) {
+ 			return

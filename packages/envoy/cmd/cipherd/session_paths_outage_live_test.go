@@ -110,7 +110,8 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 	native.requireAdmittedOn(t, "native")
 	countNative, nativeRefused := countRefusals()
 	countReleased, releasedRefused := countRefusals()
-	program, client := native.program(t, s.brokers[1], countNative)
+	client := native.client(t, s.brokers[1])
+	program := native.program(t, client, countNative)
 	var held atomic.Pointer[string]
 	held.Store(new(released.releasedToken(t, s.brokers[0])))
 	releasedProgram := released.releasedProgram(t, &held, countReleased)

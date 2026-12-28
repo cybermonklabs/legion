@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -153,7 +153,7 @@
+ 			link = next.Link
+ 		}
+ 		return verdict{changed: Changed{Path: r.To}, stores: true}, s.setPath(ctx, tx, r.Session, to, link, now)
+-	case newest != nil && r.Place <= newest.Place:
++	case newest != nil:
+ 		return verdict{changed: stands}, nil
+ 	}
+ 	next.Place, next.From, next.FromPathEnds = r.Place, Legacy, now

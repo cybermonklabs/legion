@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -65,7 +65,7 @@
+ 	answered := actor || form.Has(oauthwire.FormPaths)
+ 	asked := sessionpath.TokenRequest{
+ 		Session: claims.Session, Holder: sessionpath.HolderOf(claims.Person, claims.Service),
+-		Programs: programPaths(form), Replaces: replacedSessions(form), Actor: actor,
++		Programs: programPaths(form), Replaces: replacedSessions(nil), Actor: actor,
+ 	}
+ 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
+ 	told, err := p.paths.Tell(read, asked)
