@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/outsidebreak"
 	"net/http"
 	"strconv"
 	"strings"
@@ -507,6 +509,12 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 			}
 		}
 	}
+	var early []*model.Event
+	if outsidebreak.On("decision-order") && transition.After != nil {
+		if early, err = transition.After(ctx, tx, ledger, ask); err != nil {
+			return model.Ask{}, nil, err
+		}
+	}
 	at := refs.AskPartsAt(ask)
 	changes, err := s.queueAskParts(ctx, ledger, ask, refs.AskIndexedText(ask, blockHeld), nil, at, false, model.ReferenceChanges{})
 	if err != nil {
@@ -524,13 +532,13 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		return model.Ask{}, nil, err
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, held, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, graphstore.Dropped("d-answer", held), graphstore.LatestEvent)
 		return nil
 	}); err != nil {
 		return model.Ask{}, nil, err
 	}
-	events := []*model.Event{event}
-	if transition.After != nil {
+	events := append(early, event)
+	if transition.After != nil && !outsidebreak.On("decision-order") {
 		more, err := transition.After(ctx, tx, ledger, ask)
 		if err != nil {
 			return model.Ask{}, nil, err
@@ -564,7 +572,8 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	if err != nil {
 		return model.Ask{}, "", false, err
 	}
-	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
+	if outsidebreak.On("answer-lock") {
+	} else if err := s.requireOpenOwner(ctx, tx, own); err != nil {
 		return model.Ask{}, "", false, err
 	}
 	ask, document, scope, blockHeld, err := readTransitionAsk(ctx, tx, ledger, id)
@@ -583,7 +592,10 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 		switch {
 		case transition.EventType != "ask.answered":
 			return model.Ask{}, "", false, errorf(apicode.AskAnswered, "ask is already answered")
-		case transition.ReplacesAnswer == nil:
+		case transition.ReplacesAnswer == nil && !outsidebreak.On("answer-again"):
+			if outsidebreak.On("loser-code") {
+				return model.Ask{}, "", false, errors.New("the answer came second")
+			}
 			return model.Ask{}, "", false, errorf(apicode.AskClosed, "ask is already answered")
 		}
 	case "resolved":
@@ -630,6 +642,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 			Primary: ask.BlockArtifact.Primary,
 		})
 	}
+	ask.State = asks.StrictState(ctx, tx, "s-transition", ask.ID, ask.State)
 	return ask, documentOfAsk(ask, &block, &approval), deref(scope), blockHeld, nil
 }
 
