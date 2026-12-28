@@ -40,7 +40,6 @@ import { controlRow } from "./filters";
 import {
   binaryB,
   type DispatchProcess,
-  dispatchProcesses,
   pinnedTo,
   processPinCookie,
   processPinHeader,
@@ -1313,7 +1312,7 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
   page,
 }) => {
   const missing = "/assets/index-missing.js";
-  for (const target of dispatchProcesses) {
+  for (const target of ["a", "b"] as const) {
     const from = `GET ${missing} from Dispatch ${target.toUpperCase()}`;
     await page.setExtraHTTPHeaders(pinnedTo(target));
     const response = await page.goto(missing);
@@ -1329,7 +1328,7 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
       .filter((request) => request.path === missing)
       .map((request) => request.upstream),
     "each process answered the request pinned to it"
-  ).toEqual(dispatchProcesses);
+  ).toEqual(["a", "b"]);
 });
 
 const retentionBuildVariable = "DISPATCH_E2E_RETENTION_BUILD";

@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -25,6 +27,8 @@ import (
 
 type bootConfig struct {
 	DatabaseURL                   string
+	Roles                         dispatchroles.Set
+	PoolSizes                     store.PoolSizes
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
 	AgentTokens                   *auth.SharedAgentTokens
@@ -64,7 +68,9 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	NATSReplicas                  int
+	MachineID                     string
 	TestHooksEnabled              bool
+	ExtraLeaseCaller              string
 	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
@@ -90,10 +96,12 @@ type bootConfig struct {
 	DeliveryStandbyReports        bool
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
+	LeaseInterval                 time.Duration
 	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
+	SuggestionOutcomePeriod       time.Duration
 	HNSWFreezeThreshold           int64
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
@@ -151,6 +159,7 @@ type bootConfig struct {
 	PprofAddr                 string
 	MaxLiveRooms              int
 	MaxDocConnections         int
+	OutboxLaneWindow          int
 	DevSignIn                 bool
 	DevSignInSharedKey        string
 	WebDist                   string

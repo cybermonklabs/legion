@@ -13,7 +13,6 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
-# gazelle:exclude docs/research
 gazelle(name = "gazelle")
 
 # keep
@@ -132,6 +131,29 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "main_cache_parts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "main_cache_parts_test",
+    ],
+    data = [
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-oom-kills.sh",
+        ".github/scripts/main-cache-parts.py",
+        ".github/scripts/main_cache_parts_test.py",
+        ".github/workflows/main-cache.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -451,6 +473,22 @@ tool_harness_test(
         "jq",
         "tar",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "changelog_fragments_test",
+    size = "small",
+    src = ".github/scripts/changelog-fragments.test.sh",
+    data = [
+        ".github/changelog-packages",
+        "//packages/claude-envoy:changelog",
+        "//packages/daemon:changelog",
+        "//packages/envoy:changelog",
+        "//packages/pi-envoy:changelog",
+        "//packages/pi-legion:changelog",
+    ],
+    tools = ["changie"],
 )
 
 # keep

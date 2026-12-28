@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -104,6 +105,19 @@ func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[s
 	}
 	for _, role := range lanes {
 		want["leader read "+testnats.KVSubject(bus.RoleClaimBucket, role)]++
+	}
+	return want
+}
+
+func statedHeartbeatRequests(sessionID, instance string, superseded, renewed []string) map[string]int {
+	want := unchangedHeartbeatRequests(sessionID, nil, nil)
+	delete(want, "write "+testnats.KVSubject(native.PresenceBucket, sessionID+"._"))
+	want["write "+testnats.KVSubject(native.PresenceBucket, sessionID+"."+base64.RawURLEncoding.EncodeToString([]byte(instance)))] = 1
+	for _, role := range slices.Concat(superseded, renewed) {
+		want["leader read "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
+	}
+	for _, role := range renewed {
+		want["write "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
 	}
 	return want
 }
