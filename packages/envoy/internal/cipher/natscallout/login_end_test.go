@@ -305,8 +305,10 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 				}}, Decide)
 
 			nc := connectSessionAt(t, hub, s, moved)
+			state, err := paths.Read(t.Context(), s.id)
+			require.NoError(t, err)
 			changed, refused, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: s.id, Transfer: fmt.Sprintf("%032x", i),
-				From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+				From: string(sessionpath.Legacy), To: string(sessionpath.Native), After: state.Link, By: "example-operator", Operator: true})
 			require.NoError(t, err)
 			require.Nil(t, refused, "the move of the connected session")
 			fromPathEnds := changed.Change.FromPathEnds.Add(sessionLife - deployed)
