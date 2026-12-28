@@ -619,8 +619,11 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 				continue
 			}
 			readings++
+			// Each answer is decoded once and read at every path: a decode per path cost the
+			// walk about a tenth of its CPU (INFRA-9347).
+			carriedAnswer, bareAnswer := decodedAnswer(t, carried), decodedAnswer(t, bare)
 			for _, path := range paths {
-				texts := readStoredTexts(t, carried, path)
+				texts := readStoredTexts(t, carriedAnswer, path)
 				if len(texts) > 0 {
 					held[path.at()] = true
 				}
@@ -628,7 +631,7 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 				for _, text := range texts {
 					text.check(t, name+" ("+variant.name+")", path)
 				}
-				for _, bareText := range readStoredTexts(t, bare, path) {
+				for _, bareText := range readStoredTexts(t, bareAnswer, path) {
 					if bareText.tree != nil || len(bareText.trees) != 0 {
 						t.Errorf("%s (%s) carries %s of %s without the header: %s %v",
 							name, variant.name, path.treeMember(), path.at(), bareText.tree, bareText.trees)
@@ -898,12 +901,19 @@ func (place storedTextPlace) check(t *testing.T, read string, path storedTextPat
 	}
 }
 
-func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path storedTextPath) []storedTextPlace {
+// decodedAnswer decodes an answer's body once, for readStoredTexts to read at each path. Nothing
+// that reads it writes to it.
+func decodedAnswer(t *testing.T, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	var answer any
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", cutBody(response.Body.String()), err)
 	}
+	return answer
+}
+
+func readStoredTexts(t *testing.T, answer any, path storedTextPath) []storedTextPlace {
+	t.Helper()
 	var places []storedTextPlace
 	tree := func(holder map[string]any, member string) json.RawMessage {
 		raw, held := holder[member]
