@@ -2438,7 +2438,7 @@ describe("the end", () => {
     }
   });
 
-  test("K18: the last word holds for a release that gave way to a wish the rights do not allow", async () => {
+  test("A1: a role that was handed back goes by release once a claim is answered not_allowed", async () => {
     const bench = await held();
     const epoch = epochOf(bench);
     bench.service.plan("release", { answer: { raw: UNAVAILABLE } });
@@ -2448,8 +2448,10 @@ describe("the end", () => {
     await bench.run(5);
     bench.program.mail.want(REVIEWER);
     await bench.run(2 * MINUTE);
-    const goes = `release reviewer hand_back ${epoch}`;
-    expect(bench.asked("release")).toEqual([goes, goes]);
+    expect(bench.asked("release")).toEqual([
+      `release reviewer hand_back ${epoch}`,
+      `release reviewer release ${epoch}`,
+    ]);
   });
 
   test("E3: on a new connection a release waits for the receipts that go before it", async () => {

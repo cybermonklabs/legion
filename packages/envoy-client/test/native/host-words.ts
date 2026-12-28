@@ -220,6 +220,7 @@ export async function playWords(play: Play): Promise<string[]> {
       }
       tries.set(epoch, { went, goesAs });
     }
+    if (said?.includes('"not_allowed"')) tries.clear();
     if (verb !== "claim") continue;
     if (said?.includes('"result":"held"')) tries.clear();
     asksAgain ||= went >= lastWord.at;

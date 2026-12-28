@@ -426,6 +426,8 @@ function deny(lease: Lease, check: boolean): LeaseChange {
       denied: true,
       check,
       drop: lease.epoch ?? lease.drop,
+      goesBy: "release",
+      tried: undefined,
     },
     { kind: "not-allowed" },
     lost(lease)
