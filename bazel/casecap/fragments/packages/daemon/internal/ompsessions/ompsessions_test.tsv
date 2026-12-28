@@ -42,9 +42,6 @@
 ["TestThePoolRefusesToRunAsRoot"]	300
 ["TestThePoolURLReadsBackToItsSocketDirectory"]	300
 ["TestThePoolURLRefusesASocketDirectoryWithAComma"]	300
-["TestTitlesLimitsTheHeadToBytesAcrossParts"]	300
-["TestTitlesListsTheColumnOrTheContentsTitle"]	300
-["TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow"]	300
 ["TestValidInstanceIsTheConnectorsRule"]	300
 ["TestValidWriterAudienceIsAProvidersFullResourceName"]	300
 ["TestWrittenFindsOnlyASessionTheTableHoldsAndWhenItWasWritten"]	300
