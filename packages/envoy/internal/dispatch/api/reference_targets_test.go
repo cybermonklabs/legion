@@ -32,6 +32,26 @@ func referenceTargets(t *testing.T, handler http.Handler, references []string) (
 	return decodeBody[displaymodel.ReferenceTargets](t, response).Targets, etag
 }
 
+func TestReferenceTargetsNamesPinnedDocumentVersions(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue, ref := createShipItSpec(t, handler, "CORE")
+	editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{
+		{"op": "replace", "find": "Ship it.", "with": "Ship it now."},
+	})
+	wanted := []string{ref, ref + "@v1", ref + "@v999"}
+	response := listRead(t, handler, referenceTargetsOf(wanted...), listReadOptions{trees: true})
+	wantStatus(t, "read pin names", response, http.StatusOK)
+	targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
+	if len(targets) != len(wanted) || targets[0].Gone || !strings.Contains(targets[0].Name, "Ship it now.") || targets[0].Pin != nil ||
+		targets[1].Gone || !strings.Contains(string(targets[1].TextTree), "Ship it now.") || targets[1].Pin == nil ||
+		!strings.Contains(targets[1].Pin.Text, "Ship it.") || !strings.Contains(string(targets[1].Pin.TextTree), "Ship it.") ||
+		targets[2].Pin != nil {
+		t.Fatalf("want current text on the original fields, a historical text for @v1, and no historical text for a missing version; got %+v", targets)
+	}
+}
+
 func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -77,7 +97,7 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 		{Ref: "dispatch://" + issue.Key + "/comment/" + comment.ID[:8], Kind: "comment", Gone: true},
 		{Ref: "dispatch://" + other.Key + "/ask/" + ask[:8], Kind: "ask", Name: "An ask named short?", Author: &asker},
 		{Ref: "dispatch://" + other.Key + "/message/" + message.ID[:8], Kind: "message", Name: "A message named short.", Author: &message.Author},
-		{Ref: shortBlock + "@v" + strconv.Itoa(edited.Number), Kind: "block", Name: "First paragraph."},
+		{Ref: shortBlock + "@v" + strconv.Itoa(edited.Number), Kind: "block", Name: "First paragraph.", Pin: &displaymodel.ReferenceTargetPin{Text: "First paragraph."}},
 		{Ref: "dispatch://" + other.Key + "/artifact/" + notes.Artifact.ID[:8], Kind: "artifact", Gone: true},
 	}
 	references := make([]string, len(wanted))

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -39,7 +40,7 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 }
 
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
-	if err := q.QueryRow(ctx, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root).Scan(nil); err != nil {
+	if err := store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil
@@ -100,6 +101,7 @@ var approvedSpecTextsQuery = `
 			from (
 				select artifact_reviews.version from artifact_reviews
 				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
+				  and artifact_reviews.kind = '` + docs.ReviewKindPerson + `'
 				order by ` + docs.ReviewOrder + `
 				limit 1
 			) latest
@@ -113,6 +115,7 @@ var approvedSpecTextsQuery = `
 		order by covered.issue_key, covered.id
 	`
 
+// A parent approval covers the child's work, not shared definitions.
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
@@ -308,6 +311,7 @@ var definitionJoinsQuery = `
 			row_number() over (partition by artifact_id, version order by ` + docs.ReviewOrder + `) as of_version
 		from artifact_reviews
 		where artifact_id = any($1::uuid[]) and state = 'approved'
+		  and kind = '` + docs.ReviewKindPerson + `'
 	)
 	select ap.artifact_id::text, ap.version, coalesce(e.id, 0), ap.created_at,
 		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(` + versions.TextOf("v") + `, '') end,

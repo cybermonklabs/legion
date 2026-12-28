@@ -35,10 +35,6 @@ export function useIssuePalette({
       keys: [],
       label: `Set priority P${level}`,
       run: () => priorityWrite.submit(level),
-      // `PriorityEditor`'s `disabled` (`IssuePropertiesRow.tsx`), so the row is offered while
-      // the priority takes input. The write goes in the issue's line of the keyed store
-      // (`target: issue:<key>`, `useIssueFieldWrite.ts`), so a row run while another write of
-      // the issue is in flight is sent after it rather than beside it.
       when: () => !isClosed,
     })),
   ]);

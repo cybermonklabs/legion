@@ -21,7 +21,7 @@ import (
 
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
-	commitID            = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	commitID            = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 	operationID         = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
@@ -88,7 +88,7 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 	}
 	if revision == "" {
 		if workspace.TaskCopy {
-			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
+			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin. Could not create workspace %s. Use the working-copy instructions in the task brief to prepare the branch on origin",
 				workspace.Bookmark, cloneDir, workspace.Dir)
 		}
 		if revision, err = baseCommit(ctx, run, workspace); err != nil {
@@ -248,23 +248,56 @@ type bookmarkRows struct {
 	local, origin bookmarkRow
 }
 
-const bookmarkRowTemplate = `if(remote, remote, "local") ++ "|" ++ if(present, "1", "0") ++ "|" ++ if(conflict, "1", "0") ++ "|" ++ if(tracked, "1", "0") ++ "|" ++ added_targets.map(|c| c.commit_id()).join(",") ++ "|" ++ removed_targets.map(|c| c.commit_id()).join(",") ++ "\n"`
+// bookmarkRowTemplates print one row per side of a bookmark, its added and removed targets the
+// present commits alone. From jj 0.48 on (jj-vcs/jj#7722) `added_targets` and `removed_targets` are
+// `List<Option<Commit>>` and hold an absent entry for a deleted side, whose `commit_id()` jj prints
+// as `<Error: No value set to Option<Commit>>`, so the first template drops each absent entry
+// (`filter(|c| c)`) and a deleted side shows as one target fewer (hasDeletedSide). A jj before
+// 0.48, which the daemon still runs from its PATH (minimumJJ), lists only present commits and
+// refuses that filter as a type error (bookmarkTemplateRefusal); the second template is the one it
+// reads, and prints the same rows there.
+var bookmarkRowTemplates = [2]string{
+	`if(remote, remote, "local") ++ "|" ++ if(present, "1", "0") ++ "|" ++ if(conflict, "1", "0") ++ "|" ++ if(tracked, "1", "0") ++ "|" ++ added_targets.filter(|c| c).map(|c| c.commit_id()).join(",") ++ "|" ++ removed_targets.filter(|c| c).map(|c| c.commit_id()).join(",") ++ "\n"`,
+	`if(remote, remote, "local") ++ "|" ++ if(present, "1", "0") ++ "|" ++ if(conflict, "1", "0") ++ "|" ++ if(tracked, "1", "0") ++ "|" ++ added_targets.map(|c| c.commit_id()).join(",") ++ "|" ++ removed_targets.map(|c| c.commit_id()).join(",") ++ "\n"`,
+}
+
+// bookmarkTemplateRefusal is what a jj before 0.48 prints for the first of bookmarkRowTemplates.
+const bookmarkTemplateRefusal = "Expected expression of type `Boolean`, but actual type is `Commit`"
+
+// listBookmarkRows runs list with the first of bookmarkRowTemplates, and with the second where jj
+// refuses the first's filter as a type error. list answers the rows jj printed, and its error
+// carries jj's stderr.
+func listBookmarkRows(list func(template string) (string, error)) (string, error) {
+	printed, err := list(bookmarkRowTemplates[0])
+	if err != nil && strings.Contains(err.Error(), bookmarkTemplateRefusal) {
+		return list(bookmarkRowTemplates[1])
+	}
+	return printed, err
+}
 
 func readBookmark(ctx context.Context, run Runner, workspace Workspace, name string) (bookmarkRows, error) {
-	list, err := onClone(workspace.Clone, "bookmark", "list", "--all-remotes", exactName(name), "-T", bookmarkRowTemplate)
+	var listed []string
+	printed, err := listBookmarkRows(func(template string) (string, error) {
+		list, err := onClone(workspace.Clone, "bookmark", "list", "--all-remotes", exactName(name), "-T", template)
+		if err != nil {
+			return "", err
+		}
+		listed = list
+		result, err := runCommand(ctx, run, list, nil, workspace.Clone)
+		if err != nil {
+			return "", runFailure(list, result, err)
+		}
+		if result.ExitCode != 0 {
+			return "", fmt.Errorf("Bookmark %s could not be resolved; workspace %s was not created: %w", name, workspace.Dir, commandFailure(list, result))
+		}
+		return result.Stdout, nil
+	})
 	if err != nil {
 		return bookmarkRows{}, err
 	}
-	result, err := runCommand(ctx, run, list, nil, workspace.Clone)
-	if err != nil {
-		return bookmarkRows{}, runFailure(list, result, err)
-	}
-	if result.ExitCode != 0 {
-		return bookmarkRows{}, fmt.Errorf("Bookmark %s could not be resolved; workspace %s was not created: %w", name, workspace.Dir, commandFailure(list, result))
-	}
-	rows, bad, ok := parseBookmarkRows(result.Stdout)
+	rows, bad, ok := parseBookmarkRows(printed)
 	if !ok {
-		return bookmarkRows{}, fmt.Errorf("Bookmark %s's row %q is not the shape %s prints; workspace %s was not created", name, bad, strings.Join(list, " "), workspace.Dir)
+		return bookmarkRows{}, fmt.Errorf("Bookmark %s's row %q is not the shape %s prints; workspace %s was not created", name, bad, strings.Join(listed, " "), workspace.Dir)
 	}
 	return rows, nil
 }

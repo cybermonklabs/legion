@@ -46,6 +46,8 @@ type modelTransport struct {
 	clock       Clock
 	end         time.Time
 	onWait      func(until time.Time)
+	tools       toolRewrite
+	prompt      *wirePrompt
 }
 
 const filterPeek = 64 << 10
@@ -132,8 +134,6 @@ func shownFailure(base string, err error) error {
 
 const defaultRetryWait = time.Second
 
-// RoundTrip makes one model call: its first attempt, and the one resend or retry the response or
-// the transport error of that attempt calls for.
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	posted := req.URL.String()
 	t.posted.Store(&posted)
@@ -146,7 +146,22 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
+	if t.prompt != nil {
+		var err error
+		body, err = t.prompt.apply(body)
+		if err != nil {
+			return nil, &ownFailure{err}
+		}
+	}
 	body = t.inFinalOrder(body)
+	body, err := t.tools.apply(body)
+	if err != nil {
+		return nil, &ownFailure{err}
+	}
+	betas, err := t.tools.betas(req.Header)
+	if err != nil {
+		return nil, &ownFailure{err}
+	}
 	ctx := req.Context()
 	unauthorized := false
 	for attempt := 0; ; attempt++ {
@@ -174,6 +189,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			if unauthorized {
 				r.Header.Set("Authorization", "Bearer "+key)
 			}
+		}
+		if betas != "" {
+			r.Header.Set("anthropic-beta", betas)
 		}
 		if t.session != "" {
 			r.Header.Set("X-Litellm-Session-Id", t.session)
@@ -261,16 +279,6 @@ func (t *modelTransport) peekFilter(resp *http.Response) {
 	}{io.MultiReader(bytes.NewReader(head), resp.Body), resp.Body}
 }
 
-// ContentFilterRefusal reports whether body, or the start of it, the body of a response a
-// provider refused a call with, names the provider's content filter (contentFilterMark), and
-// what it says of the refusal: each error's code and message, as Azure's endpoints give them (an
-// error object, or a stream chunk's content_filter_results.error), and the labels the filter
-// flagged (innererror.content_filter_result, content_filter_results, prompt_filter_results), such
-// as "content_filter: Response content blocked by label 'Jailbreak'." or "filtered: jailbreak",
-// within filterWordsLimit bytes. It keeps no other text of the body, which may echo what the
-// call held; the words are "" where the body says nothing of that shape. The body is one JSON
-// object, or a stream of server-sent events whose data lines each are; a line the read cut short
-// says nothing.
 func ContentFilterRefusal(body []byte) (string, bool) {
 	if !contentFilterMark.Match(body) {
 		return "", false

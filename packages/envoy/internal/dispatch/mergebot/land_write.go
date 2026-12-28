@@ -15,7 +15,7 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
-	SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error)
+	SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error)
 	MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error)
 	StackMerge(ctx context.Context, repo string, top int, request string) (StackMerge, error)
 }
@@ -57,6 +57,7 @@ type Commit struct {
 	Tree        string
 	Parents     []string
 	CommittedAt time.Time
+	Message     string
 }
 
 const (
@@ -75,7 +76,19 @@ const (
 	RefusedMergedOutside    = "merged_outside_landing"
 )
 
-var RefusalKinds = []string{RefusedByGitHub, RefusedStackMergeFailed, RefusedMergedOutside}
+var Refusals = []struct{ Kind, Meaning string }{
+	{RefusedByGitHub, "GitHub refused the bot's merge call"},
+	{RefusedStackMergeFailed, "GitHub failed the merge of the unit's stack"},
+	{RefusedMergedOutside, "every layer merged, but not as the bot's merge lands it, so the merge is none of the bot's"},
+}
+
+var RefusalKinds = func() []string {
+	kinds := make([]string, len(Refusals))
+	for i, refusal := range Refusals {
+		kinds[i] = refusal.Kind
+	}
+	return kinds
+}()
 
 type MergeLayer struct {
 	Number   int       `json:"number"`

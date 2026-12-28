@@ -88,6 +88,10 @@ func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
 	}
 }
 
+// The role that works a signed-off root's retro or merge moves the root back; the architect's own
+// move back is refused outside accepting. No role can move a root back while its owner's stop holds
+// it from retro, the hold this release writes there (an earlier release's generic hold is released
+// by store migration 20261223231252_obsolete_holds).
 func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	t.Parallel()
 	steps := []struct {
@@ -151,21 +155,14 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	}
 
 	t.Run("held from retro", func(t *testing.T) {
-		h, architect := seed(t)
-		holdFrom(t, h, statusRoot, phase.Retro)
+		h, _ := seed(t)
+		heldByStop(t, h, statusRoot, phase.Retro)
 
 		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
 		refused(t, moveBack(t, h, implementer.grant(t), ""), http.StatusConflict, "BACKWARD_REFUSED")
-
-		retry := map[string]any{"grantId": architect.grant(t), "issue": statusRoot, "decision": "retry",
-			"reason": "Move the root back to implementing to correct its work."}
-		if recorder := h.request(http.MethodPost, "/legion/v1/phase/retry", retry, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("the architect's retry of %s's hold = %d %s, want 200", statusRoot, recorder.Code, recorder.Body)
+		if got := readIssue(t, h, statusRoot); got.Phase != phase.Held {
+			t.Fatalf("%s after the refused move stands in %s, want held", statusRoot, got.Phase)
 		}
-		if got := readIssue(t, h, statusRoot); got.Phase != phase.Retro {
-			t.Fatalf("%s after the retry stands in %s, want retro", statusRoot, got.Phase)
-		}
-		movedBack(t, h, claim.RoleImplementer, implementer.grant(t))
 	})
 }
 

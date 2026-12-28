@@ -105,9 +105,7 @@ async function expectCount(page: Page, count: number): Promise<void> {
 }
 
 async function barCount(page: Page): Promise<number | null> {
-  // Its one caller is an `expect.poll`, which reads again while the bar is not drawn yet.
   if ((await bar(page).count()) === 0) return null;
-  // The same poll reads the bar's words again until they count the run it waits for.
   const counted = /(\d+) selected/.exec((await bar(page).textContent()) ?? "");
   return counted === null ? null : Number(counted[1]);
 }
@@ -236,8 +234,6 @@ function listRoom(page: Page): Promise<{ above: number; below: number }> {
 }
 
 async function selectWithKeys(page: Page, ids: readonly string[], to: number): Promise<void> {
-  // Each caller reads this once the selection stands on one row, and nothing moves it before
-  // the keys below.
   const from = ids.indexOf((await selectedRow(page).getAttribute("data-inbox-row")) ?? "");
   for (let at = from; at !== to; at += to > from ? 1 : -1) {
     await page.keyboard.press(to > from ? "j" : "k");
@@ -248,7 +244,6 @@ async function selectWithKeys(page: Page, ids: readonly string[], to: number): P
 type FocusKind = "body" | "checkbox" | "empty" | "other" | "row" | "stop";
 
 async function focusWords(page: Page, order: readonly string[] = []): Promise<string> {
-  // Words for a failure message, read once where the caller has already settled the focus.
   const { inRow, kind } = await page.evaluate((): { inRow: string | null; kind: FocusKind } => {
     const active = document.activeElement;
     const inRow = active?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ?? null;
@@ -864,8 +859,6 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
     ).toBe(true);
 
     await words.scrollIntoViewIfNeeded();
-    // The count of eleven above waited for the list's rows, and nothing moves this card between
-    // the scroll and the drag.
     const box = await words.boundingBox();
     if (box === null) throw new Error("the row's quoted words are not drawn");
     await page.mouse.move(box.x + 1, box.y + box.height / 2);
@@ -892,7 +885,6 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
   try {
     const page = await inboxPage(alice);
     await expect(rows(page)).toHaveCount(12);
-    // The count above waited for all twelve rows, and nothing moves them before the keys do.
     const drawn = await drawnIds(inboxList(page));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[0] ?? "");
     await page.mouse.move(0, 0);
@@ -1777,8 +1769,6 @@ test("beside the reading column, j from the focused selected row that the Dismis
     await pickLoadedRow(page, loaded, anchoredId);
     const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchorView).toBeVisible();
-    // One read is safe here: the column was just shown, elementHandle waits for its
-    // scroller to attach, and the row keeps it only to check the next thread replaces it.
     const oldScroller = await paneScroller(page).elementHandle();
     if (oldScroller === null) throw new Error("the document column has no scroller");
     await paneScroller(page).focus();
@@ -1862,8 +1852,6 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
     const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchorView).toBeVisible();
     await paneScroller(page).focus();
-    // One read is safe here: the column was just shown, elementHandle waits for its
-    // scroller to attach, and the row keeps it only to check the next thread replaces it.
     const oldScroller = await paneScroller(page).elementHandle();
     if (oldScroller === null) throw new Error("the anchored column has no scroller");
     await showLoadedRow(page, loaded, loaded[Math.floor(loaded.length / 2)] ?? "");

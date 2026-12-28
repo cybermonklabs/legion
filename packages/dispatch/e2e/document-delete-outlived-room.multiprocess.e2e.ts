@@ -1,19 +1,4 @@
-/**
- * What a person types after a document's removal is never stored, also when the process that holds
- * the person's room hears of the removal only after it has committed on another process, and the
- * person's page keeps what they typed for them to copy or discard.
- *
- * Alice's page is pinned to Dispatch A. A is stopped (SIGSTOP), as a process is that has not
- * heard of the removal yet: the removal's announcement is on its way, its listener redials, or the
- * process does not run for a moment. Meanwhile the removal runs on B, and alice types into her
- * editor, which cannot know of the removal, since its own process does not answer. When A runs
- * again, its room holds a document whose row has gone: what she typed has no row to be stored
- * under, and A closes the room. Her browser then meets the removal and keeps what she typed.
- *
- * It runs in two-process mode alone (`bun run e2e:multiprocess`), as every
- * `*.multiprocess.e2e.ts` does (e2e/playwright.config.ts).
- *
- * @stack real two Dispatch processes, one stopped with SIGSTOP while the other removes the
+/** @stack real two Dispatch processes, one stopped with SIGSTOP while the other removes the
  * document, and the browser's saved edits the page keeps
  */
 import { setTimeout as sleep } from "node:timers/promises";

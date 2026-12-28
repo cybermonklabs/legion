@@ -1,6 +1,3 @@
-// rotation_test.go drives the provider across a rotation of its issuer key ring
-// (oauthstore.Store.ActivateIssuerKey): what each entry issues, verifies and refuses under the key
-// that signs now and under the keys a rotation replaced, until the last of those retires.
 package oauth_test
 
 import (
@@ -27,17 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rotate adds a key to f's ring, makes it eligible at once in place of its 2 minutes, and
-// activates it through f's own store, as if f's broker ran the activation, so f's next request
-// reads the new ring. It answers the new key's id.
 func (f *fixture) rotate(t *testing.T) string {
 	t.Helper()
 	return rotateThrough(t, f, f.store)
 }
 
-// rotateThrough is rotate with the activation run through the store through, which may be one
-// no broker serves from, as `cipherd issuer-keys activate` runs it: a broker on f's database then
-// goes on with the ring it holds until its next read.
 func rotateThrough(t *testing.T, f *fixture, through *oauthstore.Store) string {
 	t.Helper()
 	ctx := context.Background()
@@ -54,7 +45,6 @@ func rotateThrough(t *testing.T, f *fixture, through *oauthstore.Store) string {
 	return id
 }
 
-// issuerKey is the state and verify_until of the ring's key id.
 func (f *fixture) issuerKey(t *testing.T, id string) (string, pgtype.Timestamptz) {
 	t.Helper()
 	var state string
@@ -65,7 +55,6 @@ func (f *fixture) issuerKey(t *testing.T, id string) (string, pgtype.Timestamptz
 	return state, until
 }
 
-// secretOf is the secret of the ring's key id.
 func (f *fixture) secretOf(t *testing.T, id string) []byte {
 	t.Helper()
 	var secret []byte
@@ -75,17 +64,12 @@ func (f *fixture) secretOf(t *testing.T, id string) []byte {
 	return secret
 }
 
-// hmacOf is the library's HMAC-SHA512/256 of data keyed by the first 32 bytes of secret, in
-// unpadded base64url: the signature half of a token it generates over the token's key half, and a
-// user code's signature over the code.
 func hmacOf(secret, data []byte) string {
 	mac := hmac.New(sha512.New512_256, secret[:32])
 	mac.Write(data)
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// signerOf is the id of the ring key whose secret token's signature half is the HMAC under, read
-// from the token itself and not from any row, or "" for none.
 func (f *fixture) signerOf(t *testing.T, token string) string {
 	t.Helper()
 	keyHalf, signature, ok := strings.Cut(token, ".")
@@ -117,8 +101,6 @@ func (f *fixture) signerOf(t *testing.T, token string) string {
 	return ""
 }
 
-// deviceTokens runs a device login with key, approved naming credential, to its first pair, and
-// answers its access and refresh tokens.
 func (f *fixture) deviceTokens(t *testing.T, key *ecdsa.PrivateKey, credential string) (string, string) {
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
@@ -134,8 +116,6 @@ func (f *fixture) deviceTokens(t *testing.T, key *ecdsa.PrivateKey, credential s
 	return access, refresh
 }
 
-// endRefreshTokens moves every stored refresh token's expiry, its row's and its session's, a
-// second into the past, as the refresh lifetime running out does.
 func (f *fixture) endRefreshTokens(t *testing.T) {
 	t.Helper()
 	if _, err := f.pool.Exec(context.Background(), `update oauth_refresh_tokens set expires_at = now() - interval '1 second',
@@ -144,18 +124,6 @@ func (f *fixture) endRefreshTokens(t *testing.T) {
 	}
 }
 
-// TestEveryIssuerCredentialStoreHonorsTheGenerationFence drives each provider entry that issues a
-// credential on a broker that read its ring before an activation elsewhere, as one broker reads it
-// while `cipherd issuer-keys activate` runs beside it: the device authorization, a device code's
-// redemption, a refresh, a token exchange, and the direct mint of a minted grant's token
-// (MintGrantToken, which requests.Machine reaches through MintedTokens). Each is refused as a
-// server error and stores nothing: no device code, no access or refresh token, and the presented
-// refresh token not rotated. The refused refresh spent its DPoP proof, and the provider did not
-// send it again: the same request sent again is refused for that proof. Once the refusing broker
-// has read the new ring, a new request with a new proof is served, and so is every entry on a
-// broker that read the ring after the activation, each credential signed by the new key. Control:
-// without the fence each stale entry stores a credential under the replaced key. The store's own
-// writers are inventoried by oauthstore's test of the same name.
 func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -254,17 +222,6 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 	}
 }
 
-// TestARotatedSecretKeepsLiveAccessAndRefreshTokens: on a broker whose refresh tokens live 60 s
-// and whose access tokens and device codes live 900 s, a rotation ends no live credential of the
-// key it replaces. Right after the activation a machine login's access token and a pod's, both
-// signed by the old key, introspect live, and a refresh token the old key signed refreshes, its
-// new pair signed by the new key. 120 s after the activation, when every refresh token issued
-// before it has expired and the machine login's launcher credential has lapsed, the old key still
-// verifies until the later of the two access tokens' expiries, not 60 s after the activation, and
-// both tokens still introspect live: the pod's token names no launcher credential at all, and an
-// ordinary access token's life is its own. The expired refresh token is refused. Control: a
-// retirement counted from refresh tokens alone retires the old key here, and both access tokens
-// then introspect not live.
 func TestARotatedSecretKeepsLiveAccessAndRefreshTokens(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -314,13 +271,6 @@ func TestARotatedSecretKeepsLiveAccessAndRefreshTokens(t *testing.T) {
 	}
 }
 
-// TestApprovedOldDeviceCodeRedeemsAfterActivation: a device code the old key signed and a person
-// approved before the activation is still redeemable after it. The retirement pass keeps the old
-// key verifying until the code's own expiry, an approved code not yet redeemed counting as a
-// pending one does, and the machine's next poll is answered a pair the new key signed. Once the
-// code is redeemed nothing the old key signed is live, and the next pass retires it. Control: a
-// retirement counted from refresh tokens alone retires the old key before the poll, and the poll
-// is refused.
 func TestApprovedOldDeviceCodeRedeemsAfterActivation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -355,15 +305,6 @@ func TestApprovedOldDeviceCodeRedeemsAfterActivation(t *testing.T) {
 	}
 }
 
-// TestARotationKeepsPendingDeviceCodes: on a broker whose refresh and access tokens live 60 s, a
-// device code the old key signed and nobody has decided yet outlives every token issued before the
-// activation. Past the moment the last of those expired, the cutoff a retirement counted from
-// refresh tokens would have set, the old key still verifies until the code's expiry. A person then
-// approves the code, typed as they read it: both lookups of the approval find it under the old
-// key, the provider's own and the library's user authorization, which is handed the code
-// normalized as the provider matched it. The machine's poll is answered a pair the new key signed.
-// Control: either lookup made under the signing key alone answers the code not found, and a
-// retirement counted from refresh tokens alone has retired the key the code needs.
 func TestARotationKeepsPendingDeviceCodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -396,16 +337,6 @@ func TestARotationKeepsPendingDeviceCodes(t *testing.T) {
 	}
 }
 
-// TestVisibleUserCodesAreUniqueAcrossRetainedKeys: a user code is issued once while any key of the
-// ring that still verifies holds it. After a rotation, a device authorization that draws a code a
-// pending login holds under the old key draws again, and one that draws held codes
-// oauth.UserCodeAttempts times in a row is refused as a server error with nothing stored, without
-// drawing more. A code two live authorizations hold, one under each key, as a broker that checked
-// only its signing key could have left it, approves neither. Two generations of one code
-// serialize on the code's own lock: the second waits for the first's transaction and then finds
-// its row. Control: a reservation made under the signing key alone issues the held code again; a
-// match that takes the first live row approves one of the two; and with no keyed lock the second
-// generation's check runs before the first commits and finds the code free.
 func TestVisibleUserCodesAreUniqueAcrossRetainedKeys(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -511,12 +442,6 @@ func TestVisibleUserCodesAreUniqueAcrossRetainedKeys(t *testing.T) {
 	})
 }
 
-// TestAnOldCodeNeverSelectsAnOldTokenSigner: a person approves, after an activation, a code the
-// old key signed, which the approval finds under that key. The machine's poll is answered tokens
-// the new key signed, checked by their own HMAC, and the code's row still names the old key: the
-// match chose the code's row, not the signer. The login's next issuance, a refresh, is signed by
-// the new key too. Control: a provider that pinned the matched key as the signer would store the
-// login's tokens under the old key, which its fence refuses, or sign them with it.
 func TestAnOldCodeNeverSelectsAnOldTokenSigner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -549,12 +474,6 @@ func TestAnOldCodeNeverSelectsAnOldTokenSigner(t *testing.T) {
 	}
 }
 
-// TestATokenUnderARetiredSecretIsRefused: once every credential the old key signed has ended, the
-// retirement pass retires the key: its secret is deleted, and so is the singleton secret it was
-// copied from. A token it signed is then refused even where its row is made live again, since no
-// key of the ring checks it: introspection answers it not live, and its refresh token is refused.
-// A pod's token the new key signed still introspects live. Control: a retirement that left the
-// key's secret in the ring answers the restored token live.
 func TestATokenUnderARetiredSecretIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -607,15 +526,6 @@ func TestATokenUnderARetiredSecretIsRefused(t *testing.T) {
 	}
 }
 
-// TestRetirementPreservesRefreshFamilyReuseDetection: a login's refresh token the old key signed
-// is redeemed after an activation, so its family holds a rotated row under the old key beside its
-// newest row under the new one. Past the rotated row's grace, the sweep keeps the live family's
-// rows and retires the old key, its secret deleted: a rotated token past its grace is no usage,
-// since the library finds its stored row by the token's signature half and answers it as a reuse
-// before it checks any HMAC. A reuse of the rotated token is then still refused and still ends
-// the family, so the family's newest token is refused too. Control: counting the family whole
-// keeps the old key while the newest row lives, and the retirement assertion fails; dropping the
-// family's rotated rows, or skipping reuse detection, leaves the newest token live.
 func TestRetirementPreservesRefreshFamilyReuseDetection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -658,14 +568,6 @@ func TestRetirementPreservesRefreshFamilyReuseDetection(t *testing.T) {
 	}
 }
 
-// TestARenewedLauncherCredentialKeepsItsRefreshTokensKey: a refresh token the old key signed is
-// active and unexpired, and the launcher credential behind it has expired but nobody revoked it.
-// A retirement pass keeps the old key until the refresh token's own expiry, since a renewal can
-// move the credential's expiry later. Once the credential is renewed, as machine.Service.Refreshed
-// moves it, the next pass still keeps the key, and the refresh redeems: the presented token checks
-// under the old key alone, and the new pair is signed by the new key. Control: a count that ended
-// at the credential's expiry retires the key at the first pass, and the renewed login's refresh is
-// then refused.
 func TestARenewedLauncherCredentialKeepsItsRefreshTokensKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

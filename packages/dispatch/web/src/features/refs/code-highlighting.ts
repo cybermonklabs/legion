@@ -5,7 +5,15 @@ import { drawnSources } from "./drawn-sources";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 const CACHE_LIMIT = 32;
+const HIGHLIGHT_JOB_LIMIT_MS = 6000;
 const tokensBySource = new Map<string, readonly CodeToken[]>();
+const loadedLanguages = new Set<CodeLanguage>();
+let priorLanguages: CodeLanguage[] | undefined;
+const noHighlight = () => undefined;
+
+function reportHighlightError(error: unknown): void {
+  console.error("Showing plain code", error);
+}
 
 interface HighlightJob extends WorkerJob {
   language: CodeLanguage;
@@ -20,39 +28,47 @@ const highlighting = new WorkerQueue<
   stopAnAbandonedJob: false,
   answerOf(job, reply) {
     if ("error" in reply) {
-      console.error("Showing code without syntax colours, highlighting failed", reply.error);
+      reportHighlightError(reply.error);
       return undefined;
     }
     rememberUpTo(tokensBySource, CACHE_LIMIT, job.key, reply.tokens);
     return reply.tokens;
   },
   createWorker() {
+    priorLanguages = [...loadedLanguages];
     return new Worker(new URL("./code-highlighting.worker.ts", import.meta.url), {
       type: "module",
     });
   },
-  limitMs: () => undefined,
-  noWorkerFrom(error) {
-    console.error("Showing code without syntax colours, the highlighter is unavailable", error);
+  limitMs: () => HIGHLIGHT_JOB_LIMIT_MS,
+  noWorkerFrom: reportHighlightError,
+  observeReply(job, reply) {
+    if (!("error" in reply)) loadedLanguages.add(job.language);
   },
   post(worker, id, job) {
-    worker.postMessage({ id, language: job.language, text: job.text } satisfies HighlightRequest);
+    worker.postMessage({
+      id,
+      language: job.language,
+      text: job.text,
+      priorLanguages,
+    } satisfies HighlightRequest);
+    priorLanguages = undefined;
   },
-  withoutAWorker: () => undefined,
-  withoutTheWorker: () => undefined,
+  withoutAWorker: noHighlight,
+  withoutTheWorker: noHighlight,
 });
 
 export const requestCodeHighlighting: CodeHighlighter = (text, info, draw) => {
   const language = codeLanguage(info);
   if (language === undefined) {
     draw(undefined);
-    return () => {};
+    return noHighlight;
   }
   const key = `${language}\n${text}`;
   const cached = tokensBySource.get(key);
   if (cached !== undefined) {
     draw(cached);
-    return () => {};
+    return noHighlight;
   }
   highlighting.recover();
   return highlighting.wait(key, () => ({ key, language, text }), draw);
@@ -174,4 +190,5 @@ export function resetCodeHighlighting(): void {
   highlighting.clear();
   highlighting.recover();
   tokensBySource.clear();
+  loadedLanguages.clear();
 }

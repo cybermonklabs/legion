@@ -16,21 +16,25 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 }
 
 func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
-	if begun.StartFirst {
-		return e.startWith(ctx, tx, s, role, begun, marks, firstStartPull)
-	}
-	pull, err := e.savedPull(ctx, tx, s, begun.StartPull)
+	pull, err := e.waitedPull(ctx, tx, s, begun)
 	if err != nil {
 		return err
 	}
 	return e.startWith(ctx, tx, s, role, begun, marks, pull)
 }
 
+func (e *Engine) waitedPull(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) (taskPull, error) {
+	if begun.StartFirst {
+		return firstStartPull, nil
+	}
+	return e.savedPull(ctx, tx, s, begun.StartPull)
+}
+
 func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks, pull taskPull) error {
 	if begun.Readmission == nil {
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
-	if role == "" && s.walk.Wait != record.StepWaitJoin {
+	if role == "" || s.walk.Wait == record.StepWaitJoin {
 		return nil
 	}
 	var err error
@@ -49,9 +53,6 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		begun.StartPull = pull.snapshot()
 	}
 	begun.StartFirst = pull.first
-	if s.walk.Wait == record.StepWaitJoin {
-		return e.waitForJoin(ctx, tx, s, role, begun)
-	}
 	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
 		return err
 	}
@@ -112,19 +113,6 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 		marks.readmission = s.issue.Readmitted()
 	}
 	return e.started(ctx, tx, s, role, sent, entry, marks)
-}
-
-func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
-	issue, w := s.issue, s.walk
-	if err := e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: w.Task, Attempt: w.JoinAttempt}); err != nil {
-		return err
-	}
-	if err := e.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, w.Task, begun); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a step waits for the join of its task's needs", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
-		"place", placeWords(w.Place), "role", role, "needs", w.Needs, "attempt", w.JoinAttempt)
-	return nil
 }
 
 type stepAgents struct{ claim, planned claim.Agent }

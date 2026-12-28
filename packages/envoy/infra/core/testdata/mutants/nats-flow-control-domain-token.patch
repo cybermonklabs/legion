@@ -1,0 +1,16 @@
+# nats-flow-control-domain-token: the second flow-control form names the domain hub where nats-server writes _ for no domain, so the subject a server writes overlaps neither form.
+# package: ./natsgrant/
+# must fail: TestEveryGrantOverlappingAFlowControlFormDeniesBoth/domain-token
+# package: ./infra/core/
+# must fail: TestAClientFlowControlPublishMovesNoSourceFloor/flag-on
+--- a/packages/envoy/natsgrant/flow_control.go
++++ b/packages/envoy/natsgrant/flow_control.go
+@@ -16,7 +16,7 @@
+ // (FlowControlDenyForms) or asks OverlapsFlowControlForm.
+ var flowControlForms = [...]string{
+ 	jsFlow + kvStream + native.ContextRecordsBucket + ".>",
+-	jsFlow + "_.*." + kvStream + native.ContextRecordsBucket + ".>",
++	jsFlow + "hub.*." + kvStream + native.ContextRecordsBucket + ".>",
+ }
+ 
+ // FlowControlDenyForms is a fresh copy of the two flow-control forms every overlapping grant denies.

@@ -204,6 +204,7 @@ func TestAChangedApprovalCheckRunAsksOneDirectReadFromTheIntake(t *testing.T) {
 	t.Run("configured", func(t *testing.T) {
 		t.Parallel()
 		r := newCIRig(t, cievents.Default(), ciRigOptions{})
+		cieventstest.ServeForTest(t, r.pool)
 		ctx := context.Background()
 		window := []string{"octo-org/octo-repo"}
 		head := strings.Repeat("d", 40)
@@ -247,6 +248,7 @@ func TestAChangedApprovalCheckRunAsksOneDirectReadFromTheIntake(t *testing.T) {
 	t.Run("not configured", func(t *testing.T) {
 		t.Parallel()
 		r := newCIRig(t, cievents.Default(), ciRigOptions{})
+		cieventstest.ServeForTest(t, r.pool)
 		ctx := context.Background()
 		window := []string{"octo-org/octo-repo"}
 		head := strings.Repeat("e", 40)

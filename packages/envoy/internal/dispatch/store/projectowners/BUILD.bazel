@@ -17,6 +17,7 @@ go_test(
         "main_test.go",
         "project_owners_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/projectowners/projectowners_test.tsv",
     embed = [":projectowners"],
     race = "on",  # keep
     services = ["postgres"],

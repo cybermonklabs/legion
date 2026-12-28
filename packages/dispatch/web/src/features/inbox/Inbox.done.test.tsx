@@ -1338,13 +1338,6 @@ test.each([390, 1024])(
   }
 );
 
-/**
- * Done holding the reader's answered `ask-1` with its dismissed thread: the thread's row
- * (`reply:ask-1`), alone or, with `around`, between the answered `ask-0` above it and `ask-2`
- * below it. `back` has the Dismissed read leave the thread out, as once someone else replies on
- * it and Dispatch moves it back into the Inbox: Done then lists the ask again without the thread,
- * under the ask's own id (`rowId`), so the row the reader was on has left Done.
- */
 function answeredWithDismissedThread({ around = false }: { around?: boolean } = {}) {
   const thread = dismissedAskThread("ask-1", "2026-10-08T04:00:00Z");
   let dismissed: MyReplyRow[] = [thread];
@@ -1371,7 +1364,6 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
     )
   );
-  /** The list's row ids with the thread's row in it, and once its thread went back. */
   const listed = around
     ? { before: ["ask-0", "reply:ask-1", "ask-2"], after: ["ask-0", "ask-1", "ask-2"] }
     : { before: ["reply:ask-1"], after: ["ask-1"] };
@@ -1387,7 +1379,6 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
       dismissed = [];
       await reread(client);
     },
-    /** Another page's Dismiss of the thread: Done lists the ask under the thread's id again. */
     dismiss: async (client: QueryClient) => {
       dismissed = [thread];
       await reread(client);
@@ -1410,8 +1401,6 @@ async function typeAndLeave(user: UserEvent, box: HTMLElement): Promise<void> {
   act(() => box.blur());
 }
 
-/** The column still shows the change, its Move to Inbox gone with the row id it named, and the
- *  page says nothing left: the ask is still in Done, under its own id, among the rows `listed`. */
 function keptInDone(pane: HTMLElement, box: HTMLElement, listed: readonly string[] = ["ask-1"]) {
   expect(rowIds()).toEqual([...listed]);
   expect(screen.getByTestId("inbox-pane")).toBe(pane);
@@ -1421,17 +1410,12 @@ function keptInDone(pane: HTMLElement, box: HTMLElement, listed: readonly string
   expect(screen.queryByText("This item left your Inbox.")).toBeNull();
 }
 
-/** The change's Cancel in `pane`, given the focus as the keyboard reaches it. */
 function focusCancel(pane: HTMLElement): HTMLElement {
   const cancel = within(pane).getByRole("button", { name: "Cancel" });
   act(() => cancel.focus());
   return cancel;
 }
 
-/** Presses the change's Cancel in `pane` with Enter: `focused`, a Cancel that already holds the
- *  focus, or else the one given the focus as the keyboard reaches it (`focusCancel`). Then waits
- *  for `until` and for the page to settle. Answers whether Cancel is still in the page, and the
- *  scrolls made from the press on. */
 async function pressCancel(
   user: UserEvent,
   pane: HTMLElement,
@@ -1451,19 +1435,15 @@ async function pressCancel(
   return { cancel: cancel.isConnected, scrolls };
 }
 
-/** The change's form is gone from the column. */
 function changeClosed(): void {
   expect(within(screen.getByTestId("inbox-pane")).queryByLabelText("Your answer")).toBeNull();
 }
 
-/** A change's Save that Dispatch holds out until `land`. */
 function heldChangeSave() {
   const saved = Promise.withResolvers<Ask>();
   const answerAsk = answerAskAnswers().mockImplementation(async () => saved.promise);
   restores.push(answerAsk);
   return {
-    /** Presses Save answer in `pane` from the keyboard and waits for its write to go out.
-     *  Answers the button. */
     press: async (user: UserEvent, pane: HTMLElement): Promise<HTMLElement> => {
       const save = within(pane).getByRole("button", { name: "Save answer" });
       act(() => save.focus());
@@ -1471,7 +1451,6 @@ function heldChangeSave() {
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       return save;
     },
-    /** Lands the Save with the words `typeAndLeave` gave the change. */
     land: async () => {
       saved.resolve(answeredQuestion({ ...SHIP_ANSWER, text: "Go now. Hold the rest." }));
       await saved.promise;
@@ -1516,9 +1495,6 @@ test("in Done, a row kept for a change of its answer lets the column move on onc
   }
 });
 
-// The same Cancel pressed from the keyboard: it ends the keep and takes the row away from under the
-// focus on it, so the focus goes on as from any press of the reader's that takes its item, to the
-// row now at its place, and nothing scrolls.
 test("in Done, Cancel of a change pressed from the keyboard in a row kept for it hands the focus to the row now at its place and scrolls nothing", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1543,11 +1519,6 @@ test("in Done, Cancel of a change pressed from the keyboard in a row kept for it
   }
 });
 
-// With rows above and below the kept row, the column moves to the row below where it stood
-// (`nextAfterSelected`): the focus goes there with the selection, not to the list's first row.
-// A Cancel focused while the row was still listed at its old place, between ask-0 and ask-2, had
-// a place that is no place now: the focus goes to that same row, not to the row now at the old
-// place (ask-1).
 test.each([
   ["once the row is kept", false],
   ["while its row was listed", true],
@@ -1583,9 +1554,6 @@ test.each([
   }
 );
 
-// Done draws a dismissed thread's ask in its change form in place of the thread, and the thread
-// again once the change ends: Cancel goes with the form it closes, so the focus goes to the
-// thread card's Change answer, the control now at Cancel's place, and nothing scrolls.
 test("in Done, Cancel of a change pressed from the keyboard in a listed row whose thread stays dismissed hands the focus to the card's Change answer and scrolls nothing", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1614,9 +1582,6 @@ test("in Done, Cancel of a change pressed from the keyboard in a listed row whos
   }
 });
 
-// A reply written in the row's box keeps it too, so Cancel of the change ends only the change:
-// the column still shows the row, and the focus goes to its card's Change answer as in a listed
-// row, not to a row of the list.
 test("in Done, Cancel of a change pressed from the keyboard in a row a written reply still keeps leaves the row in the column and hands the focus to the card's Change answer", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1652,9 +1617,6 @@ test("in Done, Cancel of a change pressed from the keyboard in a row a written r
   }
 });
 
-// A change whose Save Dispatch refused stays open, with the refusal in its form. Its Cancel ends
-// the keep in the commit that closes the change, so the focus goes on as from any kept row's
-// Cancel: to the row the column moves to.
 test("in Done, Cancel of a change pressed from the keyboard after Dispatch refused its Save, in a row kept for it, hands the focus to the row now at its place", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1685,11 +1647,6 @@ test("in Done, Cancel of a change pressed from the keyboard after Dispatch refus
   }
 });
 
-// A Save the reader pressed in a listed row is still out when another page's Move to Inbox takes
-// its thread back: the column keeps the row for the change, under the Save's press, which is no
-// act of the reader's on a row they saw kept. The Save that lands ends the change with that press
-// still live, but the row left by that other write, so the focus stays on the body and nothing
-// scrolls, as for a change out in the Inbox.
 test("in Done, a change's Save pressed in a listed row that another page's Move to Inbox drops while the Save is out leaves the focus on the body once it lands, and scrolls nothing", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1724,9 +1681,6 @@ test("in Done, a change's Save pressed in a listed row that another page's Move 
   }
 });
 
-// A Save the reader pressed, then a press of Agree, which ends the Save's press: the Save that
-// lands ends the change, but no press of the act that ended it is live, so Done's swap, which
-// takes Agree with the frame, moves nothing of the reader's, and the focus stays on the body.
 test("in Done, a change's Save that lands after the reader pressed Agree leaves the focus where the swap put it, not on Change answer", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1758,10 +1712,6 @@ test("in Done, a change's Save that lands after the reader pressed Agree leaves 
   }
 });
 
-// A row the column kept for a change, which the list then holds again under the same id, is kept
-// no longer: once the reader's Cancel has ended the change there, another page's Move to Inbox
-// has Done list its ask under the ask's own id, which moves the row, and the column and the focus
-// follow it there, not to the row below where it stood.
 test("in Done, a row once kept for a change and listed again follows its ask, with the focus, to the row another page's Move to Inbox moves it to after the change ends", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();

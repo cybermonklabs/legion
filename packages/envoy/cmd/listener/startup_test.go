@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,6 +31,8 @@ import (
 
 func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	const (
 		machineID = "v1-bind-window"
 		secret    = "bind-window-secret"
@@ -46,7 +49,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	t.Cleanup(client.Close)
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
 
-	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
+	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1")
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -60,7 +63,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		`"repository":{"name":"bind-window","owner":{"login":"acme"},"full_name":"acme/bind-window"}}`)
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
-	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", strings.NewReader(string(body)))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatalf("webhook request: %v", err)
 	}
@@ -119,7 +122,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		t.Fatalf("the holder received topic %q dedupe key %q, want the role forward of %s", forwarded.Topic, forwarded.DedupeKey, contracts.RoleTopicPrefix+role)
 	}
 
-	status, answer = do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz"))
+	status, answer = do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz").WithContext(ctx))
 	if status != http.StatusOK || !strings.Contains(answer, `"status":"starting"`) {
 		t.Fatalf("/healthz while another task holds the durable: status %d %q, want 200 starting", status, answer)
 	}
@@ -136,7 +139,9 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 	if status != http.StatusOK || json.Unmarshal([]byte(answer), &rows) != nil || len(rows) != want {
 		t.Fatalf("GET /v1/sessions: status %d %q, want a 200 list of %d\n%s", status, answer, want, listener.Output.String())
 	}
-	status, scrape := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics"))
+	ctx, cancel := callContext(t)
+	defer cancel()
+	status, scrape := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics").WithContext(ctx))
 	if sample := "\nenvoy_active_sessions " + strconv.Itoa(want) + "\n"; status != http.StatusOK || !strings.Contains(scrape, sample) {
 		t.Fatalf("/metrics beside a %d-row session list: status %d, want the sample %q:\n%s", want, status, strings.TrimSpace(sample), scrape)
 	}
@@ -155,7 +160,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	binary := promptListenerBinary(t)
+	binary := heldRequestWaitListenerBinary(t)
 	uri := client.Conn.ConnectedUrl()
 	old := startListenerProcess(t, binary, uri, machineID)
 	old.waitHealthy(t)
@@ -720,7 +725,7 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, ">")
 	env := []string{"NATS_NKEY_SEED=" + seed}
-	provisionListenerServer(t, grant.URL, env)
+	listenertest.Provision(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
 	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
@@ -758,7 +763,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	listener := startListenerProcessAsIs(t, heldRequestWaitListenerBinary(t), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())

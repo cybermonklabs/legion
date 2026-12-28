@@ -14,9 +14,9 @@ func appIDNumber(app string) uint64 {
 // AppRun keeps the existing per-App wire shape for other Dispatch and listener replicas.
 type AppRun struct {
 	CheckRunID checkRunID `json:"check_run_id"`
-	Status string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	ObservedAt string `json:"observed_at"`
+	Status     string     `json:"status"`
+	Conclusion string     `json:"conclusion"`
+	ObservedAt string     `json:"observed_at"`
 }
 
 func (c Check) appRun() AppRun {
@@ -24,8 +24,10 @@ func (c Check) appRun() AppRun {
 }
 
 func appRunTakes(next, current AppRun) bool {
-	return next.CheckRunID > current.CheckRunID || next.CheckRunID == current.CheckRunID &&
-		observationMayReplace(next.ObservedAt, current.ObservedAt, next.Status, current.Status)
+	if next.CheckRunID != current.CheckRunID {
+		return next.CheckRunID > current.CheckRunID
+	}
+	return next != current && observationMayReplace(next.ObservedAt, current.ObservedAt, next.Status, current.Status)
 }
 
 func (s *State) keepLegacyApp(name, app string, run AppRun) bool {

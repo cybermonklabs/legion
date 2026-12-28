@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/natsd",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
@@ -31,6 +32,7 @@ go_binary(
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

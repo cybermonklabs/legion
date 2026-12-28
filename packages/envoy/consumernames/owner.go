@@ -50,12 +50,6 @@ func (n *Names) metadata(logical string) map[string]string {
 	return map[string]string{LogicalMetadataKey: logical}
 }
 
-// Owns is nil when info, a consumer a record of logical names, is logical's own: its metadata
-// holds each pair the family's consumers carry (Config.Metadata), or it is logical's fixed name.
-// Anything else is ErrMalformedRecord naming the consumer and the pair it lacks: a record that
-// names another key's consumer is no record of logical's, however well formed, and nothing reads,
-// binds, updates, adopts or deletes that consumer for logical. A family that reads a consumer's
-// info again on its own, to correct or bind it, asks here too.
 func (n *Names) Owns(logical string, info *jetstream.ConsumerInfo) error {
 	if info.Name == n.fixed(logical) {
 		return nil
@@ -80,13 +74,20 @@ func (n *Names) info(ctx context.Context, logical, name string) (*jetstream.Cons
 }
 
 func (n *Names) deleteOwned(ctx context.Context, logical, name string) error {
-	if _, err := n.info(ctx, logical, name); err != nil {
+	_, _, err := n.deleteOwnedRead(ctx, logical, name)
+	return err
+}
+
+func (n *Names) deleteOwnedRead(ctx context.Context, logical, name string) (*jetstream.ConsumerInfo, bool, error) {
+	info, err := n.info(ctx, logical, name)
+	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil
+			return nil, false, nil
 		}
-		return err
+		return nil, false, err
 	}
-	return n.cfg.Server.Delete(ctx, name)
+	deleted, err := n.cfg.Server.Delete(ctx, name)
+	return info, deleted, err
 }
 
 func (n *Names) adopt(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo, operation Operation) (Selection, error) {

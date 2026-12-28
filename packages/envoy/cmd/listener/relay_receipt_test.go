@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -78,7 +79,7 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	if reports := reportsOn(t, rig.harness.client, receiptReports); len(reports) != 0 {
 		t.Fatalf("the daemon holds %+v before the session answered the probe, want nothing", reports)
 	}
-	session.reply(probe, relayReplyDone)
+	session.reply(probe, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
@@ -158,7 +159,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 		t.Fatal(err)
 	}
 	retryAt := fake.Now().Add(firstDelay)
-	session.reply(probe, relayReplyDone)
+	session.reply(probe, bus.RelayReplyDone)
 	requirePending := func() {
 		t.Helper()
 		after, err := rig.consumers.Info(ctx, holder)
@@ -201,7 +202,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	if reports := reportsOn(t, rig.harness.client, receiptReports); len(reports) != 0 {
 		t.Fatalf("the daemon holds %+v before the session answered the retry, want nothing", reports)
 	}
-	session.reply(retry, relayReplyDone)
+	session.reply(retry, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
@@ -237,7 +238,7 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 		}
 		frame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, item)
-		standIn.reply(frame, relayReplyReceived)
+		standIn.reply(frame, bus.RelayReplyReceived)
 		late := stored.Time.Add(time.Second)
 		testwait.Until(t, "a second to pass since the frame's store", func() (string, bool) {
 			return time.Now().UTC().Format(time.RFC3339Nano), time.Now().After(late)
@@ -246,7 +247,7 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 			t.Fatalf("the daemon holds %+v before the session answered done, want nothing", sent)
 		}
 		doneAt := time.Now()
-		standIn.reply(frame, relayReplyDone)
+		standIn.reply(frame, bus.RelayReplyDone)
 		awaitAcked(t, rig.consumers, holder, seq)
 		requireReceipt(t, rig, item, id, key, holder, role)
 		receipt := reportsOn(t, rig.harness.client, receiptReports)[0]
@@ -376,9 +377,11 @@ func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 			seq := storeOwed(t, rig, holder, item, header)
 			frame := standIn.receive(t, 1)[0]
 			done := natsgo.NewMsg(frame.msg.Reply)
-			done.Data = []byte(relayReplyDone)
+			done.Data = []byte(bus.RelayReplyDone)
 			if row.withheld {
-				done.Header.Set("Envoy-Relay-Withheld", "true")
+				done.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+				done.Header.Set(relayHeaderAnswerReason, withheldProjectNotHeld)
+				done.Header.Set(relayHeaderWithheld, "true")
 			}
 			if err := standIn.conn.PublishMsg(done); err != nil {
 				t.Fatalf("answer the frame done: %v", err)
@@ -392,6 +395,49 @@ func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 			}
 			requireReceipt(t, rig, item, id, "legion-outbox:26", holder, "relay-receipt-withheld")
 		})
+	}
+}
+
+// A real edge relay socket's answer to a role message it withholds from its session carries both
+// marks the relay reads (relaySocket.withhold): Envoy-Relay-Answer, withheld, with the verdict's
+// reason, for which the relay counts one refusal under that reason and no receipt or completion
+// (relayAnswerOf), and, on a done, Envoy-Relay-Withheld, for which it acknowledges the message and
+// sends its sender no receipt (owesReceipt), since the session never received it.
+func TestAWithheldRoleMessageCountsItsRefusalAndSendsNoReceipt(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_withheld_receipt", "withheld-receipt", "legion-outbox:32"
+	rig := startOutcomeRig(t)
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.register(t, holder)
+	rig.awaitStarted(t, holder)
+	item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig.relayRig, holder, item, header)
+	frame := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	answers := make(chan *natsgo.Msg, 4)
+	watcher := testnats.Connect(t, rig.url)
+	if _, err := watcher.ChanSubscribe(frame.msg.Reply, answers); err != nil {
+		t.Fatalf("subscribe the frame's receipt subject: %v", err)
+	}
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+
+	socketOver(t, rig.relayRig, holder, []string{"PRIV"}).withhold(frame.msg, frame.msg.Header.Get(bus.RelayHeaderSubject), frameDrops(withheldProjectNotHeld), nil)
+	answer := testwait.Receive(t, "the socket's answer to the withheld frame", answers)
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1,
+		outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0,
+	})
+	if sent := append(sentTo(t, rig.harness.client, receiptDaemon), reportsOn(t, rig.harness.client, receiptReports)...); len(sent) != 0 {
+		t.Fatalf("the daemon received %+v, want no receipt for a message its session never received", sent)
+	}
+	if string(answer.Data) != bus.RelayReplyDone || answer.Header.Get(relayHeaderAnswer) != relayAnswerWithheld ||
+		answer.Header.Get(relayHeaderAnswerReason) != withheldProjectNotHeld || answer.Header.Get(relayHeaderWithheld) != "true" {
+		t.Fatalf("the socket answered %q with headers %v, want done with %s: %s, %s: %s and %s: true", answer.Data, answer.Header,
+			relayHeaderAnswer, relayAnswerWithheld, relayHeaderAnswerReason, withheldProjectNotHeld, relayHeaderWithheld)
 	}
 }
 
@@ -439,7 +485,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	before := rig.sessionConsumer(t, holder)
 	var run *relayRun
 	withHeldRelayFrame(t, rig, original, func(frame *relayFrame) { run = frame.run })
-	session.reply(original, relayReplyDone)
+	session.reply(original, bus.RelayReplyDone)
 	testwait.Eventually(t, "the relay to accept the original done during the claim read", run.answered.Load)
 	release()
 
@@ -461,7 +507,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	fake.Set(retryAt)
 	retry := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{retry}, item)
-	session.reply(retry, relayReplyDone)
+	session.reply(retry, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
@@ -514,7 +560,7 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 		return nil
 	})
 	t.Cleanup(func() { delivery.consumers.SetInfoFault(nil) })
-	session.reply(probe, relayReplyDone)
+	session.reply(probe, bus.RelayReplyDone)
 	ctx := testwait.Receive(t, "the validated probe to start its receipt publish", publishing)
 	if elapsed := fake.Now().Sub(start); elapsed != budget/2 || lockUsers(&delivery.locks, holder) != 1 {
 		t.Fatalf("receipt started after %s, want half of %s spent reading the consumer under the session lock", elapsed, budget)
@@ -545,7 +591,7 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 	fake.Set(retryAt)
 	retry := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{retry}, item)
-	session.reply(retry, relayReplyDone)
+	session.reply(retry, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
@@ -634,7 +680,7 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 				answered = notice
 			}
 			fake.Advance(time.Second)
-			session.reply(answered, relayReplyDone)
+			session.reply(answered, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, holder, seq)
 			if name != forNotice {
 				requireReceipt(t, rig, item, id, key, holder, role)
