@@ -497,7 +497,11 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
     }
     const route = document ?? text;
     if (route === undefined) {
-      if (planReviewRoute(method, segments) !== undefined) incompleteText ??= unreadableBody(write);
+      if (planReviewRoute(method, segments) !== undefined) {
+        incompleteText ??= unreadableBody(write);
+        if (body === undefined)
+          incompleteText ??= `${describeWrite(write)}; no readable request body in the writes log`;
+      }
       continue;
     }
     const scope = route.route[2];

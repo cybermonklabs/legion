@@ -3,7 +3,7 @@
 load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_PACK_SCRIPT", "plugin_sources")
+load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 
 def _merged_directories_impl(ctx):
     output = ctx.actions.declare_directory(ctx.label.name)
@@ -42,8 +42,8 @@ _KEPT_PROPERTY = [
 ]
 
 _STEP_MODELS_CHAIN = [
+    "TestAnswersAfterTurnWaitForTheTurnToEndAcrossAPIVersions",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
-    "TestTurnEndedReadsEachClaimStateAcrossAPIVersions",
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
@@ -52,6 +52,7 @@ _STEP_MODELS_CHAIN = [
     "TestStepModelsStandinKeepsSideAndPhaseGates",
     "TestStepModelsStandinProgressesFromMainThroughChildAndBack",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
+    "TestTurnEndedReadsEachClaimStateAcrossAPIVersions",
 ]
 
 _PROJECT_MOVE = [
@@ -126,8 +127,6 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    plugin_inputs = plugin_sources("//packages/contracts:files_all")
-
     plugin_pack_caps = go_case_cap(
         "daemon_plugin_pack_test",
         {},
@@ -164,21 +163,11 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    bun_output(
-        name = "daemon_plugin_releases",
-        srcs = plugin_inputs,
-        command = [
-            "bash",
-            "-ec",
-            PLUGIN_PACK_SCRIPT,
-            "pack-plugin-releases",
-        ],
-        tools = ["//bazel/tools:jq"],
-    )
+    plugin_pack(name = "daemon_plugin_releases")
 
     bun_output(
         name = "daemon_claude_envoy_build",
-        srcs = plugin_inputs + [
+        srcs = PLUGIN_SOURCES + [
             "//:bazel_pins",
             "//packages/claude-envoy:tree",
         ],
@@ -214,7 +203,7 @@ def daemon_test_parts(daemon_test_env):
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = caps.data + native.glob(["testdata/**"]) + plugin_inputs + [
+        data = caps.data + native.glob(["testdata/**"]) + PLUGIN_SOURCES + [
             ":daemon_step_models_chain_plugins",
             ":rig_binary",
             ":test_files",

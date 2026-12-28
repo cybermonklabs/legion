@@ -342,6 +342,11 @@ interface RpcLine {
   sent?: { type?: string; message?: string };
   got?: { type?: string; message?: { details?: Record<string, unknown> } };
 }
+
+const TEXTS_PREBUILTS = `export RIG_TEXTS_PREBUILT_CHECKOUT=$root RIG_TEXTS_PREBUILT_DIR=\${SKILL_SCENARIOS_PREBUILT_TEXTS:-}
+export RIG_TEXTS_PREBUILT_KEY=\${SKILL_SCENARIOS_PREBUILT_KEY:-}
+export RIG_TEXTS_REQUIRE_PREBUILT=\${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}`;
+
 test.skipIf(skip)(
   "controller-p0 TEXTS: the label's default world, launch and plan checks pass independently",
   () => {
@@ -357,9 +362,7 @@ services_up 1
 P=$work/default-texts co=$root
 mkdir -p "$P"
 export RIG_TEXTS_BIN=$work/texts
-export RIG_TEXTS_PREBUILT_CHECKOUT=$root RIG_TEXTS_PREBUILT_DIR=$SKILL_SCENARIOS_PREBUILT_TEXTS
-export RIG_TEXTS_PREBUILT_KEY=$SKILL_SCENARIOS_PREBUILT_KEY
-export RIG_TEXTS_REQUIRE_PREBUILT=\${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}
+${TEXTS_PREBUILTS}
 label_texts build
 cat "$P/label-texts.log"
 `
@@ -370,6 +373,36 @@ cat "$P/label-texts.log"
   },
   60_000
 );
+
+test("controller-p0 TEXTS: a caller that supplies only the plugin archives leaves the texts program unset", () => {
+  const supplied = controllerP0Prebuilts(
+    { SKILL_SCENARIOS_PREBUILT_PLUGINS: "/supplied/plugins" },
+    () => {
+      throw new Error("a caller's own prebuilts take no key of this checkout");
+    }
+  );
+  const env = Object.fromEntries(
+    Object.entries({ PATH: process.env.PATH ?? "", ...supplied }).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined
+    )
+  );
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -euo pipefail
+root=/checkout
+${TEXTS_PREBUILTS}
+printf '%s|%s|%s|%s\\n' "$RIG_TEXTS_PREBUILT_CHECKOUT" "$RIG_TEXTS_PREBUILT_DIR" "$RIG_TEXTS_PREBUILT_KEY" "$RIG_TEXTS_REQUIRE_PREBUILT"`,
+    ],
+    { env, stdout: "pipe", stderr: "pipe" }
+  );
+  expect({
+    code: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  }).toEqual({ code: 0, stdout: "/checkout|||\n", stderr: "" });
+});
 
 const WAKE_FOR_ONE_CARD =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";

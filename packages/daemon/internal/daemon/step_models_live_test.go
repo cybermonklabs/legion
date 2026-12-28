@@ -95,21 +95,14 @@ func (e stepModelsEvent) name() string {
 }
 
 type stepModelsDecision struct {
-	Request        uint64    `json:"request"`
-	Classification string    `json:"classification"`
-	PhaseMatch     bool      `json:"phaseMatch"`
-	Continues      bool      `json:"continues"`
-	Subagent       bool      `json:"subagent"`
-	Side           bool      `json:"side"`
-	SideQuestion   bool      `json:"sideQuestion"`
-	HasTools       bool      `json:"hasTools"`
-	ModelMatch     bool      `json:"modelMatch"`
-	Step           int       `json:"step"`
-	Place          int       `json:"place"`
-	ScriptEnded    bool      `json:"scriptEnded"`
-	ResponseID     string    `json:"responseID,omitempty"`
-	StartedAt      time.Time `json:"startedAt"`
-	EndedAt        time.Time `json:"endedAt"`
+	servedResponse
+	Classification string `json:"classification"`
+	PhaseMatch     bool   `json:"phaseMatch"`
+	Continues      bool   `json:"continues"`
+	SideQuestion   bool   `json:"sideQuestion"`
+	HasTools       bool   `json:"hasTools"`
+	ModelMatch     bool   `json:"modelMatch"`
+	ScriptEnded    bool   `json:"scriptEnded"`
 }
 
 type stepModelsScriptState struct {
@@ -261,7 +254,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	sequence := s.requestSequence
 	partner := s.partner
 	s.mu.Unlock()
-	decision := stepModelsDecision{Request: sequence, StartedAt: requestedAt}
+	decision := stepModelsDecision{servedResponse: servedResponse{Sequence: sequence, Claim: string(s.token), Model: s.served, StartedAt: requestedAt}}
 	defer func() {
 		s.mu.Lock()
 		s.asking--
@@ -273,18 +266,17 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		s.observe("request_finished", "", decision)
 	}()
 	turn := readStepModelsTurn([]byte(body))
-	served := servedResponse{Sequence: sequence, Claim: string(s.token), Asked: turn.model, Model: s.served, Turn: turn.shape}
+	decision.Asked, decision.Turn = turn.model, turn.shape
 	if s.harness == runtime.BackendClaude {
-		served.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
+		decision.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
 	} else {
-		served.Subagent = strings.Contains(turn.system, subagentContext(stepModelsSubagentMarker))
+		decision.Subagent = strings.Contains(turn.system, subagentContext(stepModelsSubagentMarker))
 	}
-	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
+	decision.Side = !decision.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
 	decision.PhaseMatch, decision.Continues = strings.Contains(turn.text, s.marker), turn.continues
-	decision.Subagent, decision.Side = served.Subagent, served.Side
 	decision.SideQuestion, decision.HasTools = turn.side, len(turn.tools) > 0
 	decision.ModelMatch = turn.model == "" || turn.model == s.asked
-	if served.main() {
+	if decision.main() {
 		s.reported(turn.reports)
 	}
 
@@ -292,11 +284,11 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	var turnEnded, completes, startsSubagent bool
 	step := -1
 	switch {
-	case served.Subagent:
+	case decision.Subagent:
 		decision.Classification = "subagent"
 		s.observe("classified", "", decision)
 		answer = s.text(stepModelsSubagentReport)
-	case served.Side:
+	case decision.Side:
 		decision.Classification = "side"
 		s.observe("classified", "", decision)
 		answer = s.text("PROCEEDING")
@@ -305,10 +297,10 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		var place int
 		step, script, place = s.place(turn)
 		if place > 0 {
-			served.Step, served.Place = step+1, place
+			decision.Step, decision.Place = step+1, place
 		}
 		decision.Classification = "main"
-		decision.Step, decision.Place, decision.ScriptEnded = served.Step, served.Place, script.ended
+		decision.ScriptEnded = script.ended
 		s.observe("classified", "", decision)
 		completes = place == 3 && script.ended
 		startsSubagent = place == 2
@@ -333,14 +325,12 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if startsSubagent {
 		s.startedSubagent()
 	}
-	served.StartedAt = requestedAt
 	s.observe("response_started", "", decision)
-	served.ID = answer(w)
-	served.EndedAt = time.Now()
+	decision.ID = answer(w)
+	decision.EndedAt = time.Now()
 	s.mu.Lock()
-	s.list = append(s.list, served)
+	s.list = append(s.list, decision.servedResponse)
 	s.mu.Unlock()
-	decision.ResponseID, decision.EndedAt = served.ID, served.EndedAt
 	s.observe("response_served", "", decision)
 	if turnEnded && s.events != nil {
 		s.tell(req.Context(), stepModelsEvent{token: s.token, step: step, decision: decision})
@@ -1278,9 +1268,6 @@ func (r *stepModelsLive) seed() {
 			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		}); err != nil {
 			t.Fatalf("record the architect's unfinished launch on %s: %v", issue.key, err)
-		}
-		for _, token := range []claim.Token{issue.architect, issue.implementer, issue.tester} {
-			writePrompt(t, r.cfg, token)
 		}
 	}
 }

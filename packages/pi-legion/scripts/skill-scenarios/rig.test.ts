@@ -332,7 +332,7 @@ describe("prebuilt plugin profiles", () => {
     symlinkSync(realpathSync(omp), path.join(install, "bin/omp"));
     writeFileSync(
       path.join(tools, "mise"),
-      `#!/bin/bash\ncase "$1" in\nwhere) printf '%s\\n' ${JSON.stringify(install)} ;;\nx) shift 3; exec "$@" ;;\n*) exit 98 ;;\nesac\n`,
+      `#!/bin/sh\ncase "$1" in\nwhere) printf '%s\\n' ${JSON.stringify(install)} ;;\nx) shift 3; exec "$@" ;;\n*) exit 98 ;;\nesac\n`,
       { mode: 0o755 }
     );
     for (const packageName of ["pi-envoy", "pi-legion"]) {

@@ -59,7 +59,7 @@ for `pi-legion` that is the manifest the daemon's contract gate reads under the 
 Every step's own output goes to stderr.
 
 Without `--tarball`, the plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
-A supplied archive still passes the package-name check and the same real-profile install and inventory checks.
+A supplied archive goes through the same package-name check and the same steps as a packed one.
 Then:
 
 1. unpack the tarball into `<dir>` (`worker.Dockerfile`'s `mkdir -p /out/<package>` and `tar xzf ./*.tgz -C /out/<package> --strip-components=1`);
