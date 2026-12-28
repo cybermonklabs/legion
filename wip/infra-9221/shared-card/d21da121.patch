@@ -1,0 +1,877 @@
+diff --git a/packages/dispatch/e2e/http-relay.ts b/packages/dispatch/e2e/http-relay.ts
+index 5e80c90f6f7b3a3cf439bfbddcb36c3a33037619..81f32ef364aea568ba0ab38cbde403336ee0850b 100644
+--- a/packages/dispatch/e2e/http-relay.ts
++++ b/packages/dispatch/e2e/http-relay.ts
+@@ -3,7 +3,11 @@ import { request as httpRequest } from "node:http";
+ 
+ import type { ServerWebSocket, WebSocketHandler } from "bun";
+ 
+-type Message = ArrayBuffer | string | Uint8Array;
++type Message = ArrayBuffer | string | Uint8Array<ArrayBuffer>;
++
++function ordinaryBytes(bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> {
++  return bytes.buffer instanceof ArrayBuffer;
++}
+ 
+ /**
+  *  before it upgraded the browser's side (`openUpstream`), which `relayWebSocket` takes over. */
+@@ -244,7 +248,10 @@ export function relayWebSocket<T extends RelaySocket>(
+       hooks.closed?.(ws);
+     },
+     message(ws, message) {
+-      sendUpstream(ws.data, message);
++      sendUpstream(
++        ws.data,
++        typeof message === "string" || ordinaryBytes(message) ? message : new Uint8Array(message)
++      );
+     },
+     open(ws) {
+       hooks.opened?.(ws);
+diff --git a/packages/dispatch/e2e/issue-page-d.e2e.ts b/packages/dispatch/e2e/issue-page-d.e2e.ts
+index 2c422c03eb3d02797c12b26f7015582f1afc5581..0b13c2a465c265ae683d86171fc7764809a9e448 100644
+--- a/packages/dispatch/e2e/issue-page-d.e2e.ts
++++ b/packages/dispatch/e2e/issue-page-d.e2e.ts
+@@ -55,7 +55,7 @@ The view row is one line at every width.
+ :::
+ `;
+ 
+-const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads">, number>> = {
++const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads" | "graph">, number>> = {
+   conversation: 0,
+   decisions: 0,
+   plan: 0,
+@@ -382,8 +382,8 @@ test("the controls are toggles with an address each, and the t chords reach them
+         preset === "conversation" ? "true" : "false"
+       );
+       if (preset === "dashboard" || preset === "conversation") continue;
+-      if (preset === "threads") {
+-        await expect(presetCount(page, preset), "Threads draws a count").toHaveCount(0);
++      if (preset === "threads" || preset === "graph") {
++        await expect(presetCount(page, preset), `${preset} draws a count`).toHaveCount(0);
+         continue;
+       }
+       await expect(presetCount(page, preset)).toHaveText(String(SEEDED_COUNTS[preset]));
+@@ -449,6 +449,7 @@ test("the controls are toggles with an address each, and the t chords reach them
+       ["k", "verification"],
+       ["p", "plan"],
+       ["d", "decisions"],
++      ["g", "graph"],
+       ["c", "conversation"],
+     ] as const) {
+       await focusThePage(page);
+@@ -458,7 +459,9 @@ test("the controls are toggles with an address each, and the t chords reach them
+         addressOf(key, view)
+       );
+       await expect(presetToggle(page, view)).toHaveAttribute("aria-pressed", "true");
+-      if (view === "conversation" || SEEDED_COUNTS[view] > 0) await expectViewTookFocus(page);
++      if (view === "conversation" || view === "graph" || SEEDED_COUNTS[view] > 0) {
++        await expectViewTookFocus(page);
++      }
+     }
+     await focusThePage(page);
+     await page.keyboard.press("t");
+diff --git a/packages/dispatch/web/src/features/doc/AskBlockCard.tsx b/packages/dispatch/web/src/features/doc/AskBlockCard.tsx
+index bfbb0261322191de1aa7d932a049813734bdc11c..1f0b43366c3bf09be1325a4add47195cfd279091 100644
+--- a/packages/dispatch/web/src/features/doc/AskBlockCard.tsx
++++ b/packages/dispatch/web/src/features/doc/AskBlockCard.tsx
+@@ -151,6 +151,7 @@ export const AskBlockCard = memo(function AskBlockCard({
+               onAnswered={onAnswered}
+               owner={owner}
+               thread="collapsed"
++              threadVisibleAt={answered ? host.header.parentElement ?? host.header : undefined}
+               variant="compact"
+             />
+             </BlockInstructionsSlot.Provider>
+diff --git a/packages/dispatch/web/src/features/inbox/AskCard.tsx b/packages/dispatch/web/src/features/inbox/AskCard.tsx
+index 437b8c93367bb8c91fab239df9d2435ba4b79e8f..44c465a30f43a07ed8516f185c45814057aef013 100644
+--- a/packages/dispatch/web/src/features/inbox/AskCard.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskCard.tsx
+@@ -86,6 +86,7 @@ export interface AskCardProps {
+   getAskThread?: (id: string) => Promise<AskRead>;
+   initialThread?: AskRead;
+   initialThreadUpdatedAt?: number;
++  threadVisibleAt?: Element;
+   documentLink?: boolean;
+   onAnswered?: AskAnswered;
+   mode?: "answer" | "change";
+@@ -127,6 +128,7 @@ export function AskCard({
+   getAskThread: getThread = getAskThread,
+   initialThread,
+   initialThreadUpdatedAt,
++  threadVisibleAt,
+   documentLink = true,
+   onAnswered,
+   mode = "answer",
+@@ -139,7 +141,10 @@ export function AskCard({
+   replyBody,
+   replyIds,
+ }: AskCardProps): ReactNode {
+-  const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
++  const [nearScreen, nearRef] = useQueriesOnScreen(
++    [askThreadQuery(ask.id).queryKey],
++    threadVisibleAt !== undefined
++  );
+   const readsHeld = useContext(ReferenceReadsHeld);
+   const form = useAskAnswerForm({
+     ask,
+@@ -178,7 +183,7 @@ export function AskCard({
+     if (!article || !roomAbove || !roomBelow) return;
+     return keepAnswerPlace(article, { above: roomAbove, below: roomBelow });
+   }, [article, roomAbove, roomBelow]);
+-  useEffect(() => nearRef(article), [article, nearRef]);
++  useEffect(() => nearRef(threadVisibleAt ?? article), [article, nearRef, threadVisibleAt]);
+   const currentAsk = completed ?? displayedAsk;
+   const referencedByCount = displayedAsk.referenced_by_count ?? 0;
+   const newestReply = (threadQuery.data?.replies ?? []).at(-1);
+diff --git a/packages/dispatch/web/src/features/inbox/AskFrameHead.tsx b/packages/dispatch/web/src/features/inbox/AskFrameHead.tsx
+index 951405cb94185ad0261ea0cb72142bfda9f9b8f3..38965eea6f95ba37779a454a2ad8973392599ed3 100644
+--- a/packages/dispatch/web/src/features/inbox/AskFrameHead.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskFrameHead.tsx
+@@ -572,8 +572,9 @@ export function AskFrameHead({
+   const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
+   const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
+   const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
+-  const headInset = inReadingView || placement === "host"
+-    ? "max-md:min-h-9 max-md:pointer-fine:py-0 pointer-coarse:pt-1 pointer-coarse:pb-0"
++  const compactHead = inReadingView || placement === "host";
++  const headInset = compactHead
++    ? "max-md:min-h-9 max-md:py-0 md:pointer-coarse:pt-1 md:pointer-coarse:pb-0"
+     : "";
+ 
+   // Measure the controls rather than a viewport breakpoint: a drawer can be narrow on desktop.
+@@ -677,7 +678,9 @@ export function AskFrameHead({
+   ]);
+ 
+   return (
+-    <div className="@container/askhead">
++    <div
++      className={compactHead ? "@container/askhead max-md:pointer-coarse:pt-1" : "@container/askhead"}
++    >
+       <div
+         className={`relative grid items-start gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:gap-y-2 @max-[44rem]/askhead:pointer-coarse:pt-1 @max-[44rem]/askhead:pointer-coarse:pb-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${headInset} ${dsCardHead}`}
+         data-ask-card-actions=""
+diff --git a/packages/dispatch/web/src/features/inbox/AskThread.tsx b/packages/dispatch/web/src/features/inbox/AskThread.tsx
+index 5b0269215fcf3f3f1a80a69244ddb4a4527145b3..7c6ebbae16d186d4ca07723ccde91fbe15fcb8ad 100644
+--- a/packages/dispatch/web/src/features/inbox/AskThread.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskThread.tsx
+@@ -5,7 +5,14 @@ import { memo, type ReactNode, useContext, useRef, useState } from "react";
+ import type { ArtifactOwner, WriteMethod } from "../../api/client";
+ import { issueAskThreadsQuery } from "../../api/queries";
+ import { holdReadThrough } from "../../api/read-bound";
+-import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
++import type {
++  Ask,
++  AskRead,
++  AskWithTrees,
++  Comment,
++  CommentWithTrees,
++  OpenAskOwner,
++} from "../../api/types";
+ import { dsGhostControl, OrderIcon } from "../../components/design-controls";
+ import { ARM_ON_PRESS } from "../../components/focus-place";
+ import { useHeldThroughAnswer } from "../../components/held-press";
+@@ -141,7 +148,14 @@ const AskReply = memo(function AskReply({
+   );
+ });
+ 
+-interface ReplyPress extends AskPress {
++type ReplyAsk = Pick<
++  AskWithTrees,
++  "artifact_id" | "id" | "issue_key" | "question" | "question_document" | "question_tree"
++> & {
++  readonly state: string;
++};
++
++interface ReplyPress extends AskPress<ReplyAsk> {
+   readonly inboxSend: boolean;
+   readonly questionWords: string;
+   readonly text: string;
+@@ -170,11 +184,11 @@ export function askUploadOwner(
+   return project === undefined ? undefined : { project };
+ }
+ 
+-export function takesReply(ask: Pick<Ask, "state">): boolean {
++export function takesReply(ask: Pick<ReplyAsk, "state">): boolean {
+   return ask.state !== "open";
+ }
+ 
+-export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
++export function useUnsentReply(ask: Pick<ReplyAsk, "id" | "state">): string {
+   const settled = takesReply(ask);
+   return useReplyDraftSelected(ask.id, (draft) =>
+     settled || !draft.writtenSettled || draft.text.trim() === "" ? "" : draft.text
+@@ -251,7 +265,7 @@ export function AskReplyComposer({
+   takeQuoteFocus,
+   uploadOwner,
+ }: {
+-  ask: Ask;
++  ask: ReplyAsk;
+   quoteKey?: MutationKey;
+   takeQuoteFocus?: () => boolean;
+   uploadOwner?: ArtifactOwner;
+diff --git a/packages/dispatch/web/src/features/inbox/DonePane.tsx b/packages/dispatch/web/src/features/inbox/DonePane.tsx
+index 60dbded03180a0888da085fa420d38c21834ec54..e9e5de69b33dfd89e75b856c1f6513db466a821d 100644
+--- a/packages/dispatch/web/src/features/inbox/DonePane.tsx
++++ b/packages/dispatch/web/src/features/inbox/DonePane.tsx
+@@ -8,6 +8,7 @@ import { CappedGroup } from "../../components/CappedGroup";
+ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+ import { Timestamp } from "../../components/list/age";
+ import { LabelPill, Pill } from "../../components/Pill";
++import { QueryError } from "../../components/QueryError";
+ import { textMutedOnCanvas } from "../../theme/classes";
+ import {
+   borderDefault,
+@@ -16,6 +17,7 @@ import {
+   textPrimaryOnCanvas,
+ } from "../../theme/shell-classes";
+ import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
++import { useProjectArtifact } from "../document/useProjectArtifact";
+ import { issuePriority } from "../issue/issue-priority";
+ import { MarkdownBody } from "../refs/MarkdownBody";
+ import { PostPreview } from "../refs/PostBody";
+@@ -25,6 +27,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
+ import { textSourceOf } from "../refs/text-references";
+ import { ThreadHead } from "../threads/ThreadHead";
+ import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
++import { AskReplyComposer, askUploadOwner, takesReply, UnsentReply, useUnsentReply } from "./AskThread";
+ import type { OwnedAsk } from "./ask-name";
+ import {
+   DoneActLine,
+@@ -329,10 +332,77 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
+   };
+ }
+ 
++function DoneReply({ entry }: { entry: MyAnswerRow }): ReactNode {
++  const issueKey = entry.owner.issue?.key ?? null;
++  const document = entry.owner.document;
++  const canReply = takesReply({ state: entry.ask_state });
++  const unsent = useUnsentReply({ id: entry.ask_id, state: entry.ask_state });
++  const artifact = useProjectArtifact(
++    canReply && issueKey === null && document !== undefined
++      ? { kind: "document", project: document.project, slug: document.slug }
++      : undefined
++  );
++  if (!canReply) return unsent === "" ? null : <UnsentReply className="mt-3" text={unsent} />;
++  if (issueKey === null && artifact.data === undefined) {
++    if (artifact.isError) {
++      return (
++        <QueryError
++          message="Could not load the reply’s document."
++          onRetry={() => void artifact.refetch()}
++          retrying={artifact.isFetching}
++        />
++      );
++    }
++    return artifact.isFetching ? <LoadingSkeleton label="Loading the reply’s document" /> : null;
++  }
++  const ask = {
++    artifact_id: artifact.data?.id ?? null,
++    id: entry.ask_id,
++    issue_key: issueKey,
++    question: entry.question,
++    question_document: entry.question_document,
++    question_tree: entry.question_tree,
++    state: entry.ask_state,
++  };
++  return (
++    <section aria-label="Replies" className={`mt-4 border-t pt-4 ${borderDefault}`}>
++      <AskReplyComposer ask={ask} uploadOwner={askUploadOwner(ask, document)} />
++    </section>
++  );
++}
++
++function AnsweredSummary({
++  answered,
++  dismissInHead,
++}: {
++  answered: AnsweredAsk;
++  dismissInHead: boolean;
++}): ReactNode {
++  const [newest] = answered.entries;
++  return (
++    <AnsweredFrame answered={answered} dismissInHead={dismissInHead}>
++      <MarkdownBody
++        taskComments={WHOLE_TEXT}
++        markdown={newest.question}
++        source={textSourceOf(
++          "ask",
++          answered.id,
++          newest.owner.issue?.key,
++          newest.question_document
++        )}
++        surface="answers-subject"
++        tree={newest.question_tree}
++        wholeText
++      />
++      <DoneActLine answered={answered} className="mt-3" />
++      <DoneReply entry={newest} key={answered.id} />
++    </AnsweredFrame>
++  );
++}
++
+ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
+   const view = useContext(DoneViewContext);
+   const keepPlace = useKeepPlaceOnChange(answered);
+-  const [newest] = answered.entries;
+   const record = <DoneRecord answered={answered} />;
+   const actions = <DoneActLine answered={answered} change={false} className="" />;
+   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
+@@ -358,17 +428,7 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
+                 {actions}
+               </>
+             ) : (
+-              <AnsweredFrame answered={answered} dismissInHead>
+-                <MarkdownBody
+-                  taskComments={WHOLE_TEXT}
+-                  markdown={newest.question}
+-                  source={textSourceOf("ask", answered.id, newest.owner.issue?.key, newest.question_document)}
+-                  surface="answers-subject"
+-                  tree={newest.question_tree}
+-                  wholeText
+-                />
+-                <DoneActLine answered={answered} className="mt-3" />
+-              </AnsweredFrame>
++              <AnsweredSummary answered={answered} dismissInHead />
+             )}
+           </div>
+           {record}
+@@ -378,16 +438,6 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
+   );
+ }
+ 
+-/**
+- * The drawer's card of an answered ask, which reads no column: the act line, Agree or why the
+- * answer cannot change; the ask's card in place, with its own Change answer, the card's one,
+- * which `r` presses and which keeps the row's place (`useKeepPlaceOnChange`) - or, while the
+- * reader has its thread dismissed and no press of Change answer is on for it, that thread as a
+- * thread's card draws it (`ThreadBody`), the ask's card in it; the record; and the card's
+- * controls: **Open**, the ask's own page, and with a dismissed thread the thread card's own
+- * three, Open, Mark read and Move to Inbox (`ThreadCardControls`). The card's head draws no
+- * second Move to Inbox, and the controls keep theirs while the ask's card cannot be read.
+- */
+ export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode {
+   const view = useContext(DoneViewContext);
+   const keepPlace = useKeepPlaceOnChange(answered);
+@@ -400,10 +450,16 @@ export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode
+       data-inbox-pane-body="answered"
+       onClickCapture={keepPlace}
+     >
+-      <DoneActLine answered={answered} change={false} className="" />
++      {thread !== undefined || changeOn ? (
++        <DoneActLine answered={answered} change={false} className="" />
++      ) : null}
+       {thread === undefined || changeOn ? (
+         <div data-answer-card={answered.id}>
+-          <DoneAskCard answered={answered} dismissInHead={false} />
++          {changeOn ? (
++            <DoneAskCard answered={answered} dismissInHead={false} />
++          ) : (
++            <AnsweredSummary answered={answered} dismissInHead={false} />
++          )}
+         </div>
+       ) : (
+         <ThreadBody askHead={answeredHead(answered, false)} quote thread={thread} />
+diff --git a/packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx b/packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx
+index 90290970b9ff8d1466ba6ff74c7d60414955a155..4f23e642e7d1e1cc4afdeec75458ca0aad10bc73 100644
+--- a/packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx
++++ b/packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx
+@@ -16,7 +16,7 @@ import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+ import { keepAnswerVisible, theAnswerKeeperMovedIt } from "./answer-place";
+ import { type InboxListRow, rowId, threadOwner } from "./list-row";
+ import { takeSectionPlacement } from "./pane-placement";
+-import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
++import { PhoneBackButton, PhoneShape, phoneControl, readingStripControl } from "./phone-controls";
+ import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+ import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
+ 
+@@ -162,11 +162,12 @@ export function PhoneReadingView({
+         };
+   const previous = step(steps.previous);
+   const next = step(steps.next);
++  const stepControl = selectionShown ? phoneControl : readingStripControl;
+   const itemControls = (
+     <>
+       <button
+         aria-label="Previous item"
+-        className={`${phoneControl}${selectionShown ? "" : " col-start-4"}`}
++        className={`${stepControl}${selectionShown ? "" : " col-start-4"}`}
+         data-inbox-previous=""
+         disabled={previous === undefined}
+         onClick={previous}
+@@ -176,7 +177,7 @@ export function PhoneReadingView({
+       </button>
+       <button
+         aria-label="Next item"
+-        className={`${phoneControl}${selectionShown ? "" : " col-start-5 justify-self-center"}`}
++        className={`${stepControl}${selectionShown ? "" : " col-start-5"}`}
+         data-inbox-next=""
+         disabled={next === undefined}
+         onClick={next}
+@@ -195,11 +196,11 @@ export function PhoneReadingView({
+     >
+       {!strip || selectionShown ? null : (
+         <div
+-          className={`pointer-events-none absolute inset-x-0 top-0 z-10 grid h-11 min-w-0 grid-cols-[2.25rem_minmax(0,1fr)_auto_auto_2.25rem] items-center transition-transform duration-200 pointer-coarse:grid-cols-[2.75rem_minmax(0,1fr)_auto_auto_2.75rem] [&>*]:pointer-events-auto ${onBack === undefined ? "[&>[data-inbox-reading-title]]:col-span-2" : ""} ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
++          className={`pointer-events-none absolute inset-x-0 top-0 z-10 grid h-11 min-w-0 grid-cols-[var(--strip-control-width)_minmax(0,1fr)_auto_repeat(2,var(--strip-control-width))] items-center [--strip-control-width:1.75rem] transition-transform duration-200 any-pointer-coarse:[--strip-control-width:2.75rem] [&>*]:pointer-events-auto ${onBack === undefined ? "[&>[data-inbox-reading-title]]:col-span-2" : ""} ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+           data-inbox-reading-bar=""
+           data-inbox-strip-hidden={stripHidden ? "" : undefined}
+         >
+-          {onBack === undefined ? null : <PhoneBackButton onBack={onBack} />}
++          {onBack === undefined ? null : <PhoneBackButton onBack={onBack} readingStrip />}
+           <ReadingViewTitle row={row} />
+           <span className="col-start-3 flex items-center gap-1" ref={setMark} />
+           {itemControls}
+diff --git a/packages/dispatch/web/src/features/inbox/ask-writes.ts b/packages/dispatch/web/src/features/inbox/ask-writes.ts
+index 2ecc75ba89873b83a7b0fe91104fce098be441ce..6f3b5c49e6eb0271e60b05203f51709a4f261666 100644
+--- a/packages/dispatch/web/src/features/inbox/ask-writes.ts
++++ b/packages/dispatch/web/src/features/inbox/ask-writes.ts
+@@ -25,11 +25,13 @@ import {
+ } from "../writes/useKeyedWrite";
+ import { useWrites, type Write, type WriteOutcome, type Writes } from "../writes/write-store";
+ 
+-export interface AskPress {
+-  readonly ask: Ask;
++export interface AskPress<TAsk extends Pick<Ask, "id"> = Ask> {
++  readonly ask: TAsk;
+ }
+ 
+-export function pressAsk({ ask }: AskPress): string {
++export type AskIdPress = AskPress<Pick<Ask, "id">>;
++
++export function pressAsk({ ask }: AskIdPress): string {
+   return ask.id;
+ }
+ 
+diff --git a/packages/dispatch/web/src/features/inbox/outstanding-answers.ts b/packages/dispatch/web/src/features/inbox/outstanding-answers.ts
+index 733c40521c6e7cfca5574c18955472b79509bf03..76526ee3be8094d18b116ea0cfe62522b18d1635 100644
+--- a/packages/dispatch/web/src/features/inbox/outstanding-answers.ts
++++ b/packages/dispatch/web/src/features/inbox/outstanding-answers.ts
+@@ -26,7 +26,7 @@ import {
+ } from "../writes/useKeyedWrite";
+ import type { Write } from "../writes/write-store";
+ import {
+-  type AskPress,
++  type AskIdPress,
+   type AskRetryRefusals,
+   NO_INBOX,
+   pressAsk,
+@@ -43,7 +43,7 @@ interface AnswerAttempt {
+   readonly focus: WritePress;
+ }
+ 
+-export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
++export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskIdPress> {
+   readonly drawnFor?: string;
+   readonly scope?: string;
+   readonly label: (variables: TVariables) => string;
+@@ -82,7 +82,7 @@ export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
+   readonly variables: TVariables | undefined;
+ }
+ 
+-function outstandingAnswerWrite<TData, TVariables extends AskPress>(
++function outstandingAnswerWrite<TData, TVariables extends AskIdPress>(
+   queryClient: QueryClient,
+   surfaceOf: (press: TVariables) => OutstandingAnswerWriteOptions<TData, TVariables>
+ ): KeyedWriteOptions<TData, TVariables, AnswerAttempt> {
+@@ -136,10 +136,10 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
+   };
+ }
+ 
+-export type PressSurface = RefObject<OutstandingAnswerWriteOptions<unknown, AskPress>>;
++export type PressSurface = RefObject<OutstandingAnswerWriteOptions<unknown, AskIdPress>>;
+ 
+ export type OutstandingAnswerShown = Omit<
+-  OutstandingAnswerWrite<AskPress>,
++  OutstandingAnswerWrite<AskIdPress>,
+   "mutate" | "reset" | "retry" | keyof SubjectWrites
+ > & {
+   readonly scope: string | undefined;
+@@ -155,15 +155,15 @@ export interface OutstandingAnswerWrites {
+   readonly retries: AskRetryRefusals;
+   readonly pressedBy: (askId: string, surface: PressSurface) => boolean;
+   readonly pressOf: (askId: string) => WritePress;
+-  readonly press: (press: AskPress, surface: PressSurface) => void;
++  readonly press: (press: AskIdPress, surface: PressSurface) => void;
+   readonly retry: (askId: string, surface: PressSurface) => void;
+ }
+ 
+ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
+   const queryClient = useQueryClient();
+-  const [made] = useState(() => new WeakMap<AskPress, PressSurface>());
++  const [made] = useState(() => new WeakMap<AskIdPress, PressSurface>());
+   const [drawn] = useState(() => new Map<string, Set<PressSurface>>());
+-  const surfaceOf = (press: AskPress): OutstandingAnswerWriteOptions<unknown, AskPress> => {
++  const surfaceOf = (press: AskIdPress): OutstandingAnswerWriteOptions<unknown, AskIdPress> => {
+     const maker = made.get(press);
+     if (maker === undefined) {
+       throw new Error("An ask write was pressed with no surface to write it");
+@@ -230,7 +230,7 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
+           ? null
+           : entry.madeUnder;
+       },
+-      press: (press: AskPress, surface: PressSurface) => {
++      press: (press: AskIdPress, surface: PressSurface) => {
+         made.set(press, surface);
+         writes.press(press);
+       },
+@@ -266,7 +266,7 @@ export function useAsksTakenOut(): AskTakenOut {
+     },
+     select: ({ state }): TakenOutPress | undefined => {
+       const before = (state.context as AnswerAttempt | undefined)?.before;
+-      const press = state.variables as KeyedPress<AskPress> | undefined;
++      const press = state.variables as KeyedPress<AskIdPress> | undefined;
+       if (before === undefined || press === undefined) return undefined;
+       return {
+         askId: press.variables.ask.id,
+@@ -304,7 +304,7 @@ export const AskClarificationWritesContext = createContext<OutstandingAnswerWrit
+ 
+ export const AskReplyWritesContext = createContext<OutstandingAnswerWrites | undefined>(undefined);
+ 
+-export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
++export function useOwnAnswerWrite<TData, TVariables extends AskIdPress>(
+   options: OutstandingAnswerWriteOptions<TData, TVariables>
+ ): OutstandingAnswerWrite<TVariables> {
+   return useKeyedWrite({
+@@ -315,12 +315,12 @@ export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
+   });
+ }
+ 
+-export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
++export function useInboxAnswerWrite<TData, TVariables extends AskIdPress>(
+   inbox: OutstandingAnswerWrites | undefined,
+   askId: string,
+   options: OutstandingAnswerWriteOptions<TData, TVariables>
+ ): OutstandingAnswerWrite<TVariables> | undefined {
+-  const erased = options as unknown as OutstandingAnswerWriteOptions<unknown, AskPress>;
++  const erased = options as unknown as OutstandingAnswerWriteOptions<unknown, AskIdPress>;
+   const surface = useRef(erased);
+   useLayoutEffect(() => {
+     surface.current = erased;
+@@ -349,7 +349,7 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
+   };
+ }
+ 
+-export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>(
++export function useOutstandingAnswerWrite<TData, TVariables extends AskIdPress>(
+   context: Context<OutstandingAnswerWrites | undefined>,
+   askId: string,
+   options: OutstandingAnswerWriteOptions<TData, TVariables>
+diff --git a/packages/dispatch/web/src/features/inbox/own-send-landing.ts b/packages/dispatch/web/src/features/inbox/own-send-landing.ts
+index 3043bb5b8f67ecce64c8342488bc6f2592189d99..7711da0c2312bfaf48724016a194912cc739c154 100644
+--- a/packages/dispatch/web/src/features/inbox/own-send-landing.ts
++++ b/packages/dispatch/web/src/features/inbox/own-send-landing.ts
+@@ -22,7 +22,7 @@ import {
+ import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
+ import { takesText } from "../shell/keymap";
+ import { answerFormOf } from "./answer-form-element";
+-import { type AskPress, useInboxWrites } from "./ask-writes";
++import { type AskIdPress, useInboxWrites } from "./ask-writes";
+ import {
+   INBOX_PANE_SELECTOR,
+   INBOX_THREAD_SEND,
+@@ -43,10 +43,10 @@ import type { PlacedRow } from "./selection-place";
+ 
+ interface InboxOwnSend {
+   readonly canLand: (form: HTMLFormElement) => boolean;
+-  readonly settling: (press: AskPress) => boolean;
+-  readonly onAskSendStart: (press: AskPress, takesRow: boolean) => void;
+-  readonly onAskSendRefused: (press: AskPress) => void;
+-  readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
++  readonly settling: (press: AskIdPress) => boolean;
++  readonly onAskSendStart: (press: AskIdPress, takesRow: boolean) => void;
++  readonly onAskSendRefused: (press: AskIdPress) => void;
++  readonly onAskSendLanded: (press: AskIdPress, readBack: Promise<void>) => void;
+   readonly composerHold: (thread: string) => WritePress | undefined;
+   readonly viewStop: () => HTMLElement | null;
+ }
+@@ -100,7 +100,7 @@ export function useInboxSendHold(
+ 
+ interface AskSendMark {
+   readonly id: string;
+-  readonly press: AskPress | undefined;
++  readonly press: AskIdPress | undefined;
+   readonly through: number;
+ }
+ 
+@@ -175,7 +175,7 @@ export function useInboxOwnSend({
+     useInboxWrites(AskClarificationWritesContext),
+     useInboxWrites(AskReplyWritesContext),
+   ];
+-  const markAsk = (id: string, press?: AskPress): AskSendMark => {
++  const markAsk = (id: string, press?: AskIdPress): AskSendMark => {
+     let through = 0;
+     for (const writes of askWrites) through = Math.max(through, writes.of(id).order ?? 0);
+     return { id, press, through };
+@@ -239,7 +239,7 @@ export function useInboxOwnSend({
+     return mark !== undefined && (mark.settledAt === undefined || !readsAdopted);
+   };
+ 
+-  const onAskSendStart = (press: AskPress, takesRow: boolean) => {
++  const onAskSendStart = (press: AskIdPress, takesRow: boolean) => {
+     const { id } = press.ask;
+     refusedHere.current.delete(id);
+     refusedHere.current.delete(askReplyRow(id));
+@@ -274,7 +274,7 @@ export function useInboxOwnSend({
+     }
+   };
+   const endAskSend = (
+-    press: AskPress,
++    press: AskIdPress,
+     settle: (row: string, pending: { ask: AskSendMark; takesRow: boolean }) => void
+   ) => {
+     const pending = pendingAsks.current.get(press.ask.id);
+@@ -286,9 +286,9 @@ export function useInboxOwnSend({
+     }
+     release();
+   };
+-  const onAskSendRefused = (press: AskPress) =>
++  const onAskSendRefused = (press: AskIdPress) =>
+     endAskSend(press, (row) => refusedHere.current.add(row));
+-  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
++  const onAskSendLanded = (press: AskIdPress, readBack: Promise<void>) =>
+     endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
+ 
+   useHeldSendOutcomes((outcome) => {
+diff --git a/packages/dispatch/web/src/features/inbox/phone-controls.tsx b/packages/dispatch/web/src/features/inbox/phone-controls.tsx
+index 228ce8008a52075e4ec881a7888912d955eafed7..61ea35e69d4340a957c2340a62c6aca11f7def89 100644
+--- a/packages/dispatch/web/src/features/inbox/phone-controls.tsx
++++ b/packages/dispatch/web/src/features/inbox/phone-controls.tsx
+@@ -2,7 +2,9 @@ import type { ReactNode } from "react";
+ 
+ import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
+ 
+-export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-xl outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
++const phoneButton = `inline-flex shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
++export const phoneControl = `size-11 text-xl ${phoneButton}`;
++export const readingStripControl = `ds-control size-7 justify-self-center text-base pointer-coarse:size-9 ${phoneButton}`;
+ 
+ const PHONE_SHAPES = {
+   back: "M13.5 8h-11M6.5 4 2.5 8l4 4",
+@@ -31,11 +33,17 @@ export function PhoneShape({ shape }: { shape: keyof typeof PHONE_SHAPES }): Rea
+   );
+ }
+ 
+-export function PhoneBackButton({ onBack }: { onBack: () => void }): ReactNode {
++export function PhoneBackButton({
++  onBack,
++  readingStrip = false,
++}: {
++  onBack: () => void;
++  readingStrip?: boolean;
++}): ReactNode {
+   return (
+     <button
+       aria-label="Back to the Inbox list"
+-      className={phoneControl}
++      className={readingStrip ? readingStripControl : phoneControl}
+       data-inbox-back=""
+       onClick={onBack}
+       type="button"
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx b/packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx
+index 2cf00218894491a85d1e7308a7a233c22f2cc178..49475a937ef6a8d2c74b26df3c1dbe862d2452c8 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx
+@@ -1217,6 +1217,7 @@ test("an open question's option is reached by f and picked by Enter", async () =
+       askId: "ask-1",
+       multiple: false,
+       nodeId: "ask-1",
++      opened: true,
+       selected: [label],
+     })
+   );
+@@ -7785,6 +7786,7 @@ test("r and a on the focused row set the page's writer", async () => {
+       askId: "ask-1",
+       multiple: false,
+       nodeId: "ask-1",
++      opened: true,
+       selected: [],
+     })
+   );
+diff --git a/packages/dispatch/web/src/features/refs/routes.ts b/packages/dispatch/web/src/features/refs/routes.ts
+index 29664909b51065402cf81f5ff0fa960afb505cee..ad4e46003dd67edb5b080c6661a563b05078a901 100644
+--- a/packages/dispatch/web/src/features/refs/routes.ts
++++ b/packages/dispatch/web/src/features/refs/routes.ts
+@@ -324,7 +324,7 @@ function pageRoutes(
+   if (route.kind === "dashboard") {
+     return undefined;
+   }
+-  if (route.kind === "threads") {
++  if (route.kind === "threads" || route.kind === "graph") {
+     return undefined;
+   }
+   if ("slug" in route && !artifactSlugOnlyPattern.test(route.slug)) {
+@@ -389,7 +389,7 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
+   if (route.kind === "dashboard") {
+     return issue;
+   }
+-  if (route.kind === "threads") {
++  if (route.kind === "threads" || route.kind === "graph") {
+     return issue;
+   }
+   if (route.kind === "artifact") {
+@@ -578,7 +578,8 @@ export function shortForm(route: DispatchReferenceRoute): string {
+     case "dashboard":
+       return `${route.key} dashboard`;
+     case "threads":
+-      return `${route.key} threads`;
++    case "graph":
++      return `${route.key} ${route.kind}`;
+     case "artifact":
+       return `${route.key} ${route.slug}${block}`;
+     case "ask":
+diff --git a/packages/dispatch/web/src/features/shell/DeploymentResilience.tsx b/packages/dispatch/web/src/features/shell/DeploymentResilience.tsx
+index c317b5e098a854f15738fd154f4af8496c2b3ec1..049a498acfc2e8313116bcaa8ffad38fc8c5a958 100644
+--- a/packages/dispatch/web/src/features/shell/DeploymentResilience.tsx
++++ b/packages/dispatch/web/src/features/shell/DeploymentResilience.tsx
+@@ -28,22 +28,6 @@ const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
+ const VERSION_CHECK_INTERVAL_MS = 60_000;
+ const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
+ 
+-interface NavigateEvent extends Event {
+-  readonly destination: { readonly sameDocument: boolean; readonly url: string };
+-  readonly downloadRequest: string | null;
+-}
+-
+-interface Navigation {
+-  addEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
+-  removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
+-}
+-
+-declare global {
+-  interface Window {
+-    readonly navigation?: Navigation;
+-  }
+-}
+-
+ async function deploymentChanged(): Promise<boolean> {
+   const running = runningBuild();
+   const read = beginRead(DASHBOARD_BUILDS_PATH);
+diff --git a/packages/dispatch/web/src/features/shell/useQueriesOnScreen.ts b/packages/dispatch/web/src/features/shell/useQueriesOnScreen.ts
+index 1081c0b5e2afcc82d84221c1bc52c8f97c14f6ef..fa0e1880a653c8e2676027d8a39c80ccb039f906 100644
+--- a/packages/dispatch/web/src/features/shell/useQueriesOnScreen.ts
++++ b/packages/dispatch/web/src/features/shell/useQueriesOnScreen.ts
+@@ -5,23 +5,26 @@ const NEAR_MARGIN = "400px 0px";
+ 
+ type NearListener = (near: boolean) => void;
+ 
+-let shared:
+-  | {
+-      readonly listeners: Map<Element, NearListener>;
+-      readonly observer: IntersectionObserver;
+-    }
+-  | undefined;
++const observers = new Map<
++  string,
++  {
++    readonly listeners: Map<Element, NearListener>;
++    readonly observer: IntersectionObserver;
++  }
++>();
+ 
+-function watch(element: Element, listener: NearListener): () => void {
++function watch(element: Element, listener: NearListener, rootMargin: string): () => void {
++  let shared = observers.get(rootMargin);
+   if (!(shared?.observer instanceof IntersectionObserver)) {
+     const listeners = new Map<Element, NearListener>();
+     const observer = new IntersectionObserver(
+       (entries) => {
+         for (const entry of entries) listeners.get(entry.target)?.(entry.isIntersecting);
+       },
+-      { rootMargin: NEAR_MARGIN }
++      { rootMargin }
+     );
+     shared = { listeners, observer };
++    observers.set(rootMargin, shared);
+   }
+   const { listeners, observer } = shared;
+   listeners.set(element, listener);
+@@ -31,7 +34,7 @@ function watch(element: Element, listener: NearListener): () => void {
+     listeners.delete(element);
+     if (listeners.size === 0) {
+       observer.disconnect();
+-      if (shared?.observer === observer) shared = undefined;
++      if (observers.get(rootMargin)?.observer === observer) observers.delete(rootMargin);
+     }
+   };
+ }
+@@ -90,26 +93,33 @@ function report(
+ }
+ 
+ export function useQueriesOnScreen(
+-  queryKeys: readonly QueryKey[]
++  queryKeys: readonly QueryKey[],
++  visibleOnly = false
+ ): readonly [onScreen: boolean, ref: OnScreenRef] {
+   const queryClient = useQueryClient();
+   const [onScreen, setOnScreen] = useState(
+-    () => typeof IntersectionObserver === "undefined" || document.visibilityState !== "hidden"
++    () =>
++      typeof IntersectionObserver === "undefined" ||
++      (!visibleOnly && document.visibilityState !== "hidden")
+   );
+   const [near] = useState(() => new Map<Element, boolean>());
+   const ref = useCallback(
+     (element: Element | null) => {
+       if (element === null || typeof IntersectionObserver === "undefined") return undefined;
+-      const unwatch = watch(element, (isNear) => {
+-        near.set(element, isNear);
+-        setOnScreen(anyNear(near));
+-      });
++      const unwatch = watch(
++        element,
++        (isNear) => {
++          near.set(element, isNear);
++          setOnScreen(anyNear(near));
++        },
++        visibleOnly ? "0px" : NEAR_MARGIN
++      );
+       return () => {
+         unwatch();
+         if (near.delete(element) && near.size > 0) setOnScreen(anyNear(near));
+       };
+     },
+-    [near]
++    [near, visibleOnly]
+   );
+   const keysHash = hashKey(queryKeys);
+   useEffect(() => report(queryClient, queryKeys, onScreen), [keysHash, onScreen, queryClient]);
+diff --git a/packages/dispatch/web/src/features/writes/KeptWrites.test.tsx b/packages/dispatch/web/src/features/writes/KeptWrites.test.tsx
+index 68ebb93c28be3c0d9aaeb9a72c9e8c62fda55328..59f65d6136231b066d692556dc993f930e97e830 100644
+--- a/packages/dispatch/web/src/features/writes/KeptWrites.test.tsx
++++ b/packages/dispatch/web/src/features/writes/KeptWrites.test.tsx
+@@ -252,7 +252,8 @@ test("Discard pressed with the pointer on the sign-in page's kept list moves no
+     const row = kept.querySelector(`[data-kept-write="${first}"]`) as HTMLElement;
+     const discard = within(row).getByRole("button", { name: "Discard" });
+     const matches = discard.matches.bind(discard);
+-    spyOn(discard, "matches").mockImplementation(
++    const target: { matches(selector: string): boolean } = discard;
++    spyOn(target, "matches").mockImplementation(
+       (selectors: string) => selectors !== ":focus-visible" && matches(selectors)
+     );
+ 
+diff --git a/packages/proof-editor/src/transport.ts b/packages/proof-editor/src/transport.ts
+index 6cc1ef6cfdabc6926c89553d69beb4600b393051..9ef7d9a207ae546ccae4cf5a32710377fe1d5018 100644
+--- a/packages/proof-editor/src/transport.ts
++++ b/packages/proof-editor/src/transport.ts
+@@ -140,6 +140,9 @@ export function createDocumentConnection({
+   let provider: HocuspocusProvider;
+   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
+   let readmitOnAnswer: WebSocket | undefined;
++  function hasOrdinaryBuffer(bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> {
++    return bytes.buffer instanceof ArrayBuffer;
++  }
+   const WebSocketPolyfill = class extends globalThis.WebSocket {
+     constructor(socketUrl: string, protocols?: string | string[]) {
+       super(socketUrl, protocols);
+@@ -166,8 +169,9 @@ export function createDocumentConnection({
+       if (outgoing === undefined) {
+         return;
+       }
+-      super.send(outgoing);
+-      sync?.frameWritten(outgoing);
++      const frame = hasOrdinaryBuffer(outgoing) ? outgoing : new Uint8Array(outgoing);
++      super.send(frame);
++      sync?.frameWritten(frame);
+     }
+   };
+   const websocket = new HocuspocusProviderWebsocket({
