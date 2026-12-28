@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The event store's `events.issue_timeline_freshness_scoped(project, issue)` tells a reader whether
+  each issue's stored timeline is current: when it was computed (`computed_at`), when the issue last
+  changed (`changed_at`), `stale` by the timeline refresh's own rule, and how far the refresh has got
+  (`refresh_mark_at`). An issue the refresh passed over, whose timeline otherwise reads as current,
+  shows `stale` 1. It reads one project, or one issue, of the projects marked public, by key:
+  `events.timeline_changes` gains the projection `newest_by_issue`. Migration
+  `20261225160000_timeline_freshness` makes both.
+time: 2026-12-25T16:00:00Z
+custom:
+    Issue: INFRA-979
