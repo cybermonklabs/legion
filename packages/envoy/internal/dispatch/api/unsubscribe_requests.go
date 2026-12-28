@@ -84,9 +84,7 @@ func unsubscribeRequests(ctx context.Context, q queryer, column string, value an
 	return requests, nil
 }
 
-func (s *server) withUnsubscribeRequests(
-	ctx context.Context, own owner, subscribers []subscriber, registered map[string]envoy.Session,
-) ([]subscriber, error) {
+func (s *server) withUnsubscribeRequests(ctx context.Context, own owner, subscribers []subscriber) ([]subscriber, error) {
 	column, value, err := subscriptionOwnerColumn(own)
 	if err != nil {
 		return nil, err
@@ -102,7 +100,7 @@ func (s *server) withUnsubscribeRequests(
 	requested := make(map[string][]string)
 	for _, request := range requests {
 		if request.Open {
-			requested[request.SessionID] = mergeTopics(requested[request.SessionID], request.Topics)
+			requested[request.SessionID] = mergedTopics(requested[request.SessionID], request.Topics)
 		}
 	}
 	for index := range subscribers {
@@ -112,15 +110,19 @@ func (s *server) withUnsubscribeRequests(
 			delete(requested, row.SessionID)
 		}
 	}
-	added := make(map[string]envoy.Session, len(requested))
-	var unregistered []string
-	for sessionID := range requested {
-		if session, found := registered[sessionID]; found {
-			added[sessionID] = session
-		} else {
-			unregistered = append(unregistered, sessionID)
-		}
+	unlisted := slices.Sorted(maps.Keys(requested))
+	registered, err := s.deps.Envoy.SessionsByID(ctx, unlisted)
+	if err != nil {
+		return nil, err
 	}
+	added := make(map[string]envoy.Session, len(unlisted))
+	for _, session := range registered {
+		added[session.SessionID] = session
+	}
+	unregistered := slices.DeleteFunc(unlisted, func(sessionID string) bool {
+		_, found := added[sessionID]
+		return found
+	})
 	known, err := s.resolveBroadcastSessions(ctx, unregistered)
 	if err != nil {
 		return nil, err

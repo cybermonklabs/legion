@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/routing dispatch://INFRA-7347
 package api
 
 import (
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -51,22 +49,13 @@ func documentSubscriberBase(project, slug string) string {
 
 const subscriberSubjectSuffix = ".marker"
 
-func topicMatchesSubject(topic, subject string) bool {
-	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
-}
-
-func matchingTopics(topics []string, bases ...string) []string {
-	candidates := make([]string, len(bases))
-	for index, base := range bases {
-		candidates[index] = base + subscriberSubjectSuffix
-	}
-	matched := make([]string, 0, len(topics))
-	for _, topic := range topics {
-		if slices.ContainsFunc(candidates, func(candidate string) bool { return topicMatchesSubject(topic, candidate) }) {
-			matched = append(matched, topic)
+func mergedTopics(topics, more []string) []string {
+	for _, topic := range more {
+		if !slices.Contains(topics, topic) {
+			topics = append(topics, topic)
 		}
 	}
-	return matched
+	return topics
 }
 
 func exactTopics(topics []string, bases ...string) []string {
@@ -182,11 +171,11 @@ func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 }
 
 func (s *server) ownerSubscribers(w http.ResponseWriter, r *http.Request, own owner, bases ...string) ([]subscriber, bool) {
-	listed, registered, ok := s.subscribersOf(w, r, bases...)
+	listed, ok := s.subscribersOf(w, r, bases...)
 	if !ok {
 		return nil, false
 	}
-	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed, registered)
+	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed)
 	if err != nil {
 		s.writeEnvoyError(w, r, err)
 		return nil, false
@@ -208,30 +197,21 @@ func (row *subscriber) describe(session envoy.Session) {
 	row.LastSeen = session.LastSeen
 }
 
-func mergeTopics(topics, more []string) []string {
-	for _, topic := range more {
-		if !slices.Contains(topics, topic) {
-			topics = append(topics, topic)
-		}
-	}
-	return topics
-}
-
-func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, map[string]envoy.Session, bool) {
+func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, nil, false
+		return nil, false
 	}
 	interests := make(map[string]listenerwire.InterestRow)
 	for _, base := range bases {
 		rows, err := s.deps.Envoy.ListInterests(r.Context(), base+subscriberSubjectSuffix)
 		if err != nil {
 			s.writeEnvoyError(w, r, err)
-			return nil, nil, false
+			return nil, false
 		}
 		for _, interest := range rows {
 			if previous, found := interests[interest.SessionID]; found {
-				previous.Topics = mergeTopics(previous.Topics, interest.Topics)
+				previous.Topics = mergedTopics(previous.Topics, interest.Topics)
 				previous.LastSeen = max(previous.LastSeen, interest.LastSeen)
 				previous.UpdatedAt = max(previous.UpdatedAt, interest.UpdatedAt)
 				interests[interest.SessionID] = previous
@@ -240,37 +220,41 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			}
 		}
 	}
-	sessions, err := s.deps.Envoy.Sessions(r.Context())
+	ids := make([]string, 0, len(interests))
+	for id, interest := range interests {
+		if len(interest.Topics) > 0 {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	sessions, err := s.deps.Envoy.SessionsByID(r.Context(), ids)
 	if err != nil {
 		s.writeEnvoyError(w, r, err)
-		return nil, nil, false
+		return nil, false
 	}
 	registered := make(map[string]envoy.Session, len(sessions))
 	for _, session := range sessions {
 		registered[session.SessionID] = session
 	}
 
-	result := make([]subscriber, 0, len(interests))
-	for _, interest := range interests {
-		matched := matchingTopics(interest.Topics, bases...)
-		if len(matched) == 0 {
-			continue
-		}
-		entry := subscriber{SessionID: interest.SessionID, Topics: matched, LastSeen: interest.UpdatedAt}
+	result := make([]subscriber, 0, len(ids))
+	for _, id := range ids {
+		interest := interests[id]
+		entry := subscriber{SessionID: id, Topics: interest.Topics, LastSeen: interest.UpdatedAt}
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		if exact := exactTopics(matched, bases...); len(exact) > 0 {
+		if exact := exactTopics(interest.Topics, bases...); len(exact) > 0 {
 			entry.Removable = true
 		} else {
-			entry.Via = matched[0]
+			entry.Via = interest.Topics[0]
 		}
-		if session, ok := registered[interest.SessionID]; ok {
+		if session, ok := registered[id]; ok {
 			entry.describe(session)
 		}
 		result = append(result, entry)
 	}
-	return result, registered, true
+	return result, true
 }
 
 func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
@@ -386,20 +370,27 @@ func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...st
 	if s.deps.Envoy == nil {
 		return nil, errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
-	interest, err := s.deps.Envoy.Interest(ctx, sessionID)
-	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
-		return nil, err
+	var matched []string
+	for _, base := range bases {
+		interest, err := s.deps.Envoy.Interest(ctx, sessionID, base+subscriberSubjectSuffix)
+		if errors.Is(err, envoy.ErrNotFound) {
+			return nil, errorf(apicode.SubscriberNotFound, "session is not subscribed")
+		}
+		if err != nil {
+			return nil, err
+		}
+		matched = mergedTopics(matched, interest.Topics)
 	}
-	matched := matchingTopics(interest.Topics, bases...)
 	if len(matched) == 0 {
 		return nil, errorf(apicode.SubscriberNotFound, "session is not subscribed")
 	}
+	slices.Sort(matched)
 	exact := exactTopics(matched, bases...)
 	if len(exact) == 0 {
 		return nil, errorf(apicode.NotRemovable,
 			"session is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])
 	}
-	return mergeTopics(nil, exact), nil
+	return exact, nil
 }
 
 func namesNoTopicToRemove(err error) bool {
@@ -437,7 +428,7 @@ func (s *server) recordUnsubscribeRequest(
 	topics := slices.Clone(listed)
 	for _, request := range requests {
 		if request.Open && request.SessionID == sessionID {
-			topics, refusal = mergeTopics(topics, request.Topics), nil
+			topics, refusal = mergedTopics(topics, request.Topics), nil
 		}
 	}
 	if refusal != nil {
