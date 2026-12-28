@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -191,6 +192,89 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestASearchOfOneProjectAtACutSortsWhereMainSorts: where the statement that tested every post
+// first sorts all the texts of a project by their distance, so does today's, in the ask and the
+// message arm, with each filter. The other way, the walk of the vector index, is approximate and
+// can miss a text. Postgres takes it over the sort once the estimated cost of the test of one text
+// is so large that the two look alike, so the planner is told of a hundred thousand issues: a test
+// that reads the issues of a whole project for each text then costs that much.
+func TestASearchOfOneProjectAtACutSortsWhereMainSorts(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	database, cut := built.database, built.cut
+	bind := func(sql string) string {
+		t.Helper()
+		bound, err := asof.Bind(sql, cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bound
+	}
+	at := store.TextVersions{Cut: cut.Time()}
+	status, since := cutReadsFilters(t, database, built.project, cut)
+	if _, err := database.Pool.Exec(t.Context(), `select pg_restore_relation_stats('schemaname', 'public', 'relname', 'issues',
+		'relpages', greatest(pg_relation_size('public.issues') / current_setting('block_size')::bigint, 1)::integer,
+		'reltuples', 100000::real, 'relallvisible', 0::integer)`); err != nil {
+		t.Fatalf("tell the planner of 100,000 issues: %v", err)
+	}
+	var author string
+	if err := database.Pool.QueryRow(t.Context(), `select m.author->>'id' from messages m join issues i on i.key = m.issue_key
+		where i.project_key = $1 group by 1 order by count(*) desc, 1 limit 1`, built.project).Scan(&author); err != nil {
+		t.Fatalf("read who wrote the most messages of %s: %v", built.project, err)
+	}
+	for _, filter := range []struct {
+		name string
+		set  func(*searchParameters)
+	}{
+		{"no filter", func(*searchParameters) {}},
+		{"one author", func(p *searchParameters) { p.author = author }},
+		{"one status", func(p *searchParameters) { p.status = status }},
+		{"changed since", func(p *searchParameters) { p.since = &since }},
+	} {
+		parameters := searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		filter.set(&parameters)
+		ranks := parameters.ranksFirstAtACut()
+		args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
+		head := searchWalksAtTheCut(t, database, explaintest.Statement{SQL: bind(searchAsOfMeaningScopedQuery(at, ranks, 0)), Args: args})
+		main := searchWalksAtTheCut(t, database, explaintest.Statement{SQL: bind(cutMainMeaningQuery(at, ranks, meaningOneProject)), Args: args})
+		for _, kind := range []string{"ask", "message"} {
+			t.Logf("%s, the %s arm: main walks %q, the head %q", filter.name, kind, main[kind], head[kind])
+			if main[kind] != "" {
+				t.Errorf("%s: main's %s arm walks %s and does not sort, so this case shows nothing of the sort", filter.name, kind, main[kind])
+			}
+			if head[kind] != main[kind] {
+				t.Errorf("%s: the %s arm walks %s, where main's statement sorts every text of the project", filter.name, kind, head[kind])
+			}
+		}
+	}
+}
+
+func searchWalksAtTheCut(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]string {
+	t.Helper()
+	plan := explainSearch(t, database, statement, searchMeaningScan, "costs", "search at the cut", 1)
+	tree, catalog := newSearchPlanTree(t, plan), newPlanIndexCatalog(database)
+	arms, found := tree.meaningArms(t, catalog)
+	if !found {
+		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, plan))
+	}
+	walks := map[string]string{}
+	for _, kind := range []string{"ask", "message"} {
+		for _, at := range arms[searchMeaningArmKinds[kind]] {
+			if node := tree.nodes[at]; node.Relation == "embeddings" {
+				walks[kind] = ""
+				if strings.HasPrefix(node.Index, "embeddings_cosine") {
+					walks[kind] = node.Index
+				}
+			}
+		}
+		if _, read := walks[kind]; !read {
+			t.Fatalf("the %s arm's plan reads no text:\n%s", kind, explaintest.Outline(t, plan))
+		}
+	}
+	return walks
 }
 
 func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *statementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) rowsRead {

@@ -1702,16 +1702,17 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	t.Helper()
 	at := cut.Literal()
 	planted := search.live
-	for _, of := range []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}} {
-		filters := searchAsOfPostFilters(of.table, at)
-		if count := strings.Count(planted.SQL, filters); count != 1 {
-			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
-				label, count, of.kind)
+	for _, of := range []struct{ kind, table, post string }{{"ask", "asks", "k"}, {"message", "messages", "m"}} {
+		for _, filters := range []string{searchAsOfPostFilters(of.post, at), searchAsOfEntryWrittenSince(of.table)} {
+			if count := strings.Count(planted.SQL, filters); count != 1 {
+				t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
+					label, count, of.kind, filters)
+			}
+			planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 		}
-		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
-		return "took the status and updated_since filters out of the " + kind + " arm's held"
+		return "took the status and updated_since filters out of the " + kind + " arm"
 	})
 }
 
