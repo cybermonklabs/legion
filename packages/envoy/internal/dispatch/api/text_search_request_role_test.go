@@ -279,8 +279,8 @@ func TestARelatedCheckCountsItsWordsWithinItsAllowanceBehindAFullQueue(t *testin
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), `insert into search_term_queue (kind, item_id, issue_key, old_search, project_key)
-			select 'comment', gen_random_uuid(), 'HOME-2', (select to_tsvector('english', string_agg('filler' || (n * 7 + w * 13) % 5000, ' ')) from generate_series(1, 80) w), 'HOME'
+		_, err := tx.Exec(t.Context(), `insert into search_term_queue (kind, item_id, issue_key, old_search)
+			select 'comment', gen_random_uuid(), 'HOME-2', (select to_tsvector('english', string_agg('filler' || (n * 7 + w * 13) % 5000, ' ')) from generate_series(1, 80) w)
 			from generate_series(1, $1::integer) n`, queued)
 		return err
 	}); err != nil {

@@ -255,7 +255,8 @@ func (world *compatibilityWorld) requireFixtureBehavior(t *testing.T, private, s
 		sent = compatibilitySessionRequest(t, route, sent, sent.As)
 	}
 	world.requireRestrictedViewer(t, route, sent, projects, private, sessions)
-	response := world.server.serve(t, world.tour.request(t, route, sent, ""))
+	// Watched, since a family whose every route refuses a limited member runs no other statement for one.
+	response := world.serve(t, route, sent)
 	if response.Code != http.StatusOK {
 		t.Fatalf("the admitted restricted write answers %d %s, want 200", response.Code, response.Body)
 	}
@@ -1041,6 +1042,9 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								compatibilityRequirePremortemInputs(t, world.tour, route)
 								if phase.oldRows && caller != "restricted-member" {
 									storetest.TakeKeysAway(t, world.tour.database)
+									if fixture := world.tour.compatibilityPremortem; fixture != nil {
+										fixture.keep(t, world.tour)
+									}
 								}
 								answers[index] = world.serve(t, route, sent)
 								world.server.awaitWork(t)

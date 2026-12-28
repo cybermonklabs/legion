@@ -1589,28 +1589,37 @@ func TestApprovalFollowerMembershipUsesTheLatestAdditionAfterRemoval(t *testing.
 func TestFollowerEventsProjectRecordedAttributionWithoutAskLookup(t *testing.T) {
 	t.Parallel()
 	private := model.Actor{Kind: "session", ID: "private-follower", Project: new("PRIV"), Owner: new("private-owner")}
+	daemon := model.Actor{Kind: "session", ID: "legion-daemon:PRIV"}
 	unplaced := model.Actor{Kind: "session", ID: "unplaced-follower"}
-	user := model.Actor{Kind: "user", ID: "person", Act: &model.ActorAct{Session: "legion-daemon:PRIV"}}
+	user := model.Actor{Kind: "user", ID: "person", Act: &model.ActorAct{Session: daemon.ID}}
+	toOutsider := func(actor model.Actor) model.Actor {
+		switch actor.ID {
+		case private.ID, daemon.ID:
+			return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+		case user.ID:
+			return model.Actor{Kind: "user", ID: user.ID, Act: &model.ActorAct{Session: contracts.DispatchHiddenWorkflowActorID}}
+		}
+		return actor
+	}
 	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed"} {
 		t.Run(eventType, func(t *testing.T) {
 			for _, askKind := range []string{"", "question", "approval"} {
 				t.Run("kind="+askKind, func(t *testing.T) {
 					for _, row := range []struct {
-						name                    string
-						actor, by               model.Actor
-						target                  string
-						hideActor, hideBy, omit bool
+						name      string
+						actor, by model.Actor
+						target    string
+						omit      bool
 					}{
-						{"recorded self", private, private, private.ID, true, true, true},
-						{"different follower", private, private, "other-follower", true, true, false},
-						{"daemon actor", model.Actor{Kind: "session", ID: "legion-daemon:PRIV"},
-							model.Actor{Kind: "session", ID: "legion-daemon:PRIV"}, "legion-daemon:PRIV", true, true, true},
-						{"user adding daemon", user, user, "legion-daemon:PRIV", false, false, true},
-						{"unplaced session", unplaced, unplaced, unplaced.ID, false, false, false},
-						{"user acting session", user, user, "other-follower", false, false, false},
-						{"event actor alone", private, user, private.ID, true, false, false},
-						{"by alone", user, private, private.ID, false, true, true},
-						{"hidden session", user, user, "session-of-the-hidden-project", false, false, true},
+						{"recorded self", private, private, private.ID, true},
+						{"different follower", private, private, "other-follower", false},
+						{"daemon actor", daemon, daemon, daemon.ID, true},
+						{"user adding daemon", user, user, daemon.ID, true},
+						{"unplaced session", unplaced, unplaced, unplaced.ID, false},
+						{"user acting session", user, user, "other-follower", false},
+						{"event actor alone", private, user, private.ID, false},
+						{"by alone", user, private, private.ID, true},
+						{"hidden session", user, user, "session-of-the-hidden-project", true},
 					} {
 						t.Run(row.name, func(t *testing.T) {
 							payload := map[string]any{
@@ -1636,8 +1645,10 @@ func TestFollowerEventsProjectRecordedAttributionWithoutAskLookup(t *testing.T) 
 									viewer.Sees = append(viewer.Sees, "PRIV")
 								}
 								reader := eventReader{everyRow: viewerSeesEveryRow(viewer), viewer: viewer, sessions: map[string]bool{
-									private.ID: true, unplaced.ID: true, "other-follower": true, "legion-daemon:PRIV": true,
+									private.ID: true, unplaced.ID: true, "other-follower": true, daemon.ID: true,
 									"unclassified-recipient": true, "session-of-the-hidden-project": authorized,
+								}, hides: func(agent contracts.DispatchWorkflowActor) bool {
+									return !authorized && agent.Kind == "session" && slices.Contains(agent.Projects(), "PRIV")
 								}}
 								changed, err := projectEventRelationships(&event, reader)
 								if err != nil {
@@ -1651,18 +1662,16 @@ func TestFollowerEventsProjectRecordedAttributionWithoutAskLookup(t *testing.T) 
 									t.Fatal(err)
 								}
 								wantActor := row.actor
-								hidden := json.RawMessage(`{"kind":"system","id":"dispatch"}`)
 								if !authorized {
-									wantPayload["author"], wantPayload["edited_by"] = hidden, hidden
-								}
-								if !authorized && row.hideActor {
-									wantActor = model.Actor{Kind: "system", ID: "dispatch"}
-								}
-								if !authorized && row.hideBy {
-									wantPayload["by"] = hidden
-								}
-								if !authorized && row.omit {
-									delete(wantPayload, "session_id")
+									wantActor = toOutsider(row.actor)
+									for name, actor := range map[string]model.Actor{"author": private, "edited_by": private, "by": row.by} {
+										if wantPayload[name], err = json.Marshal(toOutsider(actor)); err != nil {
+											t.Fatal(err)
+										}
+									}
+									if row.omit {
+										delete(wantPayload, "session_id")
+									}
 								}
 								expected, err := json.Marshal(wantPayload)
 								if err != nil {
