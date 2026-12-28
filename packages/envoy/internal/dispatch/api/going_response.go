@@ -169,12 +169,12 @@ func (s *server) protectGoingWrite(r *http.Request, id string, actor model.Actor
 		return
 	}
 	out.before = func() error {
-		tx, err := s.deps.Store.Pool.Begin(out.request.Context())
+		tx, err := s.deps.Store.Pool.Begin(r.Context())
 		if err != nil {
 			return err
 		}
 		out.tx = tx
-		return s.holdGoingRun(out.request, tx, actor, id, grant)
+		return s.holdGoingRun(r, tx, actor, id, grant)
 	}
 }
 

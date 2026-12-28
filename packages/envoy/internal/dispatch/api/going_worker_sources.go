@@ -258,6 +258,11 @@ func (s *server) releaseGoingReplay(r *http.Request, caller model.Actor, id stri
 	if out := goingResponseOf(r); out != nil && out.before != nil {
 		return send()
 	}
+	return s.sendGoingReplay(r, caller, id, grant, send)
+}
+
+func (s *server) sendGoingReplay(r *http.Request, caller model.Actor, id string, grant goingGrant, send func() error) error {
+	ctx := r.Context()
 	current, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err

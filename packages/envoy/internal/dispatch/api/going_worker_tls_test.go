@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -3012,6 +3013,9 @@ func TestWorkerProjectReadTracksReleasedRelations(t *testing.T) {
 							t.Fatalf("withdrawn publication stored derived text = %t (error %v)", saved, err)
 						}
 						workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+						if relation == "parent" {
+							requireStoredRefusalCursor(t, w, id, private)
+						}
 					}
 					if relation != "hidden_parent" && !tracked {
 						t.Fatal("the ledger did not record the visible relation")
@@ -3022,11 +3026,58 @@ func TestWorkerProjectReadTracksReleasedRelations(t *testing.T) {
 	}
 }
 
+func requireStoredRefusalCursor(t *testing.T, w commandWitness, id, source string) {
+	t.Helper()
+	var preceding, end int64
+	if err := w.db.Pool.QueryRow(t.Context(), `select
+		(select sequence from going_run_events where run_id=$1 and name='text'),
+		(select sequence from going_run_events where run_id=$1 and name='end')`, id).Scan(&preceding, &end); err != nil {
+		t.Fatal(err)
+	}
+	if preceding <= 0 || end <= preceding {
+		t.Fatalf("invalid persisted sequences: text %d, end %d", preceding, end)
+	}
+	read := func(last int64) string {
+		t.Helper()
+		req := newDispatchRequest(t, http.MethodGet, commandBarRuns+"/"+id+"/events", nil, "")
+		req.Header.Set("Last-Event-ID", strconv.FormatInt(last, 10))
+		out := httptest.NewRecorder()
+		w.alice.ServeHTTP(out, req)
+		requireCommandStatus(t, "resume the event stream", out, http.StatusOK)
+		return out.Body.String()
+	}
+	if reply := read(preceding); strings.Count(reply, "\n\n") != 1 ||
+		!strings.HasPrefix(reply, "event: end\n") || !strings.Contains(reply, agentwire.CodeCallRefused) {
+		t.Fatalf("withdrawn source must return an unnumbered refusal: %q", reply)
+	}
+	accessWrite(t, w.db, "restore VAULT access to Alice", func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(t.Context(), tx, w.server.deps.Events, "VAULT", access.PrincipalPerson,
+			commandWitnessAlice, model.BrowserActor(commandWitnessBob))
+		return err
+	})
+	requireCommandStatus(t, "the original reader has access again", dispatchRequest(t, w.alice, http.MethodGet,
+		"/api/v2/issues/"+source, nil, ""), http.StatusOK)
+	reply := read(preceding)
+	if prefix := fmt.Sprintf("id: %d\nevent: end\ndata: ", end); strings.Count(reply, "\n\n") != 1 ||
+		!strings.HasPrefix(reply, prefix) || !strings.Contains(reply, agentwire.CodeCallRefused) {
+		t.Fatalf("expected exactly the persisted end at sequence %d: %q", end, reply)
+	}
+	if reply := read(end); reply != "" {
+		t.Fatalf("cursor at terminal sequence returned frames: %q", reply)
+	}
+}
+
 func TestWorkerSourceBudgetReservesBeforeConcurrentRelease(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	first := createTestIssue(t, w.alice, "DOCK", "Inspect schedule")
-	second := createTestIssue(t, w.alice, "DOCK", "Inspect manifests")
+	created := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "DOCK", "title": "Inspect manifests",
+	}, "")
+	requireCommandStatus(t, "create a second issue in DOCK", created, http.StatusCreated)
+	second := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, created).Key
 	id := startCommandBarRun(t, w.alice, "")
 	client := workerTLSClientFor(t, w.server)
 	run := s7Claim(t, client, id, "source-budget")

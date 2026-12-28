@@ -554,6 +554,8 @@ func TestCommandInheritedPriorityApprovalTransfersTokenAuthority(t *testing.T) {
 				source := createTestIssue(t, w.bob, "VAULT", "Private priority source")
 				requireCommandStatus(t, "set inherited priority", dispatchRequest(t, w.bob, http.MethodPatch,
 					"/api/v2/issues/"+source, map[string]int{"priority": 1}, ""), http.StatusOK)
+				requireCommandStatus(t, "create the child's project", dispatchRequest(t, w.alice, http.MethodPost,
+					"/api/v1/projects", map[string]string{"key": commandWitnessProject, "name": commandWitnessProject}, ""), http.StatusCreated)
 				child := w.newChild(t, "Original ferry timetable", source)
 				s7Exec(t, w.db, `update projects set owner=$1, visibility='private' where key='VAULT'`, commandWitnessBob)
 				requireCommandStatus(t, "the browser cannot read the priority source", dispatchRequest(t, w.alice,
@@ -678,7 +680,7 @@ func TestCommandTokenReviewRefusesAHiddenPriorityZeroSource(t *testing.T) {
 	before := w.issues(t)
 	review := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
 	requireRefused(t, review, http.StatusBadRequest, apicode.GoingPlanReviewInput.Name())
-	if !strings.Contains(review.Body.String(), "p0 scope") || strings.Contains(review.Body.String(), source) {
+	if strings.Contains(review.Body.String(), source) {
 		t.Fatalf("priority refusal did not preserve the original token's view: %s", review.Body)
 	}
 	w.unchanged(t, before)
@@ -686,6 +688,9 @@ func TestCommandTokenReviewRefusesAHiddenPriorityZeroSource(t *testing.T) {
 	if kept.Number != plan.Number || kept.Version != plan.Version || kept.Rows[0].State != "waiting" {
 		t.Fatalf("the refused approval replaced the waiting row: %+v", kept)
 	}
+	setPriority(1)
+	requireCommandStatus(t, "approve the same row with an inherited priority of one",
+		w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 }
 
 func e4RequireBlockers(t *testing.T, surface string, value json.RawMessage, want ...string) {

@@ -349,6 +349,11 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	grant, err := s.goingReaderGrant(r)
+	if err != nil {
+		s.writeGoingReadError(w, r, err)
+		return
+	}
 	login := model.CanonicalLogin(caller.ID)
 	if _, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -386,7 +391,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
-		err = s.releaseGoingReplay(r, caller, id, func() error {
+		err = s.sendGoingReplay(r, caller, id, grant, func() error {
 			if len(frames) == 0 {
 				return nil
 			}
@@ -401,6 +406,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
+				defer beginGoingSend(w)()
 				_, _ = fmt.Fprint(w, "event: end\ndata: {\"state\":\"failed\",\"reason\":\"CALL_REFUSED\",\"offers\":[]}\n\n")
 				_ = stream.Flush()
 			}

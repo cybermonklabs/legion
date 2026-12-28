@@ -218,7 +218,8 @@ func TestReadTypeGrantsNothing(t *testing.T) {
 			}
 			return dispatchRequest(t, handler, r.Method, r.URL.RequestURI(), nil, login).Result(), nil
 		})
-		return server.goingCandidateRead(t.Context(), doer, caller, tool, raw)
+		ctx := withRequestViewer(server.requestContext(t.Context()), caller)
+		return server.goingCandidateRead(ctx, doer, caller, tool, raw)
 	}
 	assertBoundaries := func() {
 		t.Helper()
