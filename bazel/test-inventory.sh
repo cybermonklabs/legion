@@ -274,7 +274,11 @@ if not problems:
 # to bazel/slow_tests.py below, so that this checker, replayed as the base's, does not judge a tree
 # without its lists.
 result = None
-if all(Path(path).is_file() for path in ("bazel/test-size-exceptions.tsv", "bazel/test-case-exceptions.tsv")):
+old_lists = [Path(path).is_file() for path in ("bazel/test-size-exceptions.tsv", "bazel/test-case-exceptions.tsv")]
+if any(old_lists) and not all(old_lists):
+    problems.append("test size ratchet: bazel/test-size-exceptions.tsv and bazel/test-case-exceptions.tsv "
+                    "go together; this tree holds only one of them")
+elif all(old_lists):
     result = check_test_sizes(
         graph, scratch, check_cases=check_test_cases,
         base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
@@ -306,13 +310,18 @@ if os.environ.get("GITHUB_ACTIONS") == "true" and not base:
 try:
     if result is not None and result.base_graph is not None:
         base_graph = result.base_graph
+    elif base and sys.argv[3]:
+        # Read the saved answer itself: RuleGraph.load would query this tree where the file is absent.
+        with open(sys.argv[3]) as answer:
+            base_graph = RuleGraph(line for line in answer if line.strip())
     elif base:
-        base_graph = RuleGraph.load(sys.argv[3]) if sys.argv[3] else slow_tests.base_graph_at(base, scratch)
+        base_graph = slow_tests.base_graph_at(base, scratch)
     else:
         base_graph = None
     problems.extend(f"slow tests: {problem}" for problem in
                     slow_tests.check(graph, base_graph, slow_tests.Tree(), slow_tests.Tree(base) if base else None))
-except (QueryFailed, OSError, ValueError, subprocess.CalledProcessError) as error:
+except (QueryFailed, AttributeError, KeyError, OSError, TypeError, ValueError,
+        subprocess.CalledProcessError) as error:
     problems.append(f"slow tests: comparison UNKNOWN: {error}")
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")

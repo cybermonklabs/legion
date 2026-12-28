@@ -23,6 +23,9 @@ BUN_REPORT = ('<testsuites name="bun test"><testsuite name="a.test.ts" time="61"
               '<testcase name="slow" classname="group" time="61.5" /></testsuite></testsuite></testsuites>')
 
 
+ROWS_FILE = "bazel/slow-tests.tsv"  # the path the step must read, written here, not imported
+
+
 class CaseTimes(unittest.TestCase):
     def judge(self, files, rows="", bep=None):
         with tempfile.TemporaryDirectory() as top:
@@ -114,8 +117,8 @@ RC = {".bazelrc": "test:ci --test_timeout=60,300,900,4200\n"}
 
 class Limits(unittest.TestCase):
     def check(self, head_rules, base_rules, head_files=None, base_files=None):
-        head = Files("tree", {**RC, slow_tests.EXCEPTIONS: LISTED, **(head_files or {})})
-        base = Files("base", {**RC, slow_tests.EXCEPTIONS: LISTED, **(base_files or {})})
+        head = Files("tree", {**RC, ROWS_FILE: LISTED, **(head_files or {})})
+        base = Files("base", {**RC, ROWS_FILE: LISTED, **(base_files or {})})
         with contextlib.redirect_stdout(io.StringIO()):
             return slow_tests.check(RuleGraph(head_rules), RuleGraph(base_rules), head, base)
 
@@ -136,14 +139,14 @@ class Limits(unittest.TestCase):
     def test_an_added_row_is_refused(self):
         rows = LISTED + "//pkg:go_test\tTestOther\tslow\n"
         problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")],
-                              {slow_tests.EXCEPTIONS: rows})
+                              {ROWS_FILE: rows})
         self.assertEqual(len(problems), 1)
         self.assertIn("TestOther is a row added after the change base", problems[0])
 
     def test_a_row_may_move_once_to_a_new_name(self):
         rows = "//pkg:go_test\tTestRenamed\tmoved from //pkg:go_test TestSlow\n"
         problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")],
-                              {slow_tests.EXCEPTIONS: rows})
+                              {ROWS_FILE: rows})
         self.assertEqual(problems, [])
 
 
