@@ -1311,9 +1311,8 @@
 ["packages/pi-legion/src/turn-outcome.test.ts","overlapping reports take their numbers in the order the turns ended"]	300
 ["packages/pi-legion/src/turn-outcome.test.ts","the sequence counts this plugin's own turns, from one and in order, within the generation"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","a Bun process that is not dumpable reads its own status, fd and maps, and starts and waits for a child"]	300
-["packages/pi-legion/test/not-dumpable-preload.test.ts","control: the agent's module with its prctl call taken out refuses to start, naming the 1 it read"]	300
-["packages/pi-legion/test/not-dumpable-preload.test.ts","control: the module with its parent check taken out makes the agent's Bun child, started the same way, not dumpable"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","not the agent: the agent's Bun child, started with no env, runs the module from Bun's startup environment, stays dumpable, and drops the module's word and the variable"]	300
+["packages/pi-legion/test/not-dumpable-preload.test.ts","the agent does not start when prctl(PR_SET_DUMPABLE, 0) leaves it dumpable, naming the 1 it read"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","the agent keeps the rest of BUN_OPTIONS as the pod wrote it, a quoted value's run of spaces included"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","the agent: a Bun process whose parent is the pid LEGION_NOT_DUMPABLE_PARENT names is not dumpable, and drops the module's word and the variable, keeping --smol"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","the pinned Oh My Pi is not dumpable before its own code runs, and a command its bash tool starts finds neither the module's word nor the variable"]	300

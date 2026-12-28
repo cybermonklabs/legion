@@ -23,8 +23,8 @@ const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const MODULE = path.join(PACKAGE_ROOT, "preload", "not-dumpable.ts");
 const REPORT = path.join(import.meta.dir, "not-dumpable-report.ts");
 const MARKER = path.join(import.meta.dir, "not-dumpable-marker.ts");
+const REFUSED = path.join(import.meta.dir, "refused-not-dumpable-preload.ts");
 const NOT_DUMPABLE_PARENT = "LEGION_NOT_DUMPABLE_PARENT";
-const PR_GET_DUMPABLE = 3;
 const PRINT_NAMES =
   'printf "[%s] [%s]" "$(printenv BUN_OPTIONS || echo unset)" "$(printenv LEGION_NOT_DUMPABLE_PARENT || echo unset)"';
 
@@ -145,13 +145,11 @@ test.skipIf(notLinux)(
 );
 
 test.skipIf(notLinux)(
-  "the module refuses when prctl(PR_SET_DUMPABLE, 0) leaves the process dumpable, naming the 1 it read",
+  "the agent does not start when prctl(PR_SET_DUMPABLE, 0) leaves it dumpable, naming the 1 it read",
   async () => {
-    const { makeNotDumpable } = await import("../preload/not-dumpable");
-    const setTakesNoEffect = (option: number) => (option === PR_GET_DUMPABLE ? 1 : 0);
-    expect(() => makeNotDumpable(setTakesNoEffect, process.ppid)).toThrow(
-      "prctl(PR_GET_DUMPABLE) read 1 after prctl(PR_SET_DUMPABLE, 0)"
-    );
+    const run = await runAgent(`--smol --preload=${bunOptionsPath(REFUSED)}`);
+    expect(run.exit).not.toBe(0);
+    expect(run.stderr).toContain("prctl(PR_GET_DUMPABLE) read 1 after prctl(PR_SET_DUMPABLE, 0)");
   }
 );
 
