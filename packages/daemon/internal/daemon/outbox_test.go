@@ -2364,6 +2364,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
 		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
 		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
+		{"a merge-queue removal to a positional merger", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
 		{"a saved conflict notice", record.OutboxKindRoleMessage, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueConflictNoticeOn(t, listener.publisher)
@@ -2682,6 +2683,23 @@ func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, in
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
 		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner, noticeRowID(t, pool), controllerRoleTopic
+}
+
+// queueMergeQueueRemoval queues a merge-queue removal of a positional issue in merging: Dispatch
+// holds no typed plan of it, so the removal goes to the open merge run's merger on its role topic
+// (deliverPositionalMergeRemoval), and that merger's claim is launched, so the row publishes at its
+// run.
+func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
+	runner.dispatch = positionalDequeueDispatch{Client: runner.dispatch, project: "LEGION"}
+	if run := seedEntryRun(t, pool, "LEGION-208", claim.RoleMerger, record.RunEntry{Entry: 1}, time.Time{}); run.Mark != record.RunOpen || !run.PullRequest.Names("acme/widgets", 86) {
+		t.Fatalf("UNKNOWN: the merge run is %+v, want an open run on acme/widgets#86, so the removal has a merger to reach", run)
+	}
+	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Event: mergeWakeEvent, Repo: "acme/widgets",
+		Number: 86, Head: "sha-1", Reason: "CI_FAILURE"}, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
 }
 
 func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
