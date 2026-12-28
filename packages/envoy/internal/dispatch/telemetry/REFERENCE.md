@@ -1690,7 +1690,7 @@ After Dispatch applies migration `20261222030200_tree_facts`, an agent fills the
 **R6's one issue's timeline is `events.issue_timeline`**: a reader of R6 reads no live per-issue view, and R6 does not bound them.
 `legion_dispatch_reader`'s 5 s are elapsed time, so other work on the machine stretches a read towards them.
 In `telemetry_containers_timeline_volume_test`, `telemetry_containers_ci_wait_volume_test` and `telemetry_containers_10_test`, a live read as that login takes about 1 s or more on a calm machine, so Bazel runs each of them with no other test beside it (`_RUNS_ALONE` in this package's `BUILD.bazel`).
-The package's other targets read live views under the same limit in less time, and run beside each other.
+The package's other targets read live views under the same limit and run beside each other: the slowest such read that was measured takes 0.9 s, `events.issue_ci_totals` over 8,000 jobs in `telemetry_containers_ci_receipts_test`.
 
 The migration fills none of the timeline's tables from rows already stored: one-time data work is an agent's task. (It copies `events.project_visibility`'s stored rows into `events.project_visibility_ranked`, so that which projects are public does not change at the migration.)
 After Dispatch applies the migration to a store that already holds events, an agent runs these once; each insert also marks every issue it reaches as changed, so the next refresh stores every issue:
