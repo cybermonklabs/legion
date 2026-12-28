@@ -58,7 +58,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 		latest:    {Name: prefix + "latest_response_timestamp_seconds", Help: "Unix time of the latest usable response for the same reset, even if it was below the peak"},
 		refusal:   {Name: prefix + "last_refusal_timestamp_seconds", Help: "Unix time of the latest actual upstream rate-limit refusal by class"},
 		refusals:  {Name: prefix + "refusals_total", Help: "Actual upstream rate-limit refusals by class since the process started", Counter: true},
-		gaps:      {Name: prefix + "inspection_gaps_total", Help: "Answers since the process started whose body the refusal rule needed and could not read whole, so their refusal class is the headers' alone", Counter: true},
+		gaps:      {Name: prefix + "inspection_gaps_total", Help: "Answers since the process started whose body the refusal rule needed and could not decode whole as GitHub's envelope, so their refusal class is the headers' alone", Counter: true},
 		overflow:  {Name: prefix + "window_overflow", Help: "1 when an observed reset did not fit the retained window slots and coverage is incomplete"},
 	}
 	registry.NewGaugeGroupFunc(families, func() [][]metrics.GaugeSample {

@@ -138,7 +138,8 @@ func TestHandlerServesOnlyQuotaMetrics(t *testing.T) {
 			`github_api_rate_limit_refusals_total{installation="101",resource="core",source="response",class="primary"} 0`,
 			`github_api_rate_limit_refusals_total{installation="101",resource="core",source="response",class="secondary"} 0`,
 			`github_api_rate_limit_inspection_gaps_total{installation="101",resource="core",source="response"} 1`,
-			`github_api_rate_limit_inspection_gaps_total{installation="unknown",resource="core",source="response"} 0`,
+			// The three 429s carry no body, so the rule read no envelope of theirs: three gaps.
+			`github_api_rate_limit_inspection_gaps_total{installation="unknown",resource="core",source="response"} 3`,
 		} {
 			if !strings.Contains(body, sample+"\n") {
 				t.Errorf("scrape missing %s:\n%s", sample, body)

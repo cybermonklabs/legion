@@ -106,21 +106,28 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 	return UnclassifiedLimit
 }
 
+// parseRuleBody reads a REST answer's body as GitHub's error envelope: a JSON object with a
+// message or a list of errors. A body of anything else (no JSON, JSON stopped short, an object with
+// neither) is no envelope, so its ruleBody is not read and the rule names the answer a gap.
 func parseRuleBody(body []byte) ruleBody {
-	read := ruleBody{read: true}
 	var reply struct {
-		Message string         `json:"message"`
+		Message *string        `json:"message"`
 		Errors  jsontext.Value `json:"errors"`
 	}
 	if json.Unmarshal(body, &reply) != nil {
-		return read
+		return ruleBody{}
 	}
-	read.note("", reply.Message)
+	var read ruleBody
+	if reply.Message != nil {
+		read.read = true
+		read.note("", *reply.Message)
+	}
 	var entries []struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	}
-	if len(reply.Errors) != 0 && json.Unmarshal(reply.Errors, &entries) == nil {
+	if len(reply.Errors) != 0 && json.Unmarshal(reply.Errors, &entries) == nil && len(entries) != 0 {
+		read.read = true
 		for _, entry := range entries {
 			read.note(entry.Type, entry.Message)
 		}
@@ -143,9 +150,13 @@ func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
 	if err != nil || wire.N == 0 || len(body) > limitPeek {
 		return ruleBody{}, false
 	}
-	return parseRuleBody(body), true
+	read := parseRuleBody(body)
+	return read, read.read
 }
 
+// readGraphQLRule reads a query's answer as GitHub's GraphQL envelope: an object whose data is an
+// object or whose errors list at least one error. Anything else, an empty body or {} among them,
+// is no envelope, and the rule names the answer a gap.
 func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
 	if compressed {
 		gz, err := gzip.NewReader(reader)
@@ -155,10 +166,16 @@ func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
 		defer gz.Close()
 		reader = gz
 	}
-	read := ruleBody{read: true}
-	if !scanGraphQLEnvelope(reader, nil, read.note) {
+	var read ruleBody
+	errors := 0
+	scanned, data := scanGraphQLEnvelope(reader, nil, func(errorType, message string) {
+		errors++
+		read.note(errorType, message)
+	})
+	if !scanned || !data && errors == 0 {
 		return ruleBody{}, false
 	}
+	read.read = true
 	return read, true
 }
 
@@ -169,11 +186,11 @@ func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyRes
 		finish(quotaBodyResult{NoLimit, true})
 		return
 	}
+	unread := quotaBodyResult{ruleKind(status, header, ruleBody{}), false}
 	if response.Body == nil || response.Body == http.NoBody {
-		finish(quotaBodyResult{ruleKind(status, header, ruleBody{read: true}), true})
+		finish(unread)
 		return
 	}
-	unread := quotaBodyResult{ruleKind(status, header, ruleBody{}), false}
 	compressed, supported := quotaBodyEncoding(header)
 	if !supported {
 		finish(unread)

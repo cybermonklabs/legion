@@ -170,38 +170,40 @@ func readGraphQLQuota(body io.Reader, compressed bool) quotaBodyResult {
 
 func readGraphQLQuotaEnvelope(body io.Reader, restMessage *string) quotaBodyResult {
 	var kind LimitKind
-	if !scanGraphQLEnvelope(body, restMessage, func(errorType, message string) {
+	if scanned, _ := scanGraphQLEnvelope(body, restMessage, func(errorType, message string) {
 		entry := classifyGraphQLError(errorType, isSecondaryRefusalMessage(message))
 		if entry == SecondaryLimit || kind == NoLimit {
 			kind = entry
 		}
-	}) {
+	}); !scanned {
 		return quotaBodyResult{}
 	}
 	return quotaBodyResult{kind: kind, inspected: true}
 }
 
-func scanGraphQLEnvelope(body io.Reader, restMessage *string, each func(errorType, message string)) bool {
+// scanGraphQLEnvelope reads body as one JSON object to its end, hands each to each error of its
+// errors, and reports whether it read it whole (scanned) and whether its data is an object (data).
+func scanGraphQLEnvelope(body io.Reader, restMessage *string, each func(errorType, message string)) (scanned, data bool) {
 	input := graphQLQuotaInput{Reader: body}
 	dec := jsontext.NewDecoder(&input, jsontext.AllowDuplicateNames(true))
 	input.decoder = dec
 	if token, err := dec.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
-		return false
+		return false, false
 	}
 	var seenErrors, seenMessage bool
 	for dec.PeekKind() != jsontext.KindEndObject {
 		name, err := dec.ReadToken()
 		if err != nil {
-			return false
+			return false, false
 		}
 		if restMessage != nil && name.String() == "message" {
 			if seenMessage {
-				return false
+				return false, false
 			}
 			seenMessage = true
 			value, err := dec.ReadToken()
 			if err != nil || (value.Kind() != jsontext.KindString && value.Kind() != jsontext.KindNull) {
-				return false
+				return false, false
 			}
 			if value.Kind() == jsontext.KindString {
 				*restMessage = value.String()
@@ -209,29 +211,30 @@ func scanGraphQLEnvelope(body io.Reader, restMessage *string, each func(errorTyp
 			continue
 		}
 		if name.String() != "errors" {
+			data = data || name.String() == "data" && dec.PeekKind() == jsontext.KindBeginObject
 			if err := dec.SkipValue(); err != nil {
-				return false
+				return false, false
 			}
 			continue
 		}
 		if seenErrors {
-			return false
+			return false, false
 		}
 		seenErrors = true
 		if !scanGraphQLErrors(dec, each) {
-			return false
+			return false, false
 		}
 	}
 	if restMessage != nil && !seenErrors && !seenMessage {
-		return false
+		return false, false
 	}
 	if _, err := dec.ReadToken(); err != nil {
-		return false
+		return false, false
 	}
 	if _, err := dec.ReadToken(); err != io.EOF || input.err != io.EOF {
-		return false
+		return false, false
 	}
-	return true
+	return true, data
 }
 
 func scanGraphQLErrors(dec *jsontext.Decoder, each func(errorType, message string)) bool {
