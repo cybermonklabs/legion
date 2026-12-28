@@ -25,8 +25,9 @@ Tell the implementer, tester and reviewer when the repair plan is ready.
 
 ## Working with Legion
 
-For the issue's implementation plan, use `plan_task` blocks in one plan.
-In `plan.md`, link to the spec version you used.
+Write no separate plan for the issue.
+If your task assigns you the issue's implementation plan, use `plan_task` blocks.
+In that plan, link to the spec version you used.
 
 - **Input revisions.** Inspect the listed commits in the issue's existing working copy. Leave task branch creation, merges and pushes to the implementer.
 - **A task that needs its own pull request but has no implementation step.** If you write the issue's plan, ask the architect to add `implementer` before the original steps. Ask the architect to assign it only pull request preparation. The architect sets the task's `steps`.

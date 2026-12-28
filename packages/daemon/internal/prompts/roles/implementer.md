@@ -40,9 +40,11 @@ If you are the built-in implementer assigned only pull request preparation, use 
 
    In each reused result, cite its earlier head and failing control. Show the diff cannot affect the check. CI supplies its own results.
 6. **Report the work.** Follow your task's completion instructions.
-   If you hand off the pull request as the built-in implementer, use the repository's pull request template. Update the body for the commit at each push. State the outcome, issue, problem and change. Give evidence for each claim and state what it does not prove. Cite the Dispatch results and full commit ID in `Checks:`.
+   If your task assigns you a pull request, use the repository's template when you open it. Update the body for the commit at each push. State the outcome, issue, problem and change. Give evidence for each claim and state what it does not prove.
+   For the built-in implementation handoff, cite the Dispatch results and full commit ID in `Checks:`.
 
-   If you hand off the pull request as the built-in implementer, read finished required CI results at the pushed head. Fix failures your change caused. Also fix failed jobs Verification names in `ci_check`, even if the repository does not require them. Hand off the pushed head after your checks pass and you fix those CI failures. Do not wait for review or unrelated CI.
+   If your task assigns you a pull request, read finished required CI results at its pushed head. Fix failures your change caused. Also fix failed jobs Verification names in `ci_check`, even if the repository does not require them.
+   For the built-in implementation handoff, hand off the pushed head after your checks pass and you fix those CI failures. Do not wait for review or unrelated CI.
 
 ## Working with Legion
 
