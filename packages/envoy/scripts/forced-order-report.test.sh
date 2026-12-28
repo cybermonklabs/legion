@@ -6,7 +6,7 @@ work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/forced-order-report
 rm -rf "$work"
 root=$work/src/_main
 mkdir -p "$root/packages/envoy/scripts" "$root/packages/envoy/pkg" "$root/module/pkg" "$root/bin" "$work/tmp"
-cp "$scripts"/{forced-order.sh,forced-order-run.sh,go-test-report.sh} "$root/packages/envoy/scripts/"
+install -m 755 "$scripts"/{forced-order.sh,forced-order-run.sh,go-test-report.sh} "$root/packages/envoy/scripts/"
 failed=0
 
 cat > "$root/bin/pkg.test" <<'EOF'
@@ -71,7 +71,6 @@ for script in forced-order.sh forced-order-run.sh; do
   check "$script" passes-and-cannot-report '' 1 '' "$work/absent/test.xml"
   check "$script" fails-and-cannot-report case-fails 1 '' "$work/absent/test.xml"
 done
-rm -f "$root/packages/envoy/scripts/go-test-report.sh"
 printf '#!/usr/bin/env bash\nexit 2\n' > "$root/packages/envoy/scripts/go-test-report.sh"
 for script in forced-order.sh forced-order-run.sh; do
   check "$script" passes-and-the-report-step-breaks '' 1 ''
