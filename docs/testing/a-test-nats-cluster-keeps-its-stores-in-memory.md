@@ -29,6 +29,7 @@ For a member of a cluster in memory and for the server of `StartOnMemoryFilesyst
 ## What a killed test leaves
 
 A test that is killed runs no cleanup, and nothing else empties `/dev/shm`.
-Each cluster in memory, and each single server there, has a directory of its own, `testnats-owned-*`, which is locked with `flock` by the process that made it, for as long as the process lives.
+Each cluster in memory, and each single server there, has a directory of its own, `testmemory-owned-*`, which is locked with `flock` by the process that made it, for as long as the process lives.
+`packages/envoy/internal/testmemory` makes these directories, for these tests and for the others that keep files there.
 Before its first start in memory, a test process removes each such directory whose lock is free.
 It never goes by a process id, because a sandbox has process ids of its own.
