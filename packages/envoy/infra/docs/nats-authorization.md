@@ -171,6 +171,10 @@ called at `nats.go:4278`, from `parser.go:324`). Neither the ping nor the pod's 
 group: a queue subscriber leaves the group only when the service itself unsubscribes or closes its
 connection, so the auth service must do that when its handler stops answering.
 
+The read service relies on the same bound: a replica joins its queue 91 s after it lost a connection
+(`catchup.ApartFor`), when the hub has dropped the dead one. `core/nats_ping_test.go` fails where these
+two options would hold a dead client for as long.
+
 The two options apply to every client connection on the server. A client whose event loop blocks,
 or whose link stalls, keeps its connection through any stall shorter than 40 s, and is closed as
 stale after one longer than 40 to 80 s; under the defaults, 4 to 8 minutes (the same test file
