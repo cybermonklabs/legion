@@ -57,6 +57,7 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	r.wantTold("after the reviewer's phase task", pathRoot, record.AudienceHolder, 3, false)
 
 	ownTurn(r.ctx, t, reviewer, token)
+	r.holdTaskLaunches()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the move = %d, want the one the move queued", len(got))
 	}
@@ -202,6 +203,7 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+	r.holdTaskLaunches()
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	newsStarts := r.run(startOf(pathRoot, claim.RoleTester, true))
 	if len(newsStarts) != 1 {

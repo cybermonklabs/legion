@@ -42,8 +42,11 @@ func (r *newsPathRig) reviewerBetweenTurns(key string) (*supervise.Machine, *fak
 	return reviewer, conn, token
 }
 
+// queueNewsTask runs the news reconcile and the news-only start it queues of the reviewer, whose claim the task
+// path holds.
 func (r *newsPathRig) queueNewsTask(key string) {
 	r.t.Helper()
+	r.holdTaskLaunches()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) == 0 {
 		r.t.Fatal("no design_changes row ran, want the one the move into reviewing queued")
 	}

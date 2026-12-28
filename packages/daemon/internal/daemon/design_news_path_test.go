@@ -309,6 +309,14 @@ func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 	return rows
 }
 
+// holdTaskLaunches gives each worker claim the launch that the daemon's task path holds of every worker it
+// starts. The rig starts a worker by its start row, which records no launch, and design news queues a
+// news-only start only of a worker claim the task path holds (design_news.go taskClaimHeldTx).
+func (r *newsPathRig) holdTaskLaunches() {
+	r.t.Helper()
+	holdWorkerLaunches(r.t, r.ctx, r.pool, nil)
+}
+
 func (r *newsPathRig) still(row pathRow) (bool, int) {
 	r.t.Helper()
 	var attempts int
@@ -470,6 +478,7 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+	r.holdTaskLaunches()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
@@ -565,6 +574,7 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+	r.holdTaskLaunches()
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
 		t.Fatalf("the reviewer's news-only starts = %d, want the one the reconcile queued", len(got))
@@ -786,6 +796,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 4, true)
 	r.run(ofKind(record.OutboxKindRoleMessage))
+	r.holdTaskLaunches()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
