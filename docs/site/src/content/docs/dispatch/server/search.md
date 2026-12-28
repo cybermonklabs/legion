@@ -103,7 +103,7 @@ With `keywords_only` it sends `searchAsOfQuery`, whose `q` is materialized, as e
 It makes no embedding call, takes no meaning slot and answers with no degraded marker, even where no embedder is configured.
 Issues, asks and messages still match by words and meaning.
 
-No statement of this build reads `embeddings_cosine`, the graph over every kind's vectors, and a process of this build drops it once it serves ([Retired indexes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#retired-indexes)).
+No statement of this build reads `embeddings_cosine`, the graph over every kind's vectors, and a process of this build whose roles include `worker` drops it once it serves ([Retired indexes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#retired-indexes)).
 The build before it, the reader release, already ran no past-time comment or document meaning arm, so no process that serves beside this one during a roll reads the graph.
 
 **A search that finds every meaning slot held waits up to 2 s for one, and searches by keywords alone where none comes free.**
@@ -157,7 +157,7 @@ On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
 
 **A search of the present reads around a search index that is not built yet.**
-The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) names the indexes of `search_items` that a search of the present reads with each ranking, and says when a boot builds them before it serves, when a background task builds them instead, and how `store.BuildSearchIndexes` builds them.
+The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) names the indexes of `search_items` that a search of the present reads with each ranking, and says when a boot builds them before it serves, when a background task of a process whose roles include `worker` builds them instead, and how `store.BuildSearchIndexes` builds them.
 While any of the indexes is missing or not valid, a search of the present answers from the ones that are built (`Store.SearchRead`, `searchBM25ReadSQL`), with `keywords_only` too, but in a process that is [moving to BM25](#moving-a-database-to-bm25), which answers from the built-in read until every index is built:
 each kind's body list waits for the index its scan reads, the index over every kind on the wide path, which a search takes only once that index is built, and the kind's own `bm25` index otherwise (`searchBM25BodyScan`), the title list for all three name indexes (`searchBM25ReadsTitles`), the count for the GIN index, counting only the hits the search found until then (`searchBM25Totals`), the condition-first read for that index too, each kind's ordered scan reading a condition's matches until then (below), and a question of conditions alone reads the newest items only once their btree index is built.
 While the all-kind text index is missing, an ordered body scan supplies each body candidate's score from its kind's index without rereading the text, and a title-only candidate, and a kind's condition-first row, is scored from its text on its kind's text index where that index is built (`searchBM25KindScore`).
@@ -323,7 +323,7 @@ A window holds at most 1,200 characters of block text, a heading starts a new on
 The [block-index tick](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/block_index.go) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 A new spec version schedules embedding work again.
 This lets meaning search and the related-item check below find an issue with a terse title by what its spec says.
-With an embedder configured, Dispatch repairs embedding coverage automatically, so a deployment needs no manual backfill.
+With an embedder configured, a process whose roles include `worker` repairs embedding coverage automatically, so a deployment needs no manual backfill.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair timing, identity checks and coordination.
 Only the block index decides which windows exist.
 A repair that invented a window could embed text no reader can reach.
@@ -344,7 +344,7 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 
 Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
 After such writes, the report can count too many or too few items until the next recount ends.
-Each server starts a recount as soon as it serves and logs completion as `coverage counts recounted`; later writes made with triggers disabled wait for the periodic recount.
+Each server whose roles include `worker` starts a recount as soon as it serves and logs completion as `coverage counts recounted`; later writes made with triggers disabled wait for the periodic recount.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
@@ -372,7 +372,9 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
 
 Moving a deployment to another place or Azure deployment is a release like any other.
-While both builds serve, the processes of the old identity keep it active and embed, and the processes of the new one answer meaning search by text alone.
+While both builds serve, the processes of the old identity keep it active, those of them whose roles include `worker` embed, and the processes of the new one answer meaning search by text alone.
+With the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
+An `api` process still embeds each search query with its own embedder, unless the search asks for `keywords_only`.
 Once the last process of the old identity has left the registry, the new identity becomes active:
 its pass drops every vector the old identity made, and search finds by meaning only what the new identity has embedded, and the coverage route counts the rest as lacking, until the pass and the queue have re-embedded it at the place's background pace;
 a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.
