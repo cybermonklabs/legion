@@ -92,9 +92,10 @@ const apiTestParallelism = 8
 // handler a server recovers, as an httptest.Server does, still fails the run. It also holds the
 // body of each /api/v2 refusal a registered route answers (a status of 400 or more, or an
 // application/problem+json answer) to the schema the committed /api/v2 document declares for its
-// operation at that status (heldV2Answers, holdV2Answers), prints how many it held and for how
-// long, and fails the binary on a body that holds to none, naming its operation, its status and
-// its code (takeHeldV2Refusals).
+// operation at that status (heldV2Answers, holdV2Answers): a request only keeps its body, and once
+// the tests end each distinct body is checked once, so no case's time pays for the check. It prints
+// how many bodies it held and how long the checks took, and fails the binary on a body that holds
+// to none, naming its operation, its status and its code (takeHeldV2Refusals).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
