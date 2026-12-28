@@ -23,9 +23,9 @@ source=$(<"$router")
 anchor=$'\tbackground := api.Register(mux, r.ctx.lifetime, deps)'
 [[ $source == *"$anchor"* ]] || anchor=$'\tbackground := api.Register(mux, ctx.lifetime, deps)'
 [[ $source == *"$anchor"* ]] || anchor=$'\tbackground := mount(mux, ctx.lifetime, deps)'
-[[ $source == *"$anchor"* ]] || { printf 'router has no api.Register mount anchor\n' >&2; exit 2; }
+[[ $source == *"$anchor"* ]] || { printf 'router has no line that mounts the API\n' >&2; exit 2; }
 after=${source#*"$anchor"}
-[[ $after != *"$anchor"* ]] || { printf 'router has more than one api.Register mount anchor\n' >&2; exit 2; }
+[[ $after != *"$anchor"* ]] || { printf 'router has more than one line that mounts the API\n' >&2; exit 2; }
 mkdir -p -- "$evidence"
 cp -- "${BASH_SOURCE[0]}" "$evidence/v1-evidence-build.sh"
 cp -- "$router" "$evidence/router.original.go"

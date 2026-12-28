@@ -5174,8 +5174,8 @@ mode, which the script's header describes in full:
   `db_ms` is within 5% of the largest block's.
 
 - `v1-same`, c-v1-same: both source revisions are exported into isolated evidence build trees.
-  `job/v1-evidence-build.sh` injects identical clock-input wiring at `routes.mount`,
-  immediately before `api.Register`, after `api.NewDeps` has built the listener client.
+  `job/v1-evidence-build.sh` injects identical clock-input wiring in `routes.mountOn`,
+  immediately before it calls `mount`, after `api.NewDeps` has built the listener client.
   It uses `clocktest.WithNow(clock.Real(), fixedNow)` at the UTC instant `v1CompareNow`.
   Only `Now()` is fixed: listener time, duration timers, context/connection deadlines and PostgreSQL limits stay real.
   These are evidence builds, not untouched release binaries; the deployed server gains no clock setting.
