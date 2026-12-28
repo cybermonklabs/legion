@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -248,7 +249,9 @@ var tourRefusals = map[string][]tourRefusal{
 // the subtest of its first step, as subtests of their own: each refusal whose Change only rewrites
 // the request is sent on that step's setup, and each that names OwnSetup, a Change that writes a row
 // or tells a stub an answer, on a setup of its own. If the first step's subtest stops before its
-// refusals, each is sent after the walk on a setup of its own.
+// refusals, each is sent after the walk on a setup of its own. The walk takes its steps on
+// routeTourChains tours, each a run of consecutive steps one at a time, and at most
+// -test.parallel of them run at once.
 //
 // If this test fails because it is brittle, delete it.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
@@ -257,40 +260,62 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	contract := newTourContract(t)
 	steps := tourSteps()
 	first := map[string]tourStep{}
-	refused := map[string]bool{}
-	walk, walked := t, tour
-	for _, step := range steps {
-		_, seen := first[step.route()]
-		if !seen {
+	firsts := map[int]bool{}
+	for index, step := range steps {
+		if _, seen := first[step.route()]; !seen {
 			first[step.route()] = step
+			firsts[index] = true
 		}
-		t.Run(step.name(), func(t *testing.T) {
-			route := tour.stepRoute(t, step)
-			tour, setup := step.setup(t, tour)
-			t.Run("an undeclared query key", func(t *testing.T) {
-				request := setup
-				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-				contract.holdRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
-			})
-			for _, missing := range step.Missing {
-				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := missing.naming(route, setup)
-					contract.holdRefusal(t, route, tour, request, missing.Code)
-				})
-			}
-			if route.Caller.Kind != callerNone {
-				t.Run("no credential", func(t *testing.T) {
-					request := setup
-					request.As = tourCaller{}
-					contract.holdRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
-				})
-			}
-			if !seen {
-				refused[step.route()] = true
-				contract.holdListedRefusals(walk, walked, tour, step, route, setup)
-			}
-		})
 	}
+	walk, tours := t, []*routeTour{tour}
+	for len(tours) < routeTourChains {
+		tours = append(tours, newRouteTour(t))
+	}
+	var mu sync.Mutex
+	refused := map[string]bool{}
+	limit := make(chan struct{}, tourWalkLimit())
+	var chains sync.WaitGroup
+	for index, walked := range tours {
+		start, end := index*len(steps)/len(tours), (index+1)*len(steps)/len(tours)
+		chains.Add(1)
+		go func() {
+			defer chains.Done()
+			limit <- struct{}{}
+			defer func() { <-limit }()
+			for at := start; at < end; at++ {
+				step := steps[at]
+				t.Run(step.name(), func(t *testing.T) {
+					route := walked.stepRoute(t, step)
+					tour, setup := step.setup(t, walked)
+					t.Run("an undeclared query key", func(t *testing.T) {
+						request := setup
+						request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+						contract.holdRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
+					})
+					for _, missing := range step.Missing {
+						t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
+							request := missing.naming(route, setup)
+							contract.holdRefusal(t, route, tour, request, missing.Code)
+						})
+					}
+					if route.Caller.Kind != callerNone {
+						t.Run("no credential", func(t *testing.T) {
+							request := setup
+							request.As = tourCaller{}
+							contract.holdRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
+						})
+					}
+					if firsts[at] {
+						mu.Lock()
+						refused[step.route()] = true
+						mu.Unlock()
+						contract.holdListedRefusals(walk, walked, tour, step, route, setup)
+					}
+				})
+			}
+		}()
+	}
+	chains.Wait()
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
 		step, stepped := first[name]
 		switch {
