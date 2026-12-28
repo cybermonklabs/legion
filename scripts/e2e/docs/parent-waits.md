@@ -12,7 +12,7 @@
   A newer reopen already in the mirror holds the parent before and after the issue event reaches the child record, and a filed child that was never released holds it too.
   A third run commits the child's checks close after the daemon wrote `testing` but before the child's record applied that `testing` echo, while the mirror already shows `testing`, and three real admission passes keep the parent's work and queue no parent effect.
   Four more runs restart the daemon after that close, its done write held unmade: with the `testing` echo on the stream and in Dispatch's event log, with that echo in the event log alone, with a person's later `in_progress` in that log alone, and with a history-only person round trip back to the already observed `testing`.
-  The parent keeps its work through the first two and their done write, and each person's move holds it.
+  The parent keeps its work through the first two, their done write and the next change that a person's reopen of the closed child then starts (R22), and the person's move in each of the other two holds it.
   The history-only daemon-echo run also restarts on a newer ordinary edit and a same-status write; neither replaces the committed close or interrupts the parent.
   An eleventh run seeds a closed own-tree child whose last observed Dispatch status is `todo` at sequence 1, with its legion label retained.
   It restarts through the real boot listing with no new stream event.
@@ -128,7 +128,7 @@ The stand-in's listing then shows every issue it holds, C at the sequence its ev
 
 The `restart-late-testing-echo` run publishes the daemon's `testing` event of C on the stream and keeps it in Dispatch's event log too.
 The boot's listing shows C at `testing`, behind that log, so admission holds C's summary until the Dispatch consumer has applied the echo, whose actor is the daemon's, and C's record keeps the committed done.
-Three passes keep R's work after the restart, three more after the done write and its echo, and a person's reopen after both holds R.
+Three passes keep R's work after the restart, three more after the done write and its echo, and a person's reopen after both starts C's next change on its merged work while three more passes keep R's work (R22).
 It passes when the driver prints `--- PASS: TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive`.
 
 The `restart-caught-up-listing` run keeps the daemon's `testing` event of C in Dispatch's event log alone and publishes nothing.
@@ -136,7 +136,7 @@ Before the boot it reads JetStream: the stopped daemon's Dispatch consumer has n
 So the boot reads the consumer caught up and applies its listing at once; nothing in the daemon is set to take it so.
 The listing's preparation reads C's event log over the stand-in's `GET /api/v1/issues/{key}/events`, since C's record holds a close committed, and finds the daemon's own `testing` the newest status change at or below the listing's sequence.
 Right after the boot, with no wait, C's record keeps the committed done, with `DispatchStatus` `testing` at that sequence.
-Three passes before the restart, three after it and three after the done write and its echo each keep R's phase, phase entry, slot, admission place and confirmed task, with no parent effect in the durable history, and a person's reopen after both echoes holds R.
+Three passes before the restart, three after it and three after the done write and its echo each keep R's phase, phase entry, slot, admission place and confirmed task, with no parent effect in the durable history; a person's reopen after both echoes starts C's next change on its merged work, and three more passes keep R's work (R22).
 Before releasing the done write, two further caught-up restarts retain a person's title edit and then a same-status write, each at a newer sequence but with no changed status.
 The earlier daemon status event remains in the HTTP history, below `EventsAfter`'s applied-sequence lower bound.
 Each boot must record the newer sequence with committed `done` kept, and three passes keep the same parent work, admission place and durable outbox history.

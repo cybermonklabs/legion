@@ -45,12 +45,11 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	})
 	r.parentKeeps(before, mark, "the close echo after the restart interrupted the parent")
 	r.publishIssue(r.child, "todo", r.key, false)
-	testwait.Eventually(t, "the person's reopen to reach the child's record", func() bool {
+	testwait.Eventually(t, "the person's reopen to start the child's next change", func() bool {
 		child, _ := r.childAndMirror(r.child)
-		return child != nil && child.LastDispatchSeq == r.seq && child.Phase != phase.Done && record.InWorkflow(*child)
+		return child != nil && child.LastDispatchSeq == r.seq && child.Phase != phase.Done && record.InWorkflow(*child) && record.OnNextChange(*child)
 	})
-	r.tick()
-	r.heldOn(r.child, "the person's reopen after the restart holds the parent")
+	r.parentKeeps(before, mark, "the next change the person's reopen started after the restart interrupted the parent (R22, the owner's ruling of 2026-12-27 19:24:56Z)")
 }
 
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
@@ -98,12 +97,11 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 	})
 	r.undisturbed(before, mark, "done", r.seq)
 	r.publishIssue(r.child, "todo", r.key, false)
-	testwait.Eventually(t, "the person's reopen to reach the child's record", func() bool {
+	testwait.Eventually(t, "the person's reopen to start the child's next change", func() bool {
 		child, _ := r.childAndMirror(r.child)
-		return child != nil && child.LastDispatchSeq == r.seq && child.Phase != phase.Done && record.InWorkflow(*child)
+		return child != nil && child.LastDispatchSeq == r.seq && child.Phase != phase.Done && record.InWorkflow(*child) && record.OnNextChange(*child)
 	})
-	r.tick()
-	r.heldOn(r.child, "the person's reopen after the caught-up restart holds the parent")
+	r.parentKeeps(before, mark, "the next change the person's reopen started after the caught-up restart interrupted the parent (R22, the owner's ruling of 2026-12-27 19:24:56Z)")
 }
 
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
