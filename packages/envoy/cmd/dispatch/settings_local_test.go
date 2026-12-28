@@ -414,6 +414,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.OIDCGiveUp.IsZero() {
 			t.Errorf("%s unset: OIDCGiveUp = %q, want the zero value (each read's own bound)", name, boot.OIDCGiveUp)
 		}
+		signedIn := requestIdentityFor(bootConfig{SignInIssuer: "https://id.example"}, testSigningKey, nil, nil, &oidc.CodeFlow{}, nil)
+		cookie, ok := signedIn.(identity.CookieIdentity)
+		if !ok || cookie.Membership == nil {
+			t.Fatalf("%s unset: the identity of a sign-in issuer is %T, want a CookieIdentity with a membership", name, signedIn)
+		}
+		if chosen := cookie.Membership.Clock; chosen != nil {
+			t.Errorf("%s unset: the membership refresh has the clock %T, want none (its own bound)", name, chosen)
+		}
 		for _, want := range []clock.Deadline{
 			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
 			clock.DeadlineAt(time.Time{}, false),
@@ -423,7 +431,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%s=%q: OIDCGiveUp = %q, want %q", name, want, got, want)
 			}
 		}
-		for _, invalid := range []string{"not-a-deadline", "10s", "2026-12-07"} {
+		for _, invalid := range []string{"not-a-deadline", "10s", "0", "2026-12-07"} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
 				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
 		}

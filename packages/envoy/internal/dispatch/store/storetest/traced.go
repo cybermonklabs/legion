@@ -26,7 +26,7 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 	if err != nil {
 		t.Fatalf("open a second pool on the same database: %v", err)
 	}
-	reopened := store.NewPool(opened)
+	reopened := store.NewPool(opened, defaultDecorators...)
 	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
 	return reopened
 }
