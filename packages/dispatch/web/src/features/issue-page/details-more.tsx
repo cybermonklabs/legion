@@ -20,6 +20,7 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
+import { ISSUE_SIDEBAR_SELECTOR, sidebarRowSelector } from "../issue/IssueSidebar";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
@@ -34,6 +35,7 @@ import { useListPages } from "./details-list-pages";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
+import { HistoryNewest } from "./HistoryNewest";
 import { useHandoffFold } from "./HistoryHandoff";
 import {
   type AddressedHistory,
@@ -65,9 +67,8 @@ const DRAWING_FRAMES = 20;
 
 const FOCUS_FRAMES = 4;
 
-const COLLABORATORS_ROW = `aside[${DETAILS_ATTRIBUTE}] [${DETAILS_ROW_ATTRIBUTE}="collaborators"]`;
-
-const HISTORY_IN_DETAILS = `aside[${DETAILS_ATTRIBUTE}] ${HISTORY}`;
+const DETAILS_COLLABORATORS = `aside[${DETAILS_ATTRIBUTE}] [${DETAILS_ROW_ATTRIBUTE}="collaborators"]`;
+const SIDEBAR_COLLABORATORS = `${ISSUE_SIDEBAR_SELECTOR} ${sidebarRowSelector(PROPERTY_LABELS.collaborators)}`;
 
 export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   const { pathname } = useLocation();
@@ -244,7 +245,11 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
   );
 }
 
-export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
+export function DetailsHistory({
+  issue,
+  state,
+  revealSidebar,
+}: DetailsMoreProps & { readonly revealSidebar?: () => void }): ReactNode {
   const location = useLocation();
   const { hash, pathname, search } = location;
   const following = useFollowing();
@@ -267,9 +272,13 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
-  const openDetails = drawer?.setOpen;
+  const inSidebar = revealSidebar !== undefined;
+  const collaboratorsRow = inSidebar ? SIDEBAR_COLLABORATORS : DETAILS_COLLABORATORS;
+  const historyTarget = `${inSidebar ? ISSUE_SIDEBAR_SELECTOR : `aside[${DETAILS_ATTRIBUTE}]`} ${HISTORY}`;
+  const revealPanel: ((open: boolean, source: "automatic" | "reader") => void) | undefined =
+    revealSidebar ?? drawer?.setOpen;
   const openDetailsAt = useOpenDetailsAt();
-  const holdLandedPlace = useLandedPlaceHold(drawer?.open);
+  const holdLandedPlace = useLandedPlaceHold(inSidebar ? true : drawer?.open);
   const addressActs = useFollowingReaderActs();
   const watchAddress = useDelayedFocus();
   const watchChord = useDelayedFocus();
@@ -293,31 +302,41 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       commandedAddress.current = undefined;
       if (command.address === `${pathname}${search}${hash}`) return;
     }
-    if (!opensPanel || openDetails === undefined) return;
+    if (!opensPanel || revealPanel === undefined) return;
     const landing = watchAddress(
       (into) =>
         isPageMainFocus(into) ||
         detailsDestination(
           into,
-          opensCollaborators ? `${COLLABORATORS_ROW} button` : HISTORY_IN_DETAILS,
-          drawer?.open === false
+          opensCollaborators ? `${collaboratorsRow} button` : historyTarget,
+          !inSidebar && drawer?.open === false
         ),
       addressActs.current?.signal
     );
     const expired = landing.signal.aborted;
     if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
       if (expired && !drawer?.closedByReader()) drawer?.page?.leaveFocusOnNextOpen();
-      openDetails(true, "automatic");
+      revealPanel(true, "automatic");
     }
-    if (opensCollaborators) {
+    if (opensCollaborators && inSidebar) {
+      requestAnimationFrame(() => {
+        onceInDetails(collaboratorsRow, (row) => {
+          if (landing.signal.aborted) return;
+          const control = row.querySelector<HTMLElement>("button");
+          if (control === null) return;
+          placeInView(control, { block: "nearest" });
+          control.focus({ preventScroll: true });
+        }, DRAWING_FRAMES, landing);
+      });
+    } else if (opensCollaborators) {
       const waiting = new AbortController();
       addressWait.current = waiting;
       requestAnimationFrame(() =>
         onceInDetails(
-          COLLABORATORS_ROW,
+          collaboratorsRow,
           () => {
             openDetailsAt("collaborators", false, { focus: landing, reveal: waiting.signal });
-            if (!landing.signal.aborted) holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+            if (!landing.signal.aborted) holdLandedPlace(collaboratorsRow, FOCUS_FRAMES);
           },
           DRAWING_FRAMES,
           waiting,
@@ -327,12 +346,15 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     }
   }, [
     addressActs,
+    collaboratorsRow,
     drawer,
     following,
     holdLandedPlace,
     hash,
+    historyTarget,
+    inSidebar,
     location,
-    openDetails,
+    revealPanel,
     openDetailsAt,
     opensCollaborators,
     opensPanel,
@@ -340,8 +362,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     search,
     watchAddress,
   ]);
-  const drawsHistory = drawer?.open === true || opensHistory;
-  const open = drawer === undefined || drawer.open;
+  const [showAll, setShowAll] = useState(false);
+  const drawsHistory = showAll || opensHistory || (!inSidebar && drawer?.open === true);
+  const open = inSidebar || drawer === undefined || drawer.open;
+  useEffect(() => {
+    if (opensHistory) setShowAll(true);
+  }, [opensHistory]);
   const lastReadSeq = stateForIssue(state, issue.key).last_read_seq;
   const visitMark = useRef<{ readonly issue: string; readonly seq: number } | undefined>(undefined);
   const held = visitMark.current?.issue === issue.key ? visitMark.current : undefined;
@@ -357,14 +383,14 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       label: CONTROL_LABELS.open_history,
       run: () => {
         const landing = watchChord((into) =>
-          detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
+          detailsDestination(into, historyTarget, !inSidebar && drawer?.open === false)
         );
         const address = buildIssuePath({ key: issue.key, kind: "activity" });
         commandedAddress.current = { source: location, address: navigator.createHref(address) };
         navigate(address);
-        openDetails?.(true, "reader");
-        requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
-        holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
+        revealPanel?.(true, "reader");
+        requestAnimationFrame(() => reachInDetails(historyTarget, landing));
+        holdLandedPlace(historyTarget, DRAWING_FRAMES);
       },
     },
     {
@@ -375,9 +401,16 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       run: () => {
         const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
         commandedAddress.current = { source: location, address: navigator.createHref(address) };
-        openDetailsAt("collaborators");
+        if (revealSidebar !== undefined) {
+          const target = `${collaboratorsRow} button`;
+          const landing = watchChord((into) => detailsDestination(into, target, false));
+          revealSidebar();
+          requestAnimationFrame(() => reachInDetails(target, landing));
+        } else {
+          openDetailsAt("collaborators");
+        }
         navigate(address);
-        holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+        holdLandedPlace(collaboratorsRow, FOCUS_FRAMES);
       },
     },
   ]);
@@ -411,10 +444,13 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
             visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
           />
         </>
+      ) : inSidebar ? (
+        <HistoryNewest fold={fold} issue={issue} onShowAll={() => setShowAll(true)} state={state} />
       ) : null}
     </>
   );
 }
+
 
 function AddressedHistoryTurn({
   address,

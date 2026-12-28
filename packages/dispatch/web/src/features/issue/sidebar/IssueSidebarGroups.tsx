@@ -13,7 +13,8 @@ import { PROPERTY_LABELS as SHARED_PROPERTY_LABELS } from "../../issue-page/prop
 import { firstUsableControlIn, firstUsableIn } from "../../issue-page/usable-control";
 import type { IssueHeaderWrites } from "../../issue-page/useIssueHeaderWrites";
 import { focusOnDocument } from "../../shell/roving";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../shell/useDialog";
+import { HEADER_SCROLLS_QUERY } from "../../issue-page/identity-block";
+import { useMediaQuery } from "../../shell/useDialog";
 import { SendStoppedError } from "../../writes/keyed-write";
 import type { DueDateControlFailure } from "../DueDateControl";
 import { ISSUE_SIDEBAR_ATTRIBUTE, sidebarRowSelector } from "../IssueSidebar";
@@ -150,7 +151,7 @@ export function IssueSidebarGroups({
   saving: boolean;
 }): ReactNode {
   // Each list of the sidebar shows 10 entries, and 3 on a phone, then "+N" (the design's 11.2).
-  const listMax = useMediaQuery(PHONE_VIEWPORT_QUERY) ? 3 : LAYOUT_GROUP_MAX;
+  const listMax = useMediaQuery(HEADER_SCROLLS_QUERY) ? 3 : LAYOUT_GROUP_MAX;
   // The refusal of the last write of the issue's fields, said at the row it was saved from: a
   // refusal is said where the reader acted (root R22). The route's line says Dispatch's reason,
   // or the page's own where Dispatch gave none, with a Retry that sends the draft again. It
@@ -263,7 +264,7 @@ export function IssueSidebarGroups({
         routeMarkers={routeMarkers}
         saving={saving}
       />
-      <SidebarLabelsGroup isClosed={isClosed} issue={issue} labels={labels} />
+      <SidebarLabelsGroup isClosed={isClosed} issue={issue} labels={labels} listMax={listMax} />
       <WhereItSitsGroup
         blockedBy={blockedBy}
         drafts={drafts}

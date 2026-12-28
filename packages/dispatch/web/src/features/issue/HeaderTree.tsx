@@ -2,11 +2,15 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
+import { useTooltips } from "../../components/tooltips";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkHoverText, textMutedOnSurface } from "../../theme/shell-classes";
+import { chipWords } from "../issue-page/node-row-chip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { foldAncestors, foldedAncestorsLabel, useHeaderAncestors } from "./header-ancestors";
+
+const CRUMB_TITLE_LIMIT = 40;
 
 /**
  * The header's tree, its first line (the design's Part 2, 11.1 row 1):
@@ -18,6 +22,7 @@ import { foldAncestors, foldedAncestorsLabel, useHeaderAncestors } from "./heade
  */
 export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
   const [chainOpen, setChainOpen] = useState(false);
+  const tooltips = useTooltips();
   const chain = useHeaderAncestors(issue.key, issue.parent);
   const { drawn, folded } = foldAncestors(chain, chainOpen);
   return (
@@ -59,9 +64,8 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
           <span className="min-w-0 truncate max-md:shrink-0" data-header-ancestor="">
             <Link
               className={`dispatch-inline-link hover:underline ${linkHoverText}`}
-              title={
-                ancestor.title === undefined ? ancestor.key : `${ancestor.key} ${ancestor.title}`
-              }
+              aria-label={ancestor.title === undefined ? ancestor.key : `${ancestor.key} ${ancestor.title}`}
+              title={tooltips && ancestor.title !== undefined ? `${ancestor.key} ${ancestor.title}` : undefined}
               to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
             >
               {ancestor.key}
@@ -70,10 +74,11 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
                 <>
                   {" "}
                   <span
-                    className={`max-md:sr-only ${textPrimaryOnSurface}`}
+                    aria-hidden="true"
+                    className={`max-md:hidden ${textPrimaryOnSurface}`}
                     data-breadcrumb-title=""
                   >
-                    {ancestor.title}
+                    {chipWords(ancestor.title, CRUMB_TITLE_LIMIT)}
                   </span>
                 </>
               )}

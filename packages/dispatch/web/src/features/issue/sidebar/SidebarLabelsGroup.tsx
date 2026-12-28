@@ -16,10 +16,12 @@ export function SidebarLabelsGroup({
   isClosed,
   issue,
   labels,
+  listMax,
 }: {
   isClosed: boolean;
   issue: IssueDetails;
   labels: SidebarLabels;
+  listMax: number;
 }): ReactNode {
   return (
     <SidebarGroup title="Labels">
@@ -34,6 +36,7 @@ export function SidebarLabelsGroup({
           // by that name (`slots/sidebar.tsx`).
           issueKey={issue.key}
           labels={issue.labels ?? []}
+          listMax={listMax}
           onSave={labels.save}
           project={issue.project}
           saving={labels.saving}

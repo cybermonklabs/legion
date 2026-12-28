@@ -13,6 +13,12 @@ export interface StepEntry {
   step: DesignGateStep;
   label: string;
   document: ArtifactWithTrees | undefined;
+  /** Whether the daemon's gate holds the tree on this step (the issue read's `design_gates`,
+   *  `holds`): the Review group says "The tree waits on its approval" under such a step while
+   *  its document is not approved (the design's 11.2, Review). Left out where no gate of the
+   *  issue names the step - a list built from the project's published steps alone - which holds
+   *  nothing. */
+  holds?: boolean;
 }
 
 export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
@@ -24,7 +30,12 @@ export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
       artifact_id === null
         ? undefined
         : issue.artifacts?.find((artifact) => artifact.id === artifact_id);
-    entries.push({ document, label: STEP_LABELS[step], step });
+    entries.push({
+      document,
+      holds: issue.design_gates?.some((gate) => gate.step === step && gate.holds === true) === true,
+      label: STEP_LABELS[step],
+      step,
+    });
   }
   return entries;
 }
@@ -33,6 +44,6 @@ export function gateStepLabel(step: string | undefined): string | undefined {
   return step !== undefined && isDesignGateStep(step) ? STEP_LABELS[step] : undefined;
 }
 
-function isDesignGateStep(step: string): step is DesignGateStep {
+export function isDesignGateStep(step: string): step is DesignGateStep {
   return (DESIGN_GATE_STEPS as readonly string[]).includes(step);
 }

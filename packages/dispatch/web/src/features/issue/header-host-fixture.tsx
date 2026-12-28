@@ -2,6 +2,7 @@ import { type ReactNode, useState } from "react";
 
 import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import { idlePriorityWrite } from "./header-fixture";
+import { IssueReferencedBy } from "./IssueReferencedBy";
 import { IssueHeader } from "./IssueHeader";
 import { stateForIssue } from "./pins";
 
@@ -35,6 +36,7 @@ export function HeaderWithSidebar({
         state={state}
       />
       <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
+      <IssueReferencedBy issue={issue} />
     </>
   );
 }

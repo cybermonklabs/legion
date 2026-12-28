@@ -67,20 +67,29 @@ export function useContentsPaneWidth(body: HTMLDivElement | null): number | unde
   return width;
 }
 
-function useContentsPaneHeight(ref: RefObject<HTMLElement | null>, shown: boolean): void {
+function useContentsPaneBounds(ref: RefObject<HTMLElement | null>, shown: boolean): void {
   useLayoutEffect(() => {
     if (!shown) return;
     const pane = ref.current;
     const body = pane?.parentElement;
     if (pane == null || body == null) return;
+    const root = pane.ownerDocument.documentElement;
     let lastTop: number | undefined;
+    let lastRight: number | undefined;
     const measure = () => {
       const top = Math.max(0, body.getBoundingClientRect().top);
-      if (top === lastTop) return;
-      lastTop = top;
-      pane.style.setProperty("--issue-contents-top", `${top}px`);
+      const { right } = pane.getBoundingClientRect();
+      if (top !== lastTop) {
+        lastTop = top;
+        pane.style.setProperty("--issue-contents-top", `${top}px`);
+      }
+      if (right !== lastRight) {
+        lastRight = right;
+        root.style.setProperty("--issue-contents-right", `${right}px`);
+      }
     };
     const sizes = new ResizeObserver(measure);
+    sizes.observe(pane);
     const issuePage = body.closest("[data-issue-page]");
     if (issuePage !== null) sizes.observe(issuePage);
     window.addEventListener("scroll", measure, { passive: true });
@@ -91,6 +100,7 @@ function useContentsPaneHeight(ref: RefObject<HTMLElement | null>, shown: boolea
       window.removeEventListener("scroll", measure);
       window.removeEventListener("resize", measure);
       pane.style.removeProperty("--issue-contents-top");
+      root.style.removeProperty("--issue-contents-right");
     };
   }, [ref, shown]);
 }
@@ -100,7 +110,7 @@ export function IssueContentsPane({ width, ...props }: SlotProps & { width: numb
   const { hash, search } = useLocation();
   const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
   const shown = width !== undefined && outline;
-  useContentsPaneHeight(pane, shown);
+  useContentsPaneBounds(pane, shown);
   if (!shown) return null;
   return (
     <aside

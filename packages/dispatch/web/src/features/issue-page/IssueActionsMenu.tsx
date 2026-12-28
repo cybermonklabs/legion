@@ -71,9 +71,9 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
         </span>
       </button>
       {}
-      <div className="absolute top-full left-0">
+      <div className="absolute top-full right-0">
         <div
-          className={`fixed inset-x-3.5 z-30 mt-1 flex flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] min-[761px]:absolute min-[761px]:inset-x-auto min-[761px]:top-0 min-[761px]:left-0 min-[761px]:w-64 ${pageHairBorder} ${pagePaperBg}`}
+          className={`fixed inset-x-3.5 z-30 mt-1 flex flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] min-[761px]:absolute min-[761px]:inset-x-auto min-[761px]:top-0 min-[761px]:right-0 min-[761px]:w-64 ${pageHairBorder} ${pagePaperBg}`}
           hidden={!open}
           id={panelId}
         >
@@ -104,7 +104,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
 
 export interface IssueAction {
   readonly disabled?: boolean;
-  readonly id: "pin" | "close" | "reopen" | "parent";
+  readonly id: "pin" | "close" | "reopen" | "parent" | "subscribers";
   readonly pressed?: boolean;
   readonly run: () => void;
   readonly text: string;

@@ -7,12 +7,13 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { dsGhostControl, dsHeight } from "../../components/design-controls";
+import { dsGhostControl, dsGhostControlStart, dsHeight } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { useDetailsRefusal } from "../issue/HeaderDetails";
+import { useSidebarRefusal } from "../issue/IssueSidebar";
+import { SHARED_CONTROL_LABELS } from "../issue/shared-page-words";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -53,10 +54,12 @@ export function IssuePriorityLine({
   disabled,
   inRow = false,
   issue,
+  listMax,
 }: {
   disabled: boolean;
   inRow?: boolean;
   issue: Pick<Issue, "advances" | "advances_revision" | "key">;
+  listMax?: number;
 }): ReactNode {
   const page = usePageWords();
   const inDetails = page !== null && inRow;
@@ -137,9 +140,8 @@ export function IssuePriorityLine({
       })
     : apiErrorMessage(write.error, notSaved);
   const failureIsPageWords = stopped || saveFailure === notSaved;
-  useDetailsRefusal(write.error !== null && !stopped ? saveFailure : null);
-  const addWords =
-    page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
+  useSidebarRefusal(write.error !== null && !stopped ? saveFailure : null);
+  const addWords = inRow && advances.length === 0 ? SHARED_CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
   const triggerName =
     savingWords === null
@@ -168,12 +170,12 @@ export function IssuePriorityLine({
       triggerAriaLabel={triggerName}
       triggerClassName={
         page === null
-          ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
+          ? `${addWords === null ? `${dsGhostControl} w-7 justify-center px-0 pointer-coarse:w-9` : dsGhostControlStart} max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP}`
           : `ds-control inline-flex ${dsHeight} shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none ${addWords === null ? "" : "-ml-2 "}${pageMutedText} not-refused:hover:bg-page-mark not-refused:hover:text-page-ink refused:cursor-not-allowed`
       }
     >
       {page === null ? (
-        <span>+</span>
+        <span>{addWords ?? "+"}</span>
       ) : (
         <span {...page.pageChrome}>
           {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}
@@ -213,7 +215,7 @@ export function IssuePriorityLine({
         data-testid="issue-advances"
         role="group"
       >
-        <CappedGroup className="contents" label="priorities" name="advances">
+        <CappedGroup className="contents" label="priorities" max={listMax} name="advances">
           {advances.map((entry) => {
             const known = places.get(entry.id);
             return (
@@ -231,6 +233,22 @@ export function IssuePriorityLine({
         {refusals}
       </div>
     );
+  const pageEntries = advances.map((entry) => (
+    <span className="flex min-w-0 items-center gap-1" key={entry.id}>
+      <Link
+        className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
+        to={priorityPath(entry.id)}
+        {...page.authorText}
+      >
+        {labelOf(entry.id)}
+      </Link>
+      {entry.inherited ? (
+        <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
+          {page.CONTROL_LABELS.advances_inherited}
+        </span>
+      ) : null}
+    </span>
+  ));
   return (
     <div
       className={`flex min-w-0 flex-wrap items-center gap-2 text-sm ${inDetails ? pageInkText : pageMutedText}`}
@@ -241,22 +259,11 @@ export function IssuePriorityLine({
           {page.PROPERTY_LABELS.advances}
         </span>
       )}
-      {advances.map((entry) => (
-        <span className="flex min-w-0 items-center gap-1" key={entry.id}>
-          <Link
-            className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
-            to={priorityPath(entry.id)}
-            {...page.authorText}
-          >
-            {labelOf(entry.id)}
-          </Link>
-          {entry.inherited ? (
-            <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
-              {page.CONTROL_LABELS.advances_inherited}
-            </span>
-          ) : null}
-        </span>
-      ))}
+      {listMax === undefined ? pageEntries : (
+        <CappedGroup className="contents" label="priorities" max={listMax} name="advances">
+          {pageEntries}
+        </CappedGroup>
+      )}
       {picker}
       {refusals}
     </div>

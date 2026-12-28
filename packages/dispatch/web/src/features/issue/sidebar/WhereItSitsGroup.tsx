@@ -14,6 +14,7 @@ import { SHARED_PROGRESS_NOUNS } from "../shared-page-words";
 import { closedStoppedNote } from "../stopped-notes";
 import type { SidebarBlockedBy } from "../useIssueBlockedBy";
 import type { IssueDrafts } from "../useIssueDrafts";
+import { IssueRelationRows } from "./IssueRelationRows";
 import type { IssueFieldSave } from "./IssueSidebarGroups";
 
 /** The id of the Parent row's line that says why Dispatch refused a parent, which today's header
@@ -106,7 +107,7 @@ export function WhereItSitsGroup({
         {/* The row draws the label, so the line draws none of its own, wraps rather than
             cutting a title, and says "Add a priority" on its trigger while the issue advances
             none: the sidebar raises no tooltip that could say what a bare "+" does. */}
-        <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
+        <IssuePriorityLine disabled={isClosed} inRow issue={issue} listMax={listMax} />
       </SidebarRow>
       <SidebarRow label={SHARED_PROPERTY_LABELS.parent}>
         <IssueParentDetails
@@ -139,6 +140,7 @@ export function WhereItSitsGroup({
           nothing done out of nothing (the design's 11.2, "Every group shows even when a value
           is empty"; step 9's review, fix 29). A read that counts none and a read that carries
           no count say the same thing to a reader. */}
+      <IssueRelationRows issue={issue} />
       <SidebarRow label="Children">
         {issue.progress?.children == null || issue.progress.children.total === 0 ? (
           <EmptyValue>None</EmptyValue>
@@ -167,7 +169,7 @@ export function WhereItSitsGroup({
       <SidebarRow label={SHARED_PROPERTY_LABELS.due_date}>
         <DueDateControl
           disabled={isClosed}
-          dueDate={issue.due_date}
+          dueDate={issue.due_date ?? null}
           inRow
           issueKey={issue.key}
           sayFailure={sayDueDateFailure}

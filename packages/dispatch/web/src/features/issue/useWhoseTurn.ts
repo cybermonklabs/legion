@@ -14,8 +14,8 @@ export interface WhoseTurn {
 }
 
 /** Whose turn `issue` is: what waits on the reader, and how many open asks wait on agents. */
-export function useWhoseTurn(issue: IssueDetails, fetch = true): WhoseTurn {
-  const { items, loaded } = useWaitingItems(issue.key, fetch);
+export function useWhoseTurn(issue: IssueDetails, fetch = true, trees = false): WhoseTurn {
+  const { items, loaded } = useWaitingItems(issue.key, { fetch, fullIssue: trees, trees });
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const waitingForHuman = knowsWhoseTurn ? waitingOnHuman(openAsks).length : null;

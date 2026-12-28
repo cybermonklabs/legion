@@ -24,6 +24,7 @@ import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } f
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-height: 500px)`;
+export const SIDEBAR_BESIDE_BODY_QUERY = "(min-width: 80rem)";
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
 export const READING_PANE_QUERY = "(min-width: 80rem)";
 export const INBOX_SPLIT_WIDTH = 1024;

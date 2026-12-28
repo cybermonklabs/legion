@@ -4176,7 +4176,7 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
       <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
     ) : (
       <>
-        <IssueIdentityRow actions={[]} issueKey={KEY} parent={null} project={drawerIssue.project} />
+        <IssueIdentityRow actions={[]} issue={drawerIssue} />
         <DetailsDrawerPane>
           <PeopleSection of={issue} />
           <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />

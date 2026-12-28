@@ -1,10 +1,11 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
 
 import { api, isFinalGitHubProxyError } from "../../api/client";
 import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
+import { dsTextAction } from "../../components/design-controls";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
@@ -145,15 +146,30 @@ export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
 }
 
-export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
+export function GitHubLink({
+  deferDetails = false,
+  inline = false,
+  knownState,
+  link,
+}: {
+  deferDetails?: boolean;
+  inline?: boolean;
+  knownState?: "open" | "merged" | "closed";
+  link: ExternalLink;
+}): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
+  const words = inline && page === null;
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
+  const [requested, setRequested] = useState<string>();
+  const askedForDetails = requested === link.url;
+  const readDetails = !deferDetails || askedForDetails;
+  const client = useQueryClient();
   const githubReference = useQuery({
     ...GITHUB,
-    enabled: address !== undefined,
+    enabled: readDetails && address !== undefined,
     queryKey: ["github-link", link.url],
     queryFn: async () => {
       const response = await api.githubRest(
@@ -166,7 +182,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
   const checks = useQuery({
     ...GITHUB,
-    enabled: headSHA !== undefined,
+    enabled: readDetails && headSHA !== undefined,
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
       const head = await readHeadChecks(`repos/${address?.owner}/${address?.name}`, headSHA ?? "");
@@ -188,6 +204,31 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     retry: false,
   });
 
+  if (words) {
+    if (href === null) {
+      return (
+        <span
+          className={`[overflow-wrap:anywhere] ${textMutedOnSurface}`}
+          title={`Unsafe external link, not opened: ${link.url}`}
+        >
+          {link.url}
+        </span>
+      );
+    }
+    if (address === undefined) {
+      return (
+        <a
+          className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
+          href={href}
+          title={link.url}
+        >
+          <span className="inline-block max-w-[min(18ch,100%)] truncate align-bottom sm:max-w-[min(32ch,100%)]">
+            {link.url}
+          </span>
+        </a>
+      );
+    }
+  }
   if (href === null) {
     return page === null ? (
       <span
@@ -228,29 +269,98 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const number = `#${address.number}`;
   const reference = githubReference.isError ? undefined : githubReference.data;
   const unavailable = reference === undefined && isFinalGitHubProxyError(githubReference.error);
-  const state =
-    reference === undefined
-      ? undefined
-      : isPullRequest && reference.merged
-        ? "merged"
-        : reference.state;
+  const liveState = isPullRequest && reference?.merged ? "merged" : reference?.state;
+  const state = readDetails ? (liveState ?? knownState) : (knownState ?? liveState);
   const linkTitle = unavailable
     ? "GitHub details are unavailable for this repository."
     : reference === undefined
       ? link.url
       : `${repository}${number}: ${reference.title}`;
+  const cachedDetails = reference !== undefined;
+  const detailsLabel = askedForDetails
+    ? githubReference.isFetching || checks.isFetching
+      ? "Loading GitHub details"
+      : githubReference.isError
+        ? "GitHub details unavailable"
+        : "GitHub details shown"
+    : cachedDetails
+      ? "Refresh GitHub details"
+      : "Show GitHub details";
+  if (words) {
+    const chip = `ml-2 rounded-full px-2 text-xs whitespace-nowrap ${badgeLow.bg} ${badgeLow.text}`;
+    return (
+      <>
+        <a
+          className={`dispatch-inline-link underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+          href={href}
+          title={tooltips ? linkTitle : undefined}
+        >
+          <span className="font-medium">
+            {repository}
+            <span>{number}</span>
+          </span>
+          {reference === undefined ? null : <> {reference.title}</>}
+        </a>
+        {state === undefined ? null : <span className={chip}>{state}</span>}
+        {isPullRequest && (checks.isError || checks.data !== undefined) ? (
+          <span className={chip}>checks: {checks.isError ? "unavailable" : checks.data}</span>
+        ) : null}
+        {deferDetails ? (
+          <button
+            aria-disabled={askedForDetails}
+            aria-label={`${detailsLabel} for ${repository}${number}`}
+            className={`${dsTextAction} ml-2 rounded-md px-1 underline`}
+            onClick={
+              askedForDetails
+                ? undefined
+                : () => {
+                    void client.invalidateQueries({
+                      queryKey: ["github-link", link.url],
+                      refetchType: "none",
+                    });
+                    void client.invalidateQueries({
+                      queryKey: ["github-link-checks", link.url],
+                      refetchType: "none",
+                    });
+                    setRequested(link.url);
+                  }
+            }
+            type="button"
+          >
+            {detailsLabel}
+          </button>
+        ) : null}
+      </>
+    );
+  }
   return (
+    // The parts wrap on both pages: today's page draws the link in the sidebar's column (the
+    // design's 11.2, Code), 312 px wide at 360 px and 384 px in the review margin, where the
+    // repository and number, the title, the state and the checks on one unbroken line ran past
+    // the column and the window (the layout rule's 2 and 4; `layout-rule.stub.e2e.ts`).
     <a
-      className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
+      className={`inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline ${page === null ? `${linkText} ${linkHoverText}` : pageInkText}`}
       href={href}
       title={tooltips ? linkTitle : undefined}
     >
       {page === null ? (
         <>
-          <span className="shrink-0 font-medium">{number}</span>
-          <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
-            {reference === undefined ? repository : reference.title}
-          </TruncatedText>
+          {/* One link that names the pull request whole, `owner/repo#N`, as the new page draws
+              it (the design's 11.1 row 5, 21.2 rule 5; step 9's review, fix 23): the
+              repository and the number come from the address, so the link names it before the
+              live read answers, and the title stands beside it once that read lands. Today's
+              page drew the number alone, with the repository in the title's place while the
+              read was out. The number keeps a text of its own, as the new page's does, so a
+              reader of the link finds the repository and the number each as it is. */}
+          <span className="shrink-0 font-medium">
+            {repository}
+            <span>{number}</span>
+          </span>
+          {reference === undefined ? null : (
+            <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
+              {reference.title}
+            </TruncatedText>
+          )}
         </>
       ) : reference === undefined && !unavailable ? (
         <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>

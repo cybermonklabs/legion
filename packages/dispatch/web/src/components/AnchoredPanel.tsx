@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
+import { moveTheBox, placeInView, whereTheReaderIs } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
@@ -168,6 +168,7 @@ export function AnchoredPanel({
   const [inner] = useState(() => new Set<HTMLElement>());
   const classMax = useRef(Number.POSITIVE_INFINITY);
   const scrolled = useRef(false);
+  const placedOnce = useRef(false);
   const enclosing = useContext(EnclosingPanel);
   const hold = useCallback<HoldPanel>(
     (panel) => {
@@ -195,7 +196,7 @@ export function AnchoredPanel({
   useLayoutEffect(() => {
     const place = () => {
       const anchor = anchorRef.current;
-      const box = anchor?.getBoundingClientRect();
+      let box = anchor?.getBoundingClientRect();
       if (anchor === null || anchor === undefined || !anchor.isConnected) {
         dismiss.current("gone");
         return;
@@ -206,12 +207,16 @@ export function AnchoredPanel({
         dismiss.current("gone");
         return;
       }
+      const viewportHeight = window.innerHeight;
+      // A keyboard action can open this panel without scrolling its trigger. Reveal it once
+      // through the existing scroll chain before choosing a side.
+      if (!placedOnce.current) {
+        placedOnce.current = true;
+        placeInView(anchor, { block: "nearest" });
+        box = anchor.getBoundingClientRect();
+      }
       const panel = panelRef.current;
       const width = Math.min(panel?.offsetWidth || PANEL_WIDTH, window.innerWidth - 16);
-      const left = Math.max(
-        8,
-        Math.min(align === "right" ? box.right - width : box.left, window.innerWidth - width - 8)
-      );
       if (panel && panel.style.maxHeight === "") {
         const cap = Number.parseFloat(getComputedStyle(panel).maxHeight);
         classMax.current = Number.isNaN(cap) ? Number.POSITIVE_INFINITY : cap;
@@ -220,18 +225,28 @@ export function AnchoredPanel({
         ? Math.min(panel.scrollHeight + panel.offsetHeight - panel.clientHeight, classMax.current)
         : 200;
       const placed = (at: DOMRect, floor: number): { short: number; spot: Placement } => {
-        const below = window.innerHeight - 8 - (at.bottom + 4);
-        const above = at.top - 4 - 8;
-        if (height <= below) return { short: 0, spot: { left, top: Math.max(8, at.bottom + 4) } };
+        const left = Math.max(
+          8,
+          Math.min(align === "right" ? at.right - width : at.left, window.innerWidth - width - 8)
+        );
+        // Only count room inside the window, even if the anchor could not be brought into view
+        // or the reader has since scrolled it out of view.
+        const bottom = viewportHeight - 8;
+        const belowTop = Math.max(8, at.bottom + 4);
+        const aboveBottom = Math.min(bottom, at.top - 4);
+        const below = bottom - belowTop;
+        const above = aboveBottom - 8;
+        if (height <= below) return { short: 0, spot: { left, top: belowTop } };
         if (below >= above) {
           const room = Math.max(below, 0);
           const maxHeight = Math.max(room, floor);
-          const top = Math.max(8, at.bottom + 4);
-          return { short: maxHeight - room, spot: { left, maxHeight, top } };
+          return { short: maxHeight - room, spot: { left, maxHeight, top: belowTop } };
         }
-        if (height <= above) return { short: 0, spot: { left, top: at.top - 4 - height } };
-        const maxHeight = Math.max(above, floor);
-        return { short: above - maxHeight, spot: { left, maxHeight, top: at.top - 4 - maxHeight } };
+        if (height <= above) return { short: 0, spot: { left, top: aboveBottom - height } };
+        const room = Math.max(above, 0);
+        const maxHeight = Math.max(room, floor);
+        const top = aboveBottom - maxHeight;
+        return { short: room - maxHeight, spot: { left, maxHeight, top } };
       };
       let next = placed(box, Number.NEGATIVE_INFINITY).spot;
       if (panel && next.maxHeight !== undefined && !scrolled.current) {

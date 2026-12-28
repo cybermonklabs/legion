@@ -1,12 +1,18 @@
+import {
+  SHARED_ANSWER_LINES,
+  SHARED_CONTROL_LABELS,
+  SHARED_EMPTY_STATE_LINES,
+  SHARED_STATE_LINES,
+} from "../issue/shared-page-words";
 import type { PartWords } from "./page-words-parts";
 
 export default {
   add: {
     EMPTY_STATE_LINES: {
-      no_collaborators: "No one has worked this issue yet.",
+      no_collaborators: SHARED_EMPTY_STATE_LINES.no_collaborators,
     },
     STATE_LINES: {
-      legion_record_unreadable: "Legion's record of this issue's agents could not be read.",
+      legion_record_unreadable: SHARED_STATE_LINES.legion_record_unreadable,
       subscribers_unreadable: "Subscribed agents unavailable — Envoy listener unreachable.",
     },
     ANSWER_LINES: {
@@ -14,31 +20,19 @@ export default {
       history_unreadable: "Could not load the activity.",
       loading_older: "Loading older",
       steps_unreadable: "Could not load the steps.",
-      loading_collaborators: "Loading collaborators…",
-      collaborators_unreadable: "Couldn't load who worked this issue.",
+      loading_collaborators: SHARED_ANSWER_LINES.loading_collaborators,
+      collaborators_unreadable: SHARED_ANSWER_LINES.collaborators_unreadable,
       unsubscribe_failed: "Could not unsubscribe this agent.",
       ask_thread_unreadable: "Could not load this question's edits and who it reaches.",
     },
     CONTROL_LABELS: {
-      collaborator_reasons: {
-        answered: "answered",
-        assignee: "assigned",
-        claimed: "claimed it",
-        posted: "wrote here",
-      },
-      collaborator_replaced_by: "replaced by",
-      collaborator_roles: {
-        architect: "architect",
-        implementer: "implementer",
-        merger: "merger",
-        planner: "planner",
-        reviewer: "reviewer",
-        tester: "tester",
-      },
-      collaborator_started: "started",
-      collaborators_legion: "Legion agents",
-      collaborators_others: "Other agents",
-      collaborators_people: "People",
+      collaborator_reasons: SHARED_CONTROL_LABELS.collaborator_reasons,
+      collaborator_replaced_by: SHARED_CONTROL_LABELS.collaborator_replaced_by,
+      collaborator_roles: SHARED_CONTROL_LABELS.collaborator_roles,
+      collaborator_started: SHARED_CONTROL_LABELS.collaborator_started,
+      collaborators_legion: SHARED_CONTROL_LABELS.collaborators_legion,
+      collaborators_others: SHARED_CONTROL_LABELS.collaborators_others,
+      collaborators_people: SHARED_CONTROL_LABELS.collaborators_people,
       history_list: "Issue activity",
       history_unread: "New since you last read",
       history_uploaded: "uploaded",
@@ -66,8 +60,8 @@ export default {
         stopped: "stopped",
       },
       step_not_started: "not started",
-      show_more: "Show more",
-      show_more_left: "left",
+      show_more: SHARED_CONTROL_LABELS.show_more,
+      show_more_left: SHARED_CONTROL_LABELS.show_more_left,
       open_history: "Open the issue's history in Details",
       open_collaborators: "Open the issue's collaborators in Details",
       node_kind: "Kind",

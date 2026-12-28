@@ -1,27 +1,18 @@
-import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
+import type { ReactNode, RefObject } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { useBlockedByEditor } from "../issue/blocked-by-editor";
+import type { BlockedByWrite } from "../issue/useIssueBlockedBy";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions } from "./IssueFieldForms";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { firstUsable } from "./usable-control";
-import type { BlockedByWrite } from "./useIssueBlockedBy";
-
-function issueKeysIn(value: string): readonly string[] {
-  const keys = value
-    .split(/[\s,]+/u)
-    .map((key) => key.toUpperCase())
-    .filter((key) => key !== "");
-  return [...new Set(keys)];
-}
 
 export function BlockedByControl({
   draft,
@@ -42,33 +33,16 @@ export function BlockedByControl({
   titleOf: (key: string) => string | undefined;
   write: BlockedByWrite;
 }): ReactNode {
-  const blockers = issue.blocked_by ?? [];
-  const input = useRef<HTMLInputElement>(null);
-  const control = useRef<HTMLButtonElement>(null);
-  const row = useRef<HTMLDivElement>(null);
   const isClosed = issue.closed_at !== null;
-  useEffect(() => {
-    if (editing) input.current?.focus();
-  }, [editing]);
-  const editorLeft = useFormFocusHandOff(() =>
-    firstUsable(
-      control.current,
-      row.current?.querySelector<HTMLElement>("a[href]"),
-      focusFallback?.current
-    )
-  );
-  const open = () => {
-    write.forgetRefusal();
-    onDraft(blockers.join(" "));
-    onEditing(true);
-  };
-  const close = () => {
-    if (!write.pending) onEditing(false);
-  };
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    write.save(issueKeysIn(draft));
-  };
+  const { blockers, close, control, editorLeft, input, open, row, save } = useBlockedByEditor({
+    draft,
+    editing,
+    fallback: focusFallback,
+    issue,
+    onDraft,
+    onEditing,
+    write,
+  });
   return (
     <div className={`flex w-full min-w-0 flex-col gap-1 text-sm ${pageInkText}`} ref={row}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">

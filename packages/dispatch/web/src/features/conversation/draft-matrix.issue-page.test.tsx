@@ -25,6 +25,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { api } from "../../api/client";
 import type { Comment, IssueDetails } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
@@ -160,6 +161,7 @@ async function openIssuePage(
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
+  const waitingReads = answerWaitingReads(issue);
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
   );
@@ -198,6 +200,7 @@ async function openIssuePage(
       restoreViewport();
       createComment.mockRestore();
       for (const read of reads) read.mockRestore();
+      waitingReads();
     },
     user,
   };

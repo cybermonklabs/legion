@@ -12,6 +12,7 @@ import {
   secondaryButtonText,
   textMutedHoverToSecondary,
 } from "../theme/shell-classes";
+import { dsHeight } from "./design-controls";
 import { heldPress } from "./held-press";
 import { useTooltips } from "./tooltips";
 
@@ -32,6 +33,8 @@ function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
 export function PinButton({
   busy,
   className,
+  design = false,
+  issueAction = false,
   label,
   onClick,
   pinned,
@@ -40,6 +43,8 @@ export function PinButton({
 }: {
   busy?: string;
   className?: string;
+  design?: boolean;
+  issueAction?: boolean;
   label: string;
   onClick: () => void;
   pinned: boolean;
@@ -47,9 +52,10 @@ export function PinButton({
   title?: string;
 }): ReactNode {
   const tooltips = useTooltips();
-  const resting = quiet
-    ? textMutedHoverToSecondary
-    : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
+  const resting =
+    quiet || design
+      ? textMutedHoverToSecondary
+      : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
   const look = tooltips
     ? pinned
       ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg}`
@@ -59,14 +65,16 @@ export function PinButton({
       : quiet
         ? `${pageQuietText} hover:text-page-muted`
         : `${pageLineBorder} ${pageMutedText}`;
+  const shape = design
+    ? `ds-control inline-flex ${dsHeight} w-7 shrink-0 items-center justify-center rounded-md pointer-coarse:w-9`
+    : `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg ${quiet ? "" : "md:min-h-8 md:min-w-8"}`;
   return (
     <button
       aria-description={busy}
       aria-label={label}
       aria-pressed={pinned}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
-        quiet ? "" : "md:min-h-8 md:min-w-8"
-      } ${look} ${className ?? ""}`}
+      className={`${shape} refused:cursor-not-allowed refused:opacity-50 ${look} ${className ?? ""}`}
+      data-issue-action={issueAction ? "pin" : undefined}
       {...heldPress(busy !== undefined, onClick)}
       title={tooltips ? (busy ?? title ?? label) : undefined}
       type="button"

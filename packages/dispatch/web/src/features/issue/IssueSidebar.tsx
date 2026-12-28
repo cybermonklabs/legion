@@ -5,17 +5,61 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useState,
 } from "react";
-import { ChevronDownIcon } from "../../components/design-controls";
-import { dsGhostHoverOnHead, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  focusVisibleRing,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { ChevronIcon } from "../../components/DisclosureToggle";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+import { useKeymap } from "../shell/keymap";
+import { useMediaQuery } from "../shell/useDialog";
+import { issueControlStart } from "./issue-control-look";
+
+export const SIDEBAR_DESKTOP_QUERY = "(min-width: 1280px)";
+
+export function useIssueSidebar() {
+  const beside = useMediaQuery(SIDEBAR_DESKTOP_QUERY);
+  const sidebarAfter = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const sidebarFolds = !beside && !sidebarAfter;
+  const [phoneOpen, setPhoneOpen] = useState(true);
+  const [foldOpen, setFoldOpen] = useState(false);
+  const sidebarOpen = beside || (sidebarAfter ? phoneOpen : foldOpen);
+  const setSidebarOpen = sidebarAfter ? setPhoneOpen : setFoldOpen;
+  const revealSidebar = useCallback(() => setSidebarOpen(true), [setSidebarOpen]);
+  useKeymap("issue", [
+    {
+      effect: "moves nothing",
+      id: "sidebar",
+      keys: "Shift+M",
+      label: "Open or close issue properties",
+      run: () => setSidebarOpen((open) => !open),
+      when: () => !beside,
+    },
+  ]);
+  return { revealSidebar, setSidebarOpen, sidebarAfter, sidebarFolds, sidebarOpen };
+}
+
+export function pressSidebarControl(control: HTMLElement, reveal: () => void): void {
+  if (control.closest("[hidden]") === null) {
+    control.click();
+    return;
+  }
+  reveal();
+  requestAnimationFrame(() => {
+    if (control.isConnected && control.closest("[hidden]") === null) control.click();
+  });
+}
+
+export function useSidebarMount(host: HTMLElement | null): HTMLElement {
+  const [mount] = useState(() => document.createElement("div"));
+  useLayoutEffect(() => {
+    host?.append(mount);
+    return () => mount.remove();
+  }, [host, mount]);
+  return mount;
+}
 
 /** The attribute the box of the sidebar's groups carries, which the page's other parts find it
  *  by (`dashboard/WaitingList.tsx`, the keys of the new page's labels). */
@@ -33,8 +77,6 @@ export function sidebarRowSelector(label: string): string {
  *  (`HeaderPullRequest.tsx`), as the Review group has its own (`IssueSidebarGroups`). */
 export const CODE_GROUP_ID = "issue-sidebar-code";
 
-/** The sidebar's groups, in the order it draws them (the design's Part 2, 11.2). History is
- *  the new page's: on today's page the Activity tab keeps it. */
 export const SIDEBAR_GROUPS = [
   "People",
   "Labels",
@@ -42,11 +84,11 @@ export const SIDEBAR_GROUPS = [
   "Review",
   "Code",
   "About",
+  "History",
 ] as const;
 
 export type SidebarGroupTitle =
   | (typeof SIDEBAR_GROUPS)[number]
-  | "History"
   | "The row you are on"
   | "Your pins";
 
@@ -205,13 +247,12 @@ export function SidebarFold({
       <button
         aria-controls={groupsId}
         aria-expanded={open}
-        className={`ds-control -ml-2 inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
-        data-dd-action-name="Issue details"
+        className={`${issueControlStart} max-w-full`}
         onClick={() => onOpenChange(!open)}
         type="button"
       >
         <span className="truncate">{groups.join(" · ")}</span>
-        <ChevronDownIcon className={open ? "rotate-180" : undefined} />
+        <ChevronIcon expanded={open} />
       </button>
       <div className="pt-2" hidden={!open} id={groupsId} ref={slot} />
     </aside>

@@ -50,8 +50,8 @@ import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
 import type { StepEntry } from "./gated-steps";
-import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
-import { IssueHeader } from "./IssueHeader";
+import { mockHeaderReads } from "./header-fixture";
+import { HeaderWithSidebar } from "./header-host-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -128,11 +128,10 @@ function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
   const issue = useQuery({ ...issueQuery(base.key), staleTime: Infinity }).data;
   if (issue === undefined) return null;
   return (
-    <IssueHeader
+    <HeaderWithSidebar
       documentArtifact={undefined}
       isClosed={isClosed}
       issue={issue}
-      priorityWrite={idlePriorityWrite}
       state={stateForIssue(undefined, issue.key)}
     />
   );
@@ -458,11 +457,10 @@ function Header({
   shown?: IssueDetails;
 }): ReactNode {
   return (
-    <IssueHeader
+    <HeaderWithSidebar
       documentArtifact={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
-      priorityWrite={idlePriorityWrite}
       state={state}
     />
   );
@@ -1544,7 +1542,7 @@ test.each([
     const getReferences = spyOn(api, "getReferences").mockReturnValue(answer.promise);
     const { unmount, user } = header();
     try {
-      const row = within(await openIssueDetails(user)).getByTestId("issue-details-referenced-by");
+      const row = screen.getByTestId("issue-footer-references");
       const control = within(row).getByRole("button", { name: "Referenced by" });
       expect(control.textContent).toBe("Referenced by");
       expect(control).toHaveAttribute("aria-expanded", "false");
@@ -1567,6 +1565,10 @@ test.each([
       );
       await waitFor(() => expect(control).toHaveAccessibleName(`Referenced by (${count})`));
       expect(control.textContent).toBe(`Referenced by (${count})`);
+      if (count > 20) {
+        expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(20);
+        await user.click(within(list).getByRole("button", { name: /Show more/ }));
+      }
       expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count);
     } finally {
       unmount();
@@ -1587,12 +1589,11 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
     };
     const view = renderHeader(
       client,
-      <IssueHeader
+      <HeaderWithSidebar
         documentArtifact={undefined}
         isClosed={isClosed}
         issue={dated}
-        priorityWrite={idlePriorityWrite}
-        state={unpinnedState}
+          state={unpinnedState}
       />
     );
     try {

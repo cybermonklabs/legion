@@ -5,7 +5,7 @@ import { holdBackReads, replaceQueryData } from "../../api/query-client";
 import type { UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
-import { pinnedItemMarker, stateForIssue } from "./pins";
+import { eventItemId, isPinnedEvent, pinnedItemMarker, stateForIssue } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };
 
@@ -86,6 +86,13 @@ const pinWrite = defineWriteKind<PinWrite>({
     void client.invalidateQueries({ queryKey: ["user-state"] });
   },
 });
+
+export function toggleEventPin(client: QueryClient, issueKey: string, eventId: number): void {
+  writePin(client, issueKey, (dismissed) => ({
+    id: eventItemId({ id: eventId }),
+    op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
+  }));
+}
 
 export function writePin(
   client: QueryClient,

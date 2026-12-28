@@ -7,7 +7,7 @@ import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { canHoldFocus } from "./focus-keeper";
-import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
+import { bringOnScreen, IDENTITY_HEIGHT_PROPERTY, readingFloor } from "./identity-block";
 
 export const EDITOR_BOX_ATTRIBUTE = "data-editor-box";
 
@@ -292,7 +292,7 @@ function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number): void {
     const value = Number.parseFloat(published.getPropertyValue(property));
     return Number.isFinite(value) ? value : 0;
   };
-  const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
+  const floor = readingFloor(published);
   const room = floor - height(IDENTITY_HEIGHT_PROPERTY);
   const rowRect = row.getBoundingClientRect();
   const boxRect = box.getBoundingClientRect();

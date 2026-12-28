@@ -1,3 +1,11 @@
+
+export {
+  AUTHOR_TEXT_ATTRIBUTE,
+  authorText,
+  PAGE_CHROME_ATTRIBUTE,
+  pageChrome,
+} from "./page-text-marks";
+
 export function freeze<T>(value: T): T {
   for (const held of Object.values(value as Record<string, unknown>)) {
     if (typeof held === "object" && held !== null) {
@@ -6,18 +14,6 @@ export function freeze<T>(value: T): T {
   }
   return Object.freeze(value);
 }
-
-export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";
-
-export const AUTHOR_TEXT_ATTRIBUTE = "data-author-text";
-
-export const pageChrome: Readonly<Record<string, string>> = freeze({
-  [PAGE_CHROME_ATTRIBUTE]: "",
-});
-
-export const authorText: Readonly<Record<string, string>> = freeze({
-  [AUTHOR_TEXT_ATTRIBUTE]: "",
-});
 
 export const MARGIN_SECTION_ORDER = freeze(["development", "people", "references"] as const);
 

@@ -1,7 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   focusVisibleRing,
@@ -10,6 +9,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { closesOnEscape } from "../issue/closes-on-escape";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { HELP_LINES, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -113,16 +113,7 @@ function EditorForm({
   return (
     <form
       className="flex w-full min-w-0 flex-wrap items-center gap-2"
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        if (inputMethodKey(event)) {
-          if (!event.nativeEvent.isComposing) event.preventDefault();
-          return;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        cancel();
-      }}
+      onKeyDown={closesOnEscape(cancel)}
       onSubmit={onSubmit}
     >
       {children}

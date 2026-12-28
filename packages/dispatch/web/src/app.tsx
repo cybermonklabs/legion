@@ -58,14 +58,10 @@ import {
 } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
-import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
+import { ChoiceSwapRange, ReaderEntry } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
-import {
-  type MarginDrawer,
-  MarginSlotProvider,
-  useMarginDrawerState,
-} from "./features/issue-page/margin-slot";
+import { MarginSlotProvider } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
@@ -532,14 +528,12 @@ function NavigationContents({
 function ShellProviders({
   agentWorkspace,
   children,
-  drawer,
   keepsSidebar,
   navigation,
   openHelp,
 }: {
   agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
-  drawer: MarginDrawer | undefined;
   /** Whether the margin keeps the column whose head holds today's issue page's sidebar, which
    *  that page waits for rather than drawing the sidebar in its own column and having the margin
    *  take it away a frame later (`useMarginSidebarComing`). */
@@ -550,11 +544,7 @@ function ShellProviders({
   return (
     <MarginProvider>
       <ReferenceNamesProvider>
-        <MarginSlotProvider
-          drawer={drawer}
-          drawsSlot={drawer !== undefined}
-          keepsSidebar={keepsSidebar}
-        >
+        <MarginSlotProvider keepsSidebar={keepsSidebar}>
           <ShellNavigationContext.Provider value={navigation}>
             <ShortcutHelpOpener.Provider value={openHelp}>
               <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
@@ -671,9 +661,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseIssuePath(location.pathname, location.search) !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
-  const detailsIssue = parseIssuePath(location.pathname)?.key;
-  const drawerState = useMarginDrawerState(detailsIssue);
-  const detailsDrawer = issueFrame ? drawerState : undefined;
   const hasMargin = routeHasMargin(location.pathname, location.search);
   const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
@@ -874,25 +861,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       },
       when: () => !isCompactViewport && !issueFrame,
     },
-    detailsDrawer === undefined
-      ? {
-          effect: "moves nothing",
-          id: "toggle-margin",
-          keys: "Shift+M",
-          label: "Toggle margin",
-          run: () => {
-            armBarFor(document.activeElement);
-            setMarginHidden(!marginHidden);
-          },
-          when: () => !isCompactViewport && hasMargin,
-        }
-      : {
-          effect: "moves the reader",
-          id: "toggle-details",
-          keys: "Shift+M",
-          label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
-        },
+    {
+      effect: "moves nothing",
+      id: "toggle-margin",
+      keys: "Shift+M",
+      label: "Toggle margin",
+      run: () => {
+        armBarFor(document.activeElement);
+        setMarginHidden(!marginHidden);
+      },
+      when: () => !isCompactViewport && hasMargin,
+    },
   ]);
   const login = user.login;
   const signOut = useKeyedWrite({
@@ -974,7 +953,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   return (
     <ShellProviders
       agentWorkspace={workspace.navigation}
-      drawer={detailsDrawer}
       // The margin draws the box today's issue page's sidebar stands in wherever it keeps a
       // column of its own and is not the new page's Details (`MarginSheet`), which is this
       // answer, read from the route, the reader's collapse preference and the width the shell
@@ -1159,7 +1137,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <ShellRoutes />
+                <ReaderEntry entry={location.key}>
+                  <ShellRoutes />
+                </ReaderEntry>
               </Suspense>
             </ErrorBoundary>
             {}

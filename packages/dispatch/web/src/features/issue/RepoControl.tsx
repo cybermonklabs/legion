@@ -6,6 +6,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import type { Project } from "../../api/types";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
@@ -32,14 +34,10 @@ import {
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
-import {
-  badgeReachHandlers,
-  badgeSelectPageTrigger,
-  badgeSelectPageWrapper,
-  badgeSelectTruncatedBadge,
-} from "./badge-select";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { badgeReachHandlers } from "./badge-select";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { pickLook } from "./issue-field-looks";
+import { SHARED_CONTROL_LABELS } from "./shared-page-words";
 import { useIssueRepo } from "./useIssueRepo";
 
 const INHERIT = "";
@@ -101,7 +99,7 @@ export function repoTextControlName(
     readonly words: Pick<PageWords, "CONTROL_LABELS">;
   }
 ): string {
-  return `${state.resolvedRepo ?? state.words.CONTROL_LABELS.none}, ${repoControlName(issueKey)}`;
+  return `${state.resolvedRepo ?? state.words.CONTROL_LABELS.no_repository}, ${repoControlName(issueKey)}`;
 }
 
 export type RepoControlFailure = {
@@ -110,10 +108,23 @@ export type RepoControlFailure = {
   readonly stopped: boolean;
 };
 
+function repositoryOrigin(
+  resolvedRepo: string,
+  parentKey: string | undefined,
+  project: Project | undefined
+): string | undefined {
+  if (parentKey === undefined) return SHARED_CONTROL_LABELS.repository_inherited;
+  if (project === undefined) return undefined;
+  return resolvedRepo === project.default_repo
+    ? SHARED_CONTROL_LABELS.repository_inherited
+    : `${SHARED_CONTROL_LABELS.repository_from} ${parentKey}`;
+}
+
 export function RepoControl({
   disabled = false,
   inRow = false,
   issueKey,
+  parentKey,
   project,
   projectsFreshness,
   repo,
@@ -123,6 +134,10 @@ export function RepoControl({
   disabled?: boolean;
   inRow?: boolean;
   issueKey: string;
+  /** The key of the issue above it, where it has one: the issue an inherited repository comes
+   *  from when it is not the project's default (the design's 11.2, Code). Without it the line
+   *  says the project gives it. Today's sidebar reads it; the new page's box does not. */
+  parentKey?: string;
   project: string;
   projectsFreshness?: typeof EVENT_FRESH;
   repo: string | null;
@@ -131,7 +146,7 @@ export function RepoControl({
 }): ReactNode {
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
   return useTooltips() ? (
-    <RepositoryList {...shared} />
+    <RepositoryList {...shared} parentKey={parentKey} />
   ) : (
     <RepositoryBox
       {...shared}
@@ -145,12 +160,14 @@ export function RepoControl({
 function RepositoryList({
   disabled,
   issueKey,
+  parentKey,
   project,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
 }: {
   disabled: boolean;
   issueKey: string;
+  parentKey: string | undefined;
   project: string;
   repo: string | null;
   resolvedRepo: string | null;
@@ -158,7 +175,7 @@ function RepositoryList({
   const descriptionId = useId();
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
-  useDetailsRefusal(
+  useSidebarRefusal(
     write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null
@@ -169,12 +186,15 @@ function RepositoryList({
       ? hostResolvedRepo
       : (pickLook({ field: "repo", issueKey, value: repo }).fields.resolved_repo ??
         hostResolvedRepo);
+  // The list reads the project's default once the reader reaches for it, and at once where the
+  // issue resolves to none, or inherits one that may come from an issue above it: whether the
+  // inherited repository is the project's default decides the words that say where it comes from.
   const projects = useQuery({
     ...projectsQuery(),
-    enabled: wanted || resolvedRepo === null,
-    select: (listed) => listed.find((candidate) => candidate.key === project)?.default_repo,
+    enabled: wanted || resolvedRepo === null || (repo === null && parentKey !== undefined),
+    select: (listed) => listed.find((candidate) => candidate.key === project),
   });
-  const defaultRepo = projects.data;
+  const defaultRepo = projects.data?.default_repo;
   const [open, setOpen] = useState(false);
   const [refused, setRefused] = useState(false);
   const failure = projects.isError ? "Could not load projects." : null;
@@ -185,10 +205,12 @@ function RepositoryList({
   const value = repo ?? INHERIT;
   const tone = repo === null ? badgeLow : badgePrimary;
   const shown = resolvedRepo ?? "No repository";
-  const description =
-    resolvedRepo !== null && repo === null ? `${shown}, inherited or the project's default` : shown;
-  const title =
-    repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
+  const inheritedFrom =
+    repo === null && resolvedRepo !== null
+      ? repositoryOrigin(resolvedRepo, parentKey, projects.data)
+      : undefined;
+  const description = inheritedFrom === undefined ? shown : `${shown}, ${inheritedFrom}`;
+  const title = repo ?? inheritedFrom ?? "";
   const give = (typed: string): boolean => {
     if (parseGitHubRepository(typed) === undefined) {
       setRefused(true);
@@ -201,8 +223,12 @@ function RepositoryList({
     <div
       className={`flex ${REPO_LAYOUTS.today.line} items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
+      {/* The control is a design control of the one control height (28 px with a mouse, 36 px
+          with a finger, with its 44 px press square), its words on the value's column and its
+          name ended in an ellipsis where it runs past the row (the design's Part 5, 21.2 rules
+          1 and 3). */}
       <span
-        className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`inline-flex min-w-0 max-w-full ${disabled ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <MultiSelect
@@ -229,13 +255,13 @@ function RepositoryList({
           searchInvalid={refused}
           searchLabel="Search repositories"
           searchPlaceholder="owner/name"
-          triggerClassName={badgeSelectPageTrigger}
+          triggerClassName={`${dsGhostControlStart} min-w-0 max-w-full`}
           triggerDescribedBy={descriptionId}
           triggerTitle={title}
           value={value}
         >
           <span
-            className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
+            className={`block min-w-0 font-mono ${resolvedRepo === null ? "whitespace-normal" : "truncate"} ${tone.text}`}
             title={resolvedRepo === null ? undefined : description}
           >
             {shown}
@@ -245,6 +271,18 @@ function RepositoryList({
           {description}
         </span>
       </span>
+      {/* Where the repository shown comes from when it is not the issue's own, in words beside
+          the badge, as the design writes them (11.2, Code; step 9's review, fix 29). Hidden
+          from assistive technology because the trigger's description says the same thing. */}
+      {inheritedFrom === undefined ? null : (
+        <span
+          aria-hidden="true"
+          className={`text-xs ${textSecondaryOnSurface}`}
+          data-repo-inherited=""
+        >
+          {inheritedFrom}
+        </span>
+      )}
       {failure === null ? null : (
         <QueryError
           message={failure}
@@ -294,7 +332,7 @@ function RepositoryBox({
     : write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useSidebarRefusal(refusal);
   const repo = write.shown;
   const resolvedRepo =
     repo === hostRepo
@@ -395,7 +433,7 @@ function RepositoryBox({
           {...opensBox}
           {...page.pageChrome}
         >
-          {page.CONTROL_LABELS.none}
+          {page.CONTROL_LABELS.no_repository}
         </button>
       ) : (
         // biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role.

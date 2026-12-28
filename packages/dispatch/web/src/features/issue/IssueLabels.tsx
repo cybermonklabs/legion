@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 
 import { projectLabelsQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
@@ -11,9 +12,7 @@ import { pagePaperBg } from "../../theme/classes";
 import {
   pageLineBorder,
   pageMutedText,
-  secondaryButtonBorder,
   secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
 
@@ -104,6 +103,7 @@ export interface IssueLabelsProps {
   readonly externalLinks: readonly ExternalLink[];
   readonly issueKey?: string;
   readonly labels: readonly string[];
+  readonly listMax?: number;
   readonly onSave: (labels: string[]) => Promise<unknown>;
   readonly project: string;
   readonly saving: boolean;
@@ -116,6 +116,7 @@ export function IssueLabels({
   externalLinks,
   issueKey,
   labels,
+  listMax,
   onSave,
   project,
   saving,
@@ -193,9 +194,12 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        <EditorLabels chip={chip} labels={displayLabels} />
+        <EditorLabels chip={chip} labels={displayLabels} listMax={listMax} />
         <MultiSelect
           ariaDisabled={saving}
+          // The trigger draws its own look, a square around "+" or its words, so it ends in no
+          // chevron, as the priority's does: a chevron beside "+" ran 8 px past a 28 px square.
+          chevron={false}
           disabled={disabled}
           emptyMessage="No labels yet."
           error={inputError ?? (projectLabels.isError ? "Could not load project labels." : null)}
@@ -209,11 +213,11 @@ export function IssueLabels({
           searchLabel="Search or create label"
           selected={draft}
           triggerAriaLabel={triggerName}
-          triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
+          triggerClassName={
             page === null
-              ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
-              : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
-          }`}
+              ? `${dsGhostControl} ${!saving && displayLabels.length > 0 ? "w-7 justify-center px-0 pointer-coarse:w-9" : "-ml-2"} whitespace-nowrap ${secondaryButtonText} ${secondaryButtonDisabledText}`
+              : `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
+          }
         >
           {page === null ? (
             saving ? (

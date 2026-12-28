@@ -1,86 +1,54 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import type { IssueDetails } from "../../api/types";
+import { CloseIssueIcon, dsGhostControl } from "../../components/design-controls";
+import { heldPress } from "../../components/held-press";
+import { PinButton } from "../../components/PinButton";
 
 import { pageHeaderControl } from "../../theme/classes";
-import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath } from "../refs/page-routes";
+import { HeaderTree } from "../issue/HeaderTree";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
-import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
 
 export function IssueIdentityRow({
   actions,
-  issueKey,
-  parent,
-  project,
+  issue,
 }: {
   actions: readonly IssueAction[];
-  issueKey: string;
-  parent: string | null;
-  project: string;
+  issue: IssueDetails;
 }): ReactNode {
-  const details = useMarginDrawer();
+  const pin = actions.find((action) => action.id === "pin");
+  const status = actions.find((action) => action.id === "close" || action.id === "reopen");
+  const menu = actions.filter((action) => action !== pin && action !== status);
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div className="flex min-w-0 items-center gap-2">
       <ShellNavigationButton className={pageHeaderControl} />
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
-      >
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
-          {project}
-        </span>
-        <span aria-hidden="true" className="shrink-0" {...pageChrome}>
-          ›
-        </span>
-        {parent === null ? null : (
-          <>
-            {}
-            <Link
-              className={`min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
-              to={buildIssuePath({ key: parent, kind: "issue" })}
-              {...authorText}
-            >
-              {parent}
-            </Link>
-            <span aria-hidden="true" className="shrink-0" {...pageChrome}>
-              ›
-            </span>
-          </>
+      <HeaderTree issue={issue} />
+      <div className="flex shrink-0 items-center gap-2">
+        {pin === undefined ? null : (
+          <PinButton
+            busy={pin.disabled ? "Saving pin status…" : undefined}
+            design
+            issueAction
+            label={pin.text}
+            onClick={pin.run}
+            pinned={pin.pressed === true}
+          />
         )}
-        <span className={`shrink-0 font-semibold ${pageInkText}`} {...authorText}>
-          {issueKey}
-        </span>
-        {}
-        <CopyRefButton
-          className="size-6 min-h-6! min-w-6!"
-          primary={{ label: `issue key ${issueKey}`, value: issueKey }}
-          route={{ key: issueKey, kind: "issue" }}
-        />
+        {status === undefined ? null : (
+          <button
+            className={dsGhostControl}
+            data-issue-action={status.id}
+            type="button"
+            {...heldPress(status.disabled === true, status.run)}
+          >
+            {status.id === "close" ? <CloseIssueIcon className="md:hidden" /> : null}
+            <span className={status.id === "close" ? "max-md:sr-only" : undefined}>
+              {status.text}
+            </span>
+          </button>
+        )}
+        <IssueActionsMenu actions={menu} />
       </div>
-      <IssueActionsMenu actions={actions} />
-      <span className="flex-1" />
-      {details === undefined ? null : (
-        <button
-          aria-expanded={details.open}
-          className={pageHeaderControl}
-          data-dd-action-name="Issue details"
-          data-testid="issue-details-control"
-          {...{ [DETAILS_ATTRIBUTE]: "" }}
-          onClick={() => {
-            const opening = !details.open;
-            if (opening) details.page?.leaveFocusOnNextOpen();
-            details.setOpen(opening, "reader");
-          }}
-          onMouseDown={(event) => event.preventDefault()}
-          type="button"
-          {...pageChrome}
-        >
-          {CONTROL_LABELS.details}
-        </button>
-      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tans
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { api } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
@@ -23,6 +23,8 @@ import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
+import { closedStoppedNote, routeFailureNote } from "../issue/stopped-notes";
+import { useIssueBlockedBy } from "../issue/useIssueBlockedBy";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
@@ -30,7 +32,7 @@ import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
 import {
   DetailsErrorLine,
@@ -52,14 +54,8 @@ import {
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
-import {
-  IssueList,
-  PropertySection,
-  Row,
-  SMALL_GLYPH,
-  STATUS_ROW_GLYPH,
-  useListPages,
-} from "./details-leaves";
+import { IssueList, PropertySection, Row, SMALL_GLYPH, STATUS_ROW_GLYPH } from "./details-leaves";
+import { useListPages } from "./details-list-pages";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
@@ -75,24 +71,11 @@ import { CONTROL_LABELS, DUE_DATE_REFUSALS, FILE_WORDS, PROGRESS_NOUNS } from ".
 import { PROPERTY_LABELS } from "./property-labels";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
-import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useMarginSections } from "./useMarginSections";
 import { usePriorityHandOffs } from "./usePriorityHandOffs";
 
 export const PARENT_ERROR_ID = "issue-parent-error";
-
-function closedStoppedNote(
-  write: { readonly isClosed: boolean; readonly stopped: boolean },
-  what: string,
-  field: string
-): string | undefined {
-  return write.isClosed && write.stopped
-    ? stoppedWriteNote(what, "saved", {
-        anew: `The issue is closed, so the ${field} cannot be saved again.`,
-      })
-    : undefined;
-}
 
 export const TITLES_READ_FAILED = "Could not read the titles of these issues.";
 
@@ -562,18 +545,7 @@ export function IssueMarginPanel({
             <DetailsErrorLine
               error={fieldFailure.error}
               failure={fieldFailure.count}
-              message={
-                closedStoppedNote(
-                  { isClosed, stopped: routeStopped },
-                  "this change to the issue",
-                  "route"
-                ) ??
-                (routeStopped
-                  ? stoppedWriteNote("this change to the issue", "saved", {
-                      anew: "Retry sends what the field holds now as a new write.",
-                    })
-                  : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
-              }
+              message={routeFailureNote(fieldFailure.error, { isClosed, stopped: routeStopped })}
               onRetry={isClosed ? undefined : writes.drafts.retry}
               refused={writes.updateIssue.isPending}
               {...routeRetry}

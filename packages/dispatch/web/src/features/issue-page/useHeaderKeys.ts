@@ -12,32 +12,16 @@ const HEADER = "[data-issue-header]";
 const PIN_TOGGLE = 'button[data-issue-action="pin"]';
 const STATUS_SELECT = `select[aria-label="${PROPERTY_LABELS.status}"]`;
 
-function menuGroup(node: Element): Element | null {
-  const header = node.closest(HEADER);
-  for (
-    let group = node.parentElement;
-    group !== null && group !== header;
-    group = group.parentElement
-  ) {
-    if (group.id !== "") {
-      const opener = `[aria-expanded][aria-controls~="${CSS.escape(group.id)}"]`;
-      if (header?.querySelector(opener) != null) return group;
-    }
-  }
-  return null;
-}
-
 function headerControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
   if (node == null) {
     return null;
   }
-  const bound = selector === PIN_TOGGLE ? menuGroup(node) : null;
-  return usableControl(node, bound) ? node : null;
+  return usableControl(node) ? node : null;
 }
 
 function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonElement | null {
-  const header = document.querySelector(HEADER);
+  const header = document.querySelector('[data-sidebar-group="Review"]');
   const active = document.activeElement;
   if (header == null || !(active instanceof HTMLElement) || !header.contains(active)) {
     return null;

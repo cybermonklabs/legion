@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -79,26 +80,85 @@ const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
 export const DETAILS_ATTRIBUTE = "data-details";
 
+/** The box at the head of the margin's column that today's issue page draws its sidebar's
+ *  groups into (at a desktop width the sidebar stands in the right column, above Comments and
+ *  Pinned, as the design's right column draws it, and never between the header and the body).
+ *  Null while the margin keeps no column of its own: below `xl`, collapsed to its rail, under a
+ *  phone's margin thread, and as the new page's Details. */
+const MarginSidebarBoxContext = createContext<HTMLElement | null>(null);
+
+/** Where the margin registers that box, as the ref of the element it draws. */
+const MarginSidebarBoxRegistry = createContext<(box: HTMLElement | null) => void>(() => {});
+
+/** Whether the box the margin offers today's issue page's sidebar is still coming: the margin
+ *  keeps the column whose head holds it, and the margin's own code - that box with it - has not
+ *  arrived yet (`MarginCodeComing`). False everywhere the margin keeps no such column, and
+ *  false the moment the box is there. */
+const MarginSidebarComingContext = createContext(false);
+
+/** Where the shell's margin says its own code is still coming (`MarginCodeComing`). */
+const MarginCodeComingRegistry = createContext<(coming: boolean) => void>(() => {});
+
 export function MarginSlotProvider({
   children,
   drawer,
   drawsSlot = false,
+  keepsSidebar = false,
 }: {
   children: ReactNode;
   drawer?: MarginDrawer;
   drawsSlot?: boolean;
+  /** Whether the margin keeps the column whose head holds today's issue page's sidebar once its
+   *  own code is there. The shell answers it, from the same route, preference and width the
+   *  margin itself reads; a page waits on it only to not draw a sidebar the margin is about to
+   *  take, so an answer that says yes where the margin draws no box costs that page the frames
+   *  the code takes to arrive and nothing else. */
+  keepsSidebar?: boolean;
 }): ReactNode {
   const [fill, setFill] = useState<MarginFill | undefined>(undefined);
+  const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
+  const [codeComing, setCodeComing] = useState(false);
   const register = useCallback((next: MarginFill | undefined) => setFill(() => next), []);
   return (
     <MarginFillRegistry.Provider value={register}>
       <MarginDrawerContext.Provider value={drawer}>
         <MarginDrawsSlotContext.Provider value={drawsSlot}>
-          <MarginFillContext.Provider value={fill}>{children}</MarginFillContext.Provider>
+          <MarginCodeComingRegistry.Provider value={setCodeComing}>
+            <MarginSidebarBoxRegistry.Provider value={setSidebarBox}>
+              <MarginSidebarComingContext.Provider
+                value={keepsSidebar && codeComing && sidebarBox === null}
+              >
+                <MarginSidebarBoxContext.Provider value={sidebarBox}>
+                  <MarginFillContext.Provider value={fill}>{children}</MarginFillContext.Provider>
+                </MarginSidebarBoxContext.Provider>
+              </MarginSidebarComingContext.Provider>
+            </MarginSidebarBoxRegistry.Provider>
+          </MarginCodeComingRegistry.Provider>
         </MarginDrawsSlotContext.Provider>
       </MarginDrawerContext.Provider>
     </MarginFillRegistry.Provider>
   );
+}
+
+export function useMarginSidebarBox(): HTMLElement | null {
+  return useContext(MarginSidebarBoxContext);
+}
+
+export function useMarginSidebarBoxRef(): (box: HTMLElement | null) => void {
+  return useContext(MarginSidebarBoxRegistry);
+}
+
+export function useMarginSidebarComing(): boolean {
+  return useContext(MarginSidebarComingContext);
+}
+
+export function MarginCodeComing(): ReactNode {
+  const register = useContext(MarginCodeComingRegistry);
+  useLayoutEffect(() => {
+    register(true);
+    return () => register(false);
+  }, [register]);
+  return null;
 }
 
 export function useMarginDrawer(): MarginDrawer | undefined {

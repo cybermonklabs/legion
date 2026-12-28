@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
@@ -18,6 +19,7 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "./badge-select";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { useIssueAssignee } from "./useIssueAssignee";
 
 const UNASSIGNED = "";
@@ -35,13 +37,15 @@ export function AssigneeControl({
   assignee: string | null;
   disabled?: boolean;
   issueKey: string;
-  variant?: "badge" | "header";
+  variant?: "badge" | "header" | "row";
 }): ReactNode {
   const page = usePageWords();
   const [wanted, setWanted] = useState(false);
   const users = useQuery({ ...usersQuery(), enabled: wanted });
   const [open, setOpen] = useState(false);
   const write = useIssueAssignee(issueKey, host);
+  const refusal = write.error ?? `Could not update the assignee of ${issueKey}.`;
+  useSidebarRefusal(write.failed && write.stopped === undefined ? refusal : null);
   const assignee = write.shown;
   const logins = (users.data ?? []).map((user) => user.login);
   const people = assignee === null || logins.includes(assignee) ? logins : [assignee, ...logins];
@@ -55,10 +59,11 @@ export function AssigneeControl({
         : pageLabelChip;
   const label = assignee ?? page?.CONTROL_LABELS.unassigned ?? "Unassigned";
   const mark = assignee === null ? page?.pageChrome : page?.authorText;
+  const person = variant === "header" || variant === "row";
   return (
     <>
       <span
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`${variant === "row" ? "inline-flex min-w-0 max-w-full" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <MultiSelect
@@ -77,17 +82,19 @@ export function AssigneeControl({
           options={[UNASSIGNED, ...people]}
           searchLabel="Search people"
           triggerClassName={
-            variant === "header"
-              ? badgeSelectHeaderTrigger
-              : page === null
-                ? badgeSelectTrigger
-                : badgeSelectPageTrigger
+            variant === "row"
+              ? `${dsGhostControlStart} min-w-0 max-w-full`
+              : variant === "header"
+                ? badgeSelectHeaderTrigger
+                : page === null
+                  ? badgeSelectTrigger
+                  : badgeSelectPageTrigger
           }
           value={value}
         >
-          {variant === "header" ? (
+          {person ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center ${variant === "row" ? "gap-2" : "gap-1.5"} text-sm leading-5 [overflow-wrap:anywhere] ${
                 assignee === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -99,7 +106,11 @@ export function AssigneeControl({
                   data-initial={assignee.charAt(0).toUpperCase()}
                 />
               )}
-              <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+              <span
+                className={`min-w-0 ${variant === "row" ? "truncate" : "[overflow-wrap:anywhere]"}`}
+              >
+                {label}
+              </span>
             </span>
           ) : (
             <span
@@ -112,11 +123,7 @@ export function AssigneeControl({
         </MultiSelect>
       </span>
       {write.failed ? (
-        <QueryError
-          message={write.error ?? `Could not update the assignee of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
+        <QueryError message={refusal} onRetry={write.retry} retrying={write.pending} />
       ) : null}
     </>
   );

@@ -240,9 +240,7 @@ test("RepoControl lists the project's default repository, shows the resolved one
   });
   try {
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
     expect(listProjects).not.toHaveBeenCalled();
     // A focus with no press before it: user-event has no form for a bare focus.
     fireEvent.focus(trigger());
@@ -318,9 +316,7 @@ test("RepoControl sends null for Inherit", async () => {
     );
     await waitFor(() => expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy());
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
   } finally {
     unmount();
     patchIssue.mockRestore();
@@ -377,9 +373,7 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
     );
     await waitFor(() => expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy());
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
     expect(patchIssue.mock.calls.map(([, patch]) => patch)).toEqual([{ repo: null }]);
   } finally {
     unmount();
@@ -673,7 +667,9 @@ test.each([
   [
     "inherited",
     { repo: null, resolvedRepo: "acme/widgets" },
-    "acme/widgets, inherited or the project's default",
+    // Where it comes from, in the design's words: the project's default, or an issue above it
+    // by its key (11.2, Code; step 9's review, fix 29).
+    "acme/widgets, from the project",
   ],
   ["own", { repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
   ["unresolved", { repo: null, resolvedRepo: null }, "No repository"],
@@ -687,6 +683,36 @@ test.each([
     unmount();
   }
 });
+
+test.each([
+  ["an issue above it", "acme/gadgets", "acme/gadgets, from CORE-7"],
+  ["the project", "acme/widgets", "acme/widgets, from the project"],
+] as const)(
+  "RepoControl says an inherited repository comes from %s",
+  async (_from, resolved, want) => {
+    const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+    const view = render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <RepoControl
+          issueKey="CORE-1"
+          parentKey="CORE-7"
+          project="CORE"
+          repo={null}
+          resolvedRepo={resolved}
+        />
+      </QueryClientProvider>
+    );
+    try {
+      await waitFor(() => expect(trigger()).toHaveAccessibleDescription(want));
+      expect(screen.getByText(want.split(", ")[1] ?? "")).toHaveAttribute("aria-hidden", "true");
+    } finally {
+      view.unmount();
+      listProjects.mockRestore();
+    }
+  }
+);
 
 test("RepoControl says No repository when nothing resolves", async () => {
   const { listProjects, unmount, user } = renderControl(
@@ -783,9 +809,7 @@ test("RepoControl rolls back and shows the server's refusal", async () => {
     expect(
       await screen.findByText('repo must be "owner/name" (got "zed/gadgets.git/extra")')
     ).toBeTruthy();
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
   } finally {
@@ -905,8 +929,8 @@ test("the issue header's Repository badge's tooltip says what the badge means, n
   for (const [own, want, name] of [
     [
       { repo: null, resolvedRepo: "acme/widgets" },
-      "Inherited or the project's default",
-      "acme/widgets, inherited or the project's default",
+      "from the project",
+      "acme/widgets, from the project",
     ],
     [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets", "acme/gadgets"],
     [{ repo: null, resolvedRepo: null }, "", null],

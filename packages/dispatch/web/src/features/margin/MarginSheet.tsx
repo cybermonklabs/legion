@@ -4,7 +4,7 @@ import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
-import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
+import { FOOT_COMPOSER_FRAME_BOUND, FOOT_TOP_EVENT, useFootInset } from "../../hooks/useFootInset";
 import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
@@ -199,6 +199,7 @@ export function MarginSheet({
   const sidebarBoxRef = useMarginSidebarBoxRef();
   const sheetDragOrigin = useRef<number | undefined>(undefined);
   const sheetDragMoved = useRef(false);
+  const reviewToggle = useRef<HTMLButtonElement>(null);
   const reviewOpen = sheet.expanded && compactSheet;
   const restoreReview = useMarginDialogReturn(
     reviewOpen,
@@ -250,12 +251,31 @@ export function MarginSheet({
     restoreFocusTo: restoreThread,
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
-  useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
-  const modalSheet = compactSheet && sheet.expanded;
+  const hasReviewBar = compactSheet && owner !== undefined;
+  useFootInset(dialog.containerRef, hasReviewBar && !reviewOpen, "page");
+  useLayoutEffect(() => {
+    const button = reviewToggle.current;
+    if (!hasReviewBar || button === null) return;
+    const root = button.ownerDocument.documentElement;
+    const publish = () => {
+      const inset = `${button.offsetHeight}px`;
+      if (root.style.getPropertyValue("--review-panel-inset") === inset) return;
+      root.style.setProperty("--review-panel-inset", inset);
+      root.dispatchEvent(new Event(FOOT_TOP_EVENT));
+    };
+    publish();
+    const sizes = new ResizeObserver(publish);
+    sizes.observe(button);
+    return () => {
+      sizes.disconnect();
+      root.style.removeProperty("--review-panel-inset");
+      root.dispatchEvent(new Event(FOOT_TOP_EVENT));
+    };
+  }, [hasReviewBar]);
   useLayoutEffect(() => {
     const root = document.documentElement;
     const element = dialog.containerRef.current;
-    if (!modalSheet || element === null) return;
+    if (!reviewOpen || element === null) return;
     const publish = () => {
       const height = Math.round(element.getBoundingClientRect().height);
       root.style.setProperty("--margin-sheet-height", `${height}px`);
@@ -267,7 +287,7 @@ export function MarginSheet({
       sizes.disconnect();
       root.style.removeProperty("--margin-sheet-height");
     };
-  }, [dialog.containerRef, modalSheet]);
+  }, [dialog.containerRef, reviewOpen]);
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
@@ -314,7 +334,8 @@ export function MarginSheet({
           dialog.containerRef.current = element;
           marginRef.current = element;
         }}
-        role={sheet.expanded && compactSheet ? "dialog" : undefined}
+        role={reviewOpen ? "dialog" : undefined}
+        style={hasReviewBar && !reviewOpen ? { left: "var(--issue-contents-right, 0px)" } : undefined}
       >
         {compactSheet ? (
           <>
@@ -346,6 +367,7 @@ export function MarginSheet({
                 sheetDragMoved.current = true;
                 sheet.toggle(event.clientY < origin);
               }}
+              ref={reviewToggle}
               type="button"
             >
               <span>Review ({openAskCount})</span>

@@ -92,16 +92,14 @@ export function ClaimChip({
   const tooltips = useTooltips();
   const page = usePageWords();
   const text = useAgentText(claim?.actor, inRow, author);
-  const inDetails = page !== null && inRow;
-  const wrapping = page !== null || wraps;
-  const part = "min-w-0 [overflow-wrap:anywhere]";
+  const wrapping = page !== null || inRow || wraps;
   const holderGroup = wrapping
     ? undefined
     : "inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap";
   const sinceGroup = wrapping
     ? undefined
     : "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1";
-  const pill = usePillWrapped(claim !== null && !inDetails);
+  const pill = usePillWrapped(claim !== null && !inRow);
   if (claim === null) {
     return null;
   }
@@ -143,14 +141,15 @@ export function ClaimChip({
     }
     return `${since} ${explains}${lapsedNote}${unresponsiveNote}${uncheckedNote}`;
   };
-  const space = inDetails ? " " : null;
+  const space = inRow ? "\u00a0" : null;
   return (
     <span
       className={
-        inDetails
-          ? // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
-          : `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
+        inRow
+          ? // A block of text, not a flex box, so a part that does not fit breaks across lines as
+            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5${page === null ? "" : ` ${pageInkText}`}`
+          : // Every pill is in the shape that wraps (`pillClassName`'s `wraps`), so Since can move
+            `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
       }
       data-list-part="holder"
       data-list-form="chip"
@@ -159,7 +158,7 @@ export function ClaimChip({
       title={tooltips ? claimTitle() : undefined}
     >
       <ChipGroup box={holderGroup}>
-        {inDetails ? null : (
+        {inRow ? null : (
           <span className="shrink-0" {...page?.pageChrome}>
             {page?.PROPERTY_LABELS.claim ?? "Claimed by"}
           </span>
@@ -179,32 +178,19 @@ export function ClaimChip({
         )}
       </ChipGroup>
       <ChipGroup box={sinceGroup}>
-        {space}
-        <span aria-hidden="true" className={part} {...page?.pageChrome}>
-          ·
-        </span>
-        {space}
-        <Timestamp at={claim.at} className={part} exact />
+        <SincePart chrome={page?.pageChrome} space={space}>
+          <Timestamp at={claim.at} className={PART} exact />
+        </SincePart>
         {lapsed ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page?.pageChrome}>
-              ·
-            </span>
-            {space}
-            <span className={part} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
+          <SincePart chrome={page?.pageChrome} space={space}>
+            <span className={PART} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
               {page?.CONTROL_LABELS.not_running ?? "not running"}
             </span>
-          </>
+          </SincePart>
         ) : null}
         {unresponsive ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page?.pageChrome}>
-              ·
-            </span>
-            {space}
-            <span className={part} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
+          <SincePart chrome={page?.pageChrome} space={space}>
+            <span className={PART} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
               {page?.CONTROL_LABELS.unresponsive ?? "unresponsive"}
               {heardAt === null ? null : (
                 <span data-testid="issue-claim-unresponsive-since">
@@ -224,7 +210,7 @@ export function ClaimChip({
                     <>
                       {`, ${page.CONTROL_LABELS.takeable} `}
                       {}
-                      <time className={part} dateTime={takeableAt} {...page.authorText}>
+                      <time className={PART} dateTime={takeableAt} {...page.authorText}>
                         {exactTimeLabel(new Date(takeableAt))}
                       </time>
                     </>
@@ -232,25 +218,22 @@ export function ClaimChip({
                 </span>
               )}
             </span>
-          </>
+          </SincePart>
         ) : null}
         {}
         {unchecked && page !== null ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page.pageChrome}>
-              ·
-            </span>
-            {space}
-            <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
+          <SincePart chrome={page.pageChrome} space={space}>
+            <span className={PART} data-testid="issue-claim-unchecked" {...page.pageChrome}>
               {page.CONTROL_LABELS.unchecked}
             </span>
-          </>
+          </SincePart>
         ) : null}
       </ChipGroup>
     </span>
   );
 }
+
+const PART = "min-w-0 [overflow-wrap:anywhere]";
 
 function ChipGroup({ box, children }: { box: string | undefined; children: ReactNode }): ReactNode {
   return box === undefined ? children : <span className={box}>{children}</span>;
@@ -285,5 +268,32 @@ export function HolderName({
     <span className={className} data-list-part="holder" data-list-form="name">
       <AgentName actor={claim.actor} kind="static" />
     </span>
+  );
+}
+
+/** A part of Since with the "·" that divides it from what stands before it. In a row whose host
+ *  draws the label (`inRow`) the two are words of one sentence, each held to its neighbours by a
+ *  space that does not break (`space`), so no line ends with "·" and none starts with "· not
+ *  running" (step 9's review, fix 11). The pill draws no space, as on `main`. */
+function SincePart({
+  children,
+  chrome,
+  space,
+}: {
+  children: ReactNode;
+  /** The page's mark for words of its own, where a page draws the chip (`pageChrome`). */
+  chrome: Readonly<Record<string, string>> | undefined;
+  /** The space that does not break, in a row; none in the pill. */
+  space: string | null;
+}): ReactNode {
+  return (
+    <>
+      {space}
+      <span aria-hidden="true" className={PART} {...chrome}>
+        ·
+      </span>
+      {space}
+      {children}
+    </>
   );
 }

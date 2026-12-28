@@ -189,6 +189,22 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
   );
 }
 
+function StepWait({ entry }: { entry: StepEntry }): ReactNode {
+  const page = usePageWords();
+  if (entry.holds !== true || entry.document?.approval?.state === "approved") {
+    return null;
+  }
+  return (
+    <p
+      className={`w-full min-w-0 text-xs [overflow-wrap:anywhere] ${page === null ? textSecondaryOnSurface : pageMutedText}`}
+      data-approval-step-waits={entry.step}
+      {...page?.pageChrome}
+    >
+      The tree waits on its approval.
+    </p>
+  );
+}
+
 export function ApprovalSteps({
   actions = true,
   actionsOn,
@@ -249,6 +265,8 @@ export function ApprovalSteps({
         ))}
       </ul>
       {reasons ? entries.map((entry) => <StepReason entry={entry} key={entry.step} />) : null}
+      {/* What the tree waits on, under the steps, where the list has room for its lines. */}
+      {reasons ? entries.map((entry) => <StepWait entry={entry} key={entry.step} />) : null}
     </div>
   );
 }

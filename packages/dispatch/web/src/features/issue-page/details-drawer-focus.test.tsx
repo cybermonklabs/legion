@@ -16,7 +16,7 @@ function Controls(): ReactNode {
   const details = useMarginDrawer();
   return (
     <>
-      <IssueIdentityRow actions={[]} issueKey={issue.key} parent={null} project={issue.project} />
+      <IssueIdentityRow actions={[]} issue={issue} />
       <button
         onClick={() => details?.setOpen(!details.open, "reader")}
         onMouseDown={(event) => event.preventDefault()}

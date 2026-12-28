@@ -1,6 +1,23 @@
-import { Component, type ReactNode, type RefObject } from "react";
+import { Component, createContext, type ReactNode, type RefObject, useState } from "react";
 
 import { HeldFloor } from "../../hooks/held-floor";
+import { AnchoringHold } from "../shell/native-anchoring";
+
+export const ReferenceDisclosure = createContext<{
+  open: boolean;
+  toggle: () => void;
+} | null>(null);
+
+export function ReaderEntry({ children, entry }: { children: ReactNode; entry: string }): ReactNode {
+  const [opened, setOpened] = useState<string>();
+  if (opened !== undefined && opened !== entry) setOpened(undefined);
+  const open = opened === entry;
+  return (
+    <ReferenceDisclosure.Provider value={{ open, toggle: () => setOpened(open ? undefined : entry) }}>
+      {children}
+    </ReferenceDisclosure.Provider>
+  );
+}
 
 interface ChoiceSwapRangeProps {
   readonly entry: string;
@@ -39,6 +56,8 @@ function standsInRange(box: HTMLElement): boolean {
 }
 
 export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
+  private readonly anchoring = new AnchoringHold();
+
   private readonly floor = new HeldFloor({
     watchedElements: (box) => {
       const next = new Set<Element>();
@@ -58,12 +77,14 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
 
   getSnapshotBeforeUpdate(previous: Readonly<ChoiceSwapRangeProps>): null {
     if (previous.entry !== this.props.entry) {
+      this.anchoring.release();
       this.floor.release();
     } else if (previous.frame !== this.props.frame) {
       const box = this.props.main.current;
       const scroll = document.documentElement;
       if (box !== null && scroll.scrollTop > 0) {
         const height = scroll.scrollHeight;
+        this.anchoring.hold(scroll);
         this.floor.release();
         this.floor.hold(box, height);
       }
@@ -73,9 +94,11 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
 
   componentDidUpdate(): void {
     this.floor.watch();
+    this.anchoring.releaseAfterRendering();
   }
 
   componentWillUnmount(): void {
+    this.anchoring.release();
     this.floor.release();
   }
 

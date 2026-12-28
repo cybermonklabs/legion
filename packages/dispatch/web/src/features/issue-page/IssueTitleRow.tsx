@@ -3,10 +3,10 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
-import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { borderTransparent, pageInkText } from "../../theme/shell-classes";
 import { useTextareaHistory } from "../conversation/textarea-history";
+import { TitleEditButton, titleEditHeading } from "../issue/TitleEditButton";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { hearPresses } from "./focus-keeper";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -24,9 +24,6 @@ export function IssueTitleRow({
   isClosed: boolean;
 }): ReactNode {
   const [editing, setEditing] = useState(false);
-  const pressing = useRef(false);
-  const [held, setHeld] = useState(false);
-  const heldForPress = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const headingId = useId();
   const editButton = useRef<HTMLButtonElement>(null);
@@ -61,22 +58,6 @@ export function IssueTitleRow({
   useLayoutEffect(() => {
     if (editing) editor.current?.focus();
   }, [editing]);
-  useEffect(() => {
-    const page = heading.current?.ownerDocument;
-    if (page === undefined) return;
-    return hearPresses(
-      page,
-      () => {
-        pressing.current = true;
-      },
-      () => {
-        pressing.current = false;
-        if (!heldForPress.current) return;
-        heldForPress.current = false;
-        window.setTimeout(() => setHeld(false), 0);
-      }
-    );
-  }, []);
   const sendAway = () => {
     const draft = drafts.title.trim();
     if (isClosed || !drafts.titleDirty || draft === "" || went()) return;
@@ -84,10 +65,6 @@ export function IssueTitleRow({
   };
   const endEdit = () => {
     if (!went()) drafts.requestTitleSubmit();
-    if (pressing.current) {
-      heldForPress.current = true;
-      setHeld(true);
-    }
     setEditing(false);
   };
   const latest = useRef({ endEdit, sendAway });
@@ -119,32 +96,23 @@ export function IssueTitleRow({
 
   const type = "text-xl leading-[26px] min-[761px]:text-[22px] min-[761px]:leading-[29px]";
   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
-  const whole = editing || held;
 
   return (
-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
+    <div className="-mx-1 mt-px -mb-px grid min-w-0">
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: The title button also activates on Enter and Space. */}
       <h1
         aria-hidden={editing ? true : undefined}
-        className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
-          editing ? "invisible" : ""
-        }`}
-        id={headingId}
+        aria-labelledby={headingId}
+        className={`${box} grid ${borderTransparent} ${editing ? "invisible" : isClosed ? "" : titleEditHeading}`}
+        onClick={isClosed || editing ? undefined : openEdit}
         ref={heading}
         {...authorText}
       >
-        {}
-        {shown === "" || shown.endsWith(" ") ? `${shown}\u200b` : shown}
+        <span className="[grid-area:1/1] min-w-0" id={headingId}>
+          {shown === "" || shown.endsWith(" ") ? `${shown}\u200b` : shown}
+        </span>
+        {isClosed || editing ? null : <TitleEditButton heading={headingId} ref={editButton} />}
       </h1>
-      {isClosed || editing ? null : (
-        <button
-          aria-describedby={headingId}
-          aria-label={CONTROL_LABELS.edit_title}
-          className={`[grid-area:1/1] min-w-0 cursor-text rounded-md border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
-          onClick={openEdit}
-          ref={editButton}
-          type="button"
-        />
-      )}
       {editing ? (
         <textarea
           aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
