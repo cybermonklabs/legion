@@ -798,6 +798,7 @@ go_test(
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
+        "merge_state_heartbeat_test.go",
         "merge_state_move_test.go",
         "merge_state_readiness_review_test.go",
         "merge_state_rename_test.go",

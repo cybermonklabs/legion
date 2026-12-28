@@ -38,6 +38,7 @@ go_test(
         "closed_identity_review_test.go",
         "delivery_review_test.go",
         "interest_review_test.go",
+        "interest_writers_test.go",
         "mergestate_test.go",
         "move_review_test.go",
         "namespace_review_test.go",
