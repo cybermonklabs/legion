@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countingHandler counts the records being handled at once, and the most there have been. It
-// counts at the handler, not at the writer: slog's text handler holds its own mutex across a
-// write, so a second goroutine logging behind a stalled write waits on that mutex and never
-// reaches the writer, and a count taken there could never pass one.
 type countingHandler struct {
 	slog.Handler
 	inFlight, most *atomic.Int32
@@ -53,10 +49,6 @@ func (t *tally) count(key string) int64 {
 	return t.counts[key]
 }
 
-// A stalled log must hold only the reporter's write and keep at most one count per label.
-// A refusal that logged its own line, even after answering, would wait behind the reporter
-// and raise the log handler's high-water mark above one record.
-//
 //nolint:paralleltest // the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
@@ -81,8 +73,6 @@ func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 	require.LessOrEqual(t, len(refusals.counts), 1, "the refusals since the last line are kept by more than their one label: %v", refusals.counts)
 }
 
-// The drop metric must advance while the reporter is blocked writing to the log.
-// Count the second drop before releasing the write to prove the counter is independent.
 func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -91,9 +81,10 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 	log, _ := startWithStalledLog(t, url, keys, Deps{Metrics: NewMetrics(registry)}, replicaWaitingBound(0), replicaRefusingBound(0))
 	log.stalled.Store(true)
 
+	giveUp := testwait.UntilGiveUp(t)
 	for attempt := 1; attempt <= 2; attempt++ {
 		go func() {
-			if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)); err == nil {
+			if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)); err == nil {
 				nc.Close()
 			}
 		}()
@@ -107,9 +98,6 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 	}
 }
 
-// Close must count what nats.go dropped since the counter's last tick. It must read Dropped
-// before unsubscribing, since a closed subscription returns an error. The hour-long tick
-// prevents a periodic count, so only Close can account for the pending-limit drops.
 func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
@@ -121,8 +109,9 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 	t.Cleanup(hold.release)
 	hold.arm()
 
+	giveUp := testwait.UntilGiveUp(t)
 	connect := func() {
-		if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)); err == nil {
+		if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)); err == nil {
 			nc.Close()
 		}
 	}

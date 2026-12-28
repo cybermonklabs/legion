@@ -20,13 +20,8 @@ func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 const testStream = "NAMES"
 
-// rigCreateWithin bounds a rig's stream and bucket creates. With no deadline of its own a
-// jetstream API call takes nats.go's 5 s (defaultAPITimeout, jetstream/jetstream.go), and the first
-// create on a new 3-node cluster can run past that on a loaded machine.
 const rigCreateWithin = time.Minute
 
-// jsFamily is a family of this file's own on a real server: consumers of testStream filtering on
-// names.>, created by start sequence or by a native policy, and its Server.
 type jsFamily struct {
 	js jetstream.JetStream
 }
@@ -42,12 +37,12 @@ func (f jsFamily) Info(ctx context.Context, name string) (*jetstream.ConsumerInf
 	return consumer.CachedInfo(), nil
 }
 
-func (f jsFamily) Delete(ctx context.Context, name string) error {
+func (f jsFamily) Delete(ctx context.Context, name string) (bool, error) {
 	err := f.js.DeleteConsumer(ctx, testStream, name)
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func (f jsFamily) create(logical string) CreateFunc {
@@ -78,8 +73,6 @@ func (f jsFamily) create(logical string) CreateFunc {
 	}
 }
 
-// liveStore is a real server with testStream, the selection bucket and its sentinel, and a Names
-// over them.
 type liveStore struct {
 	conn   *natsgo.Conn
 	js     jetstream.JetStream
@@ -87,8 +80,6 @@ type liveStore struct {
 	family jsFamily
 }
 
-// connRequester is a Requester over a test's own connection, nats.go's request as it is: this
-// package's tests cannot build the bus's (bus.ConnRequester), which imports this package.
 type connRequester struct{ conn *natsgo.Conn }
 
 func (r connRequester) Request(ctx context.Context, msg *natsgo.Msg) (*natsgo.Msg, error) {
@@ -100,15 +91,11 @@ func newLiveStore(t *testing.T, uri string, state *StoreState) *liveStore {
 	return newLiveStoreAt(t, uri, state, 1)
 }
 
-// newLiveStoreAt is newLiveStore with testStream and the bucket at replicas copies. A rig with a
-// sentinel makes the bucket through CreateSessionBucket, which writes the sentinel only once the
-// new bucket's stream answers: on a cluster a write right after the create can find no responder
-// (run 44901606033's 2.10.29 step failed the protocol row's R1 subtest so, before any hold).
 func newLiveStoreAt(t *testing.T, uri string, state *StoreState, replicas int) *liveStore {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,8 +138,6 @@ func TestTheKVStoreRefusesAMissingBucketAndAMissingSentinel(t *testing.T) {
 	if _, err := store.State(context.Background()); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("State with no bucket = %v, want ErrNoStore", err)
 	}
-	// A write to a missing bucket meets no responders, which tells nothing of the bucket: it is a
-	// failed write (TestAWriteNoServerAnswersIsNoMissingStore), and only the read finds it missing.
 	if _, err := store.Write(context.Background(), "ses-1", Record{Start: 1}, 0); !errors.Is(err, natsgo.ErrNoResponders) || IsSelectionStateLost(err) {
 		t.Fatalf("Write with no bucket = %v, want a failed write wrapping nats.ErrNoResponders", err)
 	}
@@ -165,10 +150,6 @@ func TestTheKVStoreRefusesAMissingBucketAndAMissingSentinel(t *testing.T) {
 	}
 }
 
-// A read no server answers tells nothing of the bucket: on a server with no JetStream every API
-// request meets no responders, and the store's read is a failed read, never a missing store, so a
-// fixed-mode listener never reads it as no marker. The control is a JetStream server with no
-// bucket, whose stream-not-found answer is the missing store.
 func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
@@ -187,11 +168,6 @@ func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
 	}
 }
 
-// A write no server answers tells nothing of the bucket either, as a read: on a server with no
-// JetStream every request meets no responders, and the store's write (Write, WriteSentinel) is a
-// failed write wrapping nats.ErrNoResponders, never a missing store (IsSelectionStateLost false), so
-// the caller counts it as an error and retries rather than reporting the selection refused. The
-// control is the same write's answer on a JetStream server that holds the bucket: written.
 func TestAWriteNoServerAnswersIsNoMissingStore(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, Boundary: 1})
 	if _, err := live.store.Write(context.Background(), "ses-1", Record{Start: 1}, 0); err != nil {
@@ -227,7 +203,6 @@ func TestTheKVStoreSeesADeleteMarkerAsADeletedRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Control: before the delete the record reads.
 	if record, _, err := live.store.Read(ctx, "ses-1"); err != nil || record.Start != 5 {
 		t.Fatalf("Read = %+v, %v; want start 5", record, err)
 	}
@@ -273,9 +248,6 @@ func TestTheKVStoreWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	}
 }
 
-// The sentinel round-trips through the bucket: what the operator writes (the cutover, replay_from
-// and its orphans, the stream's identity) reads back, and EndReplay, which rewrites it, clears only
-// replay_from and the orphans.
 func TestReplayModeEndsOnlyWhenNoListedOrphanIsHeld(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, ReplayFrom: 4, Orphans: []string{"s-a", "session~b"}, StreamID: "stream-1"})
 	ctx := context.Background()
@@ -295,17 +267,16 @@ func TestReplayModeEndsOnlyWhenNoListedOrphanIsHeld(t *testing.T) {
 	}
 }
 
-// consumerCreateSpy records the consumer names every create request on the server names: a
-// subscription on $JS.API.CONSUMER.>, which sees each request a client of the account sends.
 type consumerCreateSpy struct {
 	mu      sync.Mutex
 	creates []string
 	deletes []string
+	changed chan struct{}
 }
 
 func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 	t.Helper()
-	spy := &consumerCreateSpy{}
+	spy := &consumerCreateSpy{changed: make(chan struct{}, 1)}
 	sub, err := conn.Subscribe("$JS.API.CONSUMER.>", func(msg *natsgo.Msg) {
 		tokens := strings.Split(msg.Subject, ".")
 		spy.mu.Lock()
@@ -318,6 +289,10 @@ func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 		case len(tokens) >= 6 && tokens[3] == "DELETE":
 			spy.deletes = append(spy.deletes, tokens[5])
 		}
+		select {
+		case spy.changed <- struct{}{}:
+		default:
+		}
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -329,8 +304,6 @@ func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 	return spy
 }
 
-// twice is the first name the spy saw sent to create more than once, and the fixed names (no
-// '~') it saw created.
 func (s *consumerCreateSpy) twice() (string, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -355,16 +328,19 @@ func (s *consumerCreateSpy) count() int {
 	return len(s.creates)
 }
 
-// awaitCreates waits until the spy has seen n creates: its subscription hears a request on its own
-// connection, after the request's sender has its answer.
 func (s *consumerCreateSpy) awaitCreates(t *testing.T, n int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	for s.count() < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("the spy saw %d creates, want %d", s.count(), n)
+		select {
+		case <-s.changed:
+		case <-ctx.Done():
+			if got := s.count(); got < n {
+				t.Fatalf("the spy saw %d creates, want %d", got, n)
+			}
+			return
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -375,14 +351,12 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Cleanup(spyConn.Close)
 	spy := spyOnConsumerCalls(t, spyConn)
 
-	// Control: today's restart, a delete and a create of one fixed name, is seen as that name
-	// created twice, and as a fixed name.
 	control := live.family.create("ses-control")
 	for range 2 {
 		if _, err := control(ctx, "s-ses-control", Start{Seq: 1}); err != nil {
 			t.Fatal(err)
 		}
-		if err := live.family.Delete(ctx, "s-ses-control"); err != nil {
+		if _, err := live.family.Delete(ctx, "s-ses-control"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -394,7 +368,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	spy.creates = nil
 	spy.mu.Unlock()
 
-	// Treatment: every creation site of the protocol, its interruptions included.
 	names := live.names("p1")
 	create := live.family.create("ses-1")
 	sel, _, err := names.Ensure(ctx, "ses-1", CreateRequest{Create: create, First: first(1)})
@@ -432,13 +405,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	}
 }
 
-// On a grant with no direct get of the bucket (the listener beside Dispatch holds none), KVStore
-// still reads and writes: it reads only from the stream's leader (STREAM.MSG.GET) and writes only
-// on the key's expected last sequence, never nats.go's kvs.Get or kvs.Create. Two writers racing on
-// one key at one revision end with one write and one ErrConflict. The control is nats.go's
-// kvs.Create on the same grant: over a key whose last message is a delete, its refused first write
-// falls back to a read of that marker (kv.go's Create) by direct get, which the grant refuses, so it
-// fails where the same call on a full grant recreates the key.
 func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 	seed, public := testnats.User(t)
 	stream := "KV_" + SessionBucket
@@ -488,10 +454,7 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 			t.Fatalf("round %d: %d writes and %d conflicts, want one of each", round, wrote, conflicts)
 		}
 	}
-	// Control: nats.go's Create over a deleted key reads the delete marker by direct get after its
-	// refused write. On a full grant it recreates the key; on this one the read is refused and the
-	// create fails.
-	adminJS, err := jetstream.New(admin)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +478,7 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,14 +489,11 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 	if _, err := kv.Create(ctx, "ses-deleted-reduced", []byte("{}")); err == nil {
 		t.Fatal("kvs.Create over a deleted key on a grant with no direct get recreated it: its fallback read was not refused")
 	}
-	// KVStore reads the same marker from the stream's leader, and refuses it as lost selection state.
 	if _, _, err := first.Read(ctx, "ses-deleted-reduced"); !errors.Is(err, ErrRecordDeleted) {
 		t.Fatalf("KVStore's read of the deleted key on the reduced grant = %v, want ErrRecordDeleted", err)
 	}
 }
 
-// A create does not order routing, and a sentinel write proves it only on its member.
-// Independent writers need the stream leader's bucket subscription on every member.
 func awaitClusteredSessionBucket(t *testing.T, cluster *testnats.Cluster, conn *natsgo.Conn, replicas int) {
 	t.Helper()
 	streams, err := conn.JetStream()
@@ -544,10 +504,6 @@ func awaitClusteredSessionBucket(t *testing.T, cluster *testnats.Cluster, conn *
 	cluster.AwaitBucket(t, SessionBucket)
 }
 
-// On a bucket of three copies a stale conditional write is a conflict as on one copy. nats.go
-// reads a wrong last sequence as either 10071 or 10164 (jetstream's
-// JSErrCodeStreamWrongLastSequenceConstant, which it says a replicated stream can answer);
-// nats-server v2.15.1 answered 10071 to both subtests' expected-last-subject-sequence write.
 func TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict(t *testing.T) {
 	for _, replicas := range []int{1, 3} {
 		t.Run(fmt.Sprintf("%d copies", replicas), func(t *testing.T) {
@@ -586,17 +542,12 @@ func TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict(t *testin
 	}
 }
 
-// answeringRequester answers every request with reply, as a server would.
 type answeringRequester struct{ reply string }
 
 func (r answeringRequester) Request(context.Context, *natsgo.Msg) (*natsgo.Msg, error) {
 	return &natsgo.Msg{Data: []byte(r.reply)}, nil
 }
 
-// A replicated stream answers a conditional write that meets another in flight on the same key with
-// 10164, "wrong last sequence" (nats-server's checkMsgHeadersPreClusteredProposal), where one copy
-// answers 10071: both mean the record changed under the write, so both are ErrConflict, and Names
-// reads the record again. The control is another refusal, which stays an error of its own.
 func TestTheKVStoreReadsEitherWrongLastSequenceAnswerAsAConflict(t *testing.T) {
 	for code, description := range map[int]string{10071: "wrong last sequence: 5", 10164: "wrong last sequence"} {
 		store := NewKVStore(answeringRequester{fmt.Sprintf(`{"error":{"code":400,"err_code":%d,"description":%q}}`, code, description)})
@@ -604,15 +555,12 @@ func TestTheKVStoreReadsEitherWrongLastSequenceAnswerAsAConflict(t *testing.T) {
 			t.Errorf("a write answered %d = %v, want ErrConflict", code, err)
 		}
 	}
-	// Control: a refusal that is no wrong last sequence is no conflict.
 	store := NewKVStore(answeringRequester{`{"error":{"code":503,"err_code":10008,"description":"jetstream temporarily unavailable"}}`})
 	if _, err := store.Write(context.Background(), "ses-1", Record{Start: 1}, 4); err == nil || errors.Is(err, ErrConflict) {
 		t.Fatalf("a write answered 10008 = %v, want an error that is no conflict", err)
 	}
 }
 
-// Two writers racing on one key of a three-copy bucket, at the revision both read, end each round
-// with one write and one ErrConflict, whichever of the server's two answers the loser gets.
 func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	ctx := context.Background()
@@ -663,10 +611,6 @@ func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *test
 	}
 }
 
-// On a real nats-server, a consumer created at deliver policy new reports a delivered stream
-// sequence one before the first message it delivers, so the start NativeFirstCreate's publish saves
-// is the first message published after the create. The boundary is set to 1 and the stream holds
-// earlier messages, none of which the consumer delivers.
 func TestTheNativeOptionSavesTheStartTheServerReports(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, Boundary: 1})
 	ctx := context.Background()
@@ -704,44 +648,49 @@ func TestTheNativeOptionSavesTheStartTheServerReports(t *testing.T) {
 	}
 }
 
-// On a cluster a bucket's stream answers nobody for a moment after its create (no leader yet, or
-// its interest not yet on the member the client is on), and a write then is answered "no
-// responders". CreateSessionBucket writes the sentinel only once the stream answers, so on a
-// three-server cluster, at one copy and at three, every create writes its sentinel. Each round
-// creates a bucket of its own (createBucket, the session bucket's create under another name)
-// through the next member, since one round wins the race most of the time; a bucket deleted and
-// created again under one name races the delete's own clean-up instead (10049). The round reads the
-// sentinel back as createBucket reads its stream (untilAnswered): a just-created stream that has
-// answered a read and taken the write can still be answered "stream not found" for a moment, by a
-// meta leader that has not yet applied the create (jetstream_api.go :3932-3944), as this test's
-// 3-copy rounds were under -race (one such answer, read on 2026-11-21, ended within 39 ms, while
-// the meta leader held no copy of the stream).
-func TestCreatingTheSessionBucketOnAClusterWritesItsSentinel(t *testing.T) {
-	for _, replicas := range []int{1, 3} {
-		t.Run(fmt.Sprintf("%d copies", replicas), func(t *testing.T) {
-			cluster := testnats.StartCluster(t, 3)
-			for round := range 60 {
-				conn := testnats.Connect(t, cluster.Servers[round%len(cluster.Servers)].URL())
-				config := SessionBucketConfig(replicas)
-				config.Bucket = fmt.Sprintf("%s_round_%d", SessionBucket, round)
-				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-				store, err := createBucket(ctx, conn, connRequester{conn}, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
-				if err != nil {
-					cancel()
-					t.Fatalf("round %d: the create on a three-server cluster at %d copies = %v", round, replicas, err)
-				}
-				var state StoreState
-				_, _, err = untilAnswered(ctx, config.Bucket, func() ([]byte, uint64, error) {
-					var err error
-					state, err = store.State(ctx)
-					return nil, 0, err
-				})
-				cancel()
-				if err != nil || state.Cutover != CutoverDone || state.Boundary != 7 {
-					t.Fatalf("round %d: the sentinel read back as %+v, %v", round, state, err)
-				}
-				conn.Close()
-			}
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelOneCopy(t *testing.T) {
+	checkClusterBucketSentinel(t, 1, 0, 60)
+}
+
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesFirst(t *testing.T) {
+	checkClusterBucketSentinel(t, 3, 0, 15)
+}
+
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesSecond(t *testing.T) {
+	checkClusterBucketSentinel(t, 3, 15, 30)
+}
+
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesThird(t *testing.T) {
+	checkClusterBucketSentinel(t, 3, 30, 45)
+}
+
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesFourth(t *testing.T) {
+	checkClusterBucketSentinel(t, 3, 45, 60)
+}
+
+func checkClusterBucketSentinel(t *testing.T, replicas, first, end int) {
+	t.Helper()
+	cluster := testnats.StartCluster(t, 3)
+	for round := first; round < end; round++ {
+		conn := testnats.Connect(t, cluster.Servers[round%len(cluster.Servers)].URL())
+		config := SessionBucketConfig(replicas)
+		config.Bucket = fmt.Sprintf("%s_round_%d", SessionBucket, round)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		store, err := createBucket(ctx, conn, connRequester{conn}, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
+		if err != nil {
+			cancel()
+			t.Fatalf("round %d: the create on a three-server cluster at %d copies = %v", round, replicas, err)
+		}
+		var state StoreState
+		_, _, err = untilAnswered(ctx, config.Bucket, func() ([]byte, uint64, error) {
+			var err error
+			state, err = store.State(ctx)
+			return nil, 0, err
 		})
+		cancel()
+		if err != nil || state.Cutover != CutoverDone || state.Boundary != 7 {
+			t.Fatalf("round %d: the sentinel read back as %+v (%v), want cutover done and boundary 7", round, state, err)
+		}
+		conn.Close()
 	}
 }

@@ -31,6 +31,7 @@ Before it files any issue, the person commits each file the work changes, at the
 
 - INFRA-8905's defect 395 (`rule-13`): `check-ci-images.sh` numbers two rules 12, and the tar-stage rule becomes 13 in its rule list, its comment, its two test case names and the worker-image note; and its defect 328 (`readers`): `ci-job-targets.md` names the third test that reads a change-base repository.
   Both are cybermonklabs/legion#11590's, at its base `1de0e61`.
+  The two notes are read from that commit and seeded under `cases/<project>/docs/` in the smoke repository.
 
 - INFRA-3149's cache-superseded defect (`maintenance-off`): `cache-superseded.sh` turns off git's automatic maintenance in the repository it fetches into, and its test checks the fetch's trace.
   It is #10972's, at its base `602387a`.
@@ -108,7 +109,7 @@ The full judge, without `--rehearsal`, checks each operation's standing passes a
 Run the controls in a build Job with a clean release checkout, Go, Bun, Git, Jujutsu, jq, tar, awk, Python, and the PostgreSQL client and libpq.
 The wrapper installs the release's locked Bun dependencies before running its controls.
 Set `LEGION_TEST_PG_DSN` to the Job's isolated loopback PostgreSQL server with pgvector and a role that can create and drop databases.
-When that setting is absent, the wrapper starts PostgreSQL with Docker or `legion-testpg`.
+When that setting is absent, the wrapper refuses by name; a process of a Legion role drops it, so the controls do not run there.
 
 Set `WORKFLOW_PRODUCTION_IDENTITY_CAPTURE` to the capture of a real containing merge while the production check is still pending.
 The identity control first checks that the original work merged and that both issues are open.

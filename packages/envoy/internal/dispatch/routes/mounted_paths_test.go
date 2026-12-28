@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// anonymousCensus is the status each route that answers before the route table's credential checks
-// gives a request that carries no credential, on a router with header identity, no sign-in issuer
-// configured (so sign-in's start and callback answer 503), no GitHub account linking configured
-// (so a link's completion answers 503) and no dashboard build (so / answers 404): each
-// routing.Mount row this binary registers, and each row of the table whose index names it public.
-// A row a method-less mount serves is asked with GET, and a wildcard is filled with x. The GitHub
-// link's callback reads no credential and refuses a request with no code or state 400, its relay
-// document reads nothing of the request, and its start refuses a request that signs no person in.
-// E8's anonymous-census.sh asks the same paths of a deployment.
 var anonymousCensus = map[string]int{
 	"GET /auth/start":            http.StatusServiceUnavailable,
 	"GET /auth/callback":         http.StatusServiceUnavailable,
@@ -46,9 +37,6 @@ var anonymousCensus = map[string]int{
 	"GET /api/v2/openapi":        http.StatusOK,
 }
 
-// TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential asks each route anonymousCensus
-// names, with no credential, and holds its status to the census. A mount or a public row the census
-// does not name fails, as does a census entry no route answers for.
 func TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential(t *testing.T) {
 	t.Parallel()
 	handler := storeRouter(t, storetest.Open(t))

@@ -13,26 +13,16 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { useIssueAssignee } from "./useIssueAssignee";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The assignee field of CORE-1 over one app's queue, with alice signed in: the field every
- *  single-field issue write is made through (`useIssueFieldWrite`). Its host passes no assignee,
- *  as CORE-1 has none here. */
 function renderAssignee() {
   return renderOnQueue(() => useIssueAssignee("CORE-1", null));
 }
 
-/** The assignee each issue's host passes, read from caches these rows never write. */
 const hosts: Readonly<Record<string, string | null>> = { "CORE-1": null, "CORE-2": "dave" };
 
-/** CORE-1's assignee as Dispatch holds it, answering its patches as it keeps a key
- *  (`api/request_keys.go`): the first request under a key makes the change, and each later one
- *  under it is answered with that answer, nothing made again. While the line is down no answer
- *  comes back, though the change was made. */
 function dispatchHoldingAssignee() {
   const held = { answering: false, assignee: null as string | null };
   const answers = new Map<string, Issue>();
@@ -50,12 +40,6 @@ function dispatchHoldingAssignee() {
   return { held, patchIssue };
 }
 
-// A pick the reader stopped belongs to the save that made it, never to the login it carried.
-// Here the stopped save of alice had reached Dispatch, a save of bob landed after it, and the
-// person picks alice again. Sent under the stopped save's key, that pick would be answered with
-// what the stopped save did, the change not made, and the issue would stay bob's while the
-// control said it was alice's. So the pick goes under a key of its own, and the issue ends at
-// the person's last pick.
 test("picking again the assignee a stopped save carried goes under its own key and lands", async () => {
   jest.useFakeTimers();
   const { held, patchIssue } = dispatchHoldingAssignee();
@@ -87,9 +71,6 @@ test("picking again the assignee a stopped save carried goes under its own key a
   }
 });
 
-// The control's Retry is the one way back to a stopped save: it may have reached Dispatch, so
-// the Retry goes under its key, and Dispatch answers it with what that save did rather than
-// making it a second time.
 test("the control's Retry after a stopped save goes under that save's key", async () => {
   jest.useFakeTimers();
   const { held, patchIssue } = dispatchHoldingAssignee();
@@ -118,7 +99,6 @@ test("the control's Retry after a stopped save goes under that save's key", asyn
   }
 });
 
-// After the picker changes issue, Pending changes retries the stopped pick under its own key.
 test("Pending changes retries the stopped pick under its own key after the picker changes issue", async () => {
   jest.useFakeTimers();
   const { held, patchIssue } = dispatchHoldingAssignee();
@@ -153,7 +133,6 @@ test("Pending changes retries the stopped pick under its own key after the picke
   }
 });
 
-// A Retry from Pending changes writes the stopped pick without drawing it in another issue's picker.
 test("retrying a stopped pick in Pending changes leaves the new issue's assignee drawn", async () => {
   jest.useFakeTimers();
   const { held, patchIssue } = dispatchHoldingAssignee();
@@ -183,8 +162,6 @@ test("retrying a stopped pick in Pending changes leaves the new issue's assignee
   }
 });
 
-// The same holds of a pick the host has not been told of yet when it draws the control for
-// another issue: the pick is CORE-1's, so CORE-2's control draws CORE-2's assignee.
 test("a pick's hold is not drawn once the host draws the control for another issue", async () => {
   jest.useFakeTimers();
   const patchIssue = answerIssuePatches().mockImplementation(
@@ -209,10 +186,6 @@ test("a pick's hold is not drawn once the host draws the control for another iss
   }
 });
 
-// A pick made during a save waits behind it in its issue's line (`issue:<KEY>`). A pick on
-// another issue goes in that issue's own line rather than in place of the one already waiting,
-// so that one is still saved, not left on screen with no save behind it. Each line sends its
-// picks in the order they were made; the two lines are not ordered against each other.
 test("a pick waiting behind a save is still saved when a pick on another issue waits too", async () => {
   const first = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -246,8 +219,6 @@ test("a pick waiting behind a save is still saved when a pick on another issue w
   }
 });
 
-// A picker reused for another issue cannot report a refusal of the old issue under the new one.
-// The write store keeps that refusal instead, including after a shell Retry fails.
 test("a refusal after the picker moves to another issue stays in Pending changes", async () => {
   const first = Promise.withResolvers<Issue>();
   const retry = Promise.withResolvers<Issue>();
@@ -389,9 +360,6 @@ test.each(["the reader picks again", "a newer pick is saved", "the reader retrie
   }
 );
 
-// A refused save rolls its issue's detail back to what that issue held, and leaves a pick of
-// another issue out at the same time showing on that issue: refused in turn, that pick rolls its
-// issue back to that issue's own detail, never to the detail of the issue the first save was of.
 test("a refused pick of one issue after a refused save of another rolls back to its own detail", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
@@ -410,7 +378,6 @@ test("a refused pick of one issue after a refused save of another rolls back to 
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     issueKey = "CORE-2";
     hook.rerender();
-    // The pick joins its line in a microtask of the press, and shows once it has.
     await act(async () => hook.result.current.submit("carol"));
     expect(client.getQueryData<IssueDetails>(["issue", "CORE-2"])).toEqual({
       ...core2,

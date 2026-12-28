@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/chain_signin_renewal_test.go
-//
-// A person's sign-in that this machine cannot renew, and that holds no live enrollment, has
-// nothing for the caller: the chain goes on to the helper, else the machine, and says why on
-// stderr. A sign-in whose enrollment the broker still holds, or that this machine can renew, is
-// used as before, and `renew` never acts as another session in its place. The command tests run
-// the built binary in a rig of its own (chainRig) against chainBroker, as chain_test.go does.
 package main
 
 import (
@@ -20,15 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 )
 
-// helperEnrollment is the enrollment the fake helper's proofs name, so a broker records which
-// source signed each request.
 const helperEnrollment = "helper-enrollment"
 
-// helperProof is the proof the fake helper signs every call with, naming helperEnrollment.
 var helperProof = "eyJhbGciOiJFUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(`{"eid":"`+helperEnrollment+`"}`)) + ".c2ln"
 
-// liveHelperSession is a helper that says the caller is in one of its sessions: it signs every
-// proof as helperProof and every request object, and answers no other op.
 func liveHelperSession(t *testing.T) string {
 	t.Helper()
 	sock, _ := fakeHelperByOp(t, map[string]helper.Response{
@@ -38,9 +26,6 @@ func liveHelperSession(t *testing.T) string {
 	return sock
 }
 
-// signInRig is a rig whose broker answers a lapsed enrollment as the production broker did on
-// 2026-11-22 (`PROOF_INVALID` "proof invalid: not live") and holds the rig's one sign-in,
-// ada@example.com's enrollment signin-enrollment, to its box key.
 func signInRig(t *testing.T, binary string) (*chainRig, *chainBroker) {
 	t.Helper()
 	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
@@ -50,27 +35,17 @@ func signInRig(t *testing.T, binary string) (*chainRig, *chainBroker) {
 	return r, broker
 }
 
-// withTheSignInsOwnClient gives the rig the device-flow client the fixture signed in with, which
-// renews it.
 func withTheSignInsOwnClient(t *testing.T, r *chainRig) {
 	t.Helper()
 	r.env["AGENT_SECRETS_SIGNIN_CLIENT_ID"] = "device-client"
 	r.env["AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE"] = writeLoginFile(t, "client-secret", "not-a-secret")
 }
 
-// TestASignInThisMachineCannotRenewGivesWay: on a machine told of no sign-in client (or of
-// another client than the person signed in with), a sign-in whose enrollment the broker answers
-// not live is passed over. The use command takes the helper where the caller is in one of its
-// sessions, and the machine only where it is not, and one stderr line says why and which source
-// it took. Only a sign-in this machine cannot renew is checked, by one read signed with its own
-// box key; a live one, and one this machine can renew, serves as before.
 func TestASignInThisMachineCannotRenewGivesWay(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
 	rows := []struct {
-		name string
-		// setup prepares the rig beyond the sign-in and answers the enrollment the request
-		// must be signed by and the source the notice must name ("" for no notice).
+		name              string
 		setup             func(t *testing.T, r *chainRig, broker *chainBroker) (signedBy, source string)
 		wantMachineTrades int
 		wantSelfReads     int
@@ -144,8 +119,6 @@ func TestASignInThisMachineCannotRenewGivesWay(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew: `identity --source` takes
-// the source the use command takes, and writes the same line.
 func TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -164,10 +137,6 @@ func TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew(t *testi
 	}
 }
 
-// TestAPassedOverSignInIsNamedWhenTheNextSourceFails: where the source tried after a passed-over
-// sign-in stops the command (a stopped helper, or a broker that refuses the machine's exchange),
-// the line still says why the sign-in was passed over, and which source was tried next, before
-// that source's own refusal: the person learns that their sign-in is the cause.
 func TestAPassedOverSignInIsNamedWhenTheNextSourceFails(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -203,18 +172,13 @@ func TestAPassedOverSignInIsNamedWhenTheNextSourceFails(t *testing.T) {
 	}
 }
 
-// TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive: the pass-over is for the one case. A
-// sign-in client this machine cannot read is a broken setting, not a missing one, and a refusal of
-// the enrollment read other than not live is the broker's, named as that read; each stops the
-// command as before, and no later source signs. The second row is also the check that the read is
-// signed with the sign-in's own box key: the broker holds the enrollment to another key there.
 func TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
 	rows := []struct {
 		name  string
 		setup func(t *testing.T, r *chainRig, broker *chainBroker)
-		want  []string // what stderr must say
+		want  []string
 	}{
 		{name: "one of the two client settings", setup: func(t *testing.T, r *chainRig, broker *chainBroker) {
 			broker.endEnrollment("signin-enrollment")
@@ -254,8 +218,6 @@ func plainRenewSignInRefusal(person string) string {
 	return "agent-secrets renew: this is " + person + "'s sign-in. Their own agent-secrets commands keep it renewed by starting agent-secrets renew --sign-in. agent-secrets renew is for agent boxes and pods.\n"
 }
 
-// TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession checks that plain renew refuses an ended
-// sign-in locally, without passing it over for a live helper session or contacting the broker.
 func TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -275,10 +237,6 @@ func TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession(t *testing.T) {
 	}
 }
 
-// TestASecretFormsRereadPassesOverASignInThisMachineCannotRenew: a secret form's reread takes its
-// held signer from the same chain, so beside a dead sign-in this machine cannot renew it signs
-// with the helper's session, else with the machine session the cache holds, writes no line about
-// it, and registers nothing.
 func TestASecretFormsRereadPassesOverASignInThisMachineCannotRenew(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at chain_signin_renewal_test.go:296); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	for _, row := range []struct {
@@ -318,11 +276,6 @@ func TestASecretFormsRereadPassesOverASignInThisMachineCannotRenew(t *testing.T)
 	}
 }
 
-// assertPassedOver fails t unless stderr holds exactly one line saying the sign-in was passed
-// over and why, ending exactly ending ("; using the helper source", "; tried the machine source
-// next"); with ending "" it fails t if stderr holds any such line. No line may carry the broker's
-// refusal of the dead enrollment as a failure of the command. It answers the line's byte offset
-// in stderr, so a caller can check what comes after it.
 func assertPassedOver(t *testing.T, stderr, ending string) int {
 	t.Helper()
 	var notices []string
@@ -358,8 +311,6 @@ func assertPassedOver(t *testing.T, stderr, ending string) int {
 	return strings.Index(stderr, line)
 }
 
-// rewriteSignInFixture changes the rig's one sign-in record with edit, as a JSON object, keeping
-// the file's mode.
 func rewriteSignInFixture(t *testing.T, r *chainRig, edit func(record map[string]any)) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(r.state, "agent-secrets", "signins", "*.json"))

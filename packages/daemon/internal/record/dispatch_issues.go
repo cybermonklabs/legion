@@ -9,21 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// DispatchIssueRow is one row of the daemon's copy of Dispatch's issues: what the readings of
-// Dispatch said about an issue of the project, whether or not the daemon records the issue itself.
-// Each of its five values, Status, Parent, Blockers, Labels and Rank, is the one shown by the
-// reading of the highest sequence that carried it, the first such reading where two share that
-// sequence, and keeps that reading's sequence beside it in the table (PutDispatchIssue); Seq is
-// the highest sequence of any reading the row took. Blockers are the keys the issue waits on, in
-// Dispatch's own order, Parent the key of its Dispatch parent ("" for none), Labels its labels and
-// Rank its board rank. A value no reading has written holds its column's default: "", no parent,
-// or no keys or labels. ClaimedBy is who Dispatch showed holding the issue's claim, `<kind>:<id>`
-// ("" for nobody), and ClaimSeq the sequence of the reading that showed it, 0 when none has. The
-// claim is kept apart from the row, with a fence of its own, since a claim event says nothing of
-// the issue's values and may arrive before the issue's first reading (PutDispatchClaim).
-// Merge holds current evidence for this issue. Accepted lists the blockers the issue accepted
-// in AcceptedGeneration, with each acceptance's kind, so admission can detect a generation
-// change even when it reuses the mirror row. The off store supplies neither evidence nor acceptances.
 type DispatchIssueRow struct {
 	Key                string
 	Project            string
@@ -40,26 +25,18 @@ type DispatchIssueRow struct {
 	AcceptedGeneration uint64
 }
 
-// Carried is one value a reading of Dispatch carries; its zero value is a value the reading does
-// not carry, which the write leaves as the copy holds it.
 type Carried[T any] struct {
 	Value   T
 	Carried bool
 }
 
-// Carry is value, carried.
 func Carry[T any](value T) Carried[T] { return Carried[T]{Value: value, Carried: true} }
 
-// DispatchReading is one reading of a Dispatch issue at Seq, the sequence Dispatch had run to when
-// it was read: the values it carries, and the claim it showed (ClaimSeq above zero). Applied says
-// the reading is an issue fact the daemon applies through its handlers — an issue event, or a view
-// intake let through — rather than a reading that decides nothing: a listing, the periodic turn's
-// re-read, or the release's read of the children it adopts.
 type DispatchReading struct {
 	Key, Project string
 	Seq          int64
 	Status       Carried[string]
-	Parent       Carried[string] // Value "" is Dispatch showing no parent
+	Parent       Carried[string]
 	Blockers     Carried[[]string]
 	Labels       Carried[[]string]
 	Rank         Carried[string]
@@ -73,17 +50,9 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		!reading.Labels.Carried && !reading.Rank.Carried {
 		return fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
 	}
-	// A zero sequence is no reading of Dispatch's at all: it is a fact the daemon minted from its
-	// own record. Written, it would put a value the daemon means into the copy as Dispatch's, on a
-	// new row or over a value no reading has written yet, which any reading fills (sequence 0).
-	// Such a fact writes nothing, and the next event, the periodic turn or the next boot writes
-	// what Dispatch says.
 	if reading.Seq == 0 {
 		return nil
 	}
-	// A value the reading does not carry goes into a new row as its column's default, and a nil
-	// list it carries as the empty list, since neither list column takes null; a parent of none
-	// is null.
 	status, rank := carriedOr(reading.Status, ""), carriedOr(reading.Rank, "")
 	blockers, labels := carriedOr(reading.Blockers, nil), carriedOr(reading.Labels, nil)
 	if blockers == nil {
@@ -93,14 +62,6 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		labels = []string{}
 	}
 	parent := ParentOf(carriedOr(reading.Parent, ""))
-	// Each value carried is inserted at the reading's sequence, and each one not carried at 0.
-	// Over a row that exists, each value the reading carries changes, with its sequence, only where
-	// no reading has written it (0) or an older one did. The applied sequence rises to the
-	// reading's own only for an applied reading, and only where it stands lower: an issue fact is
-	// applied at a sequence the values may already hold, from a turn's re-read or a listing that
-	// read the issue after the fact was published, so it is fenced apart from them. The where clause
-	// skips a reading that would replace no value and raise no applied sequence, so the project and
-	// the row's sequence move only with one of those.
 	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
 			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq)
 		values ($1, $2, $3::bigint,
@@ -139,12 +100,10 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	if err != nil {
 		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
 	}
-	// A reading the fences refuse whole writes no row, so it changes nothing a pass reads.
 	noteRowsWritten(ctx, tag)
 	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
 }
 
-// carriedOr is the value a reading carries, or none when it does not carry one.
 func carriedOr[T any](value Carried[T], none T) T {
 	if value.Carried {
 		return value.Value
@@ -222,7 +181,6 @@ const dispatchIssueFrom = ` from dispatch_issues i left join dispatch_claims c o
 
 const dispatchIssueWithoutMerges = dispatchIssueColumns + `, null::jsonb, null::timestamptz, null::jsonb, 0::bigint` + dispatchIssueFrom
 
-// The local generation can advance before the daemon's status write reaches Dispatch.
 const dispatchIssueWithMerges = dispatchIssueColumns + `, m.evidence, m.read_at,
 	(select jsonb_object_agg(a.blocker, a.kind) from blocker_merge_acceptances a
 		where a.dependent = i.key and a.generation = r.generation),
@@ -240,16 +198,6 @@ func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string
 	return mirrored, nil
 }
 
-// DispatchIssuesOf reads the keys a judgement names and every key their rows wait on in one
-// statement: the set is built first, from the keys and the blockers of their rows, and the rows are
-// then read by primary key, so the read never scans the project's mirror.
-//
-// It names no project at all: a key the judgement asks for is read whatever project it is in,
-// since an issue may wait on an issue of another project and a blocker whose row the judgement
-// cannot read counts as unfinished for ever (blockers.Blocked), which would hold its slot back
-// for good. The table is keyed by the issue alone, so a key names one row and project is the
-// row's own. DispatchIssues keeps its project term, since it is the daemon's listing of its own
-// project; DispatchChildren names no project either, since a parent's children may be of any.
 func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -265,13 +213,6 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	return mirrored, nil
 }
 
-// DispatchChildren groups the mirror's children of each of parents under the parent they name, in
-// every project. A later step reads it to decide whether a parent's own first phase waits for a
-// child of its own that is still open, which is a question about every child Dispatch knows of,
-// recorded here or not, so it is the mirror that answers it rather than the daemon's records. A
-// child of another project is a child as well: Dispatch takes a parent of any project, the
-// controller tick writes such a child's row under its own project (workflowRuntime.readObserved),
-// and the parent waits for it as for a child of its own (ChildOpen).
 func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error) {
 	children := make(map[string][]DispatchIssueRow, len(parents))
 	if len(parents) == 0 {
@@ -288,8 +229,6 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 	return children, nil
 }
 
-// HasDispatchChildren answers whether the mirror holds a child of parent, in any project as
-// DispatchChildren reads them, in one exists query.
 func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error) {
 	var has bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from dispatch_issues where parent = $1)`, parent).Scan(&has); err != nil {
@@ -305,8 +244,6 @@ func (s *Postgres) queryDispatchIssues(ctx context.Context, tx pgx.Tx, keys []st
 	return queryDispatchIssues(ctx, tx, withEvidence, keys, s.blockerMergeProject, s.blockerMergeNow().Add(-s.blockerMergeMaxAge))
 }
 
-// queryDispatchIssues is every row of the copy query selects with args, in its order; an empty
-// list of blockers or labels reads as an empty list.
 func queryDispatchIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]DispatchIssueRow, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {

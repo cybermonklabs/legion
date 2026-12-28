@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// readGitHubEvent is the delivery body of testdata/github-events/name, a pinned octokit payload
-// example (testdata/github-events/README.md).
 func readGitHubEvent(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "github-events", name))
@@ -26,9 +24,6 @@ func readGitHubEvent(t *testing.T, name string) map[string]any {
 	return body
 }
 
-// withUnknownFields is body with a field GitHub may add beside every object this build reads,
-// at the top level and inside the repository, the installation and the sender, none of which
-// the typed event names.
 func withUnknownFields(t *testing.T, body map[string]any) map[string]any {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -48,15 +43,6 @@ func withUnknownFields(t *testing.T, body map[string]any) map[string]any {
 	return extended
 }
 
-// TestGitHubSnippetEventCompatibility holds the typed GitHub authority event the snippet cache's
-// intake reads (DecodeGitHubAuthorityEvent) to each repository, installation and authorization
-// delivery the listener publishes for it, through the same envelope every other GitHub event
-// travels in: one envelope per delivery under the delivery's dedupe key, a payload an older
-// reader parses as it parses every GitHub payload (a flat JSON object of strings), and the
-// repository's numeric id, never its name, as the identity the cache invalidates. A newer
-// listener's optional payload fields and GitHub's added delivery fields decode to the same event.
-// Every envelope an older listener published (packages/contracts/fixtures/github-envelopes) is no
-// authority event and no error, so the intake passes it by rather than poisoning on it.
 func TestGitHubSnippetEventCompatibility(t *testing.T) {
 	t.Parallel()
 	repository := func(action string, id int64, installation int64) GitHubAuthorityEvent {

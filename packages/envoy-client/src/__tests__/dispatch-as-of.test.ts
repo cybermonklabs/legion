@@ -128,6 +128,7 @@ const RESULTS_FIELDS = [
   "where the commit of each result stands now",
   "the GitHub currency of each result",
   "the document version of each check",
+  "the repository of each check's issue",
   "the digest of the words of each check",
   "whether the words of a check moved after each result",
 ];

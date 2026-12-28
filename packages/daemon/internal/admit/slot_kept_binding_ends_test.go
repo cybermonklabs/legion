@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds starts each case with an
-// effective GitHub approval and another issue waiting for the only admission slot. It follows
-// the stored approval, the complete slot tuple, and the outbox lane's listing and claim of
-// queued starts. No agent process needs to run to show which starts admission lets through.
-// The fixtures start at a completed review round, with a plan already in force where the
-// case needs one. The member fixtures supply the old tree and the child's membership before
-// its approval, so the case starts with the child's slot rather than starting the whole tree.
-// The no-carry case presents that real approval at the adoption boundary with no task to carry;
-// it does not ask another tree to adopt a member whose task is still running.
-// The merge-forward case supplies an outstanding request to merge the base, so the synchronize
-// fact must record its landing rather than just move the head.
-// The carry's new branch is treated as delivered at the same boundary as the other
-// admission tests (runBranchRows), so it cannot mask the new start's slot requirement.
 func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	const work, competitor = pathsChild, "LEGION-300"
@@ -135,9 +122,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		assertBindingEndsStartHeld(t, pool, competitor)
 		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 
-		// Task a now has no reviewer: its tester attests its work, and its pass starts its retro on no
-		// slot. Each completion comes from the claim that runs the step, the only one the
-		// step-worker fence takes (intake.StepWorkerFence).
 		accepted(t, pool, "changed-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
 			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42",
 			Summary: "Implemented task a.", HandoffRecord: "implement-a", HandoffVersion: 1}, admission.engine, admission)
@@ -157,8 +141,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "backlog", 2))
 		assertLiveApproval(t, pool, work, binding)
 		assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
-		// Parking drops the original start with the member's suspended claims. Queue a
-		// start through the normal writer to exercise a pending row at the reset boundary.
 		oweMemberStart(t, pool, pathsRoot, work, phase.Retro)
 		id, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer)
 		if !marked {
@@ -227,31 +209,24 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			assertBindingEndsStartHeld(t, pool, competitor)
 			assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 		})
-		t.Run("a clean forward merge", func(t *testing.T) {
+		t.Run("the same pull request moves to a mergeable head", func(t *testing.T) {
 			pool, admission, binding, kept := setup(t, false, false)
 			signOffForKeptSlot(t, pool, admission, work)
-			pr := bindingEndsPullRequest(t, pool, 42)
-			pr.MergeForward = &record.MergeForward{Head: binding.Head, Base: "main", Role: claim.RoleImplementer}
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutPullRequest(t.Context(), tx, pr); err != nil {
-					t.Fatalf("record the outstanding merge-forward request: %v", err)
-				}
-			})
 			const head = "head-with-main-merged-in"
 			pwApplied(t, pool, admission, "github", "forward-merge-pushed", intake.PullRequestSynchronized{Repo: "acme/widgets",
 				Number: 42, Branch: claim.IssueBranch(work), Base: "main", Before: binding.Head, HeadSHA: head, UpdatedAt: fixedNow.Add(time.Minute)})
-			if landed := bindingEndsPullRequest(t, pool, 42).MergeForward; landed == nil || landed.Landed != head {
-				t.Fatalf("merge-forward request after synchronize = %+v, want the landing at %s recorded", landed, head)
+			if pr := bindingEndsPullRequest(t, pool, 42); pr.HeadSHA != head {
+				t.Fatalf("pull request head after synchronize = %q, want %q", pr.HeadSHA, head)
 			}
 			pwApplied(t, pool, admission, "github", "forward-merge-is-clean", intake.PullRequestMergeability{Repo: "acme/widgets",
 				Number: 42, Base: "main", HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 				ReadAt: fixedNow.Add(2 * time.Minute)})
-			pr = bindingEndsPullRequest(t, pool, 42)
-			if pr.Number != 42 || pr.HeadSHA != head || pr.MergeState != record.MergeStateClean {
-				t.Fatalf("pull request after merge forward = #%d at %s (%s), want #42 clean at %s",
-					pr.Number, pr.HeadSHA, pr.MergeState, head)
+			pr := bindingEndsPullRequest(t, pool, 42)
+			if pr.Number != 42 || pr.HeadSHA != head || pr.Mergeability != record.MergeabilityMergeable || pr.MergeState != record.MergeStateClean {
+				t.Fatalf("pull request after the read = #%d at %s (%s, %s), want #42 clean and mergeable at %s",
+					pr.Number, pr.HeadSHA, pr.Mergeability, pr.MergeState, head)
 			}
-			standsIn(t, pool, work, phase.Retro, "the forward merge does not restart its task")
+			standsIn(t, pool, work, phase.Retro, "a head update on the same pull request does not restart the task")
 			assertLiveApproval(t, pool, work, binding)
 			assertSlots(t, pool, []record.Slot{kept})
 			assertBindingEndsStartHeld(t, pool, competitor)
@@ -290,14 +265,12 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			assertBindingEndsStart(t, pool, competitor, phase.Implementing, true)
 			pwApplied(t, pool, admission, "dispatch", "competitor-leaves", status(competitor, "backlog", 2))
 			assertSlots(t, pool, []record.Slot{{Issue: work, Index: 0, AdmittedAt: fixedNow}})
-			runBranchRows(t, pool, work)
 			assertBindingEndsStart(t, pool, work, phase.Retro, true)
 		})
 		t.Run("the task does not carry", func(t *testing.T) {
 			pool, admission, binding, _ := setup(t, false, true)
 			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
 			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.LingerExpired{Issue: pathsRoot, Generation: 1})
-			// The release only takes members that stand at admitted in the closed tree.
 			child := issue(t, pool, work)
 			child.Phase, child.Status, child.DispatchStatus = phase.Admitted, "backlog", "backlog"
 			putIssue(t, pool, child)
@@ -316,8 +289,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 	})
 }
 
-// assertLiveApproval reads the identity of the approval from the issue, including where it is
-// live. A new grant, a different head or a binding left on the old tree is not the same approval.
 func assertLiveApproval(t *testing.T, pool *pgxpool.Pool, key string, want record.SlotBinding) {
 	t.Helper()
 	got := issue(t, pool, key)
@@ -329,8 +300,6 @@ func assertLiveApproval(t *testing.T, pool *pgxpool.Pool, key string, want recor
 	}
 }
 
-// assertEndedApproval requires the stored binding to be gone, not just hidden by a newer
-// generation or by a phase that does not use it.
 func assertEndedApproval(t *testing.T, pool *pgxpool.Pool, key, moved string) {
 	t.Helper()
 	if got := issue(t, pool, key); got.SlotBinding != nil {
@@ -338,8 +307,6 @@ func assertEndedApproval(t *testing.T, pool *pgxpool.Pool, key, moved string) {
 	}
 }
 
-// assertBindingEndsStartHeld checks both reads of the waiting implementer's marked start.
-// The lane cannot list it or claim it by id while another issue uses the only slot.
 func assertBindingEndsStartHeld(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	heldWithNoSlot(t, pool, key)
@@ -351,8 +318,6 @@ func assertBindingEndsStartHeld(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// assertBindingEndsStart checks the actual outbox listing and leases the start, including one
-// that needs no slot. It finishes the delivery so it cannot be mistaken for a later start.
 func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, needsSlot bool) {
 	t.Helper()
 	role := recordtest.LineRole(at)
@@ -379,10 +344,6 @@ func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at pha
 	})
 }
 
-// bindingEndsPullRequest reads the recorded pull request acme/widgets#number, so an ignored fact
-// cannot pass a case that expects either a new number or a new head on the same number. The record
-// keys a pull request by its repository and number, and a second pull request from the issue's
-// branch replaces none, so the new number is read by that key.
 func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, number int) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest

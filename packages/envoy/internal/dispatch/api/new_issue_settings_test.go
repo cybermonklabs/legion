@@ -31,6 +31,7 @@ func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T)
 
 // A session id that is no session id, and a label longer than one an issue may carry, refuse
 // startup rather than being carried as configuration no issue can ever take.
+// If this test fails because it is brittle, delete it.
 func TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake(t *testing.T) {
 	t.Parallel()
 	if _, err := NewDeps(DepsInput{NewIssueSession: "two words"}); err == nil ||
@@ -60,7 +61,7 @@ func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(tc.method, "/api/v1/settings/new-issue", strings.NewReader(tc.body))
 			request.Header.Set("Content-Type", "application/json")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			if tc.method == http.MethodPut {
 				request = withDecodedV2(request, &v2Request{
 					body: putNewIssueSettingsInput{Label: "intake", Session: ""}, bodyRead: true,
@@ -90,7 +91,7 @@ func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPut, "/api/v2/settings/test", strings.NewReader("not JSON"))
 			request.Header.Set("Content-Type", "application/json")
 			request.SetPathValue("key", "CORE")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			request = withDecodedV2(request, &v2Request{
 				body: tc.body, bodyRead: true,
 				members: map[string]json.RawMessage{"label": []byte(`"intake"`), "session": []byte(`""`)},
@@ -162,7 +163,6 @@ func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
 			t.Fatalf("%s reset absent row: %d %s", version, again.Code, again.Body.String())
 		}
 
-		// A bearer that proves no session and holds the settings scope names its session in actor.
 		writer := personalTokenHolding(t, database, model.ScopeSettings)
 		withoutActor := agentRequest(t, first, http.MethodDelete, path, nil, writer)
 		if code, _ := refusalOf(t, withoutActor); withoutActor.Code != http.StatusBadRequest || code != "ACTOR_KIND" {

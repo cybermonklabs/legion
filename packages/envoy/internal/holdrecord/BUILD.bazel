@@ -22,7 +22,6 @@ go_library(
 go_test(
     name = "holdrecord_test",
     size = "small",  # keep
-    # The model has its own target so its walk does not consume the PostgreSQL setup budget.
     # keep
     srcs = [
         "barrier_test.go",

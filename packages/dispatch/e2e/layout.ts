@@ -7,15 +7,12 @@ export interface Box {
   readonly y: number;
 }
 
-/** Whether `a` and `b` share no point on screen; boxes that only touch at an edge are apart. */
 export function boxesApart(a: Box, b: Box): boolean {
   return (
     a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
   );
 }
 
-/** Fails unless `pill` and `region` come to share no point on screen: the pill covers none of it.
- *  It waits for a layout that settles after a resize. */
 export async function expectUncovered(pill: Locator, region: Locator): Promise<void> {
   await expect(async () => {
     const covering = await pill.boundingBox();
@@ -30,17 +27,12 @@ export async function expectUncovered(pill: Locator, region: Locator): Promise<v
   }).toPass({ timeout: 5_000 });
 }
 
-/** Fails unless two links on consecutive lines of one body, set in `pitch`, keep the lower link's
- *  padded box off the upper link's own text: a padded box over those letters takes a tap a
- *  reader meant for the upper line. The text size, line height and line pitch are checked first,
- *  so the clearance is known to be the one at that pitch. */
 export async function expectConsecutiveLinksClear(
   scope: Locator,
   upper: string,
   lower: string,
   pitch: { fontSize: number; lineHeight: number }
 ): Promise<void> {
-  // One synchronous read: the geometry is relative, so a scroll between reads cannot skew it.
   const measured = await scope.evaluate(
     (element, names) => {
       const links = [...element.querySelectorAll("a")];

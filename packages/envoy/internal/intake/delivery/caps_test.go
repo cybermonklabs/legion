@@ -27,7 +27,6 @@ func TestEachPartOfAStoredDeliveryOverItsCapIsRefused(t *testing.T) {
 	require.NoError(t, err, "a literal 22-byte attempt must be accepted")
 	require.LessOrEqual(t, len(message.Subject), 86)
 	require.LessOrEqual(t, len(base.Object), 127)
-	// An inline control proves the reader accepts the same literal boundary without an object store.
 	inline := intaketest.Delivery(delivery.GitHub, "sender", []byte(`{}`))
 	inline.Attempt = strings.Repeat("a", 22)
 	control, err := inline.Message()
@@ -72,10 +71,6 @@ func TestEachPartOfAStoredDeliveryOverItsCapIsRefused(t *testing.T) {
 	}
 }
 
-// A delivery whose stored message, its header block as nats.go sends it and its content, takes
-// exactly delivery.LargestMessage gets its message, and one whose sender's id is one byte longer is
-// refused with ErrMessageTooLarge: inline, where the content holds the sender's id and the body,
-// and object-backed, where it holds the id alone.
 func TestAMessageAboveTheLargestMessageIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -89,8 +84,6 @@ func TestAMessageAboveTheLargestMessageIsRefused(t *testing.T) {
 			t.Parallel()
 			body := bytes.Repeat([]byte("x"), row.body)
 			received := time.Date(2026, time.December, 18, 8, 0, 0, 123456789, time.UTC)
-			// size is the stored message of the Slack delivery of body whose sender's id has id
-			// bytes, or Message's refusal of it.
 			size := func(id int) (int, error) {
 				d := intaketest.Delivery(delivery.Slack, strings.Repeat("E", id), body)
 				d.Attempt, d.Received = strings.Repeat("a", 22), received
@@ -109,8 +102,6 @@ func TestAMessageAboveTheLargestMessageIsRefused(t *testing.T) {
 				}
 				return n, nil
 			}
-			// A sender's id with as many digits in its length as the largest one's, so each byte
-			// more adds one to the message.
 			const start = 1_000_000
 			below, err := size(start)
 			require.NoError(t, err)
@@ -126,8 +117,6 @@ func TestAMessageAboveTheLargestMessageIsRefused(t *testing.T) {
 
 func TestJetStreamAndCodecEnforceReceiptByteLimits(t *testing.T) {
 	t.Parallel()
-	// Raise only the connection's payload limit so the one-byte-over message
-	// reaches the real delivery stream's 1 MiB check.
 	_, url := testnats.StartConfig(t, "max_payload: 2097152", []string{"-js"}, true)
 	conn := testnats.Connect(t, url)
 	defer conn.Close()

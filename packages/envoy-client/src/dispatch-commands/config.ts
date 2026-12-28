@@ -114,8 +114,6 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       if (action !== "unset") body[setting.field] = value;
     } else if (setting.shape === "object") {
       if (action !== "unset") {
-        // configProblem accepts the server's read-only fields, so the filter keeps them off the
-        // wire and leaves only the setting's writable fields beside this session's actor.
         const parsed = JSON.parse(value as string) as Record<string, unknown>;
         body = Object.fromEntries(
           setting.fields

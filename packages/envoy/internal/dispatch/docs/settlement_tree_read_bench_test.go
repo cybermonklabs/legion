@@ -9,17 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// BenchmarkSettlementTreeRead measures a settlement's read of a resident room both ways on the
-// documents BenchmarkLiveDocumentRead reads: state, the room's state encoded inside a live-document
-// read and decoded into a document of its own to read one tree from (stateTree), and tree, the
-// read that walks the live document inside that same read (Service.treePoint,
-// pmdoc.ReadOwnedInView). lock/state and lock/tree are what each holds the live document's read
-// lock for: the encode against the walk.
-//
-// A document is a spec's markdown with 2,000 keystrokes typed and deleted across it
-// (benchmarkLiveDocument). 200 KiB is about as large as that generator goes: markdown making
-// more than 65,536 elements is refused (pmdoc.ErrTooManyElements), which that generator passes
-// around 237 KiB.
 func BenchmarkSettlementTreeRead(b *testing.B) {
 	for _, size := range []int{51 << 10, 200 << 10} {
 		live := benchmarkLiveDocument(b, size)

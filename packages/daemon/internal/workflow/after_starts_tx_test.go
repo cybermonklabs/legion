@@ -10,16 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// savepoint is the transaction of a move a joined write made (store.TransactWith's join): the join
-// releases it, and so closes it, before the fact settles. A read on it once released answers
-// pgx.ErrTxClosed, as pgx answers it.
 type savepoint struct {
 	noTx
 	released bool
 }
 
-// gateReads is a record of an empty tree that keeps each transaction a read of its design gates was
-// asked on, and answers a read on a released savepoint with pgx.ErrTxClosed.
 type gateReads struct {
 	record.Store
 	reads *[]pgx.Tx
@@ -49,11 +44,6 @@ func (gateReads) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, erro
 	return nil, nil
 }
 
-// A move's check of owed news (queueMovedNews) that waits for the start the fact holds of its issue
-// for the workflow core (afterStarts) reads, at the settle (giveStarts), on the settle's
-// transaction: the move's own may be a savepoint a join released before the fact settled, and a read
-// on it fails "tx is closed". A check the fact holds no start for reads at once, on its move's
-// transaction, before the release.
 func TestAMovesCheckHeldForTheFactsStartReadsOnTheSettlesTransaction(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "ACME-1", Tree: "ACME-0"}
@@ -81,7 +71,6 @@ func TestAMovesCheckHeldForTheFactsStartReadsOnTheSettlesTransaction(t *testing.
 				t.Fatalf("the move's check of owed news: %v", err)
 			}
 			move.released = true
-			// The settle has given the core the start it held, so the parts that waited for it run.
 			dropHandOffs(ctx, issue.Key, "a")
 			if err := engine.giveStarts(ctx, settle, runs, ""); err != nil {
 				t.Fatalf("the settle's parts held for its starts: %v", err)

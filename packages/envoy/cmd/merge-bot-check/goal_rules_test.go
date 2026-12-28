@@ -8,26 +8,6 @@ import (
 	"time"
 )
 
-// Each of R10's population rules below, and each record the check cannot read a population from,
-// gives a line of its own in the report of a record built in memory (goalBuild) and replayed. A
-// case names the lines its rule gives and the lines it must not give, so a checker without the
-// rule fails it:
-//   - a pull request ready at the window's start only through a group recorded before the window
-//     is in the population and ready at the start;
-//   - its first ready record is the first record that makes it ready, not its first record;
-//   - an hourly reading counts only the top-ranked pull requests ready and not merged at that hour,
-//     and the readings run through the one at the window's end;
-//   - a staging in flight at a time makes its members ready then, at the start and at a reading;
-//   - the top-ranked 10% rounds up;
-//   - two pull requests of one issue, which mergewindow.CompareRank leaves equal, are ordered by
-//     number, whatever their board rank or the order the records list them in;
-//   - newly ready counts a first ready record inside the window only;
-//   - the floor scales the week before's merges a day to --days, and after a week before with no
-//     merges it is 0, the smaller of the two, and cannot fail;
-//   - the week before's merges not read, a ready pull request with no ready record from its
-//     creation or with no GitHub facts, a staging with members and no start, no group at or before
-//     the start, no group runs and a number a merged search lists twice are each UNKNOWN.
-//
 // If this test fails because it is brittle, delete it.
 func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 	t.Parallel()
@@ -276,10 +256,6 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 	}
 }
 
-// Each week's runner job-minutes come from the file job-minutes.sh writes, which goal records
-// (goalJobMinutesFor builds one): the window's figure when the file holds goal's own window, for
-// goal's repository, with each UTC day it touches loaded whole and at least one run. Anything else
-// is UNKNOWN naming why, and gates nothing.
 // If this test fails because it is brittle, delete it.
 func TestGoalJobMinutesComeFromTheFile(t *testing.T) {
 	t.Parallel()

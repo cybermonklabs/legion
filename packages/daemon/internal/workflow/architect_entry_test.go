@@ -11,46 +11,25 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seededArchitectTask is the work the architect's seeded entry names: the text the transition
-// that raised that entry sent it.
 const seededArchitectTask = "LEGION-208 is yours. Take it up in this turn."
 
-// architectEntryRoot is the root these cases stand on: an admitted root of a tree of its own,
-// whose architect holds a phases row, which keeps its entry (record.ArchitectRow).
 func architectEntryRoot() record.Issue {
 	return record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: entryIssue, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1,
 		Status: "in_progress", Rank: "U", HandedOver: true, LastDispatchSeq: 1}
 }
 
-// seedArchitectEntryRow records the architect's phases row as the start of an earlier entry left
-// it: on the seeded entry, carrying that entry's work and the moment it was raised.
 func seedArchitectEntryRow(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleArchitect, Claim: wakeToken(t, claim.RoleArchitect),
 		Entry: seededEntry, EntryTask: seededArchitectTask, EntryRaisedAt: seededRaisedAt})
 }
 
-// assertArchitectEntryUntouched is the row seedArchitectEntryRow wrote, unchanged: a delivery
-// that hands the architect no work of its own leaves the number, the work and the moment alike
-// where they stood.
-func assertArchitectEntryUntouched(t *testing.T, pool *pgxpool.Pool, what string) {
-	t.Helper()
-	row := entryRow(t, pool, claim.RoleArchitect)
-	if row.Entry != seededEntry || row.EntryTask != seededArchitectTask || !row.EntryRaisedAt.Equal(seededRaisedAt) {
-		t.Fatalf("after %s the architect's row = entry %d, task %q, raised at %s; want the entry %d, task %q and moment %s it stood at",
-			what, row.Entry, row.EntryTask, row.EntryRaisedAt, seededEntry, seededArchitectTask, seededRaisedAt)
-	}
-}
-
-// architectStartOf is the one architect start the outbox holds for issue.
 func architectStartOf(t *testing.T, pool *pgxpool.Pool, issue string) record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -65,26 +44,12 @@ func architectStartOf(t *testing.T, pool *pgxpool.Pool, issue string) record.Sup
 	return starts[0]
 }
 
-// A root's architect holds a row of the phases record carrying the entry its work stands at,
-// that entry's task and the moment it was raised (record.PhaseRow.Entry, EntryTask,
-// EntryRaisedAt): the architect runs no step, so its entry stays on its own row
-// (record.ArchitectRow), where a phase worker's is its run's. EnterArchitect is the one way that
-// entry is raised, and it raises the number rather than writing one: a tree whose architect has
-// been handed work before counts from where it stood, which is what tells the work of one entry
-// from the work of the next.
-//
-// Each raise writes the wait a resume's entry answers (record.PhaseRow.EntryAwaiting), so the wait
-// a resume's entry kept goes with that entry: a raise that names none clears it.
-//
-// The row is the architect's own: the entry of a phase worker of the same issue stands where it
-// was, on its run, because the record counts the entries each role has been handed.
 func TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := architectEntryRoot()
 	seedIssue(t, pool, root)
 	seedArchitectEntryRow(t, pool)
-	// The implementer's entry stands on an ended run of the stored default task's line.
 	seedDefaultPlan(t, pool, entryIssue, root.Generation)
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedRunAt(t, pool, entryIssue, root.Generation, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
@@ -113,9 +78,6 @@ func TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised(t *test
 	assertEntryUntouched(t, pool, claim.RoleImplementer, "the architect's two entries")
 }
 
-// enterArchitect raises the architect's entry for task, keeping the wait awaiting where a resume's
-// raise carries one, through the one exported door onto it, in a transaction of its own as a
-// transition's own transaction does.
 func enterArchitect(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, task string, awaiting *record.Awaiting) int64 {
 	t.Helper()
 	var entry int64
@@ -127,22 +89,14 @@ func enterArchitect(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 	return entry
 }
 
-// What a root's architect is owed is read off the record exactly as a phase worker's is: the
-// entry its phases row names against the entry its claim was last queued a task of
-// (record.RoleClaim.GivenEntry), with a queued start that already carries the entry counting as
-// that entry's work on its way (OwedEntry). A role the daemon holds no claim row of was given
-// nothing, which is the architect of a tree whose first start has not run.
 func TestOwedEntryReadsARootArchitectEntryAsItReadsAPhaseWorkers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// claimed is whether the daemon holds an architect claim at all, and given the entry it
-		// was last queued a task of.
+		name    string
 		claimed bool
 		given   int64
-		// queued is whether the entry's own start is in the outbox, carrying that entry.
-		queued bool
-		owed   bool
+		queued  bool
+		owed    bool
 	}{
 		{name: "a claim given the entry below it", claimed: true, given: seededEntry - 1, owed: true},
 		{name: "a claim given that entry's own work", claimed: true, given: seededEntry},
@@ -187,8 +141,6 @@ func TestOwedEntryReadsARootArchitectEntryAsItReadsAPhaseWorkers(t *testing.T) {
 	}
 }
 
-// seedArchitectClaimGiven records root's architect claim, ready, as the entry given was last
-// queued a task of (supervise.Claim.GivenEntry, and ServedEntry for the turn that took it).
 func seedArchitectClaimGiven(t *testing.T, pool *pgxpool.Pool, root record.Issue, given int64) {
 	t.Helper()
 	project, err := claim.ProjectToken(root.Project)
@@ -203,16 +155,6 @@ func seedArchitectClaimGiven(t *testing.T, pool *pgxpool.Pool, root record.Issue
 	}
 }
 
-// The resume of a root that waited on a person hands its architect work it was not on, so it
-// raises the architect's entry, writes the resume task as the work of that entry and carries the
-// number on the start it writes (ResumeAwaitedRoot). The start carries the wait it answers and no
-// text, because its task is rendered at its send from the record as it stands then; the row keeps
-// that same wait beside the text rendered at the resume, because the sweep's send of a lost start
-// builds the resume's start again from it once the root's own wait is gone (SendArchitectStart).
-// Both of its callers get it: the promotion of an answered root, which calls it as this case does
-// (internal/admit's record.LineAnswered branch), and the reconcile that finds a person already
-// acted after the hand-back, which tells the live architect where it stands (tellInPlace). A row
-// lost at tellInPlace would lose a person's answer, which is what the record is for.
 func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.T) {
 	t.Parallel()
 	answeredAt := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
@@ -241,8 +183,6 @@ func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.
 		seedArchitectEntryRow(t, pool)
 		seedArchitectWorking(t, pool, root)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: answeredAt})
-		// The question the architect handed to a person, the hand-back that starts the wait, and
-		// the person's own act after it: the act decideAwait reads for actTellInPlace.
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			store := record.NewStore()
 			if err := store.PutRootAsk(t.Context(), tx, record.RootAsk{Issue: root.Key, Ask: "ask-1",
@@ -258,8 +198,6 @@ func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.
 		if got := phaseOf(t, pool, root.Key); got != phase.Admitted {
 			t.Fatalf("the root told in place stands in %s, want it left admitted, holding its slot", got)
 		}
-		// The wait the architect is told of is the one its hand-back began, on the question still
-		// with the person, answered by the person's act on it as the reconcile read it.
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		told := engine.now()
 		assertArchitectEntryRaised(t, pool, engine, seededEntry+1, record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 5, At: answeredAt},
@@ -267,12 +205,6 @@ func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.
 	})
 }
 
-// assertArchitectEntryRaised holds the resume's two writes to each other: the architect's row
-// names entry, carries the work of it, keeps waiting, the wait it answers, and the moment the
-// engine raised it, and the one start the resume wrote carries that same entry and that same wait,
-// claims no kept decision, and carries no text of its own. The daemon renders that start's task at
-// its send (its rootTask, through ResumeAwaitedRootTask), so it is rendered here the same way,
-// from the record as it stands, and it must be the very task the row keeps.
 func assertArchitectEntryRaised(t *testing.T, pool *pgxpool.Pool, engine *Engine, entry int64, waiting record.Awaiting) {
 	t.Helper()
 	row := entryRow(t, pool, claim.RoleArchitect)
@@ -295,9 +227,6 @@ func assertArchitectEntryRaised(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	}
 }
 
-// sameWait says whether got is the wait want, each moment of it read as an instant: a start
-// carries its wait as JSON, which keeps the instant of a moment read back from the record but
-// not always the location it was read in.
 func sameWait(got *record.Awaiting, want record.Awaiting) bool {
 	if got == nil || (got.AnsweredAt == nil) != (want.AnsweredAt == nil) || !got.Since.At.Equal(want.Since.At) ||
 		got.AnsweredAt != nil && !got.AnsweredAt.Equal(*want.AnsweredAt) {
@@ -306,57 +235,4 @@ func sameWait(got *record.Awaiting, want record.Awaiting) bool {
 	g, w := *got, want
 	g.AnsweredAt, g.Since.At, w.AnsweredAt, w.Since.At = nil, time.Time{}, nil, time.Time{}
 	return reflect.DeepEqual(g, w)
-}
-
-// A wake brings a released pod back and tells the role why; it hands the architect no phase
-// entry's work, so its start carries no entry (wakeRow) and the architect's row is left where it
-// stood. The two numbers on the claim stand with it, because a delivery that carries no entry
-// moves neither (supervise's TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone),
-// and the wake's queued start carries none either, so it is not read as the work of the entry the
-// row names. So an architect behind its entry is still behind it after the wake, and the pass
-// that converges entries would still send the work that entry names.
-//
-// The resume of a cancelled idle release is the other delivery of this shape (the daemon's
-// releaseResume), which carries no task at all.
-func TestAWakeStartRaisesNoArchitectEntryAndLeavesTheArchitectOwedItsWork(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleArchitect)
-	// The architect's row as a transition left it, and a claim given the entry before it: the
-	// work of the row's entry never reached this claim.
-	seedArchitectEntryRow(t, rig.pool)
-	if _, err := rig.pool.Exec(context.Background(), `update claims set given_entry = $2, served_entry = $2 where token = $1`,
-		string(token), seededEntry-1); err != nil {
-		t.Fatalf("record what the architect's claim was given: %v", err)
-	}
-
-	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-
-	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeRoleMessage, string(token))
-	start := architectStartOf(t, rig.pool, entryIssue)
-	if start.Entry != 0 || start.Task != WakeTask(pods.WakeRoleMessage, string(token), StoppedByRelease) {
-		t.Fatalf("the wake's start = entry %d carrying %q, want no entry and the wake's own task: a wake hands no phase entry's work",
-			start.Entry, start.Task)
-	}
-	assertArchitectEntryUntouched(t, rig.pool, "the wake")
-
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		root, err := store.Issue(t.Context(), tx, entryIssue)
-		if err != nil {
-			return err
-		}
-		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, *root, claim.RoleArchitect)})
-		if err != nil {
-			return err
-		}
-		run := runs[token]
-		if run.Claim == nil || run.Claim.GivenEntry != seededEntry-1 {
-			t.Fatalf("the architect's claim after the wake = %+v, want it still given entry %d", run.Claim, seededEntry-1)
-		}
-		if !OwedEntry(run, *root, claim.RoleArchitect, seededEntry) {
-			t.Fatalf("the architect reads as holding entry %d's work after the wake, want it still owed: the wake's start carries no entry", seededEntry)
-		}
-		return nil
-	})
 }

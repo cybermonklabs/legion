@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A served check runs at once while the process forks beside its install: the install itself runs
-// the check it unpacked (verifyServed), and the pod's launcher installs it beside the goroutines
-// that start its roles, so a refused run refuses the install. Each run installs the check into a
-// directory of its own and removes it. The installs run under one testwait.Context, not a span
-// fitted to them: what the row judges is each install, and 300 of them beside forks on a loaded
-// machine outlast a short fixed span (a shared minute ran out at run 289 of 300 on the dev box,
-// INFRA-7852), while an install that hangs still fails the row, naming its run, at the install's
-// own bound (installBound) or that context's end, whichever comes first.
 func TestAServedCheckInstalledWhileTheProcessForksRuns(t *testing.T) {
 	t.Parallel()
 	body := served(t, wholeCheck(t, answersItsHelp))
@@ -38,9 +30,6 @@ func TestAServedCheckInstalledWhileTheProcessForksRuns(t *testing.T) {
 	})
 }
 
-// The private copy of the held check runs at once while the process forks beside the copy: a
-// role's guard copies the check and runs the copy, beside the goroutines of the shim or the tree
-// command that start other commands. Each run makes a copy, runs it and removes it.
 func TestAPrivateCopyMadeWhileTheProcessForksRuns(t *testing.T) {
 	t.Parallel()
 	held := aHeldCheck()

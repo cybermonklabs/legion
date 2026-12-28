@@ -10,3 +10,22 @@ It returns that backend's process id.
 Pass the id to `storetest.WaitForQueuedBehind`, which waits for that backend to queue behind a lock the test's transaction holds.
 Its second return value is true when the request answers before it queues.
 When it is true, fail the test, even when the answer has the expected status.
+
+The other `storetest` helpers that read a lock wait name their backends too:
+
+- `storetest.WaitForEachQueuedBehind` waits until each backend it is given queues behind a lock the test's transaction holds.
+
+- `storetest.WaitForQueuedBehindBackend` waits until one backend queues behind a lock that another backend holds, such as a request held in its read phase; `storetest.QueuedBehindBackend` reads that once.
+
+- `storetest.LockWaitersFrom` counts the backends queued behind the test's lock whose `application_name` is one it is given, such as a `storetest.Planned` pool's `storetest.PlannedApplication`.
+
+- `storetest.HoldsTransactionID` reports whether one backend holds a transaction id.
+
+- `internal/dispatch/store` cannot import `storetest`, so its tests use `singleConnection`, `awaitBlockedBy` and `runnerBackend` (`lock_queue_test.go`): one backend's pid, a wait for that backend to wait on a holder, and the migration runner's backend.
+  The runner holds the migration key, session-level, on the connection it applies a migration on, for as long as that migration waits for a lock, and no other session of a test's database holds it.
+  A second session that asks for a row the holder has locked waits on the first waiter's tuple lock, so `pg_blocking_pids` names the first waiter and not the holder; `waitingBehind` walks the queue past it.
+
+The daemon's `testpg.WaitsBehindTheBarrier` watches a writer wait behind the exclusive project barrier, then cancels the writer, releases the barrier and waits for the writer to return.
+`testpg.ReturnsUnheld` checks that a writer returns with no barrier held; an ordinary refusal still counts as a return.
+A writer's panic fails the test in either check, whatever the check returns, so no control can pass on a panic.
+A control that panics on purpose captures the report, so that the test's output does not show it as a failure.

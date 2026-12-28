@@ -29,33 +29,18 @@ import (
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
-// AccountSessionConfig is one AccountSession.
 type AccountSessionConfig struct {
-	// Broker is the broker's base URL, with or without the slashes it ends in, which
-	// NewAccountSession drops as New does.
-	Broker cipheraddr.Address
-	// Account is the Google service account whose identity token each registration trades: the
-	// broker maps it to the service the session serves as.
-	Account string
-	// Session is the session name each trade names: a VM service's entry in the broker fixes none,
-	// and the broker refuses a machine's trade that names none.
-	Session string
-	// Reason is the reason each request signs, which the broker records beside its grant.
-	Reason string
-	// IAMCredentialsURL is where Account's identity token is minted: Google's own when empty.
+	Broker            cipheraddr.Address
+	Account           string
+	Session           string
+	Reason            string
 	IAMCredentialsURL string
-	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
-	HTTP *http.Client
-	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
-	Log *slog.Logger
-	// PodToken and PodService enroll the pod instead of trading a Google account token.
-	PodToken   ProjectedToken
-	PodService string
+	HTTP              *http.Client
+	Log               *slog.Logger
+	PodToken          ProjectedToken
+	PodService        string
 }
 
-// AccountSession is an in-process broker enrollment and the grants it requests. It registers
-// on first use, renews once half the lease has passed, and registers again if the broker no
-// longer holds it. A caller waits for a concurrent call only while its own context lives.
 type AccountSession struct {
 	cfg    AccountSessionConfig
 	http   *http.Client
@@ -64,27 +49,17 @@ type AccountSession struct {
 	now    func() time.Time
 	access oauth2.TokenSource
 
-	// mu is held across a call's broker calls, a trade of up to its whole bound among them, so a
-	// call waits for it only while its own context lives (LockContext).
 	mu            ctxlock.Mutex
 	current       *accountSession
 	registrations int
 }
 
-// accountSession is one enrollment of a key.
 type accountSession struct {
 	key        *ecdsa.PrivateKey
 	enrollment string
 	renewAt    time.Time
 }
 
-// AirlockRelease is a grant of one name released in the airlock's form: the placeholder that
-// stands for the value in a call the airlock proxy carries, the proxy password that admits such a
-// call, and when the grant ends (zero for when its session does).
-//
-// Registered says the call registered a session, or tried to: the broker held no live session of
-// this one's before it, so every grant released earlier has ended. AirlockGrant sets it beside an
-// error too.
 type AirlockRelease struct {
 	Placeholder   string
 	ProxyPassword string
@@ -94,7 +69,6 @@ type AirlockRelease struct {
 
 var ErrInvalidPodService = errors.New("the broker service name is not valid")
 
-// NewAccountSession is the session cfg describes, registered on first use.
 func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	cfg.Broker = cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.Broker.Raw())))
 	switch {
@@ -139,9 +113,6 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	}, nil
 }
 
-// TrustedBrokerURL is whether raw is a broker URL a session may send an identity token to: https,
-// or plain http on a loopback host. The broker names the audience the token is minted for, so
-// whoever answers a plain-http URL on the network could take a token good for themselves.
 func TrustedBrokerURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -161,10 +132,6 @@ func TrustedBrokerURL(raw string) bool {
 	return false
 }
 
-// AirlockGrant asks for name alone on the session and releases its grant in the airlock's form. A
-// request the broker denies is an error naming the broker's reason; one it holds for an approver
-// is cancelled, since the caller waits for nobody. A release that hands the value over itself, or
-// names no placeholder, is refused.
 func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
 	if err := s.mu.LockContext(ctx); err != nil {
 		return AirlockRelease{}, fmt.Errorf("wait for the session, which another call holds: %w", err)
@@ -226,8 +193,6 @@ func (s *AccountSession) requestAndRelease(ctx context.Context, name string, loc
 	return s.release(ctx, session, *answer.GrantID)
 }
 
-// Renew a held session halfway through its lease. A pod must prove its current identity on
-// renewal, so do not ask for a new grant under the old lease if that proof was refused.
 func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, error) {
 	if s.current == nil {
 		return s.register(ctx)
@@ -248,9 +213,6 @@ func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, erro
 	return s.current, nil
 }
 
-// accountIdentity is an account's Google identity token as the trade presents it: one IAM
-// Credentials generateIdToken for audience, with includeEmail set, that spends this machine's own
-// access token, which access reads from its metadata server and reuses until it expires.
 type accountIdentity struct {
 	account, audience, iamURL string
 	http                      *http.Client
@@ -301,11 +263,6 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if token.CredentialID == "" {
 		return nil, errors.New("the broker took the identity token and named no launcher credential")
 	}
-	// Each registration trades with a new key, and the broker keys a machine's credential by its
-	// account and key, so the new session never meets the enrollment of the old. The broker refuses
-	// a second key for a runtime whose enrollment is live under one credential, so each key enrolls
-	// for a runtime of its own, this host and a random suffix, which keeps that true were a key
-	// ever used twice.
 	return s.enroll(ctx, key, key, token.CredentialID, map[string]string{"kind": "session", "runtime_id": s.host + ":" + rand.Text()})
 }
 
@@ -337,7 +294,6 @@ func (s *AccountSession) enroll(ctx context.Context, key, launcher *ecdsa.Privat
 	return s.current, nil
 }
 
-// renewalAt is when a lease that ends at end is renewed: half of what is left of it.
 func (s *AccountSession) renewalAt(end time.Time) time.Time {
 	now := s.now()
 	if !end.After(now) {
@@ -346,8 +302,6 @@ func (s *AccountSession) renewalAt(end time.Time) time.Time {
 	return now.Add(end.Sub(now) / 2)
 }
 
-// audience is the Google exchange audience GET /v1/settings names, which the account's token is
-// minted for.
 func (s *AccountSession) audience(ctx context.Context) (string, error) {
 	raw, err := s.call(ctx, http.MethodGet, "/v1/settings", nil, nil)
 	if err != nil {
@@ -365,7 +319,6 @@ func (s *AccountSession) audience(ctx context.Context) (string, error) {
 	return settings.GoogleExchangeAudience, nil
 }
 
-// renew extends session's lease.
 func (s *AccountSession) renew(ctx context.Context, session *accountSession) error {
 	var body []byte
 	if s.cfg.PodService != "" {
@@ -392,7 +345,6 @@ func (s *AccountSession) renew(ctx context.Context, session *accountSession) err
 	return nil
 }
 
-// requestAnswer is POST /v1/requests's answer, as far as the session reads it.
 type requestAnswer struct {
 	RequestID string  `json:"request_id"`
 	State     string  `json:"state"`
@@ -423,7 +375,6 @@ func (s *AccountSession) request(ctx context.Context, session *accountSession, n
 	return answer, nil
 }
 
-// cancel ends request id, which the broker holds for an approver.
 func (s *AccountSession) cancel(ctx context.Context, session *accountSession, id string) error {
 	if id == "" || url.PathEscape(id) != id {
 		return errors.New("the broker named no usable request id")
@@ -432,7 +383,6 @@ func (s *AccountSession) cancel(ctx context.Context, session *accountSession, id
 	return err
 }
 
-// releaseAnswer is POST /v1/grants/{id}/values's answer, as far as the session reads it.
 type releaseAnswer struct {
 	grantID       string
 	Values        map[string]string              `json:"values"`
@@ -466,17 +416,12 @@ func (s *AccountSession) release(ctx context.Context, session *accountSession, i
 	return answer, nil
 }
 
-// sessionCall is call with session's proof.
 func (s *AccountSession) sessionCall(ctx context.Context, session *accountSession, method, path string, body []byte) ([]byte, error) {
 	return s.call(ctx, method, path, body, func(method, target string) (string, error) {
 		return proof.Sign(session.key, session.enrollment, method, target, s.now())
 	})
 }
 
-// SessionRefusal is a broker answer to an account session's call that is not 2xx: its status and
-// its error envelope's code as the broker sent them. It prints the code and the broker's words as
-// the broker's address lets them print, since whoever answers at an address that carries a
-// credential can repeat it.
 type SessionRefusal struct {
 	Status     int
 	Code       string
@@ -492,21 +437,16 @@ func (r *SessionRefusal) Error() string {
 	return fmt.Sprintf("the broker answered HTTP %d %s", r.Status, r.shown)
 }
 
-// PolicyStaleRetryAfter reads the wait from a stale-policy refusal alone.
 func (r *SessionRefusal) PolicyStaleRetryAfter() (time.Duration, bool) {
 	return r.retryAfter, IsPolicyStale(r.Status, r.Code)
 }
 
-// notLive reports whether err is the broker's refusal of a session it no longer holds: the renew
-// route's ENROLLMENT_NOT_LIVE, or every other route's PROOF_INVALID saying "not live".
 func notLive(err error) bool {
 	var refusal *SessionRefusal
 	return errors.As(err, &refusal) && (refusal.Code == "ENROLLMENT_NOT_LIVE" ||
 		refusal.Code == "PROOF_INVALID" && strings.Contains(refusal.said, "not live"))
 }
 
-// call sends one broker call, signed by sign where it is set, and answers the body of a 2xx
-// answer; any other answer is a *SessionRefusal.
 func (s *AccountSession) call(ctx context.Context, method, path string, body []byte, sign func(method, target string) (string, error)) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()

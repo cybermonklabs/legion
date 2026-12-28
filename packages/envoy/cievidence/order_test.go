@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// observation is check run 9700 in status, with the conclusion and times GitHub gives a run in it.
 func observation(status cievidence.RunStatus, conclusion cievidence.Conclusion) cievidence.CheckRun {
 	run := everyFieldRun(9700)
 	run.Status, run.Conclusion, run.Unresolved, run.Read, run.Seq, run.Epoch = status, conclusion, false, nil, 0, 0
@@ -17,13 +16,11 @@ func observation(status cievidence.RunStatus, conclusion cievidence.Conclusion) 
 	return run
 }
 
-// taken is run as the record holds it, taken at the record sequence seq.
 func taken(run cievidence.CheckRun, seq uint64) cievidence.CheckRun {
 	run.Seq = seq
 	return run
 }
 
-// readAt is run as a read answer of boundary, read at at, gives it.
 func readAt(run cievidence.CheckRun, boundary uint64, at time.Time) cievidence.CheckRun {
 	run.Read = &cievidence.ReadPoint{Boundary: boundary, ReadAt: at}
 	return run
@@ -34,13 +31,10 @@ func unresolved(run cievidence.CheckRun) cievidence.CheckRun {
 	return run
 }
 
-// held is run as the build before the contract wrote it: its id, name, status, conclusion and
-// URL, and none of its other fields.
 func held(run cievidence.CheckRun) cievidence.CheckRun {
 	return cievidence.CheckRun{ID: run.ID, Name: run.Name, Status: run.Status, Conclusion: run.Conclusion, URL: run.URL, Held: true}
 }
 
-// opposite is the order of b against a, where order is a's against b.
 func opposite(order cievidence.Order) cievidence.Order {
 	switch order {
 	case cievidence.Newer:
@@ -52,12 +46,6 @@ func opposite(order cievidence.Order) cievidence.Order {
 	}
 }
 
-// TestCompareRunOrdersBySourceAndReadAnswer holds CompareRun to the source's order of two
-// observations of one check run, read answers among them: every pair of statuses, whether either
-// side is a read answer; equal observations; two different completions, unresolved; a read
-// answer's boundary, which settles what the record took at or before it and not what it took
-// after; its read time, by which the later of two reads wins; a held run; and, of two runs of one
-// name, the higher id.
 func TestCompareRunOrdersBySourceAndReadAnswer(t *testing.T) {
 	queued := observation(cievidence.RunQueued, "")
 	running := observation(cievidence.RunInProgress, "")
@@ -96,7 +84,7 @@ func TestCompareRunOrdersBySourceAndReadAnswer(t *testing.T) {
 		name              string
 		held, incoming    cievidence.CheckRun
 		want              cievidence.Order
-		swappedIsOpposite bool // the swapped pair is the opposite order
+		swappedIsOpposite bool
 	}{
 		{"an equal observation", taken(passed, 40), passed, cievidence.Equal, true},
 		{"an equal observation of a run in progress", taken(running, 40), running, cievidence.Equal, true},
@@ -174,14 +162,6 @@ func TestCompareRunOrdersBySourceAndReadAnswer(t *testing.T) {
 	})
 }
 
-// TestAReadAnswerSettlesByTheEpochThenTheSequence holds a read answer's boundary and the state the
-// record holds to stream positions, each an (epoch, sequence) pair compared epoch first: a stream
-// created again numbers its messages from 1 under a newer epoch (its created time in microseconds),
-// so a read whose boundary is in a newer epoch settles a completion taken at any sequence of an
-// older one, and a read whose boundary is in an older epoch settles no completion of a newer one,
-// whatever their sequences; and a completion published at a position a held read answer's boundary
-// covers is one that read saw, older than it, while one after it differs and is unresolved. Within
-// one epoch the sequence decides, as before.
 func TestAReadAnswerSettlesByTheEpochThenTheSequence(t *testing.T) {
 	const older, newer = int64(1765100000000000), int64(1765200000000000)
 	passed := observation(cievidence.RunCompleted, cievidence.ConclusionSuccess)
@@ -225,9 +205,6 @@ func TestAReadAnswerSettlesByTheEpochThenTheSequence(t *testing.T) {
 	}
 }
 
-// TestCompareStatusOrdersByCreatedAt holds CompareStatus to GitHub's created_at of two statuses of
-// one context, so a newer pending replaces an older success, then to GitHub's status id at an
-// equal created_at, in either order.
 func TestCompareStatusOrdersByCreatedAt(t *testing.T) {
 	success := everyFieldStatus("legion/tester", 7301, cievidence.StateSuccess)
 	pending := success

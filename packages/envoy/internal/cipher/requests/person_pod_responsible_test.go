@@ -1,10 +1,3 @@
-// person_pod_responsible_test.go pins whose Dispatch Inbox lists a request that a person's pod
-// makes for a shared human-tier secret (responsiblePerson). The first step of that order is the
-// person the session acts for. A pod acts for its person only while BROKER_POD_OPERATORS maps its
-// account to that person (requester, unmappedPersonPod). So the request is listed for that person
-// while the setting maps the account. After the setting drops the account, or maps it to another
-// person, the pod acts for no person. A person's pod has no claim, so no later step names a
-// person either, and the pod's next request is listed for everyone.
 package requests
 
 import (
@@ -93,18 +86,6 @@ func requireNoDispatchRead(t *testing.T, assignees *standInAssignees) {
 	}
 }
 
-// TestPersonPodSharedRequestIsListedForItsPerson: while BROKER_POD_OPERATORS maps the pod's
-// account to sami, the pod asks as sami. Its request for a shared human-tier secret waits on
-// anyone and notifies sami. It is on sami's PendingForApprover list, which Dispatch's Inbox reads,
-// and not on the list of alice, bob or dave. The pod has no claim, so Dispatch is not read.
-func TestPersonPodSharedRequestIsListedForItsPerson(t *testing.T) {
-	t.Parallel()
-	m, pod, key, assignees := samisPodWithDispatch(t)
-	req := askShared(t, m, pod, key)
-	requireListedForSami(t, m, pod, *req.RecordID)
-	requireNoDispatchRead(t, assignees)
-}
-
 // TestPersonPodSharedRequestFollowsTheSetting: the setting drops the pod's account, or maps it to
 // another person. The pod's next request for the shared human-tier secret notifies nobody and is
 // on every person's PendingForApprover list, because the pod acts for no person and has no claim.
@@ -131,6 +112,7 @@ func TestPersonPodSharedRequestFollowsTheSetting(t *testing.T) {
 
 			first := askShared(t, m, pod, key)
 			requireListedForSami(t, m, pod, *first.RecordID)
+			requireNoDispatchRead(t, assignees)
 			if t.Failed() {
 				t.Fatalf("before the change, record %s of pod %s is not listed for %s alone: the listing for everyone after the change needs it first", *first.RecordID, pod, samisPod.person)
 			}

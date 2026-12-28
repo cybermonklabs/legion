@@ -258,7 +258,6 @@ type loopThread struct {
 	Bodies   []int64
 }
 
-// Bytes is what the thread holds in its part's margin: its record, root and replies.
 func (t loopThread) Bytes() int64 {
 	var n int64
 	for _, b := range t.Bodies {

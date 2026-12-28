@@ -6,8 +6,11 @@ import {
   type CreateAgentTokenInput,
   type CreatedAgentToken,
   DISPATCH_READ_ONLY_TOKEN,
+  DISPATCH_TOKEN_SCOPES,
+  type DispatchTokenScope,
 } from "@legion/contracts";
 
+import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
@@ -44,7 +47,6 @@ async function createCommentWithToken(issue: string, token: string): Promise<Res
   });
 }
 
-/** Presses the section's New token and answers the dialog it opens. */
 async function openNewToken(page: Page): Promise<Locator> {
   await page.getByRole("button", { name: "New token" }).click();
   const dialog = page.getByRole("dialog", { name: "New token" });
@@ -52,9 +54,6 @@ async function openNewToken(page: Page): Promise<Locator> {
   return dialog;
 }
 
-/** Writes `label` in the open New token dialog and presses Create token, with its boxes and its
- *  expiry as they stand. Answers the token the mint answered, after checking the page shows its
- *  value once. */
 async function makeToken(page: Page, label: string): Promise<CreatedAgentToken> {
   const dialog = page.getByRole("dialog", { name: "New token" });
   await dialog.getByLabel("Label", { exact: true }).fill(label);
@@ -91,8 +90,6 @@ test("a personal agent token attributes its ask, remains private, and is revoked
     expect(token).toMatch(/^dsp_[A-Za-z0-9_-]{43}$/);
     const tokenPrefix = `dsp_${token.slice(4, 12)}`;
 
-    // The card tells the reader which directory a session reads its envoy.json from. Asserted
-    // whole, so a variable the client no longer reads cannot be listed here unnoticed.
     await expect(alicePage.getByRole("status").getByText(/^If the file exists/)).toHaveText(
       "If the file exists, replace its dispatch section with this one and keep the rest. " +
         "A session under a named omp profile, or with CLAUDE_CONFIG_DIR set, reads the " +
@@ -113,7 +110,6 @@ test("a personal agent token attributes its ask, remains private, and is revoked
     alicePage.once("dialog", (dialog) => dialog.accept());
     await alicePage.goto("/settings");
     await alicePage.getByRole("button", { name: "Revoke Architect" }).click();
-    // The revoked token stands under the ended tokens, which the list shows closed.
     await alicePage.getByRole("button", { name: "Ended tokens (1)" }).click();
     await expect(
       alicePage
@@ -141,7 +137,6 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   const actAsYou = box("Act as you");
   const approve = box("Approve and control credentials");
   const readOnly = box("Read only");
-  /** The New token dialog holds exactly `held`, and none of its boxes is disabled. */
   const expectFormHolds = async (held: readonly string[]) => {
     for (const [scope, each] of [
       ["person", actAsYou],
@@ -156,32 +151,25 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   await page.goto("/settings");
   await expect(page.getByText("No agent tokens yet.")).toBeVisible();
   await openNewToken(page);
-  // A build before read-only tokens has no such box, so it fails here.
   await expect(readOnly, 'the dialog that makes a token has a "Read only" box').toBeVisible();
   await expectFormHolds(["person", "approve"]);
 
-  // Ticking Read only clears Approve, and ticking Approve clears Read only. Neither box is
-  // disabled for it: each press is taken, and the other box follows it.
   await readOnly.check();
   await expectFormHolds(["person", "read"]);
   await approve.check();
   await expectFormHolds(["person", "approve"]);
 
-  // A token that only reads, for nobody: Read only ticked and Act as you cleared.
   await readOnly.check();
   await actAsYou.uncheck();
   await expectFormHolds(["read"]);
   const reader = (await makeToken(page, "Reader")).token;
 
-  // A token that reads as its person. The dialog opens again at its start after the mint.
   await openNewToken(page);
   await expectFormHolds(["person", "approve"]);
   await readOnly.check();
   await expectFormHolds(["person", "read"]);
   const personalReader = (await makeToken(page, "Personal reader")).token;
 
-  // Each token as Dispatch lists it after a reload, not as the mint's answer: its scopes as
-  // labels on its row, and as words with no box in its Edit dialog.
   await page.reload();
   for (const [label, words] of [
     ["Reader", ["Read only"]],
@@ -200,7 +188,6 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
     await expect(edit).toHaveCount(0);
   }
 
-  // Dispatch names each token read only, and refuses it a write.
   for (const [label, token, scopes] of [
     ["Reader", reader, ["read"]],
     ["Personal reader", personalReader, ["person", "read"]],
@@ -223,8 +210,6 @@ test("Settings mints Create issues and saves its removal and addition on a token
   const path = "/api/v1/me/agent-tokens";
   const withCreation = ["person", "approve", "issue-create"];
   const withoutCreation = ["person", "approve"];
-  /** The one token Dispatch lists for alice after a save: it is labelled `label`, holds `scopes`
-   *  and keeps the minted expiry. Answers its id. */
   const savedScopes = async (scopes: readonly string[], expiresAt: string): Promise<string> => {
     const tokens = await aliceTokens();
     expect(tokens.length, "the saved token list holds one token").toBe(1);
@@ -243,7 +228,6 @@ test("Settings mints Create issues and saves its removal and addition on a token
     exact: true,
     name: "Create issues (new token)",
   });
-  // A build before Create issues has no such box in the New token dialog, so it fails here.
   await expect(
     newChoice,
     'the New token dialog has a "Create issues (new token)" box'
@@ -310,8 +294,6 @@ test("Settings mints Create issues and saves its removal and addition on a token
   await expect(edit).toHaveCount(0);
 });
 
-/** The `--priority` row of a command's help: the flag's own line and the lines of its
- *  description under it, up to the next flag. */
 function priorityRow(help: string): string {
   const lines = help.split("\n");
   const start = lines.findIndex((line) => /^ {2}--priority\b/.test(line));
@@ -321,15 +303,12 @@ function priorityRow(help: string): string {
 }
 
 // SLOW(>=2s): seven cold `bun` starts of the real `dispatch` command around minting and widening
-// personal tokens in Settings.
 test("Settings gives p0 only where its box is ticked, and the command sets P0 only under a token that holds it", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium", "the command runs outside the browser");
   test.setTimeout(240_000);
   await createProject({ key: "CORE", name: "Core" });
-  // Each credential writes an issue of its own, seeded at priority 2 as alice, so no earlier step
-  // leaves a later step writing priority 0 onto an issue already at P0.
   const [first, second, third, fourth] = [
     await createIssue({ priority: 2, project: "CORE", title: "Rotate the signing key" }),
     await createIssue({ priority: 2, project: "CORE", title: "Drain the stale worker pool" }),
@@ -344,7 +323,6 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
   await expect(page.getByText("No agent tokens yet.")).toBeVisible();
   const newToken = await openNewToken(page);
   const newTokenSetP0 = newToken.getByRole("checkbox", { exact: true, name: "Set P0 (new token)" });
-  // A build before p0 draws no Set P0 box in the New token dialog, so it fails here.
   await expect(
     newTokenSetP0,
     'the New token dialog has a "Set P0 (new token)" box once whoami answers'
@@ -365,7 +343,6 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
   await newToken.getByRole("button", { name: "Cancel" }).click();
   await expect(newToken).toHaveCount(0);
 
-  // Whoami names p0 for "With P0" alone among the three credentials.
   for (const [label, token, holdsP0] of [
     ["With P0", withP0, true],
     ["Without P0", withoutP0, false],
@@ -377,7 +354,6 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
     expect(scopes.includes("p0"), `whoami scopes for ${label}: ${scopes.join(",")}`).toBe(holdsP0);
   }
 
-  // The command's help names p0 on the --priority row under each credential.
   for (const [label, token] of [
     ["With P0", withP0],
     ["Without P0", withoutP0],
@@ -388,7 +364,6 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
     expect(priorityRow(help.stdout), `the --priority row under ${label}`).toMatch(/\bp0\b/);
   }
 
-  // Both credentials without p0 are refused priority 0, and each issue keeps priority 2.
   for (const [label, token, issue] of [
     ["Without P0", withoutP0, first],
     ["shared token", e2eAgentToken, second],
@@ -409,7 +384,6 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
     );
   }
 
-  // The token minted with Set P0 ticked sets priority 0.
   const allowed = await runDispatch(
     ["issue-update", "--issue", third.key, "--priority", "0"],
     home,
@@ -418,8 +392,6 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
   expect(allowed.code, `P0 under With P0: ${allowed.stdout}${allowed.stderr}`).toBe(0);
   expect((await getIssue(third.key)).priority).toBe(0);
 
-  // Giving p0 to "Without P0" in its Edit dialog widens it in place, and the command then sets
-  // priority 0.
   await page.getByRole("button", { exact: true, name: "Edit Without P0" }).click();
   const edit = page.getByRole("dialog", { name: "Edit Without P0" });
   const rowSetP0 = edit.getByRole("checkbox", { exact: true, name: "Set P0 (Without P0)" });
@@ -459,19 +431,31 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Mints a personal token for alice through the API, as a script would: `fields` are the mint's
- *  own, and a mint that names no scopes holds person and approve. */
+const WRITABLE_SCOPES = DISPATCH_TOKEN_SCOPES.filter((scope) => scope !== "read");
+
+const WRITABLE_SCOPE_LABELS: Readonly<Record<Exclude<DispatchTokenScope, "read">, string>> = {
+  approve: "Approve",
+  "issue-create": "Create issues",
+  p0: "Set P0",
+  person: "Act as you",
+  settings: "Change settings",
+};
+
+const SCOPE_CHOICES = Object.values(scopeChoices).flatMap((each) =>
+  typeof each === "object" && "allows" in each ? [each] : []
+);
+
 async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentToken> {
   const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
     body: JSON.stringify(fields),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });
-  expect(response.status, `the mint of ${fields.name}: ${await response.clone().text()}`).toBe(201);
+  const body = (await response.clone().text()).trimEnd();
+  expect(response.status, `the mint of ${fields.name}: ${body}`).toBe(201);
   return (await response.json()) as CreatedAgentToken;
 }
 
-/** Revokes alice's token `id` through the API. */
 async function revokeAsAlice(id: string): Promise<void> {
   const response = await fetch(new URL(`/api/v1/me/agent-tokens/${id}`, baseUrl), {
     headers: await userHeaders("alice"),
@@ -480,7 +464,6 @@ async function revokeAsAlice(id: string): Promise<void> {
   expect(response.ok, `the revoke of ${id}: ${response.status}`).toBe(true);
 }
 
-/** Alice's tokens as Dispatch lists them now. */
 async function aliceTokens(): Promise<AgentToken[]> {
   const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
     headers: await userHeaders("alice"),
@@ -489,15 +472,11 @@ async function aliceTokens(): Promise<AgentToken[]> {
   return (await response.json()) as AgentToken[];
 }
 
-/** How many lines of text `element` draws: the heights at which the middles of its runs of text
- *  stand, two middles within 4 px of each other being one line. A run cut with an ellipsis is
- *  one line; a run that wraps is a line for each of its lines. */
 function drawnLinesOf(element: Locator): Promise<number> {
   return element.evaluate((root) => {
     const middles: number[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      // Text no one sees - a head's screen-reader words, clipped to a pixel - draws no line.
       const box = node.parentElement?.getBoundingClientRect();
       if ((node.textContent ?? "").trim() === "" || box === undefined || box.width <= 1) continue;
       const range = document.createRange();
@@ -519,7 +498,6 @@ function drawnLinesOf(element: Locator): Promise<number> {
   });
 }
 
-/** The colour the page paints `className` in: the warning colour, for `inlineWarningText`. */
 function colourOf(page: Page, className: string): Promise<string> {
   return page.evaluate((classes) => {
     const probe = document.createElement("span");
@@ -531,8 +509,6 @@ function colourOf(page: Page, className: string): Promise<string> {
   }, className);
 }
 
-/** The table's row of the token labelled `name`: the row that holds the name's text, as any build
- *  of the table draws it. No name these rows read holds another's. */
 function tokenRow(page: Page, name: string): Locator {
   return page
     .getByRole("table", { name: "Agent tokens" })
@@ -540,21 +516,16 @@ function tokenRow(page: Page, name: string): Locator {
     .filter({ hasText: name });
 }
 
-/** The card of the token labelled `name`, below the width the table needs: the item whose name is
- *  that button. */
 function tokenCard(page: Page, name: string): Locator {
   return page.locator("li").filter({ has: page.getByRole("button", { exact: true, name }) });
 }
 
-/** The token list in whichever form the page draws it: the table, or the live tokens' cards. */
 function tokenList(page: Page): Locator {
   return page
     .getByRole("table", { exact: true, name: "Agent tokens" })
     .or(page.getByRole("list", { exact: true, name: "Agent tokens" }));
 }
 
-/** Waits two frames and a task: what a ResizeObserver reports in a frame, and the render its
- *  callback schedules, have run by then. */
 async function framesPassed(page: Page): Promise<void> {
   await page.evaluate(() => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -563,10 +534,6 @@ async function framesPassed(page: Page): Promise<void> {
   });
 }
 
-/** Caps the Settings column at `width` px, which must be no wider than the window gives it:
- *  Settings fills the main column, which is 1,072 px in a 1440 px window, the width the approved
- *  desktop picture draws, and a cap past that width cannot widen it. Answers once the token section
- *  is that wide and the token list has drawn what it chose at that width. */
 async function setSettingsColumn(page: Page, width: number): Promise<void> {
   const section = page.getByRole("region", { name: "Agent tokens" });
   await section.locator("xpath=../..").evaluate((column, px) => {
@@ -580,9 +547,6 @@ async function setSettingsColumn(page: Page, width: number): Promise<void> {
   await framesPassed(page);
 }
 
-/** How the name of `token` stands in `within`, in a row or on a card: the element titled with the
- *  whole name and the prefix draws it. Answers how many lines it takes, whether its box cuts it
- *  (`whole`) and with an ellipsis, and the width its words take against its box's. */
 async function nameDrawn(within: Locator, token: AgentToken) {
   const name = within.getByTitle(`${token.name} · dsp_${token.prefix}`, { exact: true });
   await expect(name).toHaveText(token.name);
@@ -599,12 +563,34 @@ async function nameDrawn(within: Locator, token: AgentToken) {
   return { ...drawn, lines: await drawnLinesOf(name) };
 }
 
-/** The tokens of the two expiry rows below, minted for alice: one that expires in 6 days and one
- *  in 8, one whose expiry is `shortLivedMs` ahead, one revoked, one with a name of 100 characters
- *  and one that holds every scope. Answers each by its name. */
+function nameRoom(card: Locator): Promise<number> {
+  return card
+    .locator(":scope > div")
+    .first()
+    .evaluate((line) => {
+      const px = (value: string) => Number.parseFloat(value) || 0;
+      const sides = (element: Element) => {
+        const style = getComputedStyle(element);
+        return (
+          px(style.paddingLeft) +
+          px(style.paddingRight) +
+          px(style.borderLeftWidth) +
+          px(style.borderRightWidth)
+        );
+      };
+      const [name, ...beside] = line.children;
+      const gap = px(getComputedStyle(line).columnGap);
+      return (
+        line.getBoundingClientRect().width -
+        sides(line) -
+        (name === undefined ? 0 : sides(name)) -
+        beside.reduce((taken, each) => taken + gap + each.getBoundingClientRect().width, 0)
+      );
+    });
+}
+
 async function mintExpiryNoticeTokens(shortLivedMs: number) {
   const now = Date.now();
-  // The short-lived token first, so its time runs out while the others are made.
   const shortLived = await mintAsAlice({
     expires_at: new Date(now + shortLivedMs).toISOString(),
     name: "Short-lived token",
@@ -623,15 +609,10 @@ async function mintExpiryNoticeTokens(shortLivedMs: number) {
     "The token the nightly release jobs on the shared build farm use to file their reports and their asks";
   expect(hundred).toHaveLength(100);
   const longName = await mintAsAlice({ name: hundred });
-  const everyScope = await mintAsAlice({
-    name: "Every scope",
-    scopes: ["person", "approve", "p0", "issue-create"],
-  });
+  const everyScope = await mintAsAlice({ name: "Every scope", scopes: [...WRITABLE_SCOPES] });
   return { everyScope, eightDays, hundred, longName, revoked, shortLived, sixDays };
 }
 
-/** Waits until the token `minted`'s expiry is past, by the clock of this process, which the
- *  server's shares. Reject a missing or invalid expiry before starting a wait that cannot end. */
 async function expiryPassed(minted: AgentToken): Promise<void> {
   const expiry = Date.parse(minted.expires_at);
   expect(
@@ -647,21 +628,12 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .toBe(true);
 }
 
-// At 1440 px with the Settings column set to 896 px, each token is a card. Then a 1728 px window
-// with the column set to 1,300 px gives the full writable-scope fixture its table: one line per
-// token, the expiry within 7 days a warning with the days left, and ended tokens below the live
-// ones.
-// The Edit dialog changes a token's scopes, New token with 30 days gives a token that expires
-// 30 days after its making, and the Inbox shows nothing of any token.
 // SLOW(>=2s): the 30-second token must expire before the ended rows are read.
 test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and one line of the table in a wide-enough one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
   const tokens = await mintExpiryNoticeTokens(30_000);
-  // A read with each of the 6-day and 8-day tokens, and a run of the dispatch command built from
-  // this tree under each. What they answer is kept beside the run's other output before any of it
-  // is checked, so a failing run keeps it too.
   const home = testInfo.outputPath("dispatch-home");
   mkdirSync(home, { recursive: true });
   const reads: {
@@ -669,17 +641,17 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     minted: CreatedAgentToken;
     read: Response;
     run: CliRun;
-    warnings: number;
+    warns: boolean;
   }[] = [];
-  for (const [label, minted, warnings] of [
-    ["Six days left", tokens.sixDays, 1],
-    ["Eight days left", tokens.eightDays, 0],
+  for (const [label, minted, warns] of [
+    ["Six days left", tokens.sixDays, true],
+    ["Eight days left", tokens.eightDays, false],
   ] as const) {
     const read = await whoamiWithToken(minted.token);
     const run = await runDispatch(["api", "--path", "/api/v1/whoami"], home, {
       token: minted.token,
     });
-    reads.push({ label, minted, read, run, warnings });
+    reads.push({ label, minted, read, run, warns });
   }
   writeFileSync(
     testInfo.outputPath("headers-and-stderr.txt"),
@@ -700,12 +672,8 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
       .join("\n\n")
       .concat("\n")
   );
-  // A read with each of the 6-day and 8-day tokens carries Dispatch-Token-Expires with its
-  // expires_at.
   for (const { label, minted, read } of reads) {
     expect(read.status, `a read with ${label}`).toBe(200);
-    // Each time is there before the two are compared: `Date.parse` makes a missing one NaN, and
-    // NaN is NaN under `toBe`, so a header and an expires_at both missing would compare equal.
     const header = read.headers.get("Dispatch-Token-Expires");
     expect(header, `Dispatch-Token-Expires of ${label}`).not.toBeNull();
     const expires = Date.parse(header ?? "");
@@ -713,22 +681,24 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     expect(minted.expires_at, `the expires_at minted for ${label}`).toEqual(expect.any(String));
     expect(expires, `Dispatch-Token-Expires of ${label}`).toBe(Date.parse(minted.expires_at));
   }
-  // The dispatch command built from this tree warns once, on standard error, under the 6-day
-  // token, and not at all under the 8-day token.
-  const warningLine =
-    /^dispatch: warning: this personal token expires at .+; ask its owner for a new token \(Dispatch, Settings, Agent tokens\) before then\.$/;
-  for (const { label, run, warnings } of reads) {
+  const warningStart = "dispatch: warning: this personal token expires at ";
+  for (const { label, read, run, warns } of reads) {
     expect(run.code, `dispatch api under ${label}: ${run.stdout}${run.stderr}`).toBe(0);
+    const header = read.headers.get("Dispatch-Token-Expires");
     expect(
-      run.stderr.split("\n").filter((line) => warningLine.test(line)),
-      `the warnings on standard error under ${label}: ${run.stderr}`
-    ).toHaveLength(warnings);
+      run.stderr.split("\n").filter((line) => line.startsWith(warningStart)),
+      `the expiry warnings on standard error under ${label}: ${JSON.stringify(run.stderr)}`
+    ).toEqual(
+      warns
+        ? [
+            `${warningStart}${header}; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.`,
+          ]
+        : []
+    );
   }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   await setSettingsColumn(page, 896);
-  // The 896 px column draws cards; the 1,300 px column below, on the same page in a wider window,
-  // reads the complete writable-scope set as a table.
   await expect(tokenCard(page, "Six days left")).toHaveCount(1);
   await expect(page.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
   await page
@@ -740,9 +710,6 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   const table = page.getByRole("table", { name: "Agent tokens" });
   await expect(tokenRow(page, "Six days left")).toBeVisible();
 
-  /** Each of `names`' rows is one line of text, and none is taller than its 44 px line and its
-   *  border; the head is one line too, so no column wraps; and the table fits its box, which
-   *  does not scroll sideways. */
   const expectOneLineEach = async (names: readonly string[]) => {
     expect(await drawnLinesOf(table.getByRole("row").first()), "the head's lines").toBe(1);
     for (const name of names) {
@@ -758,19 +725,14 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   };
   await expectOneLineEach(["Six days left", "Eight days left", tokens.hundred, "Every scope"]);
 
-  // All of the every-scope token's labels stand on its line, with no description beside them.
   const labels = tokenRow(page, "Every scope").getByRole("list", {
     exact: true,
     name: "Scopes of Every scope",
   });
-  await expect(labels.getByRole("listitem")).toHaveText([
-    "Act as you",
-    "Approve",
-    "Set P0",
-    "Create issues",
-  ]);
+  await expect(labels.getByRole("listitem")).toHaveText(
+    WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope])
+  );
   const cell = await labels.locator("xpath=ancestor::td[1]").boundingBox();
-  // The assertion above waited for every label, so this read holds every one.
   for (const label of await labels.getByRole("listitem").all()) {
     const each = await label.boundingBox();
     expect(
@@ -778,9 +740,16 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
       "a label inside its cell"
     ).toBe(true);
   }
-  await expect(table).not.toContainText("Reads and writes as you");
+  expect(
+    DISPATCH_TOKEN_SCOPES.filter((scope) => !SCOPE_CHOICES.some(({ id }) => id === scope)),
+    "the contract's scopes with no choice in dispatch-scope-choices.ts"
+  ).toEqual([]);
+  for (const { allows } of SCOPE_CHOICES) {
+    await expect(table, `the table draws no scope's description: ${allows}`).not.toContainText(
+      allows
+    );
+  }
 
-  // The 6-day token's expiry is the warning, with the days left; the 8-day token's a plain date.
   const warning = await colourOf(page, inlineWarningText);
   const sixExpires = tokenRow(page, "Six days left").locator("time").last();
   await expect(sixExpires).toHaveText(/ · in 6 days$/);
@@ -798,7 +767,6 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await expect(eightExpires).toHaveText(eightDate);
   expect(await eightExpires.evaluate((time) => getComputedStyle(time).color)).not.toBe(warning);
 
-  // Edit changes a token's scopes, and keeps its expiry.
   await page.getByRole("button", { exact: true, name: "Edit Eight days left" }).click();
   const edit = page.getByRole("dialog", { name: "Edit Eight days left" });
   await edit
@@ -813,9 +781,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   expect(changed?.scopes, "the scopes Dispatch lists for Eight days left").toEqual(["person"]);
   expect(changed?.expires_at).toBe(tokens.eightDays.expires_at);
 
-  // New token with 30 days: Dispatch makes it to expire 30 days after its making.
   const newToken = await openNewToken(page);
-  // The choice's radio is the label's own, drawn as the label: the reader presses the words.
   await newToken.getByText("30 days", { exact: true }).click();
   await expect(newToken.getByRole("radio", { name: "30 days" })).toBeChecked();
   const thirty = await makeToken(page, "Thirty days");
@@ -825,7 +791,6 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     `expires_at ${thirty.expires_at} against created_at ${thirty.created_at}`
   ).toBeLessThan(60_000);
 
-  // The Inbox shows nothing of any token.
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   const main = page.getByRole("main");
@@ -852,18 +817,13 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   }
   await expect(main).not.toContainText(/in 6 days|in 6d|Expired/);
 
-  // The expired and the revoked tokens stand below the live ones, under a closed toggle.
   await expiryPassed(tokens.shortLived);
-  // Pin the page 1 s past the short-lived token's expiry after the process clock has passed it,
-  // keeping the time labels stable while the list measures its table.
   await page.clock.setFixedTime(Date.parse(tokens.shortLived.expires_at) + 1_000);
   await page.goto("/settings");
   await setSettingsColumn(page, tableColumnWidth);
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope", "Thirty days"];
   await expect(tokenRow(page, "Thirty days")).toBeVisible();
   await expectOneLineEach(live);
-  // Each column's drawn width and the table's, kept beside the run's other output with a picture
-  // of the section: what the table takes in the 1,300 px Settings column.
   const widths = await table.evaluate((drawn) => ({
     columns: [...drawn.querySelectorAll("thead th")].map((head) => ({
       head: head.textContent,
@@ -889,8 +849,6 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await expect(tokenRow(page, "Revoked before the read")).toHaveCount(0);
   await ended.click();
   await expect(ended).toHaveAttribute("aria-expanded", "true");
-  // The toggle's `aria-expanded` above is set in the render that draws the ended rows, so one
-  // read holds every row of the table.
   const names = await table
     .getByRole("row")
     .evaluateAll((rows) =>
@@ -913,12 +871,8 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await expectOneLineEach(["Short-lived token", "Revoked before the read"]);
 });
 
-// At 390 px on the phone project: the page does not scroll sideways, and each token's card, live
-// or ended, is at most three lines, its second line inside the card, and its third line cut
-// nowhere, the longest a card can draw included. The short-lived token expires 30 seconds after
-// its mint, and the row waits past that before it reads the cards.
 // SLOW(>=2s): six tokens minted and a 30-second one waited out before the cards are read.
-test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines @phone @phone-only", async ({
+test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines, four where its scopes wrap @phone @phone-only", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -929,14 +883,44 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await expect(cards).toBeVisible();
   await assertPageFits(page);
 
+  const labels = await tokenCard(page, "Every scope").evaluate((card, name) => {
+    const style = getComputedStyle(card);
+    const box = card.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(style.paddingLeft);
+    const right = box.right - Number.parseFloat(style.paddingRight);
+    const list = card.querySelector(`ul[aria-label="Scopes of ${name}"]`);
+    return [...(list?.children ?? [])].map((item) => {
+      const label = item.firstElementChild as HTMLElement;
+      const at = label.getBoundingClientRect();
+      return {
+        text: label.textContent ?? "",
+        insideCard: at.left >= left - 0.5 && at.right <= right + 0.5,
+        insideWindow: at.left >= 0 && at.right <= window.innerWidth,
+        whole: label.scrollWidth <= label.clientWidth,
+      };
+    });
+  }, "Every scope");
+  expect(
+    labels.map((label) => label.text),
+    "the every-scope card's labels"
+  ).toEqual(WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope]));
+  for (const label of labels) {
+    expect(label, `the label ${label.text}, whole, inside the card and the window`).toEqual({
+      text: label.text,
+      insideCard: true,
+      insideWindow: true,
+      whole: true,
+    });
+  }
+
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope"];
   for (const name of live) {
     const card = tokenCard(page, name);
     await expect(card).toHaveCount(1);
-    expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
+    const lines = await drawnLinesOf(card);
+    if (name === "Every scope") expect(lines, "the lines of the every-scope card").toBe(4);
+    else expect(lines, `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
   }
-  // The every-scope card's second line, its prefix and all its labels, is the widest: it stands
-  // inside the card's padding, cut nowhere. The widths are kept beside the run's other output.
   const widths = await tokenCard(page, "Every scope").evaluate((card) => {
     const line = card.children[1] as HTMLElement;
     const style = getComputedStyle(card);
@@ -963,9 +947,6 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   expect(widths.lineScroll, "the second line cut nowhere").toBeLessThanOrEqual(
     Math.ceil(widths.line)
   );
-  // A card whose line holds its pills with their padding keeps it, as the approved pictures draw
-  // them; only a card whose line they would run past, here the every-scope one, draws them
-  // without it.
   for (const [name, padded] of [
     ["Six days left", true],
     ["Every scope", false],
@@ -982,6 +963,12 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   const warning = await colourOf(page, inlineWarningText);
   const sixDays = tokenCard(page, "Six days left").getByText("in 6d", { exact: true });
   expect(await sixDays.evaluate((time) => getComputedStyle(time).color)).toBe(warning);
+  const eightDays = tokenCard(page, "Eight days left").locator("time").last();
+  await expect(eightDays).toHaveAttribute("datetime", tokens.eightDays.expires_at);
+  expect(
+    await eightDays.evaluate((time) => getComputedStyle(time).color),
+    "the 8-day card's plain date, in a colour other than the warning's"
+  ).not.toBe(warning);
 
   await page.getByRole("button", { name: "Ended tokens (2)" }).click();
   for (const name of ["Short-lived token", "Revoked before the read"]) {
@@ -994,11 +981,6 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
     .getByRole("region", { name: "Agent tokens" })
     .screenshot({ path: testInfo.outputPath("agent-tokens-390.png") });
 
-  // The longest third line a card draws: a token made to the latest expiry a mint takes and used
-  // at once, read on a page whose clock stands 6.5 days before that expiry, says it was made and
-  // used 12 months ago and expires in 6 or 7 days. Every other token has ended by then, the
-  // revoked one among them, whose card names "Revoked" in that place. Each card's third line
-  // stands whole in the card; the lines and their widths are kept beside the run's other output.
   const year = await mintAsAlice({
     expires_at: new Date(Date.now() + 366 * DAY_MS - 60_000).toISOString(),
     name: "A year's token",
@@ -1009,8 +991,6 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await expect(tokenCard(page, "A year's token")).toHaveCount(1);
   await page.getByRole("button", { name: "Ended tokens (6)" }).click();
   await expect(tokenCard(page, "Revoked before the read")).toHaveCount(1);
-  // The live card and an ended card are awaited above, and the toggle draws every ended card in
-  // one render, so one read holds every card's third line.
   const thirdLines = await page
     .locator("li")
     .filter({ has: page.locator(":scope > p") })
@@ -1021,7 +1001,6 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
           card: item.getBoundingClientRect().width,
           client: line.clientWidth,
           scroll: line.scrollWidth,
-          // The drawn words: a live card holds its days left in both forms and shows one.
           text: line.innerText,
         };
       })
@@ -1047,9 +1026,6 @@ const NAME_103 =
   "The deploy pipeline of the infra cluster holds this token for its nightly runs, that report its status.";
 const NAME_40 = "spare token for the nightly release jobs";
 
-/** The seven tokens of the layout rows below, minted for alice: one named with 103 characters,
- *  one with 40, and five with short names, as the approved pictures draw them. Each holds the two
- *  scopes a mint that names none gets, is made now, is never used and expires in 90 days. */
 async function mintSevenNames(): Promise<CreatedAgentToken[]> {
   expect(NAME_103).toHaveLength(103);
   expect(NAME_40).toHaveLength(40);
@@ -1068,11 +1044,6 @@ async function mintSevenNames(): Promise<CreatedAgentToken[]> {
   return minted;
 }
 
-// In a 1440 px window with the Settings column set to 896 px: the table of these seven
-// tokens needs 949 px in the pod's font (DejaVu Sans, measured on the built page), so each token
-// is a card of at most three lines. Each name stands on one line, whole where it fits - the
-// 40-character and the 103-character names both do - and cut with an ellipsis only where it does
-// not, and each card keeps Edit and Revoke on its first line.
 test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card of at most three lines, each name on one line and whole where it fits, with Edit and Revoke on its first line", async ({
   page,
 }, testInfo) => {
@@ -1089,14 +1060,16 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
     expect(await drawnLinesOf(card), `the lines of ${token.name}'s card`).toBeLessThanOrEqual(3);
     const name = await nameDrawn(card, token);
     expect(name.lines, `the lines of ${token.name}'s name`).toBe(1);
-    expect(name.whole || name.ellipsis, `${token.name} cut only with an ellipsis`).toBe(true);
-    // The name's line holds Edit and Revoke: each stands at its middle, above the second line.
+    const room = await nameRoom(card);
+    const fits = name.words <= room + 0.5;
+    expect(
+      { cut: !name.whole && name.ellipsis, whole: name.whole },
+      `${token.name}, drawn ${name.words.toFixed(1)} px wide with ${room.toFixed(1)} px of room on its line, stands whole where it fits and is cut with an ellipsis only where it does not`
+    ).toEqual({ cut: !fits, whole: fits });
     const first = await card.getByRole("button", { exact: true, name: token.name }).boundingBox();
-    // The card's second line is drawn in the same render as its name, which is awaited above.
     const second = await card.locator(":scope > div").nth(1).boundingBox();
     if (first === null || second === null) throw new Error(`${token.name}'s lines are not drawn`);
     for (const label of [`Edit ${token.name}`, `Revoke ${token.name}`]) {
-      // A live card draws Edit and Revoke in the render that drew its name, so each has its box.
       const at = await card.getByRole("button", { exact: true, name: label }).boundingBox();
       if (at === null) throw new Error(`${label} is not drawn`);
       expect(
@@ -1118,11 +1091,6 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
   await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-1.png") });
 });
 
-// The same seven tokens with the Settings column widened to 1,072 px in the test, the approved
-// desktop picture's width: their table's 949 px fit, so each token is one line of the table, the
-// 40-character name stands whole, the 103-character name is cut with an ellipsis and carries the
-// whole name as its title, which a hover shows, and Edit and Revoke stand in view at the row's
-// end.
 test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
   page,
 }, testInfo) => {
@@ -1147,7 +1115,6 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
     "the 40-character name stands whole"
   ).toEqual({ fits: true, whole: true });
 
-  // The whole name is the cut name's title, which a hover shows.
   const row = tokenRow(page, NAME_103);
   const cutName = await nameDrawn(row, long);
   expect(
@@ -1155,10 +1122,7 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
     "the 103-character name is cut with an ellipsis"
   ).toEqual({ cut: true, ellipsis: true });
 
-  // The first token made is the list's last row, below the window's first screen: the reader
-  // scrolls to it.
   await row.scrollIntoViewIfNeeded();
-  // Native title tooltips need full-window capture, not a screenshot of page content.
   await row.getByTitle(`${NAME_103} · dsp_${long.prefix}`, { exact: true }).hover();
   const shell = table.locator("xpath=..");
   const box = await shell.boundingBox();
@@ -1181,9 +1145,6 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
     .screenshot({ path: testInfo.outputPath("c-c-token-layout-2.png") });
 });
 
-// The same seven tokens in a 1440 px window with the Settings width main gives and none set by
-// the test: the page draws the table of (2), each token one line of it, the 40-character name
-// whole, and Edit and Revoke in view at each row's end.
 test("c-c-token-layout (2): at 1440 px with no width set by the test each token is one line of the table, the 40-character name whole, with Edit and Revoke in view at each row's end", async ({
   page,
 }, testInfo) => {
@@ -1219,13 +1180,6 @@ test("c-c-token-layout (2): at 1440 px with no width set by the test each token 
     .screenshot({ path: testInfo.outputPath("c-c-token-layout-2-main-width.png") });
 });
 
-// The Settings column at 1,072 px, as in (2), with tokens whose table is wider than that: three
-// hold every scope, two of them named with 40 characters, a fourth expires in 6 days, and the
-// page's clock stands 10 minutes after their making and their use, so Created and Last used read
-// "10 minutes ago". Their table cannot hold all the scope labels and names at 1,072 px, so each
-// token is a card, and each 40-character name stands whole on its card. A switch at a fixed
-// width below that need, 1,060 px, draws the table here, whose Name column cuts both names, so
-// the names' check fails.
 test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
   page,
 }, testInfo) => {
@@ -1234,7 +1188,7 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   for (const name of forties) expect(name).toHaveLength(40);
   const minted: CreatedAgentToken[] = [];
   for (const name of [...forties, "ci-runner deploy bot"]) {
-    minted.push(await mintAsAlice({ name, scopes: ["person", "approve", "p0", "issue-create"] }));
+    minted.push(await mintAsAlice({ name, scopes: [...WRITABLE_SCOPES] }));
   }
   minted.push(
     await mintAsAlice({ expires_at: new Date(now + 6 * DAY_MS).toISOString(), name: "laptop" })
@@ -1250,7 +1204,6 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   await page.goto("/settings");
   await expect(tokenList(page)).toBeVisible();
   await setSettingsColumn(page, 1072);
-  // The names first, wherever the page draws them, so the table a fixed switch draws fails here.
   const section = page.getByRole("region", { name: "Agent tokens" });
   for (const token of minted.filter((each) => forties.includes(each.name))) {
     const name = await nameDrawn(section, token);
@@ -1262,7 +1215,6 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   }
   await expect(section.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
   for (const token of minted) await expect(tokenCard(page, token.name)).toHaveCount(1);
-  // The ages the need was measured with, in a card's short words.
   await expect(tokenCard(page, "laptop").locator(":scope > p")).toHaveText(
     /^Created 10m ago · Used 10m ago · Expires /,
     { useInnerText: true }
@@ -1270,16 +1222,11 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-2b.png") });
 });
 
-// At 390 px on the phone project, a touch device with no pointer hover: the card of the
-// 103-character token keeps Edit and Revoke on its first line, each at least 44 px high and wide,
-// and a tap on its name opens the Edit dialog, whose title holds all 103 characters, wrapped
-// rather than cut.
 test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps Edit and Revoke on its first line, and a tap on its name shows the whole name @phone @phone-only", async ({
   page,
 }, testInfo) => {
   await mintSevenNames();
   await page.goto("/settings");
-  // What the page reads of its device, kept beside the run's other output.
   const device = await page.evaluate(() => ({
     hoverNone: matchMedia("(hover: none)").matches,
     maxTouchPoints: navigator.maxTouchPoints,
@@ -1291,18 +1238,14 @@ test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps
 
   const card = tokenCard(page, NAME_103);
   await expect(card).toHaveCount(1);
-  // The card stands below the window's first screen; the reader scrolls to it.
   await card.scrollIntoViewIfNeeded();
   const nameButton = card.getByRole("button", { exact: true, name: NAME_103 });
-  // The card awaited and scrolled into view above is drawn, so its name's button has its box.
   const first = await nameButton.boundingBox();
-  // The card's second line is drawn in the same render as its name, read on the line above.
   const second = await card.locator(":scope > div").nth(1).boundingBox();
   if (first === null || second === null) throw new Error("the card's lines are not drawn");
   for (const label of [`Edit ${NAME_103}`, `Revoke ${NAME_103}`]) {
     const button = card.getByRole("button", { exact: true, name: label });
     await expect(button).toBeInViewport({ ratio: 1 });
-    // The assertion above waited for the button wholly in view, so it has its box now.
     const at = await button.boundingBox();
     if (at === null) throw new Error(`${label} is not drawn`);
     const what = label.split(" ")[0];
@@ -1321,13 +1264,9 @@ test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps
   await nameButton.tap();
   const dialog = page.getByRole("dialog", { name: `Edit ${NAME_103}` });
   await expect(dialog).toBeVisible();
-  // The open dialog fits the window, so the window's width the title is read against below is
-  // the device's own: a phone zoomed out to fit a wider page would widen it.
   await assertPageFits(page);
   const title = dialog.getByRole("heading", { name: `Edit ${NAME_103}` });
   await expect(title).toHaveText(`Edit ${NAME_103}`);
-  // Every character of the title is drawn inside the window and the title's own box: nothing of
-  // it is cut, at a side or by an ellipsis.
   expect(
     await title.evaluate((heading) => {
       const range = document.createRange();
@@ -1349,9 +1288,6 @@ test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps
   await dialog.screenshot({ path: testInfo.outputPath("c-c-token-layout-3-390.png") });
 });
 
-/** After Create token made `made`: the panel with its one-time value stands in the viewport,
- *  above the token list, whichever form the list takes, and the panel's first line holds the
- *  focus, which the panel draws as a 2 px ring round itself, as the after-create picture does. */
 async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<void> {
   const panel = page.getByRole("status").filter({ hasText: "Copy this token now." });
   const value = panel.locator("code").first();
@@ -1365,9 +1301,7 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   expect(ring?.[1], `the panel's focus ring (box-shadow ${shadow})`).toBeDefined();
   expect(ring?.[1], "the ring's colour").not.toBe("rgba(0, 0, 0, 0)");
   await expect(value, "the one-time value in the viewport").toBeInViewport({ ratio: 1 });
-  // The value awaited in the viewport above stands inside the panel, so the panel has its box.
   const panelBox = await panel.boundingBox();
-  // The list was drawn before the dialog opened and stays drawn, so it has its box as well.
   const listBox = await tokenList(page).boundingBox();
   if (panelBox === null || listBox === null) throw new Error("the panel or the list is not drawn");
   expect(panelBox.y + panelBox.height, "the panel above the token list").toBeLessThanOrEqual(
@@ -1375,9 +1309,192 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   );
 }
 
-// At 1440 px with the 896 px column of (1) and the seven tokens: once Create token closes the New
-// token dialog, the panel with the made token's one-time value stands in the viewport, above the
-// token list, and its first line holds the focus.
+test("at 390 px with a coarse pointer each scope box of the New token dialog keeps its 16 px mark under the 44 px button floor, and its label holds the 44 px target and takes the tap @phone @phone-only", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+  expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+  const dialog = await openNewToken(page);
+  const boxes = dialog.getByRole("checkbox");
+  const count = await boxes.count();
+  expect(count, "the New token dialog's scope boxes").toBeGreaterThan(0);
+  for (let index = 0; index < count; index += 1) {
+    const box = boxes.nth(index);
+    const name = (await box.getAttribute("aria-label")) ?? `scope box ${index}`;
+    const drawn = await box.evaluate((button) => {
+      button.scrollIntoView({ block: "center" });
+      const label = button.closest("label");
+      if (label === null) throw new Error("a scope box needs its label");
+      const mark = button.getBoundingClientRect();
+      const face = label.getBoundingClientRect();
+      const before = getComputedStyle(label, "::before");
+      let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+      if (before.position === "absolute") {
+        const width = Number.parseFloat(before.width);
+        const height = Number.parseFloat(before.height);
+        const x = face.left + face.width / 2;
+        const y = face.top + face.height / 2;
+        left = Math.min(left, x - width / 2);
+        right = Math.max(right, x + width / 2);
+        top = Math.min(top, y - height / 2);
+        bottom = Math.max(bottom, y + height / 2);
+      }
+      return {
+        mark: { width: mark.width, height: mark.height },
+        target: { width: right - left, height: bottom - top },
+      };
+    });
+    expect(drawn.mark, `${name}'s mark`).toEqual({ width: 16, height: 16 });
+    expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+    expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
+    const checked = await box.getAttribute("aria-checked");
+    for (const want of [checked === "true" ? "false" : "true", checked]) {
+      const changes = await tapLabelAwayFromMark(page, box, name);
+      await expect(box, `${name} after a tap on its label away from its mark`).toHaveAttribute(
+        "aria-checked",
+        want ?? "false"
+      );
+      expect(await changes(), `${name}'s changes of aria-checked from one tap`).toBe(1);
+    }
+  }
+});
+
+async function tapLabelAwayFromMark(
+  page: Page,
+  box: Locator,
+  name: string
+): Promise<() => Promise<number>> {
+  const at = await box.evaluate((button) => {
+    button.scrollIntoView({ block: "center" });
+    const label = button.closest("label");
+    if (label === null) throw new Error("a scope box needs its label");
+    const mark = button.getBoundingClientRect();
+    const face = label.getBoundingClientRect();
+    const before = getComputedStyle(label, "::before");
+    const top =
+      before.position === "absolute"
+        ? Math.min(face.top, face.top + face.height / 2 - Number.parseFloat(before.height) / 2)
+        : face.top;
+    const x = (mark.right + face.right) / 2;
+    const y = top + 1;
+    const hit = document.elementFromPoint(x, y);
+    const seen = { changes: 0 };
+    new MutationObserver((records) => {
+      seen.changes += records.filter((record) => record.attributeName === "aria-checked").length;
+    }).observe(button, { attributes: true });
+    Object.assign(button, { seenChanges: seen });
+    return {
+      x,
+      y,
+      onMark: x >= mark.left && x <= mark.right && y >= mark.top && y <= mark.bottom,
+      onLabel: hit !== null && label.contains(hit),
+    };
+  });
+  expect(at.onMark, `${name}'s tap point off its mark`).toBe(false);
+  expect(at.onLabel, `${name}'s label takes input at the top of its target`).toBe(true);
+  await page.touchscreen.tap(at.x, at.y);
+  return () =>
+    box.evaluate(
+      (button) => (button as HTMLElement & { seenChanges: { changes: number } }).seenChanges.changes
+    );
+}
+
+test("at 390 px the scope labels a card draws without their padding keep the gap between them and stand on one line where they fit, wrap where they do not, and the card stays three lines, four where they wrap @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  const cards = {
+    "Two scopes": undefined,
+    "Tight scopes": ["person", "approve", "p0", "issue-create"],
+    "Four scopes": WRITABLE_SCOPES.slice(0, 4),
+    "Every scope": [...WRITABLE_SCOPES],
+  } as const;
+  for (const [name, scopes] of Object.entries(cards)) {
+    await mintAsAlice(scopes === undefined ? { name } : { name, scopes: [...scopes] });
+  }
+  await page.goto("/settings");
+  await expect(page.getByRole("list", { name: "Agent tokens" })).toBeVisible();
+  await assertPageFits(page);
+  const drawn: Record<string, LabelsDrawn & { lines: number }> = {};
+  for (const name of Object.keys(cards)) {
+    const card = tokenCard(page, name);
+    await expect(card).toHaveCount(1);
+    drawn[name] = { ...(await labelsDrawn(card, name)), lines: await drawnLinesOf(card) };
+  }
+  writeFileSync(testInfo.outputPath("label-gaps.json"), JSON.stringify(drawn, null, 2));
+
+  const wide = drawn["Two scopes"];
+  expect(wide.padding, "Two scopes's labels keep their side padding").not.toBe("0px");
+  expect(wide.gaps, "Two scopes's labels on one line").toHaveLength(1);
+  const gap = wide.gaps[0].px;
+  expect(gap, "the gap between labels drawn with their padding").toBeGreaterThan(0);
+  for (const [name, labelLines, lines] of [
+    ["Tight scopes", 1, 3],
+    ["Four scopes", 2, 4],
+    ["Every scope", 2, 4],
+  ] as const) {
+    const tight = drawn[name];
+    expect(tight.padding, `${name}'s labels drawn without their padding`).toBe("0px");
+    expect(tight.texts, `${name}'s labels`).toEqual(
+      cards[name].map((scope) => WRITABLE_SCOPE_LABELS[scope])
+    );
+    expect(tight.gaps.length, `${name}'s labels that share a line`).toBeGreaterThan(0);
+    for (const between of tight.gaps) {
+      expect(
+        between.px,
+        `the gap between ${between.labels} in ${name}'s card`
+      ).toBeGreaterThanOrEqual(gap - 0.5);
+    }
+    expect(tight.outside, `${name}'s labels outside its card`).toEqual([]);
+    expect(tight.labelLines, `${name}'s label lines`).toBe(labelLines);
+    expect(tight.lines, `the lines of ${name}'s card`).toBe(lines);
+  }
+  await assertPageFits(page);
+});
+
+interface LabelsDrawn {
+  readonly texts: string[];
+  readonly padding: string;
+  readonly gaps: { labels: string; px: number }[];
+  readonly labelLines: number;
+  readonly outside: string[];
+}
+
+function labelsDrawn(card: Locator, name: string): Promise<LabelsDrawn> {
+  return card.evaluate((root, subject) => {
+    const style = getComputedStyle(root);
+    const box = root.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(style.paddingLeft);
+    const right = box.right - Number.parseFloat(style.paddingRight);
+    const list = root.querySelector(`ul[aria-label="Scopes of ${subject}"]`);
+    const labels = [...(list?.children ?? [])].map((item) => {
+      const label = item.firstElementChild as HTMLElement;
+      const at = label.getBoundingClientRect();
+      return {
+        text: label.textContent ?? "",
+        left: at.left,
+        right: at.right,
+        middle: at.top + at.height / 2,
+      };
+    });
+    const first = list?.firstElementChild?.firstElementChild;
+    return {
+      texts: labels.map((label) => label.text),
+      padding: first ? getComputedStyle(first).paddingLeft : "",
+      gaps: labels.slice(1).flatMap((label, index) => {
+        const before = labels[index];
+        return Math.abs(label.middle - before.middle) < 1
+          ? [{ labels: `${before.text} and ${label.text}`, px: label.left - before.right }]
+          : [];
+      }),
+      labelLines: new Set(labels.map((label) => Math.round(label.middle))).size,
+      outside: labels
+        .filter((label) => label.left < left - 0.5 || label.right > right + 0.5)
+        .map((label) => label.text),
+    };
+  }, name);
+}
+
 test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
@@ -1392,8 +1509,6 @@ test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Creat
   await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-1440.png") });
 });
 
-// The same at 1440 px with the Settings width main gives and none set by the test, where the seven
-// tokens are the table: the panel stands in the viewport above the table and holds the focus.
 test("c-c-token-layout (4): at 1440 px with no width set by the test, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
@@ -1407,7 +1522,6 @@ test("c-c-token-layout (4): at 1440 px with no width set by the test, once Creat
   await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-1440-main-width.png") });
 });
 
-// The same seven-token setup at 390 px on the phone project, including both long names.
 test("c-c-token-layout (4): at 390 px, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus @phone @phone-only", async ({
   page,
 }, testInfo) => {
@@ -1420,8 +1534,6 @@ test("c-c-token-layout (4): at 390 px, once Create token closes the dialog, the 
   await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-390.png") });
 });
 
-/** Starting at the made token panel's focused heading, copy with keys alone and authenticate
- *  with the clipboard's value. */
 async function copyShownTokenByKeys(page: Page, made: CreatedAgentToken): Promise<Locator> {
   const panel = page.getByRole("status").filter({ hasText: "Copy this token now." });
   await page.keyboard.press("Tab");
@@ -1437,9 +1549,6 @@ async function copyShownTokenByKeys(page: Page, made: CreatedAgentToken): Promis
   return panel;
 }
 
-// Once Create token has closed the dialog, with the keyboard alone, one Tab from the panel's
-// first line reaches Copy token and Enter presses it: the clipboard then holds the made token's
-// value, and a read with that value answers 200.
 test("c-c-token-layout (5): after Create token, Tab and Enter alone copy the made token's value, and a read with the copied value answers 200", async ({
   page,
 }, testInfo) => {
@@ -1472,13 +1581,11 @@ test("c-c-token-layout (5): at 390 px, Tab and Enter alone copy the made token's
   await panel.screenshot({ path: testInfo.outputPath("c-c-token-layout-5-390.png") });
 });
 
-// A card with the room writes the days left in full. The seven tokens of (1) and one more that
-// expires in 6 days: at the 896 px column of (1) that token's card reads "Expires in 6 days", in
-// the warning colour, and not the narrow "in 6d" that a 390 px card takes.
 test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its days left in full", async ({
   page,
 }, testInfo) => {
-  await mintSevenNames();
+  const laptop = (await mintSevenNames()).find((token) => token.name === "laptop");
+  if (laptop === undefined) throw new Error("the 90-day token laptop is not made");
   await mintAsAlice({
     expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
     name: "Six days left",
@@ -1493,14 +1600,17 @@ test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its 
   const days = facts.getByText("in 6 days", { exact: true });
   await expect(days).toBeVisible();
   await expect(facts.getByText("in 6d", { exact: true })).toBeHidden();
-  expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(
-    await colourOf(page, inlineWarningText)
-  );
+  const warning = await colourOf(page, inlineWarningText);
+  expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(warning);
+  const plain = tokenCard(page, laptop.name).locator("time").last();
+  await expect(plain).toHaveAttribute("datetime", laptop.expires_at);
+  expect(
+    await plain.evaluate((time) => getComputedStyle(time).color),
+    "the 90-day card's plain date, in a colour other than the warning's"
+  ).not.toBe(warning);
   await card.screenshot({ path: testInfo.outputPath("c-c-token-layout-6.png") });
 });
 
-/** The one-time value of the token the New token dialog just made, in its "Copy this token now"
- *  panel. */
 function shownOnce(page: Page): Locator {
   return page
     .getByRole("status")
@@ -1509,9 +1619,6 @@ function shownOnce(page: Page): Locator {
     .first();
 }
 
-// A made token's value is shown once, in the "Copy this token now" panel, so that panel must stand
-// in view when the New token dialog closes: a person who sees no change but the new row leaves
-// Settings without the token, and must revoke it and make another.
 test("the new token's one-time value stands in view once the New token dialog closes, with seven tokens listed", async ({
   page,
 }) => {
@@ -1528,7 +1635,6 @@ test("the new token's one-time value stands in view once the New token dialog cl
   ).toBeInViewport();
 });
 
-// The same seven-token setup on a phone, including the 40- and 103-character names.
 test("the new token's one-time value stands in view once the New token dialog closes, on a phone @phone @phone-only", async ({
   page,
 }) => {

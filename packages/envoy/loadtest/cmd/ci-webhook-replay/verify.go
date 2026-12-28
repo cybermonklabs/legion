@@ -16,10 +16,10 @@ import (
 
 var ciKinds = map[string]string{
 	"check_run":    "ci_check_run",
-	"workflow_job": "ci_job_ack",
-	"workflow_run": "",
-	"check_suite":  "",
-	"status":       "",
+	"workflow_job": "ci_workflow_job",
+	"workflow_run": "ci_workflow_run",
+	"check_suite":  "ci_check_suite",
+	"status":       "ci_status",
 }
 
 type parkedRow struct {
@@ -107,21 +107,14 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 		if f.Held > 0 {
 			problems = append(problems, fmt.Sprintf("%s %d held claims never settled", prefix, f.Held))
 		}
-		if effect != "" {
-			if f.Effects[effect] == 0 {
-				problems = append(problems, fmt.Sprintf("%s no %s claim", prefix, effect))
-			}
-			if len(f.Parked) > 0 {
-				problems = append(problems, fmt.Sprintf("%s applied and also parked: %+v", prefix, f.Parked))
-			}
-			if s.Event == "check_run" && len(stored[id]) > 0 && !runs[c.RunID] {
-				problems = append(problems, fmt.Sprintf("%s no ci_check_runs row for check run %d", prefix, c.RunID))
-			}
-			continue
+		if f.Effects[effect] == 0 {
+			problems = append(problems, fmt.Sprintf("%s no %s claim", prefix, effect))
 		}
-		want := parkedRow{Kind: s.Event, Reason: "no_handler", Seq: c.Sequence, Epoch: c.Epoch}
-		if len(f.Parked) != 1 || f.Parked[0] != want {
-			problems = append(problems, fmt.Sprintf("%s parked rows %+v, want one %+v", prefix, f.Parked, want))
+		if len(f.Parked) > 0 {
+			problems = append(problems, fmt.Sprintf("%s parked: %+v", prefix, f.Parked))
+		}
+		if s.Event == "check_run" && len(stored[id]) > 0 && !runs[c.RunID] {
+			problems = append(problems, fmt.Sprintf("%s no ci_check_runs row for check run %d", prefix, c.RunID))
 		}
 	}
 	return problems

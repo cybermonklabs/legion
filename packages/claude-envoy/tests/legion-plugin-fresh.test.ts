@@ -38,8 +38,10 @@ test("generated plugins expose the canonical task agents", async () => {
 })
 
 // If this test fails because it is brittle, delete it.
-test("each role gets one plugin per skill source, named as that source, holding the skills of its row and nothing of a community package but its skills and LICENSE", async () => {
+test("each generated role plugin carries its row but does not duplicate skills installed in the base plugin", async () => {
   expect((await readdir(join(scratch, "roles"))).sort()).toEqual([...ROLE_SKILL_ROWS].sort())
+  const baseSkills = new Set(await readdir(resolve(import.meta.dir, "..", "skills")))
+  expect(baseSkills.has("sdd")).toBe(false)
   for (const row of ROLE_SKILL_ROWS) {
     const sources = (await readdir(join(scratch, "roles", row))).sort()
     expect(sources, row).toEqual([...SKILL_SOURCES].sort())
@@ -50,6 +52,11 @@ test("each role gets one plugin per skill source, named as that source, holding 
       ) as { readonly name: string; readonly version?: string }
       expect(manifest.name, `${row}/${source}`).toBe(source)
       const skills = roleSkills(row)[source]
+      if (source === "legion")
+        expect(
+          skills.filter((name) => baseSkills.has(name)),
+          row,
+        ).toEqual([])
       const entries =
         source === "legion" ? [".claude-plugin", "agents", "hooks"] : [".claude-plugin", "LICENSE"]
       if (skills.length > 0) entries.push("skills")

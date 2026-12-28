@@ -83,7 +83,6 @@ type openDocsLogFilter struct {
 	To        time.Time
 }
 
-// String renders the Cloud Logging filter expression.
 func (f openDocsLogFilter) String() string {
 	parts := []string{
 		`resource.type="k8s_container"`,

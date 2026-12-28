@@ -5,17 +5,6 @@ import {
   ruleDeclarations,
 } from "./css-source";
 
-/**
- * Finds authored colours in a stylesheet.
- *
- * Uses the shared declaration scanner and checks colour properties, custom properties and
- * paints in SVG data URIs. It checks six-digit hex and `rgb()` in other declarations too.
- * A data URI under `mask` or `mask-image` supplies mask alpha, so it is exempt.
- *
- * The notations are 3-, 4-, 6- and 8-digit hex, `%23`-escaped hex, `rgb()`, `rgba()`,
- * `hsl()`, `hsla()`, `oklch()`, `oklab()` and CSS named colours.
- */
-
 export type ColorNotation =
   | "hex3"
   | "hex4"
@@ -35,20 +24,12 @@ export interface ColorUse {
   readonly notation: ColorNotation;
   readonly property: string;
   readonly line: number;
-  /**
-   * The swatch name of the `literal; /* swatch-name *\/` comment following the declaration, or
-   * `null` where there is none. A colour only takes the annotation when it ends its
-   * declaration's value, so a colour buried in a longer value (an SVG attribute inside a data
-   * URI included) is always unannotated and can never satisfy the pin.
-   */
   readonly annotation: string | null;
 }
 
 const COLOR_PROPERTY_PATTERN =
   /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left|block|inline|block-start|block-end|inline-start|inline-end))?(?:-color)?|outline(?:-color)?|text-decoration(?:-color)?|column-rule(?:-color)?|caret-color|accent-color|fill|stroke|box-shadow|text-shadow)$/;
 
-/** A data URI under one of these paints a mask's alpha, not a colour (`styles.css`'s
- * task-checkbox tick). */
 const MASK_PROPERTY_PATTERN = /^mask(?:-image)?$/;
 
 const NOTATION_BY_FUNCTION: Record<string, ColorNotation | undefined> = {
@@ -67,8 +48,6 @@ const NOTATION_BY_HEX_DIGITS: Record<number, ColorNotation | undefined> = {
   8: "hex8",
 };
 
-/** CSS Color Module Level 4's named colours, less `transparent` and `currentColor`, which name
- * no colour of the palette's own. */
 const NAMED_COLORS: ReadonlySet<string> = new Set([
   "aliceblue",
   "antiquewhite",
@@ -220,8 +199,6 @@ const NAMED_COLORS: ReadonlySet<string> = new Set([
   "yellowgreen",
 ]);
 
-/** The annotation a pinned literal carries, read from just past the declaration's `;`: a
- * Tailwind shade (`sky-600`) or a swatch the issue page names (`page-question-tint`). */
 const ANNOTATION_PATTERN = /^([a-z]+(?:-[a-z0-9]+)+)(?:\s+at\s+[\d.]+%\s+alpha)?$/;
 
 const HEX_DIGIT_PATTERN = /[0-9a-fA-F]/;
@@ -251,7 +228,6 @@ interface ValueContents {
   readonly urls: readonly string[];
 }
 
-/** RGB and six-digit hex can occur outside the listed colour properties, such as in gradients. */
 function colorsForProperty(property: string, colors: readonly FoundColor[]): readonly FoundColor[] {
   return COLOR_PROPERTY_PATTERN.test(property) || property.startsWith("--")
     ? colors
@@ -282,8 +258,6 @@ export function findColors(css: string): readonly ColorUse[] {
   return uses;
 }
 
-/** The colours and the `url(…)` contents of one declaration value. A colour inside a `url(…)`
- * is not a value of its own, so the scan steps over the whole function. */
 function readValue(text: string): ValueContents {
   const colors: FoundColor[] = [];
   const urls: string[] = [];
@@ -336,8 +310,6 @@ function readValue(text: string): ValueContents {
           urls.push(text.slice(end + 1, Math.max(end + 1, close - 1)));
           index = close;
         } else {
-          // Any other function (`var()`, `color-mix()`, `calc()`): its own name is no colour,
-          // but a colour can sit among its arguments, so the scan walks into them.
           index = end + 1;
         }
         continue;
@@ -367,7 +339,6 @@ function readSvgColors(url: string): FoundColor[] {
   if (metadata === undefined || body === undefined) return [];
   let svg: string;
   try {
-    // Preserve the written `%23` notation and literal percentages such as SVG widths.
     const payload = decodeURIComponent(
       body.replace(/%(?![0-9a-fA-F]{2})/g, "%25").replace(/%23/g, "%2523")
     );

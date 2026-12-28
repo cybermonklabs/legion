@@ -11,27 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A request the drop ended is sent again only once its connection is back. A request sent again
-// while the server still held the one the drop cut off would draw the server's answer to both, and
-// the server drops a connection's requests only with that connection. So the retry rule waits for
-// the reconnect before it sends (Reconnected, then the helper's own wait for the connection,
-// Client.ensureConnWithContext): by then the server has dropped the old connection and every
-// request it held for it.
-//
-// The row is a session consumer's request (requestConfirmed) through the state table's relays
-// (newStateRig): the reply hold withholds the request's reply, then drops the connection and
-// refuses every reconnect (Cut), which ends the request with the loss. The proxy behind the hold
-// withholds every send of the request's subject from then on (Withhold), and the relay nearest the
-// server counts them. The retry, as a caller makes it, calls Reconnected with the loss and sends the
-// request again when it reports true. While the retry waits for the connection (the client counts
-// each such wait), nothing of it has reached the proxy or the server; once the hold lets the
-// connection back, the proxy holds back its one send, and once that is let through the retry's
-// answer is the reply, from the server's one send.
-//
-// The control is this row with the waits for the reconnect taken out (Reconnected answering true
-// at once, and requestConfirmed sending with no wait for the connection): the send goes out while
-// the connection is down, nats.go refuses it (the client keeps no reconnect buffer), and the retry
-// answers that refusal and never sends once the connection is back.
 func TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	rig := newStateRig(t, testnats.URL(t))
@@ -99,27 +78,6 @@ func TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T
 	}
 }
 
-// A pull the drop ended is sent again only once its connection is back, for the cost the request's
-// row names (TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack), which is a pull's
-// most of all: a pull sent again while the server still held the one the drop cut off draws a
-// message onto that lost pull, and the message then waits out the consumer's ack wait. A pull the
-// drop ended answers ErrSessionPullReconnected, and its caller waits through Reconnected with
-// nothing held before it starts a new pull (SessionConsumers.Pull). Pull itself answers an unsent
-// loss at once while down. By the reconnect the server has dropped the old connection and the
-// pull request it held.
-//
-// The row pulls an empty session consumer through a reply hold, a proxy and a relay nearest the
-// server that counts the sends of the consumer's pull request subject; the stream's owner connects
-// to the server directly. Once Next waits for the server, and the relay has had that first pull's
-// request, so that none of it is still in flight to be counted as the new pull's, the hold drops
-// the connection and refuses every reconnect (Cut), which ends the pull with
-// ErrSessionPullReconnected. The proxy withholds every pull request from then on (Withhold), and
-// the caller waits through Reconnected before it pulls again. While that caller waits, nothing has
-// reached the proxy or the server. Once the hold lets the connection back, the proxy holds back the
-// new pull's one request, and once that is let through the server has had that one request.
-//
-// The control removes only the caller's Reconnected wait. The new Pull then answers an unsent
-// loss at once, before any request reaches the proxy, and nothing is sent after reconnect.
 func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -142,7 +100,6 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 		t.Fatalf("connect the session consumers through the relays: %v", err)
 	}
 	t.Cleanup(consumers.Close)
-	// Cleanups run last-registered first, so a held link is let go before the clients close.
 	t.Cleanup(proxy.Restore)
 	t.Cleanup(hold.Restore)
 	waits := newNextWaits()

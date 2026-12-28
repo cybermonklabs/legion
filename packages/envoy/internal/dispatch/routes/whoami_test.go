@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -57,6 +58,13 @@ func standInEventLog(ctx *AppContext, head int64) {
 // in-memory store here would leave the person the header names unknown to the create.
 func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
+	return storeRouterWith(t, database, func(people *peoplestore.PgPeopleStore) identity.Identity {
+		return identity.HeaderIdentity{People: people}
+	})
+}
+
+func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity) http.Handler {
+	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
@@ -64,7 +72,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	ctx, err := BuildAppContext(AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
-		Identity:   identity.HeaderIdentity{People: people},
+		Identity:   signIn(people),
 		Store:      database,
 		Docs:       documents,
 		Events:     broker,
@@ -73,7 +81,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -262,7 +270,7 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("build context: %v", err)
 			}
-			handler, background := New(ctx)
+			handler, background := New(ctx, roles.All)
 			cleanupRouterBackground(t, background)
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "alice@d.example")
@@ -301,7 +309,7 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 		reads.Add(1)
 		return 0, errors.New("the database stopped answering")
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	whoami := func(login string) (int, string) {
 		t.Helper()
@@ -360,7 +368,7 @@ func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) 
 				t.Fatalf("build context: %v", err)
 			}
 			ctx.eventHead = func(context.Context) (int64, error) { return 0, tc.err }
-			handler, background := New(ctx)
+			handler, background := New(ctx, roles.All)
 			cleanupRouterBackground(t, background)
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "alice@d.example")

@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The re-parented root of these tests, which ran as a tree of its own, and its new parent, the root
-// of a live tree, with the parent's primary document.
 const (
 	reparentedRoot = "LEGION-500"
 	reparentParent = "LEGION-208"
@@ -27,8 +25,6 @@ const (
 	reparentRan    = "it ran as a tree of its own"
 )
 
-// reparentDispatch is outboxDispatch with each document version's typed blocks, by document id and
-// version.
 type reparentDispatch struct {
 	outboxDispatch
 	versions map[string][]dispatch.DocumentBlock
@@ -42,17 +38,8 @@ func (d *reparentDispatch) VersionBlocks(_ context.Context, artifactID string, v
 	return blocks, nil
 }
 
-// reparentRequirement is the one requirement block a parent's version marks where a case gives it
-// one, as Dispatch's block read lists it.
 var reparentRequirement = []dispatch.DocumentBlock{{ID: "r1", Type: dispatch.RequirementBlockType, Attributes: map[string]string{}, Text: "**R1.** The first requirement."}}
 
-// The re-parent seed reads the new parent of a root that ran as a tree of its own: its labels and
-// status, its primary document's approval and that version's requirement blocks. Where the parent
-// carries the legion label, is not accepted, holds a person's approval of its latest version and
-// marks a requirement block there, the root and the parent's tree's architect are told R1's path:
-// the root can be written as a view on the parent and register its design gate on that approval
-// (dispatch://INFRA-3320, R2). Where any of those fails, both are told today's words: the root's
-// work reaches the parent's tree only through that tree's own issues.
 func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
@@ -96,7 +83,6 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", HandedOver: true, Repo: "acme/widgets",
 				DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 			openTree(t, pool, "LEGION", reparentParent)
-			// The root as tellReparented left it: told under the parent, the seed queued.
 			putOutboxIssue(t, pool, records, record.Issue{Key: reparentedRoot, Tree: reparentedRoot, Project: "LEGION", Title: "a tree of its own",
 				Phase: phase.Done, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "Z", HandedOver: true, TakenBack: true,
 				ToldParent: reparentParent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
@@ -108,25 +94,23 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 
 			messages := reparentOutbox(t, pool, `select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1 order by id`, reparentedRoot)
 			if len(messages) != 1 || messages[0] != tc.want {
-				t.Fatalf("the messages on %s = %q, want one reading %q", reparentedRoot, messages, tc.want)
+				t.Fatalf("the comments on %s = %q, want one reading %q", reparentedRoot, messages, tc.want)
 			}
 			notices := childStatusNotices(t, pool, reparentParent)
 			if len(notices) != 1 || notices[0] != tc.want {
 				t.Fatalf("the child-status notices to the tree of %s = %q, want one reading %q", reparentParent, notices, tc.want)
 			}
 
-			// The same row run again is the same fact, and tells nothing again.
 			if err := runner.execute(context.Background(), mustOutboxRow(t, reparentedRoot, seed, time.Now())); err != nil {
 				t.Fatalf("execute the re-parent seed again: %v", err)
 			}
 			if again := reparentOutbox(t, pool, `select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1`, reparentedRoot); len(again) != 1 {
-				t.Fatalf("the messages on %s after the same row again = %q, want the first alone", reparentedRoot, again)
+				t.Fatalf("the comments on %s after the same row again = %q, want the first alone", reparentedRoot, again)
 			}
 		})
 	}
 }
 
-// reparentOutbox is the one text column query reads off the outbox rows of issue, in its order.
 func reparentOutbox(t *testing.T, pool *store.Pool, query, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), query, issue)

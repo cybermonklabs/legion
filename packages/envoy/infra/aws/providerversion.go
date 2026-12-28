@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// requirePatchedAWS refuses, before NatsService registers anything, an aws provider in opts whose
-// plugin version, as the engine recorded it, is not the corrected plugin's that aws-provider/
-// builds: absent, unreadable or another version. Every published aws plugin drops the empty custom
-// health config NatsService gives its Cloud Map service: it creates a new service with no custom
-// health check, and plans to replace one created with failureThreshold 1. The engine records a
-// provider's requested version in the provider's outputs. The component reads them from the
-// consumer's provider in a program, and from the state the SDK reads back
-// (pulumi:pulumi:getResource) for the provider reference a plugin Construct is given. The SDK
-// exposes those outputs only through InternalGetRawOutputs, which it marks internal.
-// providers.Require has already found an aws provider in opts.
 func requirePatchedAWS(ctx context.Context, opts ...pulumi.ResourceOption) error {
 	patched := awsprovider.Read().Version
 	ro, err := pulumi.NewResourceOptions(opts...)
@@ -51,7 +41,6 @@ func requirePatchedAWS(ctx context.Context, opts ...pulumi.ResourceOption) error
 	return core.InputErrorf("providers", "providers holds no aws provider whose URN names it")
 }
 
-// recordedVersion returns the plugin version the engine recorded in prov's outputs.
 func recordedVersion(ctx context.Context, prov pulumi.ProviderResource) (string, error) {
 	p, ok := prov.(*aws.Provider)
 	if !ok {

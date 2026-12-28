@@ -17,7 +17,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `jq`, `git` and `tar`, and starts no container.
-For a local PostgreSQL, start CI's image with the flags `.github/workflows/ci-job-envoy-go.yaml` gives it and name it in `DATABASE_URL`.
+`DATABASE_URL` must name a Dispatch-compatible loopback PostgreSQL server whose test role can create databases.
 Each run creates one database there and drops it when the run passes.
 `DATABASE_URL` must be a `postgres://` or `postgresql://` URL, and `run.sh` refuses any other form before it builds anything.
 `acc.ts` gets that URL as `ACC_DATABASE_URL` and the run's database name as `ACC_DATABASE_NAME`; `acc.ts` and `run.sh` give `psql` the URL without its password and the password in `PGPASSWORD`, so no process's arguments hold it.

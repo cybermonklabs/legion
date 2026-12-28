@@ -1,32 +1,6 @@
 #!/usr/bin/env bash
-# bazel/go/required-cases-check.sh
-#
-# The check (bazel/go/defs.bzl, `check`) a Go test runs after its tests pass to hold the cases a
-# declaration requires of it, taken over this run of the one target. A required_cases_check target
-# (bazel/go/required_cases.bzl) runs it with its name, its declaration and the variables it refuses.
-# The declaration is a JSON object that maps each target's label to its required cases: each must be
-# a testcase of the test.xml rules_go wrote for this run (XML_OUTPUT_FILE), spelt as rules_go spells
-# it (a subtest's spaces as underscores), with no failure, error or skip in it. So a required case
-# that was renamed, removed, skipped or failed fails the target.
-# A go_test with shards declares its cases once, under the first shard's label. Each shard
-# checks that all required parent tests still exist in the binary and that its own required
-# cases passed, even when a missing subtest would no longer appear in this shard's test.xml.
-# It refuses a run that a test-name filter narrowed (a -test.run or -test.skip among the test's
-# arguments, or TESTBRIDGE_TEST_ONLY, which --test_filter sets), and a run with a variable it
-# refuses (--refuse-env) set.
-#
-# Usage (the check target's call):
-#   required-cases-check.sh --name <name> --cases <declaration> [--refuse-env <variable>]... \
-#     -- <test log> <the arguments the test ran with>...
-# <name> begins each line it writes. TEST_TARGET, which Bazel sets, names the target.
-#
-# test.xml holds a case that passed or skipped only when rules_go's wrapper ran the test with
-# -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
-# Without it the proof cannot be judged: in CI (CI set) that fails the target; elsewhere the check
-# says so and passes, as the proof was judged in CI alone.
-#
-# Exit 0: every required case passed. 1: a refused run, or a required case missing, failed or
-# skipped. 2: it could not judge (no report, no TEST_TARGET, a target the declaration does not name).
+
+
 set -euo pipefail
 
 name=required-cases-check
@@ -57,13 +31,21 @@ if [[ ${GO_TEST_WRAP_TESTV:-} != 1 ]]; then
   say "GO_TEST_WRAP_TESTV is not 1 outside CI, so the proof is not judged; run with --config=ci to judge it"
   exit 0
 fi
-for argument in "$@"; do
-  case $argument in
+whole_names='^\^\(([A-Za-z_][A-Za-z0-9_]*(\|[A-Za-z_][A-Za-z0-9_]*)*)\)\$$'
+skipped=''
+while [[ $# -gt 0 ]]; do
+  if [[ $1 == -test.skip && -z $skipped && ${2-} =~ $whole_names ]]; then
+    skipped=${BASH_REMATCH[1]}
+    shift 2
+    continue
+  fi
+  case $1 in
     -test.run | -test.run=* | --test.run | --test.run=* | -test.skip | -test.skip=* | --test.skip | --test.skip=*)
-      say "the test ran with $argument, a test-name filter, instead of the complete assertions"
+      say "the test ran with $1, a test-name filter, instead of the complete assertions"
       exit 1
       ;;
   esac
+  shift
 done
 if [[ -n ${TESTBRIDGE_TEST_ONLY:-} ]]; then
   say "the test ran with TESTBRIDGE_TEST_ONLY=$TESTBRIDGE_TEST_ONLY (--test_filter), a test-name filter, instead of the complete assertions"
@@ -80,7 +62,7 @@ label=${label#@@}
 label=${label#@}
 report=${XML_OUTPUT_FILE:?Bazel sets XML_OUTPUT_FILE to the report rules_go writes}
 
-python3 - "$name" "$declared" "$label" "$report" <<'PY'
+python3 - "$name" "$declared" "$label" "$report" "$skipped" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -88,6 +70,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 name, declared, label, report = sys.argv[1:5]
+skipped = set(sys.argv[5].split("|")) - {""}
 
 def refuse(message, status=2):
     print(f"{name}: {label}: {message}", file=sys.stderr)
@@ -124,10 +107,19 @@ required = json.load(open(declared)).get(declaration_label)
 if not required:
     print(f"{name}: {declared} names no required case of {declaration_label}", file=sys.stderr)
     sys.exit(2)
+if skipped and shard_tests is None:
+    refuse("-test.skip needs the binary's test inventory, which only a shard's run lists")
 if shard_tests is not None:
     absent = sorted({top_level(case) for case in required} - binary_tests)
     if absent:
         refuse("required tests missing from the binary: " + ", ".join(absent), 1)
+    held = sorted(skipped & {top_level(case) for case in required})
+    if held:
+        refuse("-test.skip names required tests: " + ", ".join(held), 1)
+    unknown = sorted(skipped - binary_tests)
+    if unknown:
+        refuse("-test.skip names tests missing from the binary: " + ", ".join(unknown), 1)
+    shard_tests -= skipped
     required = [case for case in required if top_level(case) in shard_tests]
 try:
     root = ET.parse(report).getroot()

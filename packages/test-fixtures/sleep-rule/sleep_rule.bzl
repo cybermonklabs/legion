@@ -1,7 +1,7 @@
 """sleep_rule_test: the test of the sleep rule of the TypeScript tests in the calling package.
 
-bazel/go/defs.bzl's all_files(), which every package calls, calls it, so each package that holds a
-TypeScript test file in the rule's scope (SUFFIXES, outside LEFT_OUT) has the small test
+bazel/go/all_files.bzl's all_files(), which every package calls, calls it, so each package that
+holds a TypeScript test file in the rule's scope (SUFFIXES, outside LEFT_OUT) has the small test
 sleep_rule, and a package that gains its first such file gets it with no edit. The test runs
 check-package.ts over those files, and its data holds them and no other package's: an edit to a
 test file reruns the sleep rule of its own package alone.
@@ -14,11 +14,8 @@ package and the test of each package whose keys changed. The list's own policy i
 
 load("//bazel/bun:defs.bzl", "bun_script_test")
 
-# The TypeScript test files the rule reads, at any depth of a package.
 SUFFIXES = ["**/*.test.ts", "**/*.test.tsx", "**/*.e2e.ts"]
 
-# The directories, from the repository's root, whose test files the rule leaves out (as
-# list.ts's LEFT_OUT).
 LEFT_OUT = ["packages/dispatch/e2e", "packages/dispatch/web/src"]
 
 _RULE = "//packages/test-fixtures/sleep-rule:"
@@ -28,8 +25,6 @@ def _paths_impl(ctx):
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted([file.short_path for file in ctx.files.srcs])]))
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# The paths of srcs from the repository's root, one a line, sorted: their names, and no byte of
-# them.
 _paths = rule(
     implementation = _paths_impl,
     attrs = {"srcs": attr.label_list(allow_files = True)},
@@ -52,8 +47,6 @@ def _listed_impl(ctx):
     )
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# The keys of the Bun list under of_package and under none of its subpackages, one a line, sorted
-# (listed.ts).
 _listed = rule(
     implementation = _listed_impl,
     attrs = {
@@ -115,4 +108,5 @@ def sleep_rule_test():
             "SLEEP_RULE_FILES": "$(rlocationpath :sleep_rule_files)",
             "SLEEP_RULE_LISTED": "$(rlocationpath :sleep_rule_listed)",
         },
+        tools = ["node"],
     )

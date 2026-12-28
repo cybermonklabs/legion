@@ -145,6 +145,7 @@ describe("connectNats", () => {
     expect(server.connections()).toBe(3);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("doubles each wait up to the plan's cap", async () => {
     const server = fake(() => "refuse");
     const dial = await dialWith(server, { firstDelayMs: 20, maxDelayMs: 80, budgetMs: 1_000 });
@@ -300,6 +301,7 @@ describe("connectNats", () => {
 });
 
 describe("natsDialBudget", () => {
+  // If this test fails because it is brittle, delete it.
   test("gives a pass's dial what the pass has left after the rest of it, at most the plan's budget, and none when nothing is left", () => {
     expect(natsDialBudget(90_000, 20_250, NATS_DIAL_PLAN)).toBe(25_000);
     expect(natsDialBudget(30_000, 20_250, NATS_DIAL_PLAN)).toBe(9_750);

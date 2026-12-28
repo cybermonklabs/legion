@@ -21,6 +21,8 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
   of the page, not between the load and that act.
   A route first added to a page already loaded can miss a request the page sends straight after
   it, which then reaches Dispatch.
+  Where a row must add it after the load, `untilRoutesSeeRequests(page)` (`e2e/held-press.ts`)
+  waits until the page's own requests reach its routes, and `holdRequests` waits that way itself.
 
 - In an Inbox test, move focus and the pointer off a row before you expect it to leave the list:
   the Inbox keeps the row under the reader's hand drawn (`ViewportAnchor`, `heldRow`), and

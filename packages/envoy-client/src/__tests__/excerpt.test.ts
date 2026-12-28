@@ -70,6 +70,7 @@ test.each([
   expect(quoted).not.toContain(proof.slice(0, 12));
 });
 
+// If this test fails because it is brittle, delete it.
 test("the JWS pattern does bounded work on twenty pages that start a JWS at every fourth character", () => {
   for (let page = 0; page < 20; page += 1) {
     const hostile = `${page}${"eyJ-".repeat(EXCERPT_SCAN_LIMIT / 4)}`;

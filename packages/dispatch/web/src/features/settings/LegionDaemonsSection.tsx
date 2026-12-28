@@ -1,18 +1,3 @@
-// The Settings page's Legion section (dispatch://INFRA-1077): which project's state Dispatch
-// reads from which daemon. Naming a project's daemon here is what makes Dispatch record each state
-// change that daemon publishes (dispatch://INFRA-3931), reading its `GET /legion/v1/state` whole
-// only where the changes cannot carry the state, and removing one stops the recording while
-// everything already recorded stays. No page draws what Dispatch records: nothing in the dashboard
-// reads the board it feeds (`GET /api/v1/projects/{key}/legion/board`).
-//
-// No route lists every project's daemon, so the section reads each project's
-// `GET /api/v1/projects/{key}/legion/daemon` (`useLegionDaemons`), and a write changes the one
-// entry of the project it names. The two writes are `PUT` and
-// `DELETE /api/v1/projects/{key}/legion/daemon`, classed `scopeDeployment` beside a project's
-// default repository and the Delivery settings: pointing Dispatch at a host is the deployment's
-// business, not one project's. A credential naming one project is refused by the server, which is
-// the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)
-// and the server refuses the rest; its refusal is shown under the form as it wrote it.
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -47,27 +32,15 @@ import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./c
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
 
-/** A daemon a person named: the project it serves and the base URL its state is read from. */
 interface DaemonInput {
   readonly project: string;
   readonly state_url: string;
 }
 
-/** A write the server refused or never answered, or a URL the field itself refused, with what
- *  the page says about it: the server's own reason where it gave one, what a write the reader
- *  stopped may have done and what Retry does with it (`retry`), else a generic line. An `input`
- *  refusal is the field's, so no Retry is offered for it - the URL has to change first. */
 type FailedAction = { readonly kind: "save" | "remove" | "input"; readonly message: string };
 
-/** What a project's entry held before a write changed it: its daemon, `null` for none, or
- *  `undefined` where the entry was never read. */
 type PreviousDaemon = { previous: LegionSetting | null | undefined };
 
-/** The daemon base URL a setting may hold, trimmed, or the refusal that names what is wrong with
- *  it - the server's rule and the server's own words, so the field refuses what it would refuse
- *  and says the same thing (`legionStateURL`,
- *  packages/envoy/internal/dispatch/api/settings_legion.go). A URL the server parses differently
- *  is still its call: its 400 shows where this one would. */
 export function legionStateUrl(raw: string): { readonly url: string; readonly refusal: string } {
   const trimmed = raw.trim().replace(/\/$/, "");
   if (trimmed === "") {
@@ -85,7 +58,6 @@ export function legionStateUrl(raw: string): { readonly url: string; readonly re
   if (
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
     parsed.host === "" ||
-    // A URL with no path parses here with `/` for one, since the trailing slash is trimmed above.
     (parsed.pathname !== "" && parsed.pathname !== "/")
   ) {
     return {
@@ -104,29 +76,15 @@ export function legionStateUrl(raw: string): { readonly url: string; readonly re
   return { refusal: "", url: trimmed };
 }
 
-/** Each project's Legion daemon, one row per project that names one, and - for a signed-in
- *  person - the field that names one and the Remove that stops reading it.
- *
- *  Its form's groups, in this order: Project, Legion daemon state URL and Save Legion daemon,
- *  three columns from `sm` and one below it; each field shrinks with its column, and a URL longer
- *  than its field ends in an ellipsis with the whole URL as its title. */
 export function LegionDaemonsSection(): ReactNode {
   const queryClient = useQueryClient();
   const human = useIsHuman();
   const [project, setProject] = useState("");
-  // The form was submitted with no project picked, and says so until one is.
   const [projectMissing, setProjectMissing] = useState(false);
   const [stateUrl, setStateUrl] = useState("");
   const [failedAction, setFailedAction] = useState<FailedAction>();
   const legion = useLegionDaemons();
   const daemonKey = (named: string) => legionDaemonQuery(named).queryKey;
-  // Both writes show their refusal under the form, with the row they changed put back. Neither
-  // holds back the project's reads while it is out (`holds`): another browser names a project's
-  // daemon as this one does, and no live event names it, so a hold would keep that change back
-  // until this write's answer, however late. A read already out at the press is given up in the
-  // step the press shows its row, so no second press reads the row from before it; one Dispatch
-  // answers before it takes the write can still show the old row until the write settles and the
-  // project is read again.
   const saveDaemon = useKeyedWrite<LegionSetting, DaemonInput, PreviousDaemon>({
     method: "PUT",
     write: ({ project: named, state_url: url }, bounds) => api.putLegionDaemon(named, url, bounds),
@@ -138,9 +96,7 @@ export function LegionDaemonsSection(): ReactNode {
         kind: "save",
         message:
           error instanceof SendStoppedError
-            ? // Built inside `saveDaemon`'s own `onError`, where its `KeyedWriteResult` is not in
-              // hand to read the method from; it is this write's own `PUT` (`useKeyedWrite` method).
-              stoppedWriteNote(`the Legion daemon of ${variables.project}`, "saved", {
+            ? stoppedWriteNote(`the Legion daemon of ${variables.project}`, "saved", {
                 method: "PUT",
                 stopped: error,
               })
@@ -152,7 +108,6 @@ export function LegionDaemonsSection(): ReactNode {
       void queryClient.cancelQueries({ exact: true, queryKey: key });
       const previous = queryClient.getQueryData(key);
       const optimistic: LegionSetting = {
-        // As the server keeps it: whoever first named this project's daemon, else this person.
         created_by: previous?.created_by ?? { id: "you", kind: "user" },
         project: variables.project,
         state_url: variables.state_url,
@@ -161,8 +116,6 @@ export function LegionDaemonsSection(): ReactNode {
       queryClient.setQueryData(key, optimistic);
       return { previous };
     },
-    // A landing with no answer keeps the optimistic row; `onSettled` reads the project again. An
-    // answer goes over any read of the project still out, asked before it (`replaceQueryData`).
     onSuccess: (setting) => {
       if (setting !== null) {
         replaceQueryData(queryClient, daemonKey(setting.project), setting);
@@ -171,8 +124,6 @@ export function LegionDaemonsSection(): ReactNode {
       setProject("");
       setStateUrl("");
     },
-    // The answer is the row as the server saved it when it answered; reading the project again
-    // once the write settles leaves the page on the server's state.
     onSettled: (_setting, _error, variables) =>
       queryClient.invalidateQueries({ queryKey: daemonKey(variables.project) }),
   });
@@ -187,9 +138,7 @@ export function LegionDaemonsSection(): ReactNode {
         kind: "remove",
         message:
           error instanceof SendStoppedError
-            ? // Built inside `removeDaemon`'s own `onError`, where its `KeyedWriteResult` is not in
-              // hand to read the method from; it is this write's own `DELETE` (`useKeyedWrite`).
-              stoppedWriteNote(`the removal of ${named}'s Legion daemon`, "made", {
+            ? stoppedWriteNote(`the removal of ${named}'s Legion daemon`, "made", {
                 method: "DELETE",
                 stopped: error,
               })
@@ -208,11 +157,6 @@ export function LegionDaemonsSection(): ReactNode {
       queryClient.invalidateQueries({ queryKey: daemonKey(named) }),
   });
 
-  // The refusal on screen is the newest press of its write: a later press of either write that
-  // lands lets it go, and Retry waits while either is out. So Retry is that write's own (`retry`),
-  // which makes a press the reader stopped again as that press. Both are a `PUT` or a `DELETE`,
-  // which sends no key, so that is the same change sent again. The field's own refusal of a URL
-  // made no press, and offers no Retry.
   const retry = () => {
     if (failedAction?.kind === "save") {
       saveDaemon.retry();
@@ -222,15 +166,10 @@ export function LegionDaemonsSection(): ReactNode {
       removeDaemon.retry();
     }
   };
-  // While either write is out, Save Legion daemon and every row's Remove are held by
-  // `aria-disabled` (`heldPress`), and the address box by `aria-disabled` and read-only, never
-  // disabled: the control the reader pressed or submitted from keeps the focus, and a press or a
-  // submit then sends nothing.
   const writing = saveDaemon.isPending || removeDaemon.isPending;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (writing) return;
-    // The project list is a button, which no `required` holds: an empty one files nothing here.
     if (project === "") {
       setProjectMissing(true);
       return;
@@ -274,7 +213,6 @@ export function LegionDaemonsSection(): ReactNode {
         <>
           <TableShell
             className="mt-6"
-            // Each row draws its Remove, for a person alone.
             holdsControls={human && legion.daemons.length > 0}
             label="Legion daemons"
           >

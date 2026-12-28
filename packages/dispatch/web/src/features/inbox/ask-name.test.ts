@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import { askIssueKey, askOrdinals, askOwner, controlName, type NamedAsk } from "./ask-name";
 
-/** A row as the Inbox read carries it: the issue object the row renders, plus its flat key. */
 function onIssue(key: string, rest: Partial<NamedAsk> = {}): NamedAsk {
   return {
     id: "a",
@@ -69,8 +68,6 @@ test("a name is the owner and the start of the question", () => {
 });
 
 test("a name carries the question it is handed, never the ask's own source", () => {
-  // The caller hands the question's plain-text projection (`useControlName`), where a mention
-  // reads as its target's name; the name holds those words and none of the stored markdown.
   const mentioning = { ...issueAsk, question: "Ask [@Old](dispatch://agent/session-1) first?" };
   expect(controlName(mentioning, undefined, "Ask @Planner first?")).toBe(
     "CORE-12: Ask @Planner first?"
@@ -83,7 +80,6 @@ test("a question longer than a name can carry is cut without a trailing space", 
     "CORE-12: Which of the two long-running migration strategi…"
   );
 
-  // The cut lands on a space in this one: the ellipsis follows the word, not a gap.
   expect(controlName(issueAsk, undefined, `${"x".repeat(47)} tail`)).toBe(
     `CORE-12: ${"x".repeat(47)}…`
   );
@@ -94,7 +90,6 @@ test("a question's own line breaks and runs of spaces collapse to single spaces"
 });
 
 test("a cut that would split a character drops it whole", () => {
-  // The 48th unit is the first half of an emoji: the name carries neither half of it.
   expect(controlName(issueAsk, undefined, `${"x".repeat(47)}😀 tail`)).toBe(
     `CORE-12: ${"x".repeat(47)}…`
   );

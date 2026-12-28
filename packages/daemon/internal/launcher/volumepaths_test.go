@@ -1,21 +1,13 @@
 package launcher
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The four roots the trimmer may delete entries of, in the order it lists them, and what one
-// entry of each is. The sweep deletes the entries of all four oldest first, whichever root each
-// is in, so the order is the listing's alone. The list is pinned here because it is a decision
-// and not a derivation: each root was chosen for what the pod writes there and each rule for who
-// names the entries, and a root added or a rule widened — $TMPDIR swept by immediate child, say,
-// which is where a role's clones and databases live — is the edit that deletes a role's work. A
-// test in internal/runtime/sandbox holds the same two lists to the renderer's paths, which is the
-// other half: this case says what may be deleted, that one says nothing on the volume was
-// forgotten.
 func TestTheTrimmerSweepsTheFourCacheRootsInOrder(t *testing.T) {
 	t.Parallel()
 	want := []ReclaimableRoot{
@@ -34,14 +26,6 @@ func TestTheTrimmerSweepsTheFourCacheRootsInOrder(t *testing.T) {
 	}
 }
 
-// Every path of either list is an absolute, clean path on the pod's volume, and every exception
-// is one base name. The trimmer opens each root by its path, an element at a time, after
-// cleaning it (openVolumeDir), and asks the used-path set of the root's own path (usedPaths.Holds)
-// and of each entry's path joined under it; it passes over a listed entry whose name equals an
-// exception. So a path that is not clean is a root the trimmer opens and deletes in somewhere it
-// never meant to reach — `/legion/scratch/tmp/..` cleans to `/legion/scratch` — a path that is
-// not on the volume is one outside it, and an exception carrying a separator equals no listed
-// name and protects nothing.
 func TestEveryTrimmerPathIsAnAbsoluteCleanPathOfThePodsVolume(t *testing.T) {
 	t.Parallel()
 	if VolumeRoot != "/legion" {
@@ -79,13 +63,6 @@ func TestEveryTrimmerPathIsAnAbsoluteCleanPathOfThePodsVolume(t *testing.T) {
 	}
 }
 
-// The two lists never overlap and never nest the wrong way: no reclaimable root is a protected
-// path or lies under one, since the trimmer would then delete inside a directory the other list
-// says it must not touch; and no reclaimable root lies under another, since one entry would then
-// be judged by two rules. What does nest is a protected path under a reclaimable root, and only
-// as that root's own exception: the Playwright registry and the Claude Code npm cache under the
-// cache home. Each exception is named in both places, so a reader of either list alone sees them
-// kept.
 func TestTheProtectedPathsAndTheReclaimableRootsNestOnlyAsExceptions(t *testing.T) {
 	t.Parallel()
 	under := func(path, ancestor string) bool { return strings.HasPrefix(path, ancestor+"/") }
@@ -119,5 +96,45 @@ func TestTheProtectedPathsAndTheReclaimableRootsNestOnlyAsExceptions(t *testing.
 	}
 	if pairs == 0 {
 		t.Fatal("the case compared no pair of paths at all")
+	}
+}
+
+func TestEachRolesTmpAndVarTmpAreItsOwnDirectoriesOnThePodsVolumeHiddenFromEveryOtherRole(t *testing.T) {
+	t.Parallel()
+	const rolesDir = "/var/run/legion/roles"
+	cover := (Config{RolesDir: rolesDir}).cover()
+	var hidden []string
+	for _, replaced := range cover.replaced() {
+		if replaced.kind == roleHidden {
+			hidden = append(hidden, replaced.path)
+		}
+	}
+	sources := map[string]string{}
+	for _, replaced := range cover.replaced() {
+		if replaced.path != "/tmp" && replaced.path != "/var/tmp" {
+			continue
+		}
+		for _, role := range []string{"implementer", "tester"} {
+			source := replaced.from(filepath.Join(rolesDir, role), filepath.Join(rolesDir, RoleHomesDir, role))
+			what := fmt.Sprintf("the %s role's %s, bound from %s,", role, replaced.path, source)
+			if !strings.HasPrefix(source, VolumeRoot+"/") || filepath.Clean(source) != source {
+				t.Errorf("%s is not a clean path on the pod's volume %s, which no ephemeral-storage limit counts", what, VolumeRoot)
+			}
+			if earlier, ok := sources[source]; ok {
+				t.Errorf("%s is %s too", what, earlier)
+			}
+			sources[source] = what
+			if !slices.ContainsFunc(hidden, func(path string) bool { return strings.HasPrefix(source, path+"/") }) {
+				t.Errorf("%s is under no path the cover hides (%v), so another role reads it", what, hidden)
+			}
+			for _, root := range ReclaimableRoots {
+				if source == root.Path || strings.HasPrefix(source, root.Path+"/") {
+					t.Errorf("%s is under the reclaimable root %s, which the trimmer empties", what, root.Path)
+				}
+			}
+		}
+	}
+	if len(sources) != 4 {
+		t.Errorf("the cover binds %d role temporary directories for two roles, want each role's /tmp and /var/tmp: %v", len(sources), sources)
 	}
 }

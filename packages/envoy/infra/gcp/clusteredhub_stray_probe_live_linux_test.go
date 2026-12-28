@@ -28,8 +28,6 @@ func TestAStrayAddressProbeCannotConnectToItself(t *testing.T) {
 
 	dialer := strayAddressDialer()
 	dialer.LocalAddr.(*net.TCPAddr).Port = port
-	// Reuse the held reservation to force the source-port collision without leaving the
-	// destination free for another test's listener.
 	dialer.Control = func(_, _ string, raw syscall.RawConn) error {
 		var optionErr error
 		err := raw.Control(func(fd uintptr) {
@@ -65,7 +63,7 @@ func TestAStrayAddressProbeIdentifiesAPulumiMonitor(t *testing.T) {
 
 	host := testport.LoopbackIP().String()
 	const name = "stray-probe-control"
-	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
+	natsServer := hubFixturePath(t, natsServerTool)
 	_, err = startReady(t, name, exec.Command(natsServer, "-a", host, "-p", portText, "-n", name), func(p *cmdtest.Process) error {
 		if strings.Contains(p.Output.String(), "Server is ready") {
 			return nil

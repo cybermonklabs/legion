@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Service) judgedOrigin(origin any) bool {
@@ -198,7 +199,7 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 	items = slices.Clone(items)
 	go func() {
 		defer s.refusals.Done()
-		won, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
+		won, refused, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
 		if err != nil {
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}
@@ -208,10 +209,113 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
+		if instance := s.liveInstance(room); instance != nil {
+			for _, id := range refused {
+				instance.refuseSuffix(id.Client, id.Clock)
+			}
+		}
 		if s.afterGuardedRefusal != nil {
 			s.afterGuardedRefusal(room, won, err)
 		}
 	}()
+}
+
+func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (map[crdt.ClientID]uint64, error) {
+	rows, err := q.Query(ctx, `select client, from_clock from doc_refused_clients where artifact_id = $1`, room)
+	if err != nil {
+		return nil, fmt.Errorf("read the document's refused clients: %w", err)
+	}
+	defer rows.Close()
+	var refused map[crdt.ClientID]uint64
+	for rows.Next() {
+		var client, from int64
+		if err := rows.Scan(&client, &from); err != nil {
+			return nil, fmt.Errorf("read the document's refused clients: %w", err)
+		}
+		if refused == nil {
+			refused = make(map[crdt.ClientID]uint64)
+		}
+		id := crdt.ClientID(uint64(client))
+		if known, ok := refused[id]; !ok || uint64(from) < known {
+			refused[id] = uint64(from)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the document's refused clients: %w", err)
+	}
+	return refused, nil
+}
+
+func (instance *roomInstance) refuseSuffix(client crdt.ClientID, from uint64) {
+	instance.refusedMu.Lock()
+	if instance.refused == nil {
+		instance.refused = make(map[crdt.ClientID]uint64)
+	}
+	if known, ok := instance.refused[client]; !ok || from < known {
+		instance.refused[client] = from
+	}
+	from = instance.refused[client]
+	instance.refusedMu.Unlock()
+	instance.refusedSuffix(client, from)
+}
+
+func (instance *roomInstance) refusedSuffixesOf(ranges []guardedRange) [][2]uint64 {
+	instance.refusedMu.Lock()
+	defer instance.refusedMu.Unlock()
+	return refusedSuffixesIn(instance.refused, ranges)
+}
+
+func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) [][2]uint64 {
+	if len(refused) == 0 {
+		return nil
+	}
+	hit := make(map[crdt.ClientID]uint64)
+	for _, r := range ranges {
+		if from, ok := refused[r.client]; ok && r.clock+r.length > from {
+			hit[r.client] = from
+		}
+	}
+	if len(hit) == 0 {
+		return nil
+	}
+	pairs := make([][2]uint64, 0, len(hit))
+	for _, client := range slices.Sorted(maps.Keys(hit)) {
+		pairs = append(pairs, [2]uint64{uint64(client), hit[client]})
+	}
+	return pairs
+}
+
+func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
+	instance := s.instanceOf(info.Doc)
+	if instance == nil {
+		return nil
+	}
+	instance.refusedMu.Lock()
+	none := len(instance.refused) == 0
+	instance.refusedMu.Unlock()
+	if none {
+		return nil
+	}
+	ranges, err := insertedRanges(info.Update)
+	if err != nil {
+		return nil
+	}
+	pairs := instance.refusedSuffixesOf(ranges)
+	if len(pairs) == 0 {
+		return nil
+	}
+	return s.refusedSuffixClose(info.Room, pairs)
+}
+
+func (s *Service) refusedSuffixClose(room string, pairs [][2]uint64) *websocket.PeerClose {
+	payload, _ := json.Marshal(pairs)
+	s.log().Info("dispatch: refused a page's document update of a suffix the document refused",
+		"room", room, "client", pairs[0][0], "from_clock", pairs[0][1])
+	return &websocket.PeerClose{
+		Code:      contracts.DocumentTooLargeCloseCode,
+		Reason:    contracts.DocumentUpdateRefusedCloseReason,
+		Stateless: contracts.DocumentUpdateRefusedMessagePrefix + string(payload),
+	}
 }
 
 type pageUpdateRefusal struct {

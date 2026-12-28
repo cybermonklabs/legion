@@ -97,7 +97,6 @@ test("a session a service token authenticated keeps the service account after th
       titles
     )
   ).toBe("Planner (as legion/dispatch)");
-  // Two namespaces' `default` are different identities, so they must not read alike.
   expect(
     actorLabel({
       id: "other-session",
@@ -112,7 +111,6 @@ test("a session a service token authenticated keeps the service account after th
 
 test("an actor's attribution is what its label adds after its name", () => {
   expect(actorAttribution({ id: "s", kind: "session", owner: "alice" })).toBe(" (for alice)");
-  // An owner wins over a service: the human the write was made for is the one named.
   expect(
     actorAttribution({
       id: "s",

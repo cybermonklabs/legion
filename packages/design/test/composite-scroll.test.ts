@@ -69,7 +69,6 @@ for (const [entry, scroll] of [
   describe(`composite scrollIntoViewIfNeeded (${entry})`, () => {
     for (const row of cases) {
       test(row.name, () => {
-        // Separate roots exercise html/body without changing the test process's document roots.
         const owner = document.implementation.createHTMLDocument();
         const container =
           row.tag === "html"

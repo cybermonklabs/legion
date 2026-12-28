@@ -12,8 +12,6 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// schemaCase is one row of testdata/schema-cases.json: the data of one document, whether the
-// schema takes it, and the JSON pointer of each place where it refuses it, "" for the node.
 type schemaCase struct {
 	Name  string          `json:"name"`
 	Node  json.RawMessage `json:"node"`
@@ -21,8 +19,6 @@ type schemaCase struct {
 	At    []string        `json:"at"`
 }
 
-// The schema takes each valid row and refuses each invalid one exactly at the places the row
-// names.
 func TestSchemaCases(t *testing.T) {
 	t.Parallel()
 	content, err := os.ReadFile("testdata/schema-cases.json")

@@ -15,7 +15,6 @@ const (
 	onLanded  = -3
 )
 
-// Read explicit branch links separately from held heads so a branch cycle can name the error.
 func (p *planner) readBranches() error {
 	heads := map[string]int{}
 	for i, c := range p.cands {
@@ -65,8 +64,6 @@ func (p *planner) readBranches() error {
 	return err
 }
 
-// belowFirst lists every candidate after those below[i] names for it, and refuses a cycle with
-// the error cycle makes for a candidate on it.
 func (p *planner) belowFirst(below [][]int, cycle func(i int) error) ([]int, error) {
 	const (
 		unvisited = iota
@@ -101,8 +98,6 @@ func (p *planner) belowFirst(below [][]int, cycle func(i int) error) ([]int, err
 	return order, nil
 }
 
-// A different open number at a candidate's own head still blocks it when not ready, but two
-// candidates at the same head cannot be treated as stack layers: each would depend on the other.
 func (p *planner) findStacks(riding []int, unique [][]string) {
 	owners := map[string][]int{}
 	for number, head := range p.in.Open {
@@ -145,10 +140,8 @@ func (p *planner) findStacks(riding []int, unique [][]string) {
 	}
 }
 
-// closeAfter fills anc and desc from each candidate's After and the candidates its head holds,
-// and refuses a cycle.
 func (p *planner) closeAfter() error {
-	lands := make([][]int, p.n) // what each candidate lands right after
+	lands := make([][]int, p.n)
 	for i := range lands {
 		lands[i] = slices.Concat(p.after[i], p.stacked[i])
 	}
@@ -196,7 +189,6 @@ func (p *planner) closeAfter() error {
 	return nil
 }
 
-// Use the stack merge base only on a chain that already represents all lower layers.
 func (p *planner) mergeBase(i int, in bitset) string {
 	if p.stackBase[i] != "" && p.stackAnc[i].subsetOf(in) {
 		return p.stackBase[i]
@@ -204,8 +196,6 @@ func (p *planner) mergeBase(i int, in bitset) string {
 	return p.forks[i][0]
 }
 
-// Compare each migration to the tree of the layer immediately below it. An older ancestor
-// could have added the same path before an intermediate layer removed it.
 func (p *planner) readMigrations(ctx context.Context, pool bitset) error {
 	dirs := map[string]bool{}
 	for _, i := range pool.members() {
@@ -244,8 +234,6 @@ func (p *planner) readMigrations(ctx context.Context, pool bitset) error {
 	return nil
 }
 
-// probePairs adds an edge for each pair of pool that conflicts (Plan, step 2), and answers how
-// many pairs it merged.
 func (p *planner) probePairs(ctx context.Context, pool bitset) (int, error) {
 	members := pool.members()
 	pathOwners := map[string][]int{}
@@ -288,7 +276,6 @@ func (p *planner) probePairs(ctx context.Context, pool bitset) (int, error) {
 		var m Merge
 		var err error
 		if earlier, later, ok := p.ordered(pair); ok && p.below[later] == earlier {
-			// The base check already merged this upper over its lower layers.
 			m = p.merged[later]
 		} else {
 			m, err = p.git.MergeTrees(ctx, p.in.Base, p.merged[pair[0]].Tree, p.merged[pair[1]].Tree)
@@ -315,7 +302,6 @@ func (p *planner) probePairs(ctx context.Context, pool bitset) (int, error) {
 	return len(pairs), nil
 }
 
-// ordered answers which of the pair must land after the other, if either must.
 func (p *planner) ordered(pair [2]int) (earlier, later int, ok bool) {
 	switch {
 	case p.anc[pair[1]].has(pair[0]):

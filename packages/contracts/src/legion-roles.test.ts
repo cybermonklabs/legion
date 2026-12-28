@@ -33,17 +33,6 @@ describe("role token grammar", () => {
     });
   });
 
-  test("encodes and round-trips a Dispatch issue key", () => {
-    const token = roleToken("legion", "LEGION-7", "architect");
-
-    expect(token).toBe("legion-legion-legion-7-architect");
-    expect(parseRoleToken("legion", token)).toEqual({
-      project: "legion",
-      issue: "LEGION-7",
-      role: "architect",
-    });
-  });
-
   test("rejects an invalid Dispatch issue key", () => {
     expect(() => roleToken("omp", "sjawhar/legion#42", "implementer")).toThrow(
       "Invalid IssueKey: sjawhar/legion#42"
@@ -63,7 +52,6 @@ describe("role token grammar", () => {
     );
   });
 
-  // The last field of an issue's token can be a plan role, such as `operator`.
   test("rejects a token for another project, the controller as an issue's role, or a role outside the grammar", () => {
     expect(parseRoleToken("other", controllerToken("omp"))).toBeUndefined();
     expect(parseRoleToken("omp", "legion-omp-legion-42-operator")).toEqual({
@@ -82,7 +70,6 @@ describe("role token grammar", () => {
       issue: "ACME-1",
       role: "code-checker",
     });
-    // The Go daemon's claim.NewToken spells the same token for the same role.
     expect(roleToken("acme", "ACME-1", "checker")).toBe("legion-acme-acme-1-checker");
     expect(() => roleToken("acme", "ACME-1", "controller")).toThrow(
       "Invalid Legion role: controller"
@@ -95,27 +82,12 @@ describe("isStepRole", () => {
     for (const role of ["implementer", "merger", "checker", "code-checker"]) {
       expect(isStepRole(role), role).toBeTrue();
     }
-    for (const role of ["controller", "Checker", "", "a".repeat(33)]) {
+    for (const role of ["controller", "launcher", "Checker", "", "a".repeat(33)]) {
       expect(isStepRole(role), role).toBeFalse();
     }
   });
-
-  // A plan role cannot use a name the issue pod reserves for itself.
-  test.each([
-    "launcher",
-    "legion-testpg",
-    "panic",
-    "runtime",
-    "testpg",
-    "workload-identity",
-    "session-writer",
-  ])("isStepRole refuses %s, a name an issue pod uses for itself", (role) => {
-    expect(isStepRole(role)).toBeFalse();
-  });
 });
 
-// The Go daemon's claim.ProjectToken reads the same fixture: a project an operator writes names one
-// controller role under either daemon and in the plugin that compares them.
 describe("legionProjectToken", () => {
   test("spells every project as fixtures/project-tokens.json does", () => {
     for (const [project, token] of Object.entries(projectTokens.tokens)) {

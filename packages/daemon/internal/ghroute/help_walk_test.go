@@ -12,28 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 )
 
-// ghHelpWalkDir holds, for each gh release `legion gh` has run against, the help of every command
-// it can read: one directory per release, named by its version, holding VERSION (`gh --version`'s
-// first line), gh.txt (`gh --help`) and one file per command path with its words joined by "_".
-// TestCaptureGhHelpWalk writes a directory; TestParseGhHelpReadsEveryCommandOfEachSavedGh reads
-// every one. It stays beside `legion gh`, as ghHelpDir does.
 var ghHelpWalkDir = filepath.Join("..", "..", "cmd", "legion", "testdata", "gh-help-walk")
 
-// captureGhHelpWalk turns TestCaptureGhHelpWalk on. It is a flag of the test binary and not a
-// variable, since TestMain clears every variable but the few fixtureenv keeps.
 var captureGhHelpWalk = flag.Bool("capture-gh-help-walk", false, "save the help of every command of the gh LEGION_GH_PATH names")
 
-// TestCaptureGhHelpWalk saves the help of every command of the gh LEGION_GH_PATH names into
-// ghHelpWalkDir/<version>, walking it as `legion gh` walks a command line (ghWalk): gh's own help
-// first, then each command a group's help lists, a group's own subcommands in turn, and no gh
-// alias, extension or command that runs another program (ghRunsAnotherProgram), whose help runs
-// it. A help topic is saved as gh prints it, and the parse test names it. gh runs with an empty
-// configuration and data directory, as in a fresh pane, so it lists gh's one default alias (co)
-// and no extension of this machine's. It runs only with -capture-gh-help-walk:
-//
-//	LEGION_GH_PATH=/path/to/gh go test -run '^TestCaptureGhHelpWalk$' ./internal/ghroute/ -args -capture-gh-help-walk
-//
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // with -capture-gh-help-walk it removes and writes again the saved help under testdata/gh-help-walk, which parallel tests read.
 func TestCaptureGhHelpWalk(t *testing.T) {
 	if !*captureGhHelpWalk {
@@ -99,8 +83,6 @@ func TestCaptureGhHelpWalk(t *testing.T) {
 	t.Logf("saved the help of %d commands of %s into %s", saved, version, dir)
 }
 
-// ghHelpWalkFile is the file a command path's help is saved in: gh.txt for gh's own, else the
-// path's words joined by "_".
 func ghHelpWalkFile(path []string) string {
 	if len(path) == 0 {
 		return "gh.txt"
@@ -108,9 +90,6 @@ func ghHelpWalkFile(path []string) string {
 	return strings.Join(path, "_") + ".txt"
 }
 
-// savedGhHelpOf answers gh's help of path from the saved walk of the release version as the real
-// gh does (ghroutetest.SavedHelp), as savedGhHelp answers from ghHelpDir. The directory is made
-// absolute first, so a test that changes its working directory still reads it.
 func savedGhHelpOf(t *testing.T, version string) func([]string) (string, error) {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join(ghHelpWalkDir, version))
@@ -123,8 +102,6 @@ func savedGhHelpOf(t *testing.T, version string) func([]string) (string, error) 
 	return ghroutetest.SavedHelp(dir)
 }
 
-// ghHelpSection is every line of text's section named name (`FLAGS`, `HELP TOPICS`), its heading
-// a line of its own at the margin, up to the next such heading.
 func ghHelpSection(text, name string) []string {
 	var lines []string
 	in := false
@@ -140,13 +117,6 @@ func ghHelpSection(text, name string) []string {
 	return lines
 }
 
-// Every gh release saved in ghHelpWalkDir is read whole: each option line of every command's
-// FLAGS and INHERITED FLAGS sections is one addFlag reads, gh 2.104.0's `--name[=true|false]`
-// among them, as an option taking no value; every command's help parses as a group or a leaf, and
-// the only help refused is a help topic its group lists, which names no usage; and every command a
-// group lists, but a gh alias, an extension and a command that runs another program, has its help
-// saved, so the walk left nothing out. The counts are asserted, so a directory that held nothing
-// fails rather than passing on an empty set.
 func TestParseGhHelpReadsEveryCommandOfEachSavedGh(t *testing.T) {
 	t.Parallel()
 	versions, err := os.ReadDir(ghHelpWalkDir)

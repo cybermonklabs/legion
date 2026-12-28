@@ -11,15 +11,6 @@ import { searchable, searchPath } from "./search";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The command palette, in the rows whose claim is the server's: an action that writes and is
- * read back, a search the index answers, a write held in flight, a refusal, and the Agents page,
- * whose rows fold under `Inactive` once their `last_seen` is ten minutes old - which a frozen
- * recording's would be. What the palette draws over one fixed answer - its listing, its focus,
- * the addresses its rows open and the way the list fits a window - is in
- * `keyboard-palette.stub.e2e.ts`.
- */
-
 test("the palette lists the issue page's actions, guarded like their buttons, and runs one", async ({
   browser,
 }) => {
@@ -36,30 +27,21 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     const input = page.getByRole("combobox", { name: "Search" });
     const actions = dialog.getByRole("group", { name: "Actions" });
     await expect(actions).toBeVisible();
-    // An empty query still lists the actions, above the message the hits would answer.
     await expect(page.getByText("Type at least 2 characters")).toBeVisible();
 
     const close = actions.getByRole("option", { name: "Close issue" });
     await expect(close).toBeVisible();
-    // A palette-only action has no key, so it offers no hint; a keyed one shows its key.
     await expect(close.locator("kbd")).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Create issue" }).locator("kbd")).toHaveText([
       "c",
     ]);
     await expect(actions.getByRole("option", { name: "Set priority P2" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Reopen issue" })).toHaveCount(0);
-    // An issue page names its project in its key, so `g d` has a row here.
     await expect(actions.getByRole("option", { name: "Go to Documents" })).toHaveCount(1);
-    // `$mod+k` fires inside an input, as the bar's own close, so it is no row, and `/` would
-    // only reopen the bar the reader is in. A binding that opens anything else is a row: it
-    // runs once this bar has closed (the rows below).
     for (const absent of ["Search and actions", "Search"]) {
       await expect(actions.getByRole("option", { exact: true, name: absent })).toHaveCount(0);
     }
 
-    // Arrows move over every row of the list, from its first: the recent items this reader has
-    // (the issue they are on) come before the actions. Which action row is where belongs to
-    // `actions()`'s sort, so this names none.
     const rows = dialog.getByRole("option");
     const firstId = await rows.first().getAttribute("id");
     expect(firstId).not.toBeNull();
@@ -69,13 +51,9 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     await input.press("ArrowUp");
     await expect(input).toHaveAttribute("aria-activedescendant", firstId as string);
 
-    // Arrow down to Close issue, wherever the sort put it, and Enter runs the highlighted row.
     const closeId = await close.getAttribute("id");
     await expect(rows.first()).toBeVisible();
     await expect(close).toBeVisible();
-    // Both rows the bound is taken between are drawn, and the render that drew them drew every
-    // row: the bar reads its recent items and its actions once, on the render that opens it
-    // (`SearchPalette.tsx:420-429`), and an empty box adds no project and no hit (`:497-524`).
     const ids = await rows.evaluateAll((options) => options.map((option) => option.id));
     const closeIndex = ids.indexOf(closeId ?? "");
     expect(closeIndex).toBeGreaterThanOrEqual(0);
@@ -87,8 +65,6 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => getIssue(issue.key).then((read) => read.status)).toBe("done");
 
-    // The guards follow the buttons: the closed issue offers Reopen and neither Close nor a
-    // priority, exactly as its header renders Reopen and holds the priority's list.
     await page.reload();
     await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
     await page.locator("body").focus();
@@ -97,24 +73,16 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
 
-    // Named, not positional: which row is highlighted first is `actions()`'s decision, and this
-    // step is about Reopen running, not about where Reopen sits.
     await actions.getByRole("option", { name: "Reopen issue" }).click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => getIssue(issue.key).then((read) => read.status)).toBe("backlog");
 
-    // A filtered action runs the same write its control does. The rows are taken when the palette
-    // opens, and the Set priority rows, like the priority list's trigger, are withheld until the
-    // page has taken in the Reopen answer, which under load can come after the server already
-    // reads `backlog`: so open once the trigger takes a pick again.
     await expect(listTrigger(page, `Priority of ${issue.key}`)).toBeEnabled();
     await page.locator("body").focus();
     await page.keyboard.press(`${await modKey(page)}+k`);
     await input.fill("priority p2");
     const setP2 = actions.getByRole("option", { name: "Set priority P2" });
     await expect(actions.getByRole("option")).toHaveCount(1);
-    // `priority p2` sits inside the label rather than starting it, so the row is offered but not
-    // highlighted: Enter alone runs nothing, even once the search has answered with no hits.
     await expect(dialog.getByText('No results for "priority p2"')).toBeVisible();
     await expect(input).not.toHaveAttribute("aria-activedescendant");
     await input.press("Enter");
@@ -165,8 +133,6 @@ test("/ opens the same bar, and a query that is no action's start lists the hits
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Astrolabe issue calibration" });
-  // The issue is the hit `astrolabe` and `issue` find, so it is searchable before the row types
-  // them.
   await searchable("astrolabe", "issue", issue.key);
   const context = await asUser(browser, "alice");
 
@@ -180,27 +146,18 @@ test("/ opens the same bar, and a query that is no action's start lists the hits
 
     await page.keyboard.press("/");
     await expect(dialog).toBeVisible();
-    // The bar `⌘K` opens: `/` is another key to it, not a list of its own, so this page's
-    // actions are here too.
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(1);
     await input.fill("astrolabe");
-    // No action's label and no project's name holds `astrolabe`, so the issue's own hit is the
-    // whole list.
     await expect(dialog.getByRole("option")).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
 
-    // Every open starts on an empty box, whichever key opened it: a query left in it would
-    // filter the next page's actions, and its recent items, down to nothing.
     await page.keyboard.press("/");
     await expect(input).toHaveValue("");
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
 
-    // The same query under `$mod+k` lists the hits first. No action here starts with `issue`, so
-    // the ones that hold it further in (`Close issue` among them) sit below the hits, and Enter
-    // opens the first hit rather than closing the issue the reader is on.
     const statusWrites: string[] = [];
     page.on("request", (request) => {
       if (
@@ -235,7 +192,6 @@ test("/ opens the same bar, and a query that is no action's start lists the hits
 
 test("a query that holds a card move further in moves no card on Enter", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
-  // Two cards in one column, so `Move card down` from the first one has somewhere to go.
   const first = await createIssue({ project: "CORE", title: "Board query one" });
   const second = await createIssue({ project: "CORE", title: "Board query two" });
   const context = await asUser(browser, "alice");
@@ -253,7 +209,6 @@ test("a query that holds a card move further in moves no card on Enter", async (
     await page.getByRole("button", { name: "Board" }).click();
     await expect(page.locator(`[data-board-card="${first.key}"]`)).toBeVisible();
     await expect(page.locator(`[data-board-card="${second.key}"]`)).toBeVisible();
-    // `j` from the page takes the top card, the one `Move card down` would move.
     const card = page.locator("[data-board-card]").first();
     await page.locator("body").focus();
     await page.keyboard.press("j");
@@ -262,10 +217,6 @@ test("a query that holds a card move further in moves no card on Enter", async (
     const dialog = page.getByRole("dialog", { name: "Search" });
     const input = page.getByRole("combobox", { name: "Search" });
     const actions = dialog.getByRole("group", { name: "Actions" });
-    // Each query sits inside a move's label without starting it: the move is offered, and only
-    // an arrow can highlight it, so Enter, even once the search has answered, moves nothing.
-    // `down` has no searchable term, so it returns no hits, and the move stays unhighlighted
-    // through that answer too.
     for (const [query, move] of [
       ["status", "Move card to the next status"],
       ["down", "Move card down"],
@@ -282,8 +233,6 @@ test("a query that holds a card move further in moves no card on Enter", async (
       await expect(card).toBeFocused();
     }
 
-    // Nor can an arrow pressed while the search is still out: `next` leads no label, and Down
-    // then would have taken the move to the next status before any answer came.
     const release = Promise.withResolvers<void>();
     let held = 0;
     await page.route(searchPath, async (route) => {
@@ -328,7 +277,6 @@ test("a header write in flight withdraws the rows whose buttons it disables", as
 
   try {
     const page = await context.newPage();
-    // Hold the PATCH so the header's write stays in flight for the whole assertion.
     const release = Promise.withResolvers<void>();
     await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
       if (route.request().method() === "PATCH") {
@@ -374,7 +322,6 @@ test("a Set priority row the server refuses is reported by the header, in the di
         return;
       }
       patches += 1;
-      // Dispatch's verdict: a 5xx would be tried again under the write's key, not refused.
       await route.fulfill({
         body: JSON.stringify({ code: "ISSUE_INPUT", error: "Dispatch refused the priority" }),
         contentType: "application/json",
@@ -390,8 +337,6 @@ test("a Set priority row the server refuses is reported by the header, in the di
       .click();
     await expect(dialog).toHaveCount(0);
 
-    // The row writes through the page's one priority write, so the header reports its refusal
-    // and the badge rolls back, exactly as for the picker and the digit keys.
     const header = page.getByTestId("issue-header");
     const priority = listTrigger(header, `Priority of ${issue.key}`);
     const failure = header
@@ -404,7 +349,6 @@ test("a Set priority row the server refuses is reported by the header, in the di
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
     expect(patches).toBe(1);
 
-    // A digit is the same write, so its refusal lands in that failure rather than beside it.
     await page.locator("body").focus();
     await page.keyboard.press("3");
     await expect.poll(() => patches).toBe(2);
@@ -448,8 +392,6 @@ test("the Agents page offers a row's picker, which then commits a keyboard pick 
     await input.press("Enter");
     await expect(dialog).toHaveCount(0);
 
-    // The row lands in the Issue list exactly as `i` does, and the list's own rule holds: the
-    // arrows only move the active issue, and Enter picks it and hands the reader to the composer.
     const picker = issueSearchIn(row);
     const toggle = row.getByRole("button", { name: "Choose issue" });
     await expect(picker).toBeFocused();
@@ -471,13 +413,11 @@ test("hits that arrive after the reader has arrowed keep the highlight on the ro
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Go held search" });
-  // The issue is the hit `go to` finds, so it is searchable before the row types it.
   await searchable("go to", "issue", issue.key);
   const context = await asUser(browser, "alice");
 
   try {
     const page = await context.newPage();
-    // Hold the search the way a slow network would, so the reader arrows before the hits arrive.
     const release = Promise.withResolvers<void>();
     let held = 0;
     await page.route(searchPath, async (route) => {
@@ -489,22 +429,13 @@ test("hits that arrive after the reader has arrowed keep the highlight on the ro
     await page.keyboard.press(`${await modKey(page)}+k`);
     const dialog = page.getByRole("dialog", { name: "Search" });
     const input = page.getByRole("combobox", { name: "Search" });
-    // `go to` starts every `Go to …` label, so those rows lead and can be arrowed among while
-    // the search is out.
     const rows = dialog.getByRole("group", { exact: true, name: "Actions" }).getByRole("option");
     await input.fill("go to");
     const documents = rows.filter({ hasText: "Go to Documents" });
     await expect(documents).toHaveCount(1);
-    // Every row left is one `go to` leads to, so the list drawn is the one the query filtered.
     await expect(rows.filter({ hasNotText: /^Go to / })).toHaveCount(0);
     await expect(rows.first()).toBeVisible();
-    // The count above waited for this row, and a row's id is built from the action it runs
-    // (`search-option-action-<scope>-<id>`, `SearchPalette.tsx`), so it reads the same at any
-    // instant after.
     const documentsId = await documents.getAttribute("id");
-    // The bar filters the actions it read on the render that opened it by the words in the box,
-    // all in one render (`SearchPalette.tsx:429` and `:478-492`), so the render that drew the
-    // rows waited for above drew every row `go to` leads to.
     const ids = await rows.evaluateAll((options) => options.map((option) => option.id));
     await expect(input).toHaveAttribute("aria-activedescendant", ids[0] ?? "");
     for (let step = 0; step < ids.indexOf(documentsId ?? ""); step += 1) {
@@ -513,7 +444,6 @@ test("hits that arrive after the reader has arrowed keep the highlight on the ro
     await expect(input).toHaveAttribute("aria-activedescendant", documentsId as string);
     await expect.poll(() => held).toBeGreaterThan(0);
 
-    // The hits arrive below the rows the query leads to, and the chosen row keeps the highlight.
     release.resolve();
     await expect(dialog.getByRole("option", { name: /Go held search/ })).toHaveCount(1);
     await expect(input).toHaveAttribute("aria-activedescendant", documentsId as string);
@@ -530,7 +460,6 @@ test("an arrow pressed before the search answers reaches no action the query fin
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Arrow before the issue search" });
   await patchIssue(issue.key, { status: "in_progress" });
-  // The issue is the hit `issue` finds, so it is searchable before the row types it.
   await searchable("issue", "issue", issue.key);
   const context = await asUser(browser, "alice");
 
@@ -558,9 +487,6 @@ test("an arrow pressed before the search answers reaches no action the query fin
     const input = page.getByRole("combobox", { name: "Search" });
     await input.fill("issue");
     await expect(dialog.getByRole("option", { name: "Close issue" })).toHaveCount(1);
-    // Down and Enter right after typing, and again once the request is held: the list holds only
-    // the actions `issue` finds mid-label, `Close issue` first, and the hits are still to arrive
-    // above them, so neither burst highlights or runs anything.
     await input.press("ArrowDown");
     await input.press("Enter");
     await expect(dialog).toBeVisible();
@@ -590,7 +516,6 @@ test("a stale answer refreshing for the same query keeps the arrows off the acti
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Stale answer for an issue search" });
   await patchIssue(issue.key, { status: "in_progress" });
-  // The issue is the hit `issue` finds, so it is searchable before the row types it.
   await searchable("issue", "issue", issue.key);
   const context = await asUser(browser, "alice");
 
@@ -605,21 +530,18 @@ test("a stale answer refreshing for the same query keeps the arrows off the acti
         statusWrites.push(request.postData() ?? "");
       }
     });
-    // The clock is the page's own, so the cached answer can go stale without a 30 s wait.
     await page.clock.install();
     await openIssue(page, issue.key, "Stale answer for an issue search");
     const dialog = page.getByRole("dialog", { name: "Search" });
     const input = page.getByRole("combobox", { name: "Search" });
     const hit = dialog.getByRole("option").first();
 
-    // The reader searched `issue` once: the answer is cached, with `Close issue` below the hit.
     await page.keyboard.press(`${await modKey(page)}+k`);
     await input.fill("issue");
     await expect(hit).toHaveAttribute("id", /^search-option-issue-/);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
 
-    // Past the answer's 30 s staleTime, the same query shows that answer and refetches it.
     await page.clock.fastForward("00:31");
     const release = Promise.withResolvers<void>();
     let held = 0;
@@ -634,7 +556,6 @@ test("a stale answer refreshing for the same query keeps the arrows off the acti
     await expect.poll(() => held).toBeGreaterThan(0);
     await expect(hit).toHaveAttribute("id", /^search-option-issue-/);
     await expect(input).toHaveAttribute("aria-activedescendant", /^search-option-issue-/);
-    // The hits may still change above `Close issue`, so Down stays among them.
     await input.press("ArrowDown");
     await expect(input).toHaveAttribute("aria-activedescendant", /^search-option-issue-/);
     release.resolve();
@@ -671,21 +592,13 @@ test("a row whose control has gone since the palette opened does nothing", async
       .getByRole("option", { name: "Reopen issue" });
     await expect(reopen).toBeVisible();
 
-    // Someone else reopens the issue while the palette is open; the header's Reopen button goes.
-    // A CSS locator, since what is asserted is the header behind the modal palette.
     await patchIssue(issue.key, { status: "in_progress" }, { login: "bob" });
     await expect(
       page.locator('[data-testid="issue-header"] button[aria-label="Reopen issue"]')
     ).toHaveCount(0);
 
-    // The row checks its control again when it runs, so it writes nothing. The palette closing
-    // is the run's own signal - a PATCH would have left with the same task - and the read below
-    // is a round trip past it; the margin covers the request's dispatch alone.
     await reopen.click();
     await expect(dialog).toHaveCount(0);
-    // The margin the paragraph above describes: a PATCH the row might have written left in the
-    // task that closed the palette, so this window covers its dispatch alone, and the read below
-    // is the round trip that would have carried it.
     await sleep(100);
     expect((await getIssue(issue.key)).status).toBe("in_progress");
     expect(patches).toBe(0);
@@ -694,11 +607,6 @@ test("a row whose control has gone since the palette opened does nothing", async
   }
 });
 
-// `$mod` is Cmd on a Mac and Control elsewhere (`matchesCombo`, web/src/features/shell/keymap.ts).
-// A Mac's text field keeps Control+K, which deletes to the end of the line, so under a Mac's user
-// agent Control+K in the Inbox's search box opens no bar and the box keeps the focus, and Cmd+K
-// opens the bar. The app reads the Mac from the page's user agent (`IS_MAC`), so this row sets
-// Desktop Safari's on the project's Chromium.
 test("under a Mac's user agent Control+K in the Inbox's search box opens no bar and the box keeps the focus, and Cmd+K opens the bar", async ({
   browser,
 }) => {
@@ -715,8 +623,6 @@ test("under a Mac's user agent Control+K in the Inbox's search box opens no bar 
     const bar = page.getByRole("dialog", { name: "Search" });
 
     await page.keyboard.press("Control+k");
-    // The registry runs a key in the press's own task, so a bar it opened is drawn by the second
-    // frame after it.
     await nextFrames(page);
     await expect(bar, "Control+K opened the bar under a Mac's user agent").toHaveCount(0);
     await expect(box, "Control+K took the focus from the search box").toBeFocused();
@@ -728,7 +634,6 @@ test("under a Mac's user agent Control+K in the Inbox's search box opens no bar 
   }
 });
 
-// The same box under the project's own user agent, which names no Mac: there `$mod` is Control.
 test("under a user agent that names no Mac Control+K in the Inbox's search box opens the bar", async ({
   browser,
 }) => {

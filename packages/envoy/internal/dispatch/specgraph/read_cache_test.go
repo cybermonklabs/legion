@@ -5,16 +5,6 @@ import (
 	"testing"
 )
 
-// A kept read is the read of one name and one content: the same name with other bytes is read
-// again and gives its own node, the same bytes under another name are read again and give their
-// node at that name, and the same name and bytes a second time give the kept read itself, the
-// documents that the first read gave, so the file is not read again. Each read the cache keeps
-// counts fileReadEntryCharge and its name's and content's bytes against the bound, these files
-// having no problem. The row reads through a cache of its own, so no other test of the package
-// reads into it or empties it. The controls: a key of the name alone gives the second content the
-// first content's node; a key of the bytes alone gives the other name's read the first name's
-// position; a read that never looks the key up gives new documents on the second read of the same
-// name and bytes; a read that counts nothing against the bound leaves the count at 0.
 func TestAKeptReadIsTheReadOfItsNameAndItsBytes(t *testing.T) {
 	t.Parallel()
 	c := fileReadCache{bound: fileReadsBound}
@@ -47,7 +37,6 @@ func TestAKeptReadIsTheReadOfItsNameAndItsBytes(t *testing.T) {
 	}
 }
 
-// A caller can change its diagnostics without affecting other reads of the same file.
 func TestAWriteIntoTheProblemsOfAReadReachesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	c := fileReadCache{bound: fileReadsBound}
@@ -71,7 +60,6 @@ func TestAWriteIntoTheProblemsOfAReadReachesNoLaterRead(t *testing.T) {
 func TestDiagnosticsCountTowardTheReadCacheBound(t *testing.T) {
 	t.Parallel()
 	name, data := "problems.yaml", []byte("---\n1\n")
-	// The cache has room for the file's name and bytes, but not its diagnostics.
 	c := fileReadCache{bound: fileReadEntryCharge + len(name) + len(data)}
 	_, problems := readLayout(&c, map[string][]byte{name: data})
 	if len(problems) == 0 {
@@ -82,13 +70,6 @@ func TestDiagnosticsCountTowardTheReadCacheBound(t *testing.T) {
 	}
 }
 
-// The reads that a cache keeps are of at most its bound. A read that would take the cache past the
-// bound empties it first, and a read over the bound alone is not kept, so a process that reads new
-// files without end holds the reads of at most the bound. A second keep of a read the cache holds,
-// as when two readers missed the same file, keeps the cache as it is, even at the bound. The
-// controls: a cache that never empties holds a, b and c past its bound; one that keeps a read
-// over the bound alone holds d; one that empties before it looks for the key holds a alone after
-// a's second keep.
 func TestTheKeptReadsOfFilesHoldAtMostTheirBound(t *testing.T) {
 	t.Parallel()
 	c := fileReadCache{bound: 10}

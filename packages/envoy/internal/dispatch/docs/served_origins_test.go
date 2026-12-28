@@ -12,18 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheDocsReconciliationsReadServedAndFormerLinks: the document service's own readers of a
-// Dispatch link read one at the canonical address, at a served address (DISPATCH_SERVED_ORIGINS)
-// and at a former address (DISPATCH_FORMER_ORIGINS) as a reference to the issue its page names, and
-// one at any other address as none, given the server's list of origins as main builds it
-// (text.ServerOrigins). Each reader is a row, driven with one link at each of the four addresses:
-//   - the move of an approval request to a document's new version (approval_ask.go), which indexes
-//     the request's reworded question: the request cites the issues its summary's links name;
-//   - the excerpt reconciliation (reference_excerpts.go), which reads a document's text again to
-//     cut each mention's excerpt: a mention it reads gets the block holding it, and an edge it reads
-//     no mention for gets none.
 func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -60,9 +51,8 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 		Settle:  time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 
 	for _, reader := range []struct {

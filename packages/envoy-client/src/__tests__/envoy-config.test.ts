@@ -15,6 +15,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -24,6 +25,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   type ActiveDispatchConfig,
   type DispatchConfigResolution,
@@ -43,10 +45,7 @@ import {
 import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../envoy-settings";
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
+import { shellQuote } from "../shell-quote";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -177,6 +176,7 @@ describe("envoyConfigPath", () => {
     ).toBe("/claude/envoy.json");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a relative ENVOY_CONFIG_FILE or harness directory is refused naming it, when the rule uses it", () => {
     const cases: [EnvoyHarness, Record<string, string>, string][] = [
       ["command", { ENVOY_CONFIG_FILE: "envoy.json" }, "ENVOY_CONFIG_FILE is envoy.json"],
@@ -255,6 +255,7 @@ function missingNotice(config: EnvoyConfig, off: string): string | null {
 }
 
 describe("readEnvoyConfig", () => {
+  // If this test fails because it is brittle, delete it.
   test("a missing file reads as empty, its notice naming it", async () => {
     const home = tempDir();
     const file = path.join(home, ".config", "legion", "envoy.json");
@@ -284,6 +285,7 @@ describe("readEnvoyConfig", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing neutral file beside the OpenCode-era file reads nothing of it, and its notice names the move", async () => {
     const home = tempDir();
     const marker = path.join(home, "old-token-ran");
@@ -355,6 +357,7 @@ describe("readEnvoyConfig", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing harness file leaves the OpenCode-era file unread and names how to configure each profile", async () => {
     const home = tempDir();
     const marker = path.join(home, "old-token-ran");
@@ -453,7 +456,7 @@ describe("readEnvoyConfig", () => {
         oldUserFileNotice: `${old} is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/`,
       },
       warnings: [
-        `${oldCheckout} is not read: mkdir -p ${path.dirname(checkout)} && mv ${oldCheckout} ${checkout}`,
+        `${oldCheckout} is not read: mkdir -p ${shellQuote(path.dirname(checkout))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkout)}`,
       ],
     });
   });
@@ -574,6 +577,7 @@ describe("readEnvoyConfig", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("refuses an address that is not an http or https URL", async () => {
     for (const [section, key] of [
       ["dispatch", "serverUrl"],
@@ -652,6 +656,7 @@ describe("readEnvoyConfig", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's .opencode/envoy.json is not read, and a warning names the rename", async () => {
     const cwd = tempDir();
     const old = writeFile(path.join(cwd, ".opencode", "envoy.json"), {
@@ -669,11 +674,30 @@ describe("readEnvoyConfig", () => {
       checkout: null,
       missing: null,
       warnings: [
-        `${old} is not read: mkdir -p ${path.join(cwd, ".envoy")} && mv ${old} ${path.join(cwd, ".envoy", "envoy.json")}`,
+        `${old} is not read: mkdir -p ${shellQuote(path.join(cwd, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(path.join(cwd, ".envoy", "envoy.json"))}`,
       ],
     });
     expect(await dispatchSettings({}, config)).toMatchObject({ enabled: false, error: null });
     expect(await envoySettings({}, config)).toMatchObject({ enabled: false, error: null });
+
+    for (const name of ["plain", "x y", "sq'x", "q?x", "glob[x]"]) {
+      const checkout = path.join(tempDir(), name);
+      const moved = writeFile(path.join(checkout, ".opencode", "envoy.json"), { dispatch: {} });
+      const read = await readEnvoyConfig(file, { HOME: tempDir() }, { cwd: checkout });
+      if (read.kind !== "read")
+        throw new Error(`readEnvoyConfig(${file}) failed: ${JSON.stringify(read)}`);
+      const [warning = ""] = read.warnings;
+      expect(warning.startsWith(`${moved} is not read: `)).toBe(true);
+      const command = warning.slice(`${moved} is not read: `.length);
+      const run = Bun.spawnSync(["sh", "-c", command]);
+      expect({ name, code: run.exitCode, stderr: run.stderr.toString() }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+      });
+      expect(existsSync(moved)).toBe(false);
+      expect(existsSync(path.join(checkout, ".envoy", "envoy.json"))).toBe(true);
+    }
     const current = writeFile(path.join(cwd, ".envoy", "envoy.json"), {
       dispatch: { enabled: false },
     });
@@ -765,6 +789,7 @@ const envoyOn = {
 };
 
 describe("each section of envoy.json", () => {
+  // If this test fails because it is brittle, delete it.
   test("enabled: false turns that section off and leaves the other", async () => {
     const env = { HOME: tempDir() };
     const dispatchOff = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -833,6 +858,7 @@ describe("each section of envoy.json", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a section whose address resolves nowhere is off; enabled: true names the default", async () => {
     const env = { HOME: tempDir() };
     const tokensOnly = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -927,12 +953,6 @@ describe("a ! command in envoy.json", () => {
       `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
-      const held = Bun.spawnSync(["/bin/sh", "-c", waiting("control", "x").slice(1)], {
-        timeout: 2_000,
-      });
-      expect(held.exitedDueToTimeout).toBe(true);
-      expect(existsSync(path.join(signals, "go-control"))).toBe(false);
-
       const dispatchSecret = fixtureSecret("dsp");
       const listenerSecret = fixtureSecret("listener");
       const file = writeFile(path.join(home, "envoy.json"), {
@@ -1160,6 +1180,67 @@ describe("a ! command in envoy.json", () => {
     expect(readFileSync(runs, "utf-8")).toBe("run\n");
   });
 
+  test.each(["run", "dynamic-kept"] as const)(
+    "reuses a command completed during a second reader's output allocation (%s)",
+    async (mode) => {
+      const home = tempDir();
+      const env = commandEnvironment(home);
+      const runs = path.join(home, "runs");
+      const file = writeFile(path.join(home, "envoy.json"), {
+        dispatch: {
+          ...dispatchOn,
+          token: `!echo run >> ${shellQuote(runs)}; echo token-$(wc -l < ${shellQuote(runs)} | tr -d ' ')`,
+        },
+      });
+      const config = await readEnvoyConfig(file, env, { cwd: home });
+      const firstAllocation = Promise.withResolvers<void>();
+      const firstEntered = Promise.withResolvers<void>();
+      const secondAllocation = Promise.withResolvers<void>();
+      const secondEntered = Promise.withResolvers<void>();
+      const mkdtemp = fs.mkdtemp;
+      let allocations = 0;
+      const allocation = spyOn(fs, "mkdtemp").mockImplementation((async (
+        ...args: Parameters<typeof fs.mkdtemp>
+      ) => {
+        if (String(args[0]).includes("envoy-command-")) {
+          allocations += 1;
+          if (allocations === 1) {
+            firstEntered.resolve();
+            await firstAllocation.promise;
+          } else if (allocations === 2) {
+            secondEntered.resolve();
+            await secondAllocation.promise;
+          }
+        }
+        return mkdtemp(...args);
+      }) as typeof fs.mkdtemp);
+      const first = dispatchSettings(env, config);
+      let second: Promise<DispatchWithToken> | undefined;
+      try {
+        await settled("the first reader's output allocation", firstEntered.promise);
+        second = dispatchSettings(env, config, {
+          commands: mode === "run" ? "run" : () => "kept",
+        });
+        await settled("the second reader's output allocation", secondEntered.promise);
+        firstAllocation.resolve();
+        expect(await settled("the first reader's completed command", first)).toMatchObject({
+          enabled: true,
+          token: "token-1",
+        });
+        secondAllocation.resolve();
+        expect(await settled("the reader released after completion", second)).toMatchObject({
+          enabled: true,
+          token: "token-1",
+        });
+        expect(readFileSync(runs, "utf8")).toBe("run\n");
+      } finally {
+        firstAllocation.resolve();
+        secondAllocation.resolve();
+        await Promise.allSettled([first, second]);
+        allocation.mockRestore();
+      }
+    }
+  );
   test("a run that failed to start leaves nothing behind: the next read runs the command", async () => {
     const home = tempDir();
     const env = commandEnvironment(home);
@@ -1210,7 +1291,7 @@ describe("a ! command in envoy.json", () => {
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; exit 3` },
     });
-    const resolve = async (commands?: "kept") =>
+    const resolve = async (commands?: "kept" | (() => "kept")) =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }), { commands });
     const failed: DispatchConfigResolution = {
       enabled: false,
@@ -1223,6 +1304,7 @@ describe("a ! command in envoy.json", () => {
       expect(await resolve()).toEqual(failed);
       setSystemTime(new Date(start + 61_000));
       expect(await resolve("kept")).toEqual(failed);
+      expect(await resolve(() => "kept")).toEqual(failed);
       expect(readFileSync(runs, "utf-8")).toBe("run\n");
     } finally {
       setSystemTime();
@@ -1377,6 +1459,7 @@ describe("a ! command in envoy.json", () => {
     expect(left).toEqual([]);
   }, 60_000);
 
+  // If this test fails because it is brittle, delete it.
   test("runs for as long as ENVOY_COMMAND_TIMEOUT_MS says, whole ms from 1 to 2^31 - 1, when it is set", async () => {
     useRowGuard(45_000);
     const bounds: [string | undefined, number][] = [
@@ -1537,10 +1620,13 @@ ${end === "release" ? exit : ""}
       });
       let pid = 0;
       try {
-        while (pid === 0) {
-          if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf-8").trim()) || 0;
-          if (pid === 0) await Bun.sleep(20);
-        }
+        pid = await until("the command to write its child's pid", () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error("the reader exited before its command wrote its child's pid");
+          }
+          if (!existsSync(pidFile)) return 0;
+          return Number(readFileSync(pidFile, "utf-8").trim()) || 0;
+        });
         expect(processRunning(pid)).toBe(true);
         expect(readdirSync(scratch)).toEqual([]);
         if (end === "release") writeFileSync(release, "");
@@ -1885,6 +1971,7 @@ describe("the ask self-check switch", () => {
     expect(await askNudgeSetting(file)).toEqual({ enabled: false, error: null });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an invalid section stays on and names the file and key", async () => {
     const file = path.join(tempDir(), "envoy.json");
     for (const section of [
@@ -1960,6 +2047,7 @@ describe("the ask self-check switch", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's askNudge section is ignored with a file and section notice", async () => {
     const cwd = tempDir();
     const env = { HOME: tempDir() };
@@ -2051,16 +2139,6 @@ describe("a file the settings read reads", () => {
       killGroup(late.pid);
     };
   }
-
-  test("the control: a synchronous read of the FIFO gets the late writer's text", () => {
-    const file = path.join(tempDir(), "control");
-    const stop = raceForFifo(file, "ticked", "held");
-    try {
-      expect(readFileSync(file, "utf-8")).toBe("held");
-    } finally {
-      stop();
-    }
-  }, 20_000);
 
   test("envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");

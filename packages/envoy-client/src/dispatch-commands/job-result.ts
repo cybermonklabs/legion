@@ -88,7 +88,7 @@ export async function jobResultCommand(
     writeRetry: {
       ...DISPATCH_WRITE_RETRY,
       withinMs: Math.min(DISPATCH_WRITE_RETRY.withinMs, bound.totalMs - bound.reserveMs),
-      inFlightWithinMs: bound.totalMs - bound.reserveMs,
+      lastAskAt: lastRound,
       runWithinMs: 0,
     },
     userAgent: io.userAgent,
@@ -134,7 +134,8 @@ export async function jobResultCommand(
           (await sleep(turnedAway.waitMs, ended).then(
             () => true,
             () => false
-          ))
+          )) &&
+          performance.now() <= lastRound
         ) {
           continue;
         }
@@ -169,7 +170,7 @@ export const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
 export const DISPATCH_PROOF_SPEND_WAIT_MS = 2_000;
 const RESULT_BOUND: ResultBound = {
   totalMs: SPEC_CHECK_RESULT_BOUND_MS,
-  reserveMs: DISPATCH_TOKEN_CHECK_WAIT_MS + DISPATCH_PROOF_SPEND_WAIT_MS + RESERVE_MARGIN_MS,
+  reserveMs: 2 * DISPATCH_TOKEN_CHECK_WAIT_MS + DISPATCH_PROOF_SPEND_WAIT_MS + RESERVE_MARGIN_MS,
 };
 
 export interface ResultBound {

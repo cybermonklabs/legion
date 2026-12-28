@@ -81,12 +81,22 @@ func segment(t *testing.T, issueType string, position int, kind, name, from, to 
 		"minutes": fixtureTime(t, to).Sub(fixtureTime(t, from)).Minutes(), "open": map[bool]int{false: 0, true: 1}[open]}
 }
 
+func storedPull(repo string, number int, opened, merged string) map[string]any {
+	element := map[string]any{"repo": repo, "number": number, "opened_at": at(opened)}
+	if merged != "" {
+		element["merged_at"] = at(merged)
+	}
+	return element
+}
+
 // readsStore is a migrated store holding the fixture, its timeline refreshes held so that no
 // refresh writes the stored rows again, and a reader of it as legion_dispatch_reader, Dispatch's
 // login.
 func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	t.Helper()
-	store := migratedStore(t)
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
 	holdTimelineRefreshes(t, store)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: readsProject, Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/app", "acme/lib", "acme/shared"}},
@@ -103,12 +113,13 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	}
 
 	type storedRow struct {
-		Project    string           `json:"project"`
-		IssueKey   string           `json:"issue_key"`
-		Visits     []map[string]any `json:"visits"`
-		Segments   []map[string]any `json:"segments"`
-		Life       map[string]any   `json:"life"`
-		ComputedAt string           `json:"computed_at"`
+		Project      string           `json:"project"`
+		IssueKey     string           `json:"issue_key"`
+		Visits       []map[string]any `json:"visits"`
+		Segments     []map[string]any `json:"segments"`
+		Life         map[string]any   `json:"life"`
+		PullRequests []map[string]any `json:"pull_requests"`
+		ComputedAt   string           `json:"computed_at"`
 	}
 	rows := []storedRow{
 		{Project: readsProject, IssueKey: "DR-1", ComputedAt: at("12-15 11:00"),
@@ -127,7 +138,8 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 				segment(t, "feature", 4, "stage", "tester", "12-15 09:30", "12-15 10:00", false),
 				segment(t, "feature", 5, "stage", "implementer", "12-15 10:00", "12-15 10:45", false),
 				segment(t, "feature", 6, "stage", "tester", "12-15 10:45", "12-15 11:00", true),
-			}},
+			},
+			PullRequests: []map[string]any{storedPull("acme/app", 7, "12-15 08:00", "12-15 10:00"), storedPull("acme/app", 9, "12-12 08:00", "12-13 08:00")}},
 		{Project: readsProject, IssueKey: "DR-2", ComputedAt: at("12-16 11:05"),
 			Life: map[string]any{"issue_type": "bug", "filed_at": at("12-16 09:00"), "done_at": at("12-16 11:00")},
 			Visits: []map[string]any{
@@ -141,11 +153,14 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 				segment(t, "bug", 2, "stage", "reviewer", "12-16 10:00", "12-16 10:20", false),
 				segment(t, "bug", 3, "stage", "implementer", "12-16 10:20", "12-16 10:50", false),
 				segment(t, "bug", 4, "stage", "reviewer", "12-16 10:50", "12-16 11:00", false),
-			}},
+			},
+			PullRequests: []map[string]any{storedPull("acme/app", 8, "12-14 08:00", "12-16 08:00"), storedPull("acme/shared", 3, "12-17 08:00", "12-17 09:00"),
+				storedPull("acme/app", 10, "12-16 08:00", "")}},
 		{Project: hiddenProject, IssueKey: "DH-1", ComputedAt: at("12-15 10:05"),
-			Life:     map[string]any{"issue_type": "bug", "filed_at": at("12-15 09:00"), "done_at": at("12-15 10:00")},
-			Visits:   []map[string]any{visit(t, "bug", "implementer", 1, "12-15 09:00", "12-15 10:00", "")},
-			Segments: []map[string]any{segment(t, "bug", 1, "stage", "implementer", "12-15 09:00", "12-15 10:00", false)}},
+			Life:         map[string]any{"issue_type": "bug", "filed_at": at("12-15 09:00"), "done_at": at("12-15 10:00")},
+			Visits:       []map[string]any{visit(t, "bug", "implementer", 1, "12-15 09:00", "12-15 10:00", "")},
+			Segments:     []map[string]any{segment(t, "bug", 1, "stage", "implementer", "12-15 09:00", "12-15 10:00", false)},
+			PullRequests: []map[string]any{storedPull("acme/secret", 5, "12-15 09:00", "12-15 11:00")}},
 	}
 	var stored strings.Builder
 	for _, row := range rows {
@@ -156,7 +171,7 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 		stored.Write(line)
 		stored.WriteByte('\n')
 	}
-	exec("INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, life, computed_at) FORMAT JSONEachRow\n" + stored.String())
+	exec("INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, life, pull_requests, computed_at) FORMAT JSONEachRow\n" + stored.String())
 
 	// Each run attempt's rows: its repository, id, attempt, action (with its rank), conclusion,
 	// workflow, event, start and end.
@@ -245,13 +260,34 @@ func moment(value *time.Time) string {
 	return value.UTC().Format("01-02 15:04")
 }
 
+func TestDispatchReads(t *testing.T) {
+	store, reader := readsStore(t)
+	t.Run("TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits", func(t *testing.T) {
+		dispatchIssueFigures(t, reader)
+	})
+	t.Run("TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction", func(t *testing.T) {
+		dispatchProjectCIViews(t, reader)
+	})
+	t.Run("TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge", func(t *testing.T) {
+		dispatchLeadTimes(t, reader)
+	})
+	t.Run("TestLegionReaderReadsNoDispatchNumberOfAPrivateProject", func(t *testing.T) {
+		dispatchPublicReads(t, store)
+	})
+	t.Run("TestALimitedMembersBoardReadsNoNumberOfAHiddenProject", func(t *testing.T) {
+		dispatchHiddenBoard(t, reader)
+	})
+	t.Run("TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers", func(t *testing.T) {
+		dispatchHiddenBoardWithoutFilter(t, reader)
+	})
+}
+
 // Each issue's figures, as Dispatch's board reads them, are its stored segments by kind and name
 // and its stored visits by stage (events.issue_segment_figures, events.issue_stage_figures): DR-1's
 // tester has two segments, the second open, which runs to now at the read; two visits, one sent
 // back, one a repeat, and one open since 10:45; DR-2's reviewer has two visits, the first sent back,
 // the second a repeat of 10 minutes. An issue the read does not name gives no row.
-func TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	scope := telemetry.Scope{Project: readsProject, Visible: []string{readsProject}}
 	since := time.Since(fixtureTime(t, "12-15 10:45")).Minutes()
 	segments, err := reader.IssueSegments(t.Context(), scope, []string{"DR-1", "DR-2"})
@@ -313,8 +349,7 @@ func TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits(t *testing.T)
 // and a repository the project's snapshot does not name count nowhere. Runs give a row for each day
 // of their starts and one for the window; jobs one for each workflow and job name, with the newest
 // failure and its run.
-func TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchProjectCIViews(t *testing.T, reader *telemetry.Reader) {
 	scope := telemetry.Scope{Project: readsProject, Visible: []string{readsProject, hiddenProject}}
 	runs, err := reader.CIRuns(t.Context(), scope, readsSince, readsUntil)
 	if err != nil {
@@ -362,8 +397,7 @@ func TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction(t *testing.T) {
 // events.issue_pull_requests dates them: the opening by its earliest copy, the merge by its
 // merged_at; a pull request merged before the window or not merged counts nowhere, and another
 // project's pull request is not the project's. A row for each merge day and one for the window.
-func TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchLeadTimes(t *testing.T, reader *telemetry.Reader) {
 	rows, err := reader.LeadTimes(t.Context(), telemetry.Scope{Project: readsProject, Visible: []string{readsProject}}, readsSince, readsUntil)
 	if err != nil {
 		t.Fatal(err)
@@ -388,8 +422,7 @@ func TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge(t *testing
 // keep out acme/shared, a repository DH names too. The control: legion_dispatch_reader reads DH's
 // rows, and DR's acme/shared rows, in the views under the twins, so the twins' want of them is their
 // filter's doing.
-func TestLegionReaderReadsNoDispatchNumberOfAPrivateProject(t *testing.T) {
-	store, _ := readsStore(t)
+func dispatchPublicReads(t *testing.T, store *telemetrytest.Store) {
 	// read counts the rows of project in view as login, those filter keeps; a project view is read
 	// over the fixture's window.
 	read := func(login telemetry.Login, view, project, filter string) int {
@@ -475,8 +508,7 @@ func boardNumbers(t *testing.T, reader *telemetry.Reader, scope telemetry.Scope,
 // summaries) give no row, while DR's board gives a row in each read, and a viewer who sees DH reads
 // DH's numbers, so DH has numbers to hide. TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers
 // is the control.
-func TestALimitedMembersBoardReadsNoNumberOfAHiddenProject(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchHiddenBoard(t *testing.T, reader *telemetry.Reader) {
 	if found := hiddenProjectNumbers(t, reader); len(found) > 0 {
 		t.Errorf("a viewer who sees DR alone reads DH's board numbers: %q", found)
 	}
@@ -491,8 +523,7 @@ func TestALimitedMembersBoardReadsNoNumberOfAHiddenProject(t *testing.T) {
 // The control of TestALimitedMembersBoardReadsNoNumberOfAHiddenProject: with the viewer's filter
 // dropped from every statement of the reader, the viewer who sees DR alone reads DH's numbers, so
 // that test's check fails.
-func TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchHiddenBoardWithoutFilter(t *testing.T, reader *telemetry.Reader) {
 	telemetry.DropViewerFilter(t)
 	if found := hiddenProjectNumbers(t, reader); len(found) != 4 {
 		t.Errorf("control: without the viewer's filter, a viewer who sees DR alone reads DH's board numbers in %q, want a row in each of the 4 reads, so the check cannot fail", found)

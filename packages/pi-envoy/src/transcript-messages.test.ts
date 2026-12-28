@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import {
+  DISPATCH_FIRST_ENTRY,
+  journalMessageFingerprint,
+  keptBranchProjection,
   nativeUserTurn,
+  RUNTIME_CONTEXT_ENTRY,
   transcriptMessage,
   transcriptMessageStream,
   transcriptMessages,
@@ -11,6 +15,7 @@ type Projected = { readonly origin?: unknown; readonly content?: unknown } | und
 
 const GENERIC = "Oh My Pi plug-in or hook context";
 
+// If this test fails because it is brittle, delete it.
 test("a message another agent sends over IRC names that agent and carries its words", () => {
   const words = "Use a dedicated Chromium context and report the timings.";
   const projected = transcriptMessage({
@@ -58,6 +63,7 @@ for (const [customType, origin] of [
   ["todo-error-reminder", "Oh My Pi todo error reminder"],
   ["legion-cyber-policy-retry", "Legion cyber policy retry"],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
     const projected = transcriptMessage({
       content: `Fixture words for ${customType}.`,
@@ -143,4 +149,137 @@ test("a branch projected a message at a time reads an entry's message only once 
   expect(readsForTheFirst * branch.length).toBe(reads);
   expect(step.value).toEqual({ hasDispatchFirst: false, placedByWholeBranch: false });
   expect(shown).toEqual(transcriptMessages(branch, branch).messages);
+});
+
+function reply(at: number, reads = new Map<number, number>()): Record<string, unknown> {
+  const message = {
+    content: [{ text: `Reply ${at}.`, type: "text" }],
+    model: "a-model",
+    provider: "a-provider",
+    responseId: `response-${at}`,
+    role: "assistant",
+    stopReason: "stop",
+    timestamp: at,
+  };
+  return Object.defineProperty({ id: `e${at}`, type: "message" }, "message", {
+    enumerable: true,
+    get() {
+      reads.set(at, (reads.get(at) ?? 0) + 1);
+      return message;
+    },
+  });
+}
+
+const shown = (messages: Iterable<unknown>) =>
+  [...messages].map((message) => {
+    const { id, timestamp } = message as { readonly id?: string; readonly timestamp?: number };
+    return id ?? timestamp;
+  });
+
+const noOrigin = () => undefined;
+
+test("while a branch grows at its tip, each read of its kept projection hands the same array, grown by the projection of the entries it gained alone", () => {
+  const reads = new Map<number, number>();
+  const projection = keptBranchProjection(() => undefined);
+  const branch = [reply(100, reads), reply(101, reads)];
+  const first = projection.messages(branch, 0, noOrigin);
+  expect(shown(first)).toEqual([100, 101]);
+  const readsOfTheFirst = reads.get(100);
+
+  const daemonTurn = {
+    id: "u102",
+    message: { content: "Go on.", role: "user", timestamp: 102 },
+    type: "message",
+  };
+  const grown = [...branch, daemonTurn, reply(103, reads)];
+  const origins = (entry: unknown) => (entry === daemonTurn ? "legion-daemon" : undefined);
+  expect(projection.messages(grown, 0, origins)).toBe(first);
+  expect(projection.read([...grown, reply(104, reads)], 0, origins)).toBe(first);
+  expect(shown(first)).toEqual([100, 101, "omp:u102", 103, 104]);
+  expect(reads.get(100)).toBe(readsOfTheFirst);
+});
+
+test("entries a branch gains that hold a runtime note placed by the whole branch make its projection again, and that projection is not kept", () => {
+  const projection = keptBranchProjection(() => undefined);
+  const branch = [reply(100), reply(101)];
+  const first = projection.messages(branch, 0, noOrigin);
+
+  const late = reply(103);
+  const note = {
+    customType: RUNTIME_CONTEXT_ENTRY,
+    data: { after: journalMessageFingerprint(late), kind: "prewalk-plan", text: "The plan." },
+    id: "n1",
+    timestamp: new Date(1_000).toISOString(),
+    type: "custom",
+  };
+  const noted = [...branch, note, reply(102)];
+  const second = projection.messages(noted, 0, noOrigin);
+  expect(second).not.toBe(first);
+  expect(shown(second)).toEqual([100, 101, "omp:n1", 102]);
+
+  const third = projection.messages([...noted, late], 0, noOrigin);
+  expect(third).not.toBe(second);
+  expect(shown(third)).toEqual([100, 101, 102, 103, "omp:n1"]);
+});
+
+test("a projection made again is handed to its reader a message at a time, and kept only once read to its end", () => {
+  const reads = new Map<number, number>();
+  const projection = keptBranchProjection(() => undefined);
+  const branch = [reply(100, reads), reply(101, reads), reply(102, reads)];
+  const read = projection.read(branch, 0, noOrigin);
+  expect(Array.isArray(read)).toBe(false);
+  expect([...reads.keys()]).toEqual([]);
+  expect(shown([read[Symbol.iterator]().next().value])).toEqual([100]);
+  expect([...reads.keys()]).toEqual([100]);
+
+  const grown = [...branch, reply(103, reads)];
+  const again = projection.read(grown, 0, noOrigin);
+  expect(Array.isArray(again)).toBe(false);
+  expect(shown(again)).toEqual([100, 101, 102, 103]);
+
+  const kept = projection.read(grown, 0, noOrigin);
+  expect(Array.isArray(kept)).toBe(true);
+  expect(shown(kept)).toEqual([100, 101, 102, 103]);
+  expect<Iterable<unknown>>(projection.messages(grown, 0, noOrigin)).toBe(kept);
+});
+
+test("a branch that moves at its tip, or starts again after a reset, is projected again into a new array", () => {
+  const projection = keptBranchProjection(() => undefined);
+  const branch = [reply(100), reply(101), reply(102)];
+  const first = projection.messages(branch, 0, noOrigin);
+
+  const moved = [branch[0], branch[1], reply(202)];
+  const second = projection.messages(moved, 0, noOrigin);
+  expect(second).not.toBe(first);
+  expect(shown(second)).toEqual([100, 101, 202]);
+
+  const cleared = [...moved, { id: "reset", type: "reset_boundary" }, reply(300)];
+  const third = projection.messages(cleared, 4, noOrigin);
+  expect(third).not.toBe(second);
+  expect(shown(third)).toEqual([300]);
+});
+
+test("a kept projection tells its caller whether its branch holds the Dispatch instructions, and a growth without them leaves what it told", () => {
+  const told: boolean[] = [];
+  const projection = keptBranchProjection((hasDispatchFirst) => told.push(hasDispatchFirst));
+  const marker = {
+    customType: DISPATCH_FIRST_ENTRY,
+    data: { content: "Read Dispatch first." },
+    id: "d1",
+    timestamp: new Date(1_000).toISOString(),
+    type: "custom",
+  };
+  const marked = [marker, reply(100)];
+  projection.messages(marked, 0, noOrigin);
+  expect(told).toEqual([true]);
+  projection.messages([...marked, reply(101)], 0, noOrigin);
+  expect(told).toEqual([true]);
+
+  const moved = [reply(200)];
+  const read = projection.read(moved, 0, noOrigin);
+  expect(told).toEqual([true]);
+  expect(shown(read)).toEqual([200]);
+  expect(told).toEqual([true, false]);
+  projection.messages([...moved, marker, reply(201)], 0, noOrigin);
+  expect(told).toEqual([true, false, true]);
 });

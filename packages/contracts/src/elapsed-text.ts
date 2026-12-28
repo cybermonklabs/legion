@@ -1,21 +1,7 @@
-/**
- * How long something took and how long ago it happened, as text: one rule for a number of minutes
- * and one module for an elapsed age, in named styles, so the same duration or age reads the same
- * on every surface that draws it in one style.
- *
- * Imported as `@legion/contracts/elapsed-text`, never from the package's root: the root brings
- * its schemas and zod with it.
- */
-
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
-/**
- * Minutes as a short duration: one decimal under ten minutes ("4.6m"), whole minutes under an
- * hour ("45m"), one-decimal hours under a day ("3.5h"), then one-decimal days ("2.1d"). The tenth
- * of a minute keeps a CI job's few minutes apart; the hours and days keep a lead time short.
- */
 export function durationText(minutes: number): string {
   if (minutes < 10) return `${minutes.toFixed(1)}m`;
   if (minutes < 60) return `${Math.round(minutes)}m`;
@@ -23,20 +9,8 @@ export function durationText(minutes: number): string {
   return `${(minutes / 1440).toFixed(1)}d`;
 }
 
-/**
- * The words an age is written in:
- * - `long`: the reader's locale's own words, "4 minutes ago", "yesterday", "in 3 days", and
- *   "just now" under a minute (`Intl.RelativeTimeFormat`, `numeric: "auto"`);
- * - `narrow`: the same units in the locale's narrow words with a number for every unit, "4m ago",
- *   "1d ago", for a line too narrow for the long words;
- * - `short`: a count and a unit letter, "35m", "47h", "2d", for a column of ages beside other
- *   text (an ask's age in the Inbox);
- * - `seconds`: "12 s ago", "5 min ago", "47 h ago", "2 d ago", for a source whose seconds count,
- *   checked every few minutes.
- */
 export type AgeStyle = "long" | "narrow" | "short" | "seconds";
 
-/** The units `long` and `narrow` say an age in, each from its first whole span, rounded. */
 const RELATIVE_UNITS: ReadonlyArray<{ ms: number; unit: Intl.RelativeTimeFormatUnit }> = [
   { ms: 365 * DAY_MS, unit: "year" },
   { ms: 30 * DAY_MS, unit: "month" },
@@ -46,8 +20,6 @@ const RELATIVE_UNITS: ReadonlyArray<{ ms: number; unit: Intl.RelativeTimeFormatU
   { ms: MINUTE_MS, unit: "minute" },
 ];
 
-/** The units `short` and `seconds` count an age in, floored, each below its limit: hours run on
- *  to two days, since a person blocked for 47 hours reads that better than "1d". */
 const COUNTED_UNITS: ReadonlyArray<{ below: number; ms: number; short: string; seconds: string }> =
   [
     { below: HOUR_MS, ms: MINUTE_MS, short: "m", seconds: "min" },
@@ -73,12 +45,6 @@ function relativeFormatter(style: "long" | "narrow", locale: string | undefined)
   return formatter;
 }
 
-/**
- * An age of `elapsedMs` (now less the moment, so a moment in the future is negative) in `style`.
- * `long` and `narrow` say a future moment as one ("in 3 days"); `short` and `seconds` count no
- * time before now, so a future moment reads as no time at all ("0m", "0 s ago"). `locale` is the
- * locale of `long` and `narrow`, the reader's own where it is undefined.
- */
 export function ageText(elapsedMs: number, style: AgeStyle, locale?: string): string {
   if (style === "long" || style === "narrow") {
     const deltaMs = -elapsedMs;

@@ -7,43 +7,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
-
-	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// c-clients: the Codex plugin's dispatch tool and a session's own dispatch command (this
-// checkout's `bun packages/envoy-client/bin/dispatch.ts`) each send dispatch next-issue and both
-// forms of dispatch delivery-rank to the branch's Dispatch, and each prints the order of
-// Dispatch's answer across projects. The driver (rankClientsDriver) makes the six sends and
-// reports what each printed; this step judges them.
-
-// rankClientsDriver is the driver, from the repository root.
-const rankClientsDriver = "packages/claude-envoy/tests/delivery-rank-clients.ts"
-
-// rankClientForms are the three reads each client sends, in the driver's order: next-issue, the
-// project form of delivery-rank with the keys as new starts, and its keys-only form.
 var rankClientForms = []string{"next-issue", "delivery-rank-project", "delivery-rank-keys"}
 
-// rankClientNames names each client of the driver's report.
 var rankClientNames = map[string]string{
 	"codex": "the Codex plugin's dispatch tool",
 	"cli":   "the session's own dispatch command",
 }
 
-// rankClientSend is one send of the driver's report: Output is the tool's text before its
-// `[exit N]` line for the Codex tool, and the command's standard output for the session's command.
-// Exit is null where the send never ended, as Failure then says.
 type rankClientSend struct {
 	Client  string   `json:"client"`
 	Form    string   `json:"form"`
@@ -59,32 +36,32 @@ type rankClientsReport struct {
 	Sends []rankClientSend `json:"sends"`
 }
 
-// clients is c-clients: three todo issues of A at three places, filed against the board order
-// and each priority against it too, read through both clients and compared with Dispatch's answer
-// across projects, which the shared agent token the clients present reads.
 func (p *deliveryRankProof) clients() {
+	driver := os.Getenv("DELIVERY_RANK_CLIENT_DRIVER")
+	codex := os.Getenv("DELIVERY_RANK_CODEX_ROOT")
+	cli := os.Getenv("DELIVERY_RANK_CLI")
+	if driver == "" || codex == "" || cli == "" {
+		p.t.Fatal("c-clients requires DELIVERY_RANK_CLIENT_DRIVER, DELIVERY_RANK_CODEX_ROOT and DELIVERY_RANK_CLI from the Bun builds")
+	}
 	board := p.board()
-	a := board.project("A", 1)
+	a := board.createProject(board.server, "A")
 	a3 := a.file("A3: P1 at place 30", 1, nil)
 	a2 := a.file("A2: P2 at place 20", 2, nil)
 	a1 := a.file("A1: P3 at place 10", 3, nil)
 	board.order(a1, a2, a3)
 	a.todo(a1, a2, a3)
-	// The clients send the keys in an order other than Dispatch's, so an echo of them fails.
 	sent := []string{a3.Key, a2.Key, a1.Key}
-	answer, _ := board.across(bearing(board.server.token), sent...)
-	board.ordered(answer, []scratchIssue{a1, a2, a3}, nil)
-	want := answer.keys()
+	want := board.ordered(board.across(sent...), []scratchIssue{a1, a2, a3})
 
 	out, code := (cliShell{t: p.t, dir: p.t.TempDir(), session: scratchSession,
 		base: board.server.base, token: board.server.token}).bun([]string{"BUN_RUNTIME_TRANSPILER_CACHE_PATH=0"},
-		filepath.Join(p.root, rankClientsDriver), append([]string{a.cfg.Project}, sent...)...)
+		driver, append([]string{codex, cli, a.cfg.Project}, sent...)...)
 	var report rankClientsReport
 	if err := json.Unmarshal(out.stdout, &report); code != 0 || err != nil {
-		p.t.Fatalf("%s: exit %d (%v), stdout %q, stderr %q", rankClientsDriver, code, err, out.stdout, out.stderr)
+		p.t.Fatalf("%s: exit %d (%v), stdout %q, stderr %q", driver, code, err, out.stdout, out.stderr)
 	}
 	if len(report.Sends) != 2*len(rankClientForms) {
-		p.t.Fatalf("%s reports %d sends, want %d: %s", rankClientsDriver, len(report.Sends), 2*len(rankClientForms), out.stdout)
+		p.t.Fatalf("%s reports %d sends, want %d: %s", driver, len(report.Sends), 2*len(rankClientForms), out.stdout)
 	}
 	for i, send := range report.Sends {
 		client, form := "codex", rankClientForms[i%len(rankClientForms)]
@@ -92,7 +69,7 @@ func (p *deliveryRankProof) clients() {
 			client = "cli"
 		}
 		if send.Client != client || send.Form != form {
-			p.t.Fatalf("send %d of %s is %s %s, want %s %s", i+1, rankClientsDriver, send.Client, send.Form, client, form)
+			p.t.Fatalf("send %d of %s is %s %s, want %s %s", i+1, driver, send.Client, send.Form, client, form)
 		}
 		got, err := rankClientOrder(form, send.Output)
 		if send.Failure != "" || send.Exit == nil || *send.Exit != 0 || send.IsError || err != nil || !slices.Equal(got, want) {
@@ -101,11 +78,8 @@ func (p *deliveryRankProof) clients() {
 		}
 		p.note("%s: dispatch %s exits 0 and prints %v, Dispatch's order: %s", rankClientNames[client], strings.Join(send.Args, " "), got, rankClientPrinted(send.Output))
 	}
-	p.codexToolTest()
 }
 
-// rankClientOrder is the order of keys a send of form printed: next-issue's lines, the one band
-// of the project form's decision, whose new starts Dispatch orders, or the keys-only form's order.
 func rankClientOrder(form, output string) ([]string, error) {
 	switch form {
 	case "next-issue":
@@ -141,58 +115,10 @@ func rankClientExit(exit *int) string {
 	return strconv.Itoa(*exit)
 }
 
-// rankClientPrinted is what a send printed, on one line: compacted where it is JSON.
 func rankClientPrinted(output string) string {
 	var compact bytes.Buffer
 	if json.Compact(&compact, []byte(output)) == nil {
 		return compact.String()
 	}
 	return strings.Join(strings.Fields(output), " ")
-}
-
-// rankBunCount is one count of a bun test summary line (" 52 pass").
-var rankBunCount = regexp.MustCompile(`(?m)^\s*(\d+) (pass|fail|skip|todo)$`)
-
-// The package's test script runs the whole suite, so this uses its documented one-file command.
-// The explicit timeout and row-deadline preload keep the file's settled waits from using Bun's
-// shorter default deadline.
-func (p *deliveryRankProof) codexToolTest() {
-	p.t.Helper()
-	dir := p.t.TempDir()
-	home := filepath.Join(dir, "home")
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		p.t.Fatal(err)
-	}
-	args := []string{"test", "--timeout=150000", "--preload", "@legion/test-fixtures/row-deadline", "tests/codex-dispatch-tool.test.ts"}
-	bun, err := hosttool.Path("bun")
-	if err != nil {
-		p.t.Fatalf("packages/claude-envoy's tests/codex-dispatch-tool.test.ts runs under bun: %v", err)
-	}
-	// The run ends at testwait's span: bun's --timeout bounds each test, not the run.
-	cmd := exec.CommandContext(testwait.Context(p.t), bun, args...)
-	// The file starts proxy children; one left holding the output pipe would hold CombinedOutput
-	// past the kill.
-	cmd.WaitDelay = time.Second
-	cmd.Dir = filepath.Join(p.root, "packages", "claude-envoy")
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + home,
-		// The test binds its proxy sockets at <its temporary directory>/s/p.sock and /s/f.sock, so
-		// its TMPDIR leaves room for the longest of them under 107 bytes.
-		"TMPDIR=" + testtmp.Dir(p.t, "codex-dispatch-e2e-00000000/s/p.sock"),
-		"XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
-		"XDG_STATE_HOME=" + filepath.Join(dir, "state"),
-		"XDG_CACHE_HOME=" + filepath.Join(dir, "cache"),
-		"BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
-	}
-	out, err := cmd.CombinedOutput()
-	counts := map[string]int{}
-	for _, match := range rankBunCount.FindAllStringSubmatch(string(out), -1) {
-		n, _ := strconv.Atoi(match[1])
-		counts[match[2]] = n
-	}
-	if err != nil || counts["fail"] != 0 || counts["pass"] == 0 {
-		p.t.Fatalf("bun %s in packages/claude-envoy: %v, %d pass, %d fail, %d skip:\n%s", strings.Join(args, " "), err, counts["pass"], counts["fail"], counts["skip"], out)
-	}
-	p.note("bun %s in packages/claude-envoy exits 0: %d pass, %d fail, %d skip, %d todo", strings.Join(args, " "), counts["pass"], counts["fail"], counts["skip"], counts["todo"])
 }

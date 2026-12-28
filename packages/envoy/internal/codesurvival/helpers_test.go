@@ -14,7 +14,6 @@ func at(n, hour, minute int) time.Time {
 	return day(n).Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
 }
 
-// lines is count numbered lines, "<prefix> <n>\n" for n from 0.
 func lines(prefix string, count int) string {
 	var text string
 	for n := range count {
@@ -23,7 +22,6 @@ func lines(prefix string, count int) string {
 	return text
 }
 
-// replayed is a chain and each commit's parsed patch, as Measure reads them.
 type replayed struct {
 	chain   []Commit
 	patches [][]FileDiff
@@ -71,7 +69,6 @@ func (r replayed) skipping(index int) replayed {
 	return replayed{chain: r.chain, patches: patches}
 }
 
-// heldIDs is the line numbers in sha's own patch of the lines of sha that path holds now.
 func heldIDs(replay *replay, path, sha string) []int {
 	var out []int
 	held := replay.paths[path]
@@ -87,7 +84,6 @@ func heldIDs(replay *replay, path, sha string) []int {
 	return out
 }
 
-// heldLines is how many tracked lines path holds now, whoever added them.
 func heldLines(replay *replay, path string) int {
 	if held := replay.paths[path]; held != nil {
 		return len(held.lines)

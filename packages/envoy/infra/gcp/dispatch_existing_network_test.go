@@ -14,15 +14,10 @@ import (
 )
 
 const (
-	// exampleExistingNetwork is the name of a VPC network another program makes, and
-	// exampleExistingNetworkPath its relative path, which a self link ends with and getCluster
-	// reports a cluster's network as.
 	exampleExistingNetwork     = "example-shared-network"
 	exampleExistingNetworkPath = "projects/example-project/global/networks/" + exampleExistingNetwork
 )
 
-// existingNetworkArgs is dispatchArgs on a cluster and a Cloud SQL instance another program makes,
-// on network, existingNetwork's value.
 func existingNetworkArgs(network string) *gcp.DispatchArgs {
 	args := existingClusterArgs()
 	args.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
@@ -30,8 +25,6 @@ func existingNetworkArgs(network string) *gcp.DispatchArgs {
 	return args
 }
 
-// existingNetworkMocks is newMocks with getCluster answering the example existing cluster on
-// network, a relative path as getCluster reports it.
 func existingNetworkMocks(network string) *pulumitest.Mocks {
 	return existingClusterMocks(func(c resource.PropertyMap) error {
 		c["network"] = resource.NewProperty(network)
@@ -39,13 +32,7 @@ func existingNetworkMocks(network string) *pulumitest.Mocks {
 	})
 }
 
-// With existingNetwork, beside the cluster and the Cloud SQL instance another program makes, the
-// component registers no network of its own: no Network, Subnetwork, Router, RouterNat,
-// GlobalAddress or Connection, since a Connection of the component's on that network would replace
-// the peering ranges the network's own Connection holds. It registers exactly what the default
-// inputs register less those six and its own Cluster, DatabaseInstance, Database and User. The
-// lookup takes the cluster on that network, which the input names by its name or by its self link,
-// with or without the API's prefix, and the kubeconfig is the one rendered from the lookup.
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingNetworkRegistersNoNetworkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value, resolved string }{
@@ -81,11 +68,6 @@ func TestDispatchExistingNetworkRegistersNoNetworkOfItsOwn(t *testing.T) {
 	}
 }
 
-// The lookup refuses a cluster that runs on another network than the one existingNetwork names,
-// before the component registers anything: the Cloud SQL proxy reaches the instance's private
-// address on that network. A name is compared with the last element of the cluster's network, and
-// a self link with its whole relative path, so a network of that name in another project is refused
-// too.
 func TestDispatchRefusesAnExistingClusterOffTheExistingNetwork(t *testing.T) {
 	t.Parallel()
 	const refused = "envoy-infra:gcp:Dispatch example-dispatch: existingCluster: cluster example-existing in us-central1 runs on network "
@@ -109,11 +91,6 @@ func TestDispatchRefusesAnExistingClusterOffTheExistingNetwork(t *testing.T) {
 	}
 }
 
-// existingNetwork is taken only where the component makes neither a cluster nor a Cloud SQL
-// instance, since both of its own run on the network it makes, and regionalNetwork, which shapes
-// that network, is refused beside it set at all. A value that is no VPC network's name or self
-// link is refused too, quoting it. Each refusal is the resolver's, a core.InputError naming the
-// input, before anything registers.
 func TestDispatchResolverRefusesAnExistingNetworkItCannotUse(t *testing.T) {
 	t.Parallel()
 	const shape = " must be a VPC network's name, or its self link, projects/<project>/global/networks/<name>, " +
@@ -171,8 +148,6 @@ func TestDispatchResolverRefusesAnExistingNetworkItCannotUse(t *testing.T) {
 		"https://example.com/compute/v1/" + exampleExistingNetworkPath,
 		"http://www.googleapis.com/compute/v1/" + exampleExistingNetworkPath,
 		"/" + exampleExistingNetworkPath,
-		// The API's prefix stands before a whole path alone: before a bare name, or before a path
-		// cut short, it makes no self link.
 		"https://www.googleapis.com/compute/v1/" + exampleExistingNetwork,
 		"https://www.googleapis.com/compute/v1/networks/" + exampleExistingNetwork,
 	} {

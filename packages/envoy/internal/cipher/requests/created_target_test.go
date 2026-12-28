@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/created_target_test.go
-// The request.created audit row and its grant-log line name the request's scope: its target and
-// its GitHub narrowing, both always present, an empty target as "" and no narrowing as null, so
-// the weekly approval count (approvalload) tells an unrestricted request from a legacy line that
-// recorded neither, and a pending request's deadline, so the count can tell when an undecided
-// request expired.
 package requests
 
 import (
@@ -58,7 +52,7 @@ func TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing(t *testing.T) {
 			create: func(t *testing.T) (*Machine, *logtest.Recorder, Request) {
 				m, enr, key, _ := newFixture(t)
 				capture := captureRecords(m)
-				req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "ship the release", "DEEL_API_KEY"), "")
+				req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "ship the release", "DEEL_API_KEY"), "")
 				if err != nil {
 					t.Fatalf("Create(DEEL_API_KEY): %v", err)
 				}
@@ -71,7 +65,7 @@ func TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing(t *testing.T) {
 			create: func(t *testing.T) (*Machine, *logtest.Recorder, Request) {
 				m, enr, key, _ := newFixture(t)
 				capture := captureRecords(m)
-				req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+				req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
 				if err != nil {
 					t.Fatalf("Create(AUTO_TOKEN): %v", err)
 				}
@@ -84,7 +78,7 @@ func TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing(t *testing.T) {
 			create: func(t *testing.T) (*Machine, *logtest.Recorder, Request) {
 				m, enr, key := targetFixture(t, policy.TierHuman, "")
 				capture := captureRecords(m)
-				req, err := m.Create(t.Context(), enr, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/acme/widgets", "https://github.com/acme/gadgets"), "")
+				req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signTargetRequest(t, m, key, "APP_KEY", "https://github.com/acme/widgets", "https://github.com/acme/gadgets"), "")
 				if err != nil {
 					t.Fatalf("Create(APP_KEY --target acme/widgets acme/gadgets): %v", err)
 				}
@@ -99,7 +93,7 @@ func TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing(t *testing.T) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
 				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
 				capture := captureRecords(m)
-				req, err := m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
+				req, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 				if err != nil {
 					t.Fatalf("CreateNarrowed(APP_KEY, ada, read-only): %v", err)
 				}

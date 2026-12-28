@@ -97,8 +97,6 @@ func modules(paths ...string) []Target {
 
 const suffixes = `{"compilerOptions": {"moduleSuffixes": [".native", ""]}}`
 
-// A module specifier resolves as ts.resolveModuleName resolves it, with the options of the
-// importer's own tsconfig.json, and as Bun.resolveSync does: each API's paths, and their union.
 func TestResolveModule(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	noConfig := files("src/m.ts", "src/a.ts", "src/b.mts", "src/t.ts", "src/t.tsx", "src/z.ts", "src/z/index.ts", "shell/index.ts")
@@ -273,10 +271,6 @@ func TestResolveModule(t *testing.T) {
 	}
 }
 
-// TypeScript resolves a module specifier in the mode it gives the specifier's literal
-// (ts.getModeForUsageLocation): under node16 options, a file of a "type": "module" package
-// imports ESM, where a relative specifier needs its extension, and require resolves CommonJS,
-// where it does not; a type-only import's resolution-mode attribute picks its mode itself.
 func TestResolveModuleMode(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -307,11 +301,6 @@ func TestResolveModuleMode(t *testing.T) {
 	}
 }
 
-// One parse gives every specifier its mode at each place of its file, a new-url specifier and a
-// specifier of a file with diagnostics too: under node16 options, the import of a file read at a
-// .cts path is CommonJS, and at a .mts path ESNext. A query resolves in its own mode, whichever
-// importer it names: in CommonJS, TypeScript adds the ending ./foo lacks, and in ESNext, where a
-// relative specifier needs its ending, it resolves ./foo to nothing.
 func TestParseGivesAModeAtEachPlace(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -358,8 +347,6 @@ func TestParseGivesAModeAtEachPlace(t *testing.T) {
 	}
 }
 
-// A query of an unknown form, of a mode TypeScript has none of, or of a new-url specifier with a
-// mode answers an error that names what the query holds, and the bridge answers the next call.
 func TestResolveRefusesABadQuery(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -388,9 +375,6 @@ func TestResolveRefusesABadQuery(t *testing.T) {
 	}
 }
 
-// A new-url specifier resolves as WHATWG URLs do, against the importer's file URL, to a file or a
-// directory of the tree; one that names nothing in the tree, or a path above its root, resolves to
-// nothing. Its URL is written relative to the tree's root. Its query has no mode.
 func TestResolveURL(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -426,8 +410,6 @@ func TestResolveURL(t *testing.T) {
 	}
 }
 
-// The errors TypeScript gives for a tsconfig.json come with every resolution whose importer it
-// holds, in each call, not only with the first. A query needs no parse before it.
 func TestResolveConfigErrors(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -466,10 +448,6 @@ func requireContents(t *testing.T, tree *Tree, want map[string]string) {
 	}
 }
 
-// A moved tree is at a new root, which no cache of the bridge has read: its resolutions see the
-// moved paths, the directories the moves emptied are gone, and the old root no longer exists. A
-// path may move where another moved path stood, and a path whose new place another file holds is
-// left out, that file kept.
 func TestMove(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -527,11 +505,6 @@ func TestMove(t *testing.T) {
 	}
 }
 
-// Move writes each content it takes, by the old path of its file, at that file's path in the
-// moved tree: a moved file's new path, and an unmoved file's own. A moved file that is left out,
-// since a file holds its new place, leaves its content out too, and that file keeps its own. The
-// moved tree's resolutions read the content written: Bun resolves the moved directory through its
-// package.json's new main.
 func TestMoveWritesTheContentItTakes(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -572,9 +545,6 @@ func TestMoveWritesTheContentItTakes(t *testing.T) {
 	}
 }
 
-// A moved path whose new place a directory holds, or lies under a file, fails the move, which
-// removes the tree: the carry refuses such a tree as occupied-destination before it writes one.
-// The error names the new place.
 func TestMoveFailsWhereTheNewPlaceIsADirectoryOrUnderAFile(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)

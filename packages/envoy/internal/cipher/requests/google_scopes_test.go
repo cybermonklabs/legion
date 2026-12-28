@@ -73,22 +73,24 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 				BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
 				Accounts: map[string]string{"GCP_FLEET": account},
 			}
-			machine.Minters = map[string]Minter{policy.TypeGoogleServiceAccount: minter.Mint}
+			machine.Minters = map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}}
 			hour := 3600
 			compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: c.asked, Actions: []string{"inject"}}}, "read the bucket", "", &hour, time.Now())
 			if err != nil {
 				t.Fatalf("record.Sign: %v", err)
 			}
-			request, err := machine.Create(t.Context(), enrollmentID, compact, "")
+			request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), compact, "")
 			if err != nil || request.GrantID == nil {
 				t.Fatalf("Create(%s) = %+v, %v; want a grant", c.asked, request, err)
 			}
 			if release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); err != nil || release.Values[c.asked] != "minted-1" {
 				t.Fatalf("the first Values = %v, %v; want %s's token", release.Values, err, c.asked)
 			}
+			mu.Lock()
 			if want := [][]string{c.firstScopes}; !reflect.DeepEqual(asked, want) {
-				t.Fatalf("the first release asked IAM for %v, want %v", asked, want)
+				t.Errorf("the first release asked IAM for %v, want %v", asked, want)
 			}
+			mu.Unlock()
 
 			source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 			retag(t, machine, source)

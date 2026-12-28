@@ -1,32 +1,3 @@
-// Package bustest provides fixtures for tests that run without a listener: it provisions the
-// notification stream through testnatsstream and opens test buckets. It also holds the deployed
-// stream, checks and drift table used only by listener start tests, the fill for full-stream
-// tests, the narrowing of a hub move's quiesce with its restore (narrow.go), the client a test
-// opens its bus handles on with the options that hold its bounds to the test's give-up
-// (client.go), the naming of a bucket's jetstream answer as its legacy handle names it, for a
-// test's jetstream twin of a legacy wrapper (legacy.go), and the close of a client through the
-// shared wait.
-// The bus's own tests cannot import it (it imports the bus) and keep their own copies: the fixture
-// deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
-// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, answered and movedAtTheGiveUp in
-// internal/bus/clock_options_test.go, and closeClient in internal/bus/keeper_test.go. Their
-// full-stream tests use testnats.FillStream, except
-// TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage: it fills a single-server stream, where
-// nats-server checks the store with no clustered in-flight count, and it reads back every envelope
-// it filled by stream sequence. Every test outside package bus takes these from here.
-//
-// It is also the one fixture helper for the buckets a listener copies (bus.CopiedBuckets) on a
-// test's or a dev rig's own NATS server (fixture.go). No program of a deployment creates one of
-// those buckets: the stores open them only if they exist, and the operator creates them with
-// `envoy-infra buckets`. A fixture creates them explicitly instead, in one of two ways:
-//
-//   - a Go test that opens a store in its own process marks its connection as a fixture's
-//     (Connect, Fixture), and the store then creates a copied bucket it finds missing with its own
-//     configuration (bus.CreateCopiedBucketsOn);
-//   - a rig that starts a listener binary provisions its server before the listener starts
-//     (Provision, ProvisionURL, or the fixturebuckets command for a script), and marks the server
-//     as a fixture's (MarkerStream), which refillrig's destructive commands require
-//     (RequireFixtureServer).
 package bustest
 
 import (
@@ -43,16 +14,10 @@ import (
 )
 
 const (
-	// StreamMaxBytes is the deployed stream's byte limit, one every member of a test cluster can
-	// reserve.
-	StreamMaxBytes = 8 << 20
-	// DeployedStreamID is the deployed stream's id (bus.StreamIDMetadataKey).
+	StreamMaxBytes   = 8 << 20
 	DeployedStreamID = "deployed-id"
 )
 
-// DeployedThreeCopyStream is the stream as a three-copy deployment with a byte limit
-// (StreamMaxBytes) and an id (DeployedStreamID) holds it, discarding old messages as a stream an
-// earlier build created does, changed by change.
 func DeployedThreeCopyStream(change func(*natsgo.StreamConfig)) natsgo.StreamConfig {
 	deployed := natsgo.StreamConfig{
 		Name:       bus.Stream,
@@ -70,11 +35,6 @@ func DeployedThreeCopyStream(change func(*natsgo.StreamConfig)) natsgo.StreamCon
 	return deployed
 }
 
-// RequireKeptThreeCopyStream fails the test unless after, the DeployedThreeCopyStream after a
-// start, holds three copies, the byte limit and every key of before's metadata, its id among them,
-// with every subject this binary compiles in and its age, its duplicate window and discard
-// corrected to the binary's: a full stream refuses new messages (DiscardNew). A start adds keys of
-// its own (the stream's generation), so a key before does not carry is no failure.
 func RequireKeptThreeCopyStream(t testing.TB, before natsgo.StreamConfig, after *natsgo.StreamInfo) {
 	t.Helper()
 	got := after.Config
@@ -101,17 +61,11 @@ func RequireKeptThreeCopyStream(t testing.TB, before natsgo.StreamConfig, after 
 	}
 }
 
-// StreamDrift is one difference between a deployed stream and the stream a start compiles in, and
-// the change that makes a DeployedThreeCopyStream hold it.
 type StreamDrift struct {
 	Name   string
 	Change func(*natsgo.StreamConfig)
 }
 
-// StreamDrifts are the three drifts a shared listener's start must correct: a subject the stream
-// lacks, an age and a duplicate window of one minute, and no duplicate window at all.
-// Only the listener's start tests (cmd/listener/stream_replicas_test.go) range over this table.
-// Each call returns a new slice, so changing one entry changes no other caller's run.
 func StreamDrifts() []StreamDrift {
 	return []StreamDrift{
 		{"a changed subject list", func(c *natsgo.StreamConfig) { c.Subjects = c.Subjects[:len(c.Subjects)-1] }},
@@ -120,15 +74,6 @@ func StreamDrifts() []StreamDrift {
 	}
 }
 
-// RequireFirstStartAtOneCopyAndNoSecondWrite runs start twice against the single NATS server at
-// url and fails the test unless the first start creates each stream in streams, each at one copy,
-// and the second start writes nothing to JetStream's API. start runs one whole start and returns
-// when that start has done its work. The watch of the API opens before the first start, so a write
-// of either start is seen.
-//
-// The listener's default-settings start test (cmd/listener/stream_replicas_test.go) calls it
-// with the streams that start opens. A second start that creates, updates or deletes anything
-// writes a stream it should leave as it is.
 func RequireFirstStartAtOneCopyAndNoSecondWrite(t testing.TB, url string, streams []string, start func()) {
 	t.Helper()
 	writes := testnats.WatchStreamWrites(t, url)
@@ -163,24 +108,13 @@ func RequireFirstStartAtOneCopyAndNoSecondWrite(t testing.TB, url string, stream
 	}
 }
 
-// FillSubject is the subject below which FillStream publishes, one the stream captures.
 const FillSubject = "notifications.github.fill"
 
-// FillStream fills the stream client owns until it holds too much to store one more message of one
-// byte (testnats.FillStream), on subjects below FillSubject. The test must start the client on a
-// stream whose byte limit is small (bus.WithStreamMaxBytes): a stream with none fails the test.
-// The stream then refuses every message no smaller than a one-byte fill message, any envelope
-// among them.
 func FillStream(t *testing.T, client *bus.Client) {
 	t.Helper()
 	testnats.FillStream(t, client.JS(), bus.Stream, FillSubject)
 }
 
-// Close closes client, as a test's cleanup does once the test is over, or as a test does to end
-// what runs on the client's connection the way a lost connection would. bus.Client.Close stops the
-// client, closes its connection and returns once its stream keeper has ended (awaitKeeper), which
-// it waits for on no context, so the call runs through the shared wait: a keeper that never ends
-// fails the test naming the close rather than hanging the binary to its timeout.
 func Close(t testing.TB, client *bus.Client) {
 	t.Helper()
 	testwait.Returns(t, "the NATS client to close and its stream keeper to end", client.Close)

@@ -13,19 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A pod the release deletes leaves no standing hold behind: the idle pass, which ends a pod's
-// hold streaks when it finds the pod gone, is held while the release's mark stands, so without the
-// release's own end of them the state would name a hold of the deleted pod until the next boot
-// (store.StandingPodHoldsTx, the state's `podHold`).
 func TestAProjectReleaseEndsTheHoldOfThePodItDeletes(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	st := outboxTreeStore(t, isolatedOutboxPool(t))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordPodHold(ctx, store.PodHold{Project: "legion", Issue: "LEGION-208", Reason: "turn", At: time.Now()}); err != nil {
@@ -48,7 +43,9 @@ func TestAProjectReleaseEndsTheHoldOfThePodItDeletes(t *testing.T) {
 	if !slices.Equal(deleted, []string{"LEGION-208"}) {
 		t.Fatalf("the release deleted the pods of %v, want LEGION-208's", deleted)
 	}
-	if holding, err := st.OpenPodHold(ctx, "legion", "LEGION-208"); err != nil || holding {
+	var holding bool
+	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from pod_holds where project = 'legion' and issue = 'LEGION-208' and not ended)`).
+		Scan(&holding); err != nil || holding {
 		t.Fatalf("a hold streak of the deleted pod of LEGION-208 runs = %t, %v; want none", holding, err)
 	}
 }

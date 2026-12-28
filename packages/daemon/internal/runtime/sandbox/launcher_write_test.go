@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A request whose context ends once the launcher holds the whole frame leaves the launcher's
-// connection open: the frame is the launcher's, and the request that follows reaches the same
-// launcher. The daemon's end of the connection ends the Start request's context the moment its
-// write of the Start has returned, before WriteFrame returns to writeFrame, which is the narrowest
-// window there is between delivery and the request's end. An end of the context there used to close
-// the connection (context.AfterFunc(ctx, conn.Close)), so the Stop of what an unanswered Start may
-// have begun found no launcher; the end now moves the write deadline, which a delivered write
-// ignores.
 func TestARequestWhoseContextEndsOnceItsFrameIsDeliveredKeepsTheConnection(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -63,12 +55,6 @@ func TestARequestWhoseContextEndsOnceItsFrameIsDeliveredKeepsTheConnection(t *te
 	}
 }
 
-// A request whose context is cancelled, with no deadline, while the launcher takes none of its frame
-// ends with that cancel at once: writeFrame moves the write's deadline to the present, so the write
-// is cut there rather than held to apiTimeout, and the error is the context's end, which a caller
-// telling its own bound from another reads (requestSession). Without the move, the write runs to
-// apiTimeout and ends with the same error, 30 s late, so the test bounds the request's time well
-// below it.
 func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
@@ -76,7 +62,6 @@ func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) 
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-	// The launcher reports its state and then reads nothing.
 	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +79,6 @@ func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) 
 	}
 }
 
-// endsAfterWrite is a connection whose Write runs after once the write has returned.
 type endsAfterWrite struct {
 	net.Conn
 	after func()

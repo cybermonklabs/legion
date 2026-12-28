@@ -6,10 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// testSigningKey is the one-key set the package's people stores seal under.
 func testSigningKey() auth.SigningKeys { return auth.SingleSigningKey("signing-key") }
 
-// signingKeys is auth.ParseSigningKeys for a setting the test knows is valid.
 func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys(setting)
@@ -19,8 +17,6 @@ func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 	return keys
 }
 
-// Each seal draws a fresh nonce: the same token sealed twice for one person stores two values. A
-// repeated GCM nonce under one key reveals the XOR of the two tokens and the authentication key.
 func TestRefreshTokenSealDrawsAFreshNonce(t *testing.T) {
 	t.Parallel()
 	seal := newRefreshTokenSeal(testSigningKey())
@@ -29,9 +25,6 @@ func TestRefreshTokenSealDrawsAFreshNonce(t *testing.T) {
 	}
 }
 
-// A value a released Dispatch stored still opens: every stored row depends on the v1 format (the
-// HKDF derivation, its info and salt, the cipher, the nonce layout and base64url without padding).
-// It opens under its key alone and under a set that holds its key second, as after a rotation.
 func TestRefreshTokenSealOpensAStoredV1Value(t *testing.T) {
 	t.Parallel()
 	for _, keys := range []auth.SigningKeys{testSigningKey(), signingKeys(t, "rotated-signing-key signing-key")} {
@@ -42,8 +35,6 @@ func TestRefreshTokenSealOpensAStoredV1Value(t *testing.T) {
 	}
 }
 
-// During a rotation the processes hold "K1 K0" and "K0 K1": a seal either one makes opens under
-// both, and under the set before the rotation began ("K0") only when K0 sealed it.
 func TestRefreshTokenSealOpensASealMadeUnderEitherKey(t *testing.T) {
 	t.Parallel()
 	for _, sealer := range []string{"K0", "K1 K0", "K0 K1"} {
@@ -60,7 +51,6 @@ func TestRefreshTokenSealOpensASealMadeUnderEitherKey(t *testing.T) {
 	}
 }
 
-// A seal under a key the set does not hold, or for another person, opens under no key.
 func TestRefreshTokenSealRefusesAValueSealedUnderNoKeyOfTheSet(t *testing.T) {
 	t.Parallel()
 	sealed := newRefreshTokenSeal(signingKeys(t, "K2")).seal("alice@d.example", "refresh")

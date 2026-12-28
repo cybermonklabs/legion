@@ -1,5 +1,3 @@
-// Package deliverypromise checks that each kind of trace the delivery-promise model in
-// tests/models/delivery-promise emits decodes through modelreplay's ITF reader.
 package deliverypromise
 
 import (
@@ -10,16 +8,8 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// model is the delivery-promise model. Each trace module in it starts from one profile, takes a
-// "stutter" step only once a settled session holds a message with the module's outcome, and
-// stutters from then on up to the step bound, so the longest sampled trace, the one Quint
-// writes, is one that reached the outcome.
 const model = "tests/models/delivery-promise/delivery_promise.qnt"
 
-// outcomes names each trace module of the model, the profile it starts from, the outcome its
-// trace ends in and the actions it takes, in this order, before it stops: a delivered message,
-// each kind of explicit gap, and delivery after an owner's restart and restore, including the
-// forced restart after the restore rolls back a fence or the owner key and stops the owner.
 var outcomes = []struct {
 	module, profile, outcome string
 	takes                    []string
@@ -97,8 +87,6 @@ func profileOf(state modelreplay.State) (string, error) {
 	return profile, nil
 }
 
-// hasOutcome reports whether the state's fate map gives some session's message the outcome,
-// and checks that each entry names a session and the source position of a published message.
 func hasOutcome(state modelreplay.State, outcome string) (bool, error) {
 	fate, ok := state.Vars["fate"].(modelreplay.Map)
 	if !ok {

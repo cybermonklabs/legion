@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// Log the first three read errors and summarize further failures as a total.
 func TestReadErrorsLogsTheFirstAndATotalPastThem(t *testing.T) {
 	const limit = 3
 	for _, failures := range []int{1, limit, limit + 2} {

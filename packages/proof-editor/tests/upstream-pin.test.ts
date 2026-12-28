@@ -1,8 +1,3 @@
-/**
- * Exercise fixes in the installed `library` pin and check that the committed archive's export
- * entries point to packaged declarations and runtime modules.
- */
-
 import { beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -29,15 +24,11 @@ import { viewDouble } from "./view-double";
 
 const packageDir = join(import.meta.dir, "..");
 
-// This package's own manifest, written in this tree.
 const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
   dependencies: Record<string, string>;
 };
-/** The committed archive: what `dependencies["proof-sdk-upstream"]` names, `file:./<name>`. */
 const tarball = join(packageDir, manifest.dependencies["proof-sdk-upstream"].replace(/^file:/, ""));
 
-// Reserved at this call, which registers the `beforeAll` that makes the directory before the one
-// below extracts into it.
 const extracted = temporaryDirectory("proof-sdk-pin");
 const packed = join(extracted, "package");
 
@@ -49,8 +40,6 @@ beforeAll(() => {
 });
 
 test("the pinned dependency renders every proof mark with its data attributes only", async () => {
-  // Upstream's attribute slices default to `{ id: {}, by: {} }` and each mark's toDOM spreads
-  // them onto the span, which renders id="[object Object]" beside the real data-id.
   const { schema } = await createHeadlessProof();
   const samples: Array<[string, Record<string, string>, Record<string, string>]> = [
     [
@@ -88,15 +77,10 @@ test("the pinned dependency renders every proof mark with its data attributes on
 });
 
 test("the pinned dependency redraws a replacement revised on a viewer's page", async () => {
-  // A viewer who cannot edit receives marks with `hydrateAnchors: false`, which never touches
-  // the document. The replace-insert widget must still show the revised replacement, which it
-  // does only when its key changes with the replacement.
   const { schema } = await createHeadlessProof();
   const suggestion = schema.marks.proofSuggestion;
   if (suggestion === undefined) throw new Error("the editor schema has no proofSuggestion mark");
   await withDomWindow(async (window) => {
-    // `$prose` hands the ProseMirror plugin back once its Milkdown wrapper has run; the marks
-    // factory ignores its context, so one that answers `$prose`'s wait and update is enough.
     const proseContext = {
       update: (_slice: unknown, updater: (plugins: unknown[]) => unknown[]) => void updater([]),
       wait: async () => undefined,
@@ -115,7 +99,6 @@ test("the pinned dependency redraws a replacement revised on a viewer's page", a
     const view = new EditorView(mount as unknown as HTMLElement, {
       state: EditorState.create({ doc, plugins: [marksPlugin.plugin()], schema }),
     });
-    // Older than the marks plugin's 2 s glow window, so its class does not force a redraw.
     const createdAt = new Date(Date.now() - 60_000).toISOString();
     const replacement = (content: string): Record<string, StoredMark> => ({
       "replace-1": {
@@ -136,7 +119,6 @@ test("the pinned dependency redraws a replacement revised on a viewer's page", a
   });
 });
 
-/** A view double whose state holds the marks plugin's metadata, which its actions read. */
 function headlessMarksView(doc: ProseMirrorNode, metadata: Record<string, StoredMark>): EditorView {
   const plugin = new Plugin({
     key: marksPluginKey,

@@ -22,10 +22,6 @@ const (
 	planLists = "- The first check passes (the gate on v46).\n- The errors are read last.\n"
 )
 
-// A quote-anchored edit - a replace's find, a delete's find, an insert's anchor - whose quote has
-// one match inside one block applies to that match, whatever matches it also has across two or
-// more blocks: no edit can take those, so they count toward neither the quote's matches nor its
-// ambiguity.
 func TestAQuoteWithOneMatchInsideABlockAppliesWhateverSpansItAlsoHas(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -72,8 +68,6 @@ func TestAQuoteWithOneMatchInsideABlockAppliesWhateverSpansItAlsoHas(t *testing.
 	}
 }
 
-// A quote whose only matches run across blocks is refused as spanning blocks: at
-// version 51 neither `v46). The` nor `v46). The errors` is inside one block.
 // If this test fails because it is brittle, delete it.
 func TestAQuoteWhoseOnlyMatchesSpanBlocksIsRefusedAsSpanningThem(t *testing.T) {
 	t.Parallel()
@@ -101,11 +95,6 @@ func TestAQuoteWhoseOnlyMatchesSpanBlocksIsRefusedAsSpanningThem(t *testing.T) {
 	}
 }
 
-// A quote with two or more matches inside blocks is refused TARGET_AMBIGUOUS naming those
-// matches alone, and the count the refusal says is theirs: the control, `(the gate on v46).`, is
-// inside three blocks of each version; `v46). The` with a second paragraph holding it is inside
-// two, besides the list's join; and an occurrence counts the matches inside blocks, so the
-// paragraph's match is occurrence 0 and there is no occurrence 1.
 // If this test fails because it is brittle, delete it.
 func TestAQuoteWithSeveralMatchesInsideBlocksNamesThoseAlone(t *testing.T) {
 	t.Parallel()

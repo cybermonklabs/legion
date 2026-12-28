@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// jsonLogger is a JSON logger over a buffer, the shape of the one the listener hands a watcher, and
-// a reader that decodes its records back, so a test asserts a line's fields rather than its
-// rendering. Nothing reaches it through slog.Default(): a line the watcher writes anywhere but its
-// own logger is missing here.
 func jsonLogger(t *testing.T) (*slog.Logger, func() []map[string]any) {
 	t.Helper()
 	logs := &lockedBuffer{}
@@ -41,7 +37,6 @@ func jsonLogger(t *testing.T) (*slog.Logger, func() []map[string]any) {
 
 type lockedBuffer = logtest.Buffer
 
-// record returns the one record whose msg is msg, failing when there is none or more than one.
 func record(t *testing.T, records []map[string]any, msg string) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -56,11 +51,6 @@ func record(t *testing.T, records []map[string]any, msg string) map[string]any {
 	return found[0]
 }
 
-// A cache's warm-up says what it cost and how it ended: an interest bucket can carry tens of
-// thousands of delete markers behind a few live keys, every warm-up streams them all, and the
-// restart's log has to say where that time went. The two counts are disjoint, like
-// the role restore line's: entries are the live keys the scan delivered, delete_markers what it
-// streamed past to find them.
 func TestAWarmUpLogsWhatItStreamedAndThatItCompleted(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -109,13 +99,7 @@ func TestAWarmUpLogsWhatItStreamedAndThatItCompleted(t *testing.T) {
 	}
 }
 
-// A warm-up whose initial scan timed out says so, at WARN, and is not the watcher's error: the
-// watcher is still running, so Err() stays nil and nothing - not the listener's self-health
-// rebuild, not /healthz - reads it as dead. The jetstream watcher
-// has no idle bound of its own, so the watcher's idle wait ends a scan that delivers nothing for
-// kvwatch.ScanIdleTimeout (stallsAfter stalls one; the test fires the wait on the injected clock).
-// The read is incomplete, so it completes nothing and the copy is not served; the watcher reads the
-// bucket again itself after its re-read delay, and that read's warm-up line says it completed.
+// If this test fails because it is brittle, delete it.
 func TestATimedOutWarmUpSaysSoAndIsReadAgainByTheWatcher(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -155,7 +139,6 @@ func TestATimedOutWarmUpSaysSoAndIsReadAgainByTheWatcher(t *testing.T) {
 	if err := w.Servable(); !errors.Is(err, kvwatch.ErrRefilling) || len(into.completions()) != 0 {
 		t.Fatalf("after the timed-out warm-up: Servable %v, %d reads completed; want %v and none", err, len(into.completions()), kvwatch.ErrRefilling)
 	}
-	// The watcher is live: a key written after the timeout still reaches the cache.
 	if _, err := kv.Put("after-the-timeout", []byte("1")); err != nil {
 		t.Fatalf("put after-the-timeout: %v", err)
 	}

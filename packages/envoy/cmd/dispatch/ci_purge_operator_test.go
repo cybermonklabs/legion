@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/testnatscallout"
 )
 
-// The accounts and platform tokens of the hub these tests run: the operator and Dispatch as a
-// deployment's BROKER_NATS_SERVICES lists them, and an account no entry lists. The auth service
-// names a connection it admits by its entry (config.NATSService.Name), and the server keeps that
-// name as the connection's user, which every JetStream API audit names.
 const (
 	purgeOperatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 	purgeOperatorUser    = "operator/" + purgeOperatorAccount
@@ -37,12 +33,19 @@ const (
 	purgeDispatchToken   = "dispatch-platform-token"
 	purgeUnlistedToken   = "unlisted-platform-token"
 	purgeUnknownToken    = "a-token-no-issuer-signed"
-	purgeCheckRun        = "notifications.github.o.r.ci.check_run.completed"
+	purgeCopySubject     = "envoy.ci.copies.o.r.check_run.completed"
+	purgeNotification    = "notifications.github.o.r.pr.updated"
+	purgeCopyStream      = "ENVOY_CI_COPIES"
+	purgeCopySubjects    = "envoy.ci.copies.>"
+	purgeCopyDurable     = "dispatch-ci"
+	purgeCopyInfo        = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
+	purgeCopyConsumer    = "$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci"
+	purgeCopyGet         = "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"
+	purgeCopyRequest     = "$JS.API.STREAM.PURGE.ENVOY_CI_COPIES"
+	purgeNotificationAPI = "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"
 	purgeConnectionName  = "envoy-dispatch-ci-purge"
 )
 
-// verifyPurgeToken is the broker's verifier in the test's place: each token of the three accounts
-// names its account, issued now and living 50 minutes, and every other token is refused.
 func verifyPurgeToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	account, known := map[string]string{
 		purgeOperatorToken: purgeOperatorAccount,
@@ -56,11 +59,6 @@ func verifyPurgeToken(_ context.Context, raw string) (string, bool, time.Time, t
 	return account, false, now, now.Add(50 * time.Minute), nil
 }
 
-// purgeHub is a hub whose real auth service (testnatscallout) lists the operator and Dispatch,
-// holding ENVOY_NOTIFICATIONS, dispatch-ci over the check runs, and three check-run copies
-// dispatch-ci has not acknowledged, at sequences 1 to 3; options set the writer hold
-// (testnatscallout.Held). audits receives every JetStream API audit the server publishes after the
-// fixture is made.
 type purgeHub struct {
 	hub    *testnatscallout.Hub
 	admin  *nats.Conn
@@ -81,11 +79,13 @@ func startPurgeHub(t *testing.T, options ...testnatscallout.Option) purgeHub {
 	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "dispatch-ci", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "notifications.github.*.*.ci.check_run.>"}); err != nil {
+	if _, err := js.Publish(purgeNotification, []byte("unrelated notification")); err != nil {
 		t.Fatal(err)
 	}
+	addPurgeCopyStream(t, js, false)
+	addPurgeCopyConsumer(t, js)
 	for range 3 {
-		if _, err := js.Publish(purgeCheckRun, []byte("event")); err != nil {
+		if _, err := js.Publish(purgeCopySubject, []byte("event")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -99,9 +99,6 @@ func startPurgeHub(t *testing.T, options ...testnatscallout.Option) purgeHub {
 	return purgeHub{hub: hub, admin: admin, js: js, audits: audits}
 }
 
-// apiAudit is the part of nats-server's JetStream API audit (server.JSAPIAudit) these tests read:
-// the connection that sent the request, by the user the server knows it as and the name it gave,
-// the request's subject, and the server's answer.
 type apiAudit struct {
 	Client struct {
 		User string `json:"user"`
@@ -125,11 +122,6 @@ func (h purgeHub) nextAudit(t *testing.T) apiAudit {
 	return audit
 }
 
-// commandAudits reads the audits of the command's requests, those of the connection it names
-// (purgeConnectionName), until each of want has been audited, and returns them all. nats-server
-// v2.15.4 audits every JetStream API answer but a stored-message get that found its message
-// (jetstream_api.go, jsMsgGetRequest, "Don't send response through API layer"), so want names no
-// such get.
 func (h purgeHub) commandAudits(t *testing.T, want ...string) []apiAudit {
 	t.Helper()
 	var audits []apiAudit
@@ -143,18 +135,11 @@ func (h purgeHub) commandAudits(t *testing.T, want ...string) []apiAudit {
 	return audits
 }
 
-// purgeSentinel is the request body of the admin's stream info that ends commandAuditsBefore's
-// read, which no other request sends.
 const purgeSentinel = `{"subjects_filter":"ci-purge-test.sentinel"}`
 
-// commandAuditsBefore reads the audits of the command's requests up to a stream info the admin
-// sends now with purgeSentinel, and returns them. The server queues every audit on one queue, in
-// order, so the sentinel's audit arrives after every audit queued before its request; an audit that
-// request overtook is not read, so a test reads the stream's state rather than trust an absent
-// audit.
 func (h purgeHub) commandAuditsBefore(t *testing.T) []apiAudit {
 	t.Helper()
-	if _, err := h.admin.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, []byte(purgeSentinel)); err != nil {
+	if _, err := h.admin.RequestWithContext(testnats.Context(t), purgeCopyInfo, []byte(purgeSentinel)); err != nil {
 		t.Fatal(err)
 	}
 	var audits []apiAudit
@@ -169,40 +154,18 @@ func (h purgeHub) commandAuditsBefore(t *testing.T) []apiAudit {
 	}
 }
 
-// envoy-dispatch ci-purge, run with the operator's platform token under a writer hold, is
-// admitted by the hub's real auth service as the operator and holds the held operator's grant
-// (natsgrant.Operator of held): its stream info, dispatch-ci's info and the purge are each audited
-// under the operator's user; its stored-message gets, which nats-server does not audit, found the
-// two copies dispatch-ci has not acknowledged below --seq 3, since the gap row names them; and the
-// purge removes those two after the command committed their gap row. Each other row is refused
-// without a purge: the operator outside a writer hold holds released's grant, which refuses the
-// stream's stored-message get the command sends before the purge; a token no issuer signed and a
-// token of an account no entry lists are refused by the auth service at the connect; Dispatch's
-// token is admitted with Dispatch's grant, which may not subscribe the operator's inbox prefix, so
-// the command's first request fails with the server's refusal; and the operator whose gap commit
-// Postgres refuses never purges. A refused row writes no gap row, reports no purge and leaves the
-// three copies stored. TestTheOperatorOutsideAWriterHoldIsRefusedTheStreamPurge sends released's
-// operator the purge itself.
-//
-// Breaks it catches: natsgrant.Operator of held without the notification stream's purge or its
-// stored-message get (the held operator row fails with the server's permissions violation);
-// released's grant holding the stored-message get (the released row reaches the purge's refusal
-// instead, and fails on stderr); a connection that presents another credential than
-// --token-file's or another inbox prefix than natsgrant.OperatorInbox (the held operator row is
-// refused); a purge sent before the gap transaction commits (the commit row finds the copies
-// purged).
 func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 	type outcome struct {
 		code       int
-		stderr     string // a part of stderr naming the failure's cause; "" for success
+		stderr     string
 		messages   uint64
 		firstSeq   uint64
-		refusedFor string // the auth service's refusal label the connect must be counted under
+		refusedFor string
 	}
 	for _, row := range []struct {
 		name        string
 		token       string
-		released    bool // the hub sets no writer hold; every other row's hub sets it
+		released    bool
 		refuseGaps  bool
 		wantSuccess bool
 		want        outcome
@@ -210,7 +173,7 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 		{name: "the operator under a writer hold", token: purgeOperatorToken, wantSuccess: true,
 			want: outcome{code: 0, messages: 1, firstSeq: 3}},
 		{name: "the operator outside a writer hold", token: purgeOperatorToken, released: true,
-			want: outcome{code: 1, stderr: `Permissions Violation for Publish to "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"`, messages: 3, firstSeq: 1}},
+			want: outcome{code: 1, stderr: `Permissions Violation for Publish to "` + purgeCopyGet + `"`, messages: 3, firstSeq: 1}},
 		{name: "the operator whose gap commit Postgres refuses", token: purgeOperatorToken, refuseGaps: true,
 			want: outcome{code: 1, stderr: "ci-purge: commit gaps:", messages: 3, firstSeq: 1}},
 		{name: "Dispatch's user", token: purgeDispatchToken,
@@ -227,13 +190,12 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 				options = append(options, testnatscallout.Held())
 			}
 			h := startPurgeHub(t, options...)
-			info, err := h.js.StreamInfo(bus.Stream)
+			info, err := h.js.StreamInfo(purgeCopyStream)
 			if err != nil {
 				t.Fatal(err)
 			}
 			epoch := info.Created.UnixMicro()
 			if row.refuseGaps {
-				// A deferred constraint trigger raises at the commit, after the insert succeeded.
 				_, err := db.Pool.Exec(context.Background(), `create function reject_ci_purge_commit() returns trigger language plpgsql as $$ begin raise exception 'gap commit rejected'; end $$;
 					create constraint trigger reject_ci_purge_commit after insert on ci_event_gaps deferrable initially deferred for each row execute function reject_ci_purge_commit()`)
 				if err != nil {
@@ -281,22 +243,22 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 				t.Fatalf("gap rows (epoch, first, last) %v, want %v", gaps, wantGaps)
 			}
 
-			after, err := h.js.StreamInfo(bus.Stream)
+			after, err := h.js.StreamInfo(purgeCopyStream)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if after.State.Msgs != row.want.messages || after.State.FirstSeq != row.want.firstSeq {
 				t.Fatalf("the stream holds %d messages from sequence %d, want %d from %d", after.State.Msgs, after.State.FirstSeq, row.want.messages, row.want.firstSeq)
 			}
+			h.requireNotification(t)
 
 			if row.wantSuccess {
-				purge := "$JS.API.STREAM.PURGE." + bus.Stream
-				audits := h.commandAudits(t, "$JS.API.STREAM.INFO."+bus.Stream, "$JS.API.CONSUMER.INFO."+bus.Stream+".dispatch-ci", purge)
+				audits := h.commandAudits(t, purgeCopyInfo, purgeCopyConsumer, purgeCopyRequest)
 				for _, audit := range audits {
 					if audit.Client.User != purgeOperatorUser {
 						t.Errorf("the command's %s was sent as %q, want the operator, %q", audit.Subject, audit.Client.User, purgeOperatorUser)
 					}
-					if audit.Subject == purge {
+					if audit.Subject == purgeCopyRequest {
 						var answer struct {
 							Success bool   `json:"success"`
 							Purged  uint64 `json:"purged"`
@@ -309,7 +271,7 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 				return
 			}
 			for _, audit := range h.commandAuditsBefore(t) {
-				if audit.Subject == "$JS.API.STREAM.PURGE."+bus.Stream {
+				if audit.Subject == purgeCopyRequest || audit.Subject == purgeNotificationAPI {
 					t.Errorf("the refused command sent the purge as %q: %s", audit.Client.User, audit.Response)
 				}
 			}
@@ -322,54 +284,49 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 	}
 }
 
-// Dispatch's own user, admitted by the hub's real auth service with natsgrant.Dispatch, is refused
-// the notification stream's purge and dispatch-ci's delete: the server reports a permissions
-// violation naming each subject, and the stream keeps its three copies and dispatch-ci stays.
-// The stream info Dispatch's grant holds is answered on the same connection first, so a refusal
-// below is the grant's and not a connection that reaches nothing.
-//
-// Breaks it catches: natsgrant.Dispatch holding $JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS or
-// $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci (the server answers the request, and
-// the test fails naming it).
 func TestDispatchsUserIsRefusedTheStreamPurgeAndTheCIDurablesDelete(t *testing.T) {
 	h := startPurgeHub(t)
 	conn, violations := connectService(t, h, "Dispatch", purgeDispatchToken)
 	answersStreamInfo(t, conn, "Dispatch")
-	for _, subject := range []string{"$JS.API.STREAM.PURGE." + bus.Stream, "$JS.API.CONSUMER.DELETE." + bus.Stream + ".dispatch-ci"} {
+	for _, subject := range []string{
+		purgeCopyRequest,
+		purgeNotificationAPI,
+		"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
+	} {
 		refusal := refusedRequest(t, conn, violations, subject)
 		if !strings.Contains(refusal.Error(), `Permissions Violation for Publish to "`+subject+`"`) {
 			t.Fatalf("the refusal of %s is %v, which names another subject", subject, refusal)
 		}
 	}
 	h.requireWhole(t)
-	if _, err := h.js.ConsumerInfo(bus.Stream, "dispatch-ci"); err != nil {
+	if _, err := h.js.ConsumerInfo(purgeCopyStream, purgeCopyDurable); err != nil {
 		t.Fatalf("dispatch-ci after Dispatch's refused delete: %v", err)
 	}
 }
 
-// The operator outside a writer hold, admitted by the hub's real auth service with
-// natsgrant.Operator of released, is refused the notification stream's purge: the server reports a
-// permissions violation naming it, and the stream keeps its three copies. The stream info released
-// holds is answered on the same connection first, under the operator's inbox prefix, so the
-// refusal is the grant's.
-//
-// Breaks it catches: released's grant holding $JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS (the server
-// answers the purge, and the test fails naming it).
 func TestTheOperatorOutsideAWriterHoldIsRefusedTheStreamPurge(t *testing.T) {
 	h := startPurgeHub(t)
 	conn, violations := connectService(t, h, "the operator", purgeOperatorToken, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 	answersStreamInfo(t, conn, "the operator")
-	purge := "$JS.API.STREAM.PURGE." + bus.Stream
-	refusal := refusedRequest(t, conn, violations, purge)
-	if !strings.Contains(refusal.Error(), `Permissions Violation for Publish to "`+purge+`"`) {
-		t.Fatalf("the refusal of %s is %v, which names another subject", purge, refusal)
+	refusal := refusedRequest(t, conn, violations, purgeCopyRequest)
+	if !strings.Contains(refusal.Error(), `Permissions Violation for Publish to "`+purgeCopyRequest+`"`) {
+		t.Fatalf("the refusal of %s is %v, which names another subject", purgeCopyRequest, refusal)
 	}
 	h.requireWhole(t)
 }
 
-// connectService connects to h as the service whose platform token is token, through the auth
-// service, with options after its own, and returns the connection with the permissions violations
-// the server reports on it.
+func TestTheOperatorUnderAWriterHoldCannotPurgeNotifications(t *testing.T) {
+	h := startPurgeHub(t, testnatscallout.Held())
+	conn, violations := connectService(t, h, "the operator", purgeOperatorToken, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+	answersStreamInfo(t, conn, "the operator")
+	refusal := refusedRequest(t, conn, violations, purgeNotificationAPI)
+	if !strings.Contains(refusal.Error(), `Permissions Violation for Publish to "`+purgeNotificationAPI+`"`) {
+		t.Fatalf("the refusal of %s is %v, which names another subject", purgeNotificationAPI, refusal)
+	}
+	h.requireNotification(t)
+}
+
 func connectService(t *testing.T, h purgeHub, who, token string, options ...nats.Option) (*nats.Conn, <-chan error) {
 	t.Helper()
 	violations := make(chan error, 8)
@@ -388,10 +345,9 @@ func connectService(t *testing.T, h purgeHub, who, token string, options ...nats
 	return conn, violations
 }
 
-// answersStreamInfo requires the notification stream's info answered on conn, who's connection.
 func answersStreamInfo(t *testing.T, conn *nats.Conn, who string) {
 	t.Helper()
-	info, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	info, err := conn.RequestWithContext(testnats.Context(t), purgeCopyInfo, nil)
 	if err != nil {
 		t.Fatalf("%s's stream info: %v", who, err)
 	}
@@ -400,15 +356,14 @@ func answersStreamInfo(t *testing.T, conn *nats.Conn, who string) {
 			Name string `json:"name"`
 		} `json:"config"`
 	}
-	if err := json.Unmarshal(info.Data, &answered); err != nil || answered.Config.Name != bus.Stream {
-		t.Fatalf("%s's stream info answered %s (%v), want %s's info", who, info.Data, err, bus.Stream)
+	if err := json.Unmarshal(info.Data, &answered); err != nil || answered.Config.Name != purgeCopyStream {
+		t.Fatalf("%s's stream info answered %s (%v), want %s's info", who, info.Data, err, purgeCopyStream)
 	}
 }
 
-// requireWhole requires the stream to hold its three copies from sequence 1.
 func (h purgeHub) requireWhole(t *testing.T) {
 	t.Helper()
-	after, err := h.js.StreamInfo(bus.Stream)
+	after, err := h.js.StreamInfo(purgeCopyStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,10 +372,14 @@ func (h purgeHub) requireWhole(t *testing.T) {
 	}
 }
 
-// refusedRequest sends subject an empty request on conn and returns the permissions violation the
-// server reports for it, failing t when the server answers the request instead. A request the
-// grant refuses draws the violation and no answer, so the request is cut short once the violation
-// arrives.
+func (h purgeHub) requireNotification(t *testing.T) {
+	t.Helper()
+	message, err := h.js.GetMsg(bus.Stream, 1)
+	if err != nil || message.Subject != purgeNotification || string(message.Data) != "unrelated notification" {
+		t.Fatalf("notification sequence 1 must survive: %v, err=%v", message, err)
+	}
+}
+
 func refusedRequest(t *testing.T, conn *nats.Conn, violations <-chan error, subject string) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))

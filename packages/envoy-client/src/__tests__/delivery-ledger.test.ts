@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import {
@@ -131,6 +132,7 @@ describe("the frames a session was shown", () => {
     expect(ledger.delivered({ event_id: "evt-2" })).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("past the ledger's limit forget the oldest first", async () => {
     for (let index = 0; index < DELIVERY_LEDGER_LIMIT + 1; index += 1) {
       clock.now = T0 + index;
@@ -166,7 +168,7 @@ describe("the frames a session was shown", () => {
     };
 
     const earlier = ledger.recordDelivered({ event_id: "evt-first" });
-    await writing.promise;
+    await settled("first delivery-ledger write to start", writing.promise);
     const queued = ledger.recordDeliveredFor(SESSION, { event_id: "evt-left-in-the-queue" });
     host.writeSession = "ses-other";
     landing.resolve();
