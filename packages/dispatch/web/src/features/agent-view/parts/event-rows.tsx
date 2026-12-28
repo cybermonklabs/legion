@@ -12,7 +12,7 @@ import {
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { ReferenceHostIs } from "../../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../../refs/task-comments";
-import { BackgroundResult } from "../BackgroundResult";
+import { BackgroundResult, heldBackgroundResult } from "../BackgroundResult";
 import {
   AGENT_EVENT_PART,
   AGENT_IMAGES_PART,
@@ -258,6 +258,9 @@ const EVENT_ROWS: Readonly<
 };
 
 export function heldEvent(data: AgentEventData, width: number | null): Held {
+  if (data.kind === "notice" && data.backgroundJobs !== undefined) {
+    return heldBackgroundResult(data.backgroundJobs, width);
+  }
   return EVENT_ROWS[data.kind].held(data, eventWords(data), width);
 }
 
