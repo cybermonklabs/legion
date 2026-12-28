@@ -66,6 +66,10 @@ A lint rule in `biome.json` holds that.
 - A role that the host was told is lost counts as one that it does not want, until it asks again.
   Else a claim from before the loss, a new connection or new rights would give the session a role that its host knows as lost.
 
+- A release that goes again, and one for an epoch that a late claim brings, has the mode of the host's last word on the role.
+  Else a role that the host handed back would be free for every session at once, or one that it released would be kept for this session.
+  A role that the rights refuse goes by `release` whatever the host said, since a hand-back would keep it for a session that may not have it.
+
 - A claim can reach the service a little more than 10 minutes after it was sent, since a connection of the service lives that long at most.
   Heartbeats are 90 seconds apart, so the session looks for 12 minutes, at each heartbeat, for a lease that it does not know of, and keeps or releases it.
   After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
