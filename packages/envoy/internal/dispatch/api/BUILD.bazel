@@ -558,33 +558,6 @@ _API_PART_TAGS = ["resources:memory:2500"]
 
 # keep
 go_test_part(
-    name = "api_measurements_test",
-    size = "small",
-    timeout = "short",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 60,
-    env_inherit = [
-        "DISPATCH_BENCH_DATABASE_URL",
-        "DISPATCH_READS_ANALYZED",
-        "DISPATCH_READS_QUERY_SALT",
-    ],
-    services = [],
-    shared = True,
-    tags = _API_PART_TAGS + [
-        "ci-excluded",
-        "manual",
-        "no-test-services",
-        "requires-network",
-    ],
-)
-
-# keep
-go_test_part(
     name = "api_access_plan_test",
     size = "medium",
     timeout = "moderate",
@@ -853,6 +826,33 @@ go_test_part(
         ),
     ]
 ]
+
+# keep
+go_test_part(
+    name = "api_measurements_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    env_inherit = [
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_READS_ANALYZED",
+        "DISPATCH_READS_QUERY_SALT",
+    ],
+    services = [],
+    shared = True,
+    tags = _API_PART_TAGS + [
+        "ci-excluded",
+        "manual",
+        "no-test-services",
+        "requires-network",
+    ],
+)
 
 # keep
 go_test_part(
