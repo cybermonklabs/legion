@@ -47,14 +47,14 @@ const REASON_WORDS: Record<
   (repo: string | undefined) => string
 > = {
   commit_not_found: (repo = "the repository") =>
-    `GitHub says ${repo} does not have a commit that the answer compares, or it is not pushed yet.`,
+    `GitHub says ${repo} has no pull request or branch that the answer rests on.`,
   comparison_budget_spent: () => "Dispatch's hourly share of GitHub comparisons is spent.",
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
   not_merged: () => "Dispatch knows of no merge into a default branch.",
   not_recorded: () => "No event, write or history fill has recorded a fact it rests on.",
   pull_request_or_branch_not_found: (repo = "the repository") =>
-    `GitHub says ${repo} has no pull request or branch that the answer rests on.`,
+    `GitHub says ${repo} does not have a commit that the answer compares, or it is not pushed yet.`,
   read_failed: (repo) =>
     repo === undefined
       ? "A read Dispatch made did not answer."

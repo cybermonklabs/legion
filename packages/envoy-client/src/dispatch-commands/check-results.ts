@@ -42,9 +42,9 @@ const COMPARISON_REASONS: Readonly<
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES,
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
   pull_request_or_branch_not_found: (repo = "the repository") =>
-    `GitHub says ${repo} has no pull request or branch that the answer rests on`,
-  commit_not_found: (repo = "the repository") =>
     `GitHub says ${repo} does not have a commit that the answer compares, or it is not pushed yet`,
+  commit_not_found: (repo = "the repository") =>
+    `GitHub says ${repo} has no pull request or branch that the answer rests on`,
   read_failed: (repo) =>
     repo === undefined
       ? "a read Dispatch made did not answer"
