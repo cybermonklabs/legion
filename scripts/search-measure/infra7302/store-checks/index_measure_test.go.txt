@@ -1,0 +1,62 @@
+//go:build twobuild
+
+package main
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestMeasureStoreChecksWordIndexAcrossARollback(t *testing.T) {
+	base := openMeasureBase(t)
+	current := twoBuildCurrentBeside(t, base)
+	builds := twoBuildsOn(t, base, current, soloDatabase(t, base.executable()))
+	emit := func(phase, commit string, lines []string, ended bool) {
+		t.Helper()
+		emitMeasurement(t, "INDEX_SWAP_MEASUREMENT", map[string]any{
+			"phase": phase, "base_build": base.commit, "head_build": current.stamp,
+			"healthz_commit": commit, "indexes": readSearchItemsIndexes(t, builds.database),
+			"index_lines": lines, "head_builder_ended": ended,
+		})
+	}
+	seeding := builds.startPrevious(t, map[string]string{"PGAPPNAME": "store checks base seed"})
+	seeding.createProject(t, "SWAPIX", "Rows the word index holds")
+	seeding.createIssueIn(t, "SWAPIX", "Swap ledger aurora", "- The swap ledger holds tidewater rows.\n")
+	testwait.Until(t, "the base to finish the fixture's search queue", func() (withOutput[string], bool) {
+		var queued, held int64
+		if err := builds.database.Pool.QueryRow(testwait.Context(t), `select
+			(select count(*) from search_items_queue),
+			(select count(*) from search_items where project_key = 'SWAPIX')`).Scan(&queued, &held); err != nil {
+			t.Fatalf("could not reach the seeded base phase: %v", err)
+		}
+		return readWith(fmt.Sprintf("queued %d, held %d", queued, held), seeding.Output), queued == 0 && held > 0
+	})
+	seedCommit := defectsServerCommit(t, seeding)
+	seedLines := outputLinesHolding(seeding.Output, "search index")
+	stop(t, seeding)
+	emit("base-database", seedCommit, seedLines, false)
+
+	options := builds.options(map[string]string{"PGAPPNAME": "store checks head boot"})
+	options.WebDist = lanePage(t)
+	head := builds.executable.start(t, builds.databaseURL(t), options)
+	waitTwoBuildReady(t, head)
+	testwait.Until(t, "the head's boot builder to return, even where a control leaves the wrong definition", func() (withOutput[[]string], bool) {
+		lines := outputLinesHolding(head.Output, searchIndexesBeforeServingLine)
+		return readWith(lines, head.Output), len(lines) == 1
+	})
+	awaitNoIndexBuild(t, "the head's boot builder to release its session", builds.database, head.Output, 0)
+	headCommit := defectsServerCommit(t, head)
+	headLines := outputLinesHolding(head.Output, "search index")
+	stop(t, head)
+	emit("after-head-boot", headCommit, headLines, true)
+
+	rollback := builds.startPrevious(t, map[string]string{"PGAPPNAME": "store checks base rollback"})
+	awaitNoIndexBuild(t, "the rollback boot to leave no index build running", builds.database, rollback.Output, 5*time.Second)
+	rollbackCommit := defectsServerCommit(t, rollback)
+	rollbackLines := outputLinesHolding(rollback.Output, "search index")
+	stop(t, rollback)
+	emit("after-base-boot", rollbackCommit, rollbackLines, false)
+}

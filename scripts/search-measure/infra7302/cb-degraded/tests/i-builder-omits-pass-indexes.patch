@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/store/search_indexes.go
++++ b/packages/envoy/internal/dispatch/store/search_indexes.go
+@@ -170,7 +170,7 @@
+ // BuildSearchIndexes returns completed builds and swaps in build order, including those completed
+ // before an error. Unchanged indexes and leftover-only cleanup have no result.
+ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResult, error) {
+-	return s.buildSearchIndexes(ctx, searchIndexes)
++	return s.buildSearchIndexes(ctx, searchIndexesOfThePresent)
+ }
+ 
+ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held error) (*pgxpool.Conn, error) {
+@@ -604,7 +604,7 @@
+ 	if err != nil {
+ 		return false, err
+ 	}
+-	for _, index := range ranking.needs(searchIndexes) {
++	for _, index := range ranking.needs(searchIndexesOfThePresent) {
+ 		catalog, err := searchIndexCatalogOn(ctx, s.Pool, index)
+ 		if err != nil || !catalog.settled() {
+ 			return false, err

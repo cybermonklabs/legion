@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_before_arms.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_before_arms.go
+@@ -149,7 +149,7 @@
+     join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
+     join issues i on i.key = m.issue_key, q
+    where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
+-     and `+searchJoinedReadable("i.project_key")+searchMeaningPostLabel(scope)+`
++     and `+`true
+      and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
+ 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
+ 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
