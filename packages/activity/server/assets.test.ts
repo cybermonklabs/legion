@@ -4,6 +4,7 @@ import { brotliCompressSync } from "node:zlib";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { serveAssets } from "./assets";
+import { preloadScript } from "./preload";
 
 // A busy shared disk must not set the time of a row that creates files.
 const directory = temporaryDirectories("activity-assets", {
@@ -77,44 +78,46 @@ test("serves the plain file of an asset that the build did not compress", async 
   expect(await response.text()).toBe("wOF2");
 });
 
-// A page's first read waits until the bundle has loaded and run, which on a phone takes more than a
-// second. The page's HTML answer names that read in a preload header, so the browser sends it at
-// once. An address the server cannot read as the page will reads it gets no header, as a preload
-// the page does not use costs the server a second read.
-test.each([
-  {
-    address: "/experiment?experiment=linux-exp-vlx-x86-02&hours=168",
-    link: "</api/experiment?hours=168&experiment=linux-exp-vlx-x86-02>; rel=preload; as=fetch; crossorigin",
-  },
-  {
-    address: "/experiment?hours=24",
-    link: "</api/experiment/list?hours=24&scope=all>; rel=preload; as=fetch; crossorigin",
-  },
-  {
-    address: "/timeline?experiment=linux-exp-vlx-x86-02&hours=24",
-    link: "</api/timeline?hours=24&experiment=linux-exp-vlx-x86-02>; rel=preload; as=fetch; crossorigin",
-  },
-  {
-    address: "/timeline?root=DEMO-3&from=2025-01-01T00:00:00Z&to=2025-01-02T00:00:00Z",
-    link: "</api/timeline?from=2025-01-01T00%3A00%3A00.000Z&to=2025-01-02T00%3A00%3A00.000Z&root=DEMO-3>; rel=preload; as=fetch; crossorigin",
-  },
-  { address: "/", link: "</api/overview?hours=24&scope=all>; rel=preload; as=fetch; crossorigin" },
-  // The Experiment page rounds a window of UTC bounds to whole hours before it reads.
-  {
-    address: "/experiment?experiment=a&from=2025-01-01T00:30:00Z&to=2025-01-02T00:00:00Z",
-    link: null,
-  },
-  // A page parameter changes the read; only the page knows how.
-  { address: "/?scope=all&since=2026-12-23T09:00:00.000Z", link: null },
-  { address: "/pulls?scope=all", link: null },
-  { address: "/timeline?hours=12", link: null },
-  { address: "/timeline?hours=24&hours=168", link: null },
-])("the page at $address preloads $link", async ({ address, link }) => {
+// Which read each address starts, and that the page takes it, is web/src/preload.test.tsx's part.
+// Here: where the script goes, and that an address with no read gets the file as built.
+const page = `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><link rel="stylesheet" href="/assets/index-1.css"></head><body><div id="root"></div></body></html>`;
+
+// Fails if the script lands after the stylesheet (it would wait for it), twice, or with a type
+// other than HTML.
+test("an address with a first read gets one script first in the head, before the stylesheet", async () => {
   const root = await directory();
-  await Bun.write(join(root, "site/index.html"), "<!doctype html><title>Activity</title>");
+  await Bun.write(join(root, "site/index.html"), page);
   const get = serveAssets(join(root, "site"));
-  const url = new URL(address, "http://activity.test");
+  const url = new URL("/timeline?experiment=linux-exp-vlx-x86-02&hours=24", "http://activity.test");
   const response = await get(url.pathname, new Request(url));
   expect(response.status).toBe(200);
-  expect(response.headers.get("link")).toBe(link);
+  expect(response.headers.get("content-type")).toMatch(/^text\/html/);
+  expect(response.headers.get("cache-control")).toBe("no-cache");
+  const html = await response.text();
+  expect(html.split("<script>").length - 1).toBe(1);
+  expect(html.indexOf("<head>")).toBeLessThan(html.indexOf("<script>"));
+  expect(html.indexOf("</script>")).toBeLessThan(html.indexOf("<meta"));
+  expect(html.replace(/<script>.*?<\/script>/, "")).toBe(page);
+});
+
+// Fails if an address the page reads in its own way, or a request with no URL, gets a script.
+test.each([
+  "/?scope=all&since=2026-12-23T09:00:00.000Z",
+  "/pulls?scope=all",
+  "/timeline?hours=12",
+  "/timeline?hours=24&hours=168",
+])("the page at %s gets the file as built", async (address) => {
+  const root = await directory();
+  await Bun.write(join(root, "site/index.html"), page);
+  const get = serveAssets(join(root, "site"));
+  const url = new URL(address, "http://activity.test");
+  expect(await (await get(url.pathname, new Request(url))).text()).toBe(page);
+  expect(await (await get(url.pathname)).text()).toBe(page);
+});
+
+// Fails if an address could end the script element and inject markup.
+test("the script writes every '<' of an address as \\u003c", () => {
+  const script = preloadScript(["/api/x?a=</script><b>"]);
+  expect(script.slice("<script>".length, -"</script>".length)).not.toContain("<");
+  expect(script).toContain("\\u003c/script>");
 });

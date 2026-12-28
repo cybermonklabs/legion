@@ -1,6 +1,34 @@
 import type { ZodType } from "zod";
 import { errorSchema, type Receipt, type Selection, selectionParams } from "../../shared/contract";
 
+declare global {
+  interface Window {
+    /** The reads the HTML answer started, by address (`preloadScript` in server/preload.ts). */
+    __activityPreload?: Record<string, Promise<Response>>;
+  }
+}
+
+/** The answer to the read the HTML answer started for `url`, taken once, or undefined. */
+function takePreloaded(url: string): Promise<Response> | undefined {
+  const started = globalThis.window?.__activityPreload;
+  const answer = started?.[url];
+  if (started && answer) delete started[url];
+  return answer;
+}
+
+/** The preloaded answer, or the signal's reason when the read is cancelled first. */
+async function preloadedAnswer(answer: Promise<Response>, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { promise: cancelled, reject } = Promise.withResolvers<never>();
+  const cancel = () => reject(signal.reason);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await Promise.race([answer, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 const revisionHeader = "Activity-Revision";
 const unreadableBody = Symbol("unreadable Activity response body");
 const activityRevisions = new Set<(revision: string | null) => void>();
@@ -106,10 +134,14 @@ const noAnswerWaitsMs = [250, 750];
 
 async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSignal }) {
   const repeatable = (init.method ?? "GET").toUpperCase() === "GET";
+  // A read the HTML answer started is taken in place of the first request; a later try sends it.
+  const preloaded = repeatable ? takePreloaded(url) : undefined;
   for (let attempt = 0; ; attempt++) {
     let response: Response;
     try {
-      response = await fetch(url, init);
+      response = await (attempt === 0 && preloaded
+        ? preloadedAnswer(preloaded, init.signal)
+        : fetch(url, init));
     } catch (error) {
       init.signal.throwIfAborted();
       const ms = noAnswerWaitsMs[attempt];

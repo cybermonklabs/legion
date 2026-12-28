@@ -18,8 +18,9 @@
 // Interaction: a press on the first collapsed row of the page to the first frame that shows the
 // row open with its content (on the Timeline, the rows under the group, which the page reads from
 // the server; `stateMs` is the frame that first shows the row as open); a change of the window to
-// the first frame with the new window's data. Each load also lists its reads and any read the
-// server preloaded that the page sent again (`unusedPreloads`).
+// the first frame with the new window's data. Each load also lists its reads, and as
+// `unusedPreloads` any read the HTML answer started that the page did not take by first content,
+// and any read the load sent again after an answer other than 503.
 // The bounds: 2,000 ms for first content and for a change of window, 300 ms for a press.
 //
 // Two controls run with the samples:
@@ -33,7 +34,11 @@
 //
 // --network emulates a laptop (40 ms, 50 Mbit/s) or a phone (150 ms, 12 Mbit/s, CPU slowed 4x)
 // for a run on the preview host or a local build; a run from a real client uses none.
-// Exit status: 0 when every sample is within the bounds and the delay control fails; 1 otherwise.
+// --cdp attaches to a running browser, which must allow a new context for each sample: the
+// script never clears the cookies or cache of a browser someone uses.
+// Verdict: FAIL when a sample is over its bound or a load read the same data twice; UNKNOWN when
+// the experiment has no sessions, a press reached no row, the delay control did not draw its
+// content after the bound, or no --restart ran; PASS otherwise. Exit status 0 only on PASS.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -201,18 +206,21 @@ async function newTab(
   script: string | null
 ): Promise<Tab> {
   const { cdp } = browser;
-  // An attached browser may refuse new contexts; its tab then shares the default context, and
-  // the script clears its cache instead.
-  let context: string | undefined;
+  // Each sample needs its own context: a cold load must not reuse a cache or a sign-in. An
+  // attached browser that refuses a new context stops the run; the script never clears the
+  // cookies or cache of a browser someone uses.
+  let context: string;
   try {
     context = (await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {}))
       .browserContextId;
   } catch (error) {
-    if (browser.kind === "launched") throw error;
+    throw new Error(
+      `The browser refused a new context, which each sample needs (${error instanceof Error ? error.message : error}). Let c-speed start its own browser (--chrome), or attach one that allows new contexts.`
+    );
   }
   const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
     url: "about:blank",
-    ...(context ? { browserContextId: context } : {}),
+    browserContextId: context,
   });
   const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
     targetId,
@@ -222,10 +230,6 @@ async function newTab(
     cdp.send(method, params, sessionId);
   await send("Page.enable");
   await send("Network.enable");
-  if (!context) {
-    await send("Network.clearBrowserCache");
-    await send("Network.clearBrowserCookies");
-  }
   await send("Emulation.setDeviceMetricsOverride", {
     width: size.width,
     height: size.height,
@@ -249,7 +253,7 @@ async function newTab(
     sessionId,
     close: async () => {
       await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
-      if (context) await cdp.send("Target.disposeBrowserContext", { browserContextId: context });
+      await cdp.send("Target.disposeBrowserContext", { browserContextId: context });
     },
   };
 }
@@ -284,22 +288,25 @@ async function firstContent(cdp: Cdp, tab: Tab) {
     resources: { path: string; query?: string; initiator: string; status: number }[];
   } = JSON.parse(await evaluate<string>(cdp, tab, timingsScript));
   const reads = timings.resources.filter(({ path }) => path.startsWith("/api/"));
-  // The page takes a preloaded answer without a second request, so a read the page fetched as
-  // well names a preload it did not use. A preload answered 503 is sent again by design.
-  const preloaded = new Set(
-    reads
-      .filter(({ initiator, status }) => initiator === "link" && status === 200)
-      .map(({ path, query }) => `${path}${query ?? ""}`)
-  );
+  // The HTML answer starts the page's first read and the page takes that answer once
+  // (server/preload.ts, web/src/api.ts), so a read it started that the page has not taken by first
+  // content named the wrong read.
+  const untaken = await evaluate<string[]>(cdp, tab, "Object.keys(window.__activityPreload ?? {})");
+  // A read this load sent again after an answer other than 503 (which the page retries by design)
+  // cost the server a second read of the same data.
+  const answered = new Set<string>();
+  const repeated: string[] = [];
+  for (const { path, query, status } of reads) {
+    const read = `${path}${query ?? ""}`;
+    if (answered.has(read)) repeated.push(read);
+    if (status !== 503) answered.add(read);
+  }
   return {
     ms: paint?.ms === null || paint === null ? null : Math.round(paint.ms),
     state: paint?.state,
     timings,
     reads: reads.map(({ path, query }) => `${path}${query ?? ""}`),
-    unusedPreloads: reads
-      .filter(({ initiator }) => initiator === "fetch")
-      .map(({ path, query }) => `${path}${query ?? ""}`)
-      .filter((read) => preloaded.has(read)),
+    unusedPreloads: [...untaken, ...repeated],
   };
 }
 
@@ -374,6 +381,8 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
     stateMs: number | null;
     clicked: string | null;
   }>(cdp, tab, "window.__speedPress");
+  // No click reached the page: the instrument, not the page, failed, so the press has no time.
+  if (result.clicked === null) return { ms: Number.NaN, stateMs: null, clicked: null };
   return {
     ms: result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms),
     stateMs: result.stateMs === null ? null : Math.round(result.stateMs),
@@ -587,6 +596,28 @@ if (values.revision && served.revision !== values.revision) {
   throw new Error(`The preview serves ${served.revision}, not ${values.revision}`);
 }
 
+/** The experiment's sessions over 7 days, from the server's list; null when it is not listed. */
+async function experimentSessions(): Promise<number | null> {
+  const url = new URL(
+    `/api/experiment/list?${new URLSearchParams({ hours: "168", scope: "all" })}`,
+    base
+  );
+  const deadline = Date.now() + 180_000;
+  while (true) {
+    const answer = await fetch(url, { headers: identity, signal: AbortSignal.timeout(60_000) });
+    if (answer.status === 503 && Date.now() < deadline) {
+      await Bun.sleep(2_000);
+      continue;
+    }
+    if (!answer.ok) throw new Error(`${url.pathname} answered HTTP ${answer.status}`);
+    const list: { experiments: { id: string; sessions: number }[] } = await answer.json();
+    return list.experiments.find(({ id }) => id === values.experiment)?.sessions ?? null;
+  }
+}
+// A page for an experiment with no sessions draws an empty page quickly, which proves nothing.
+const sessions = await experimentSessions();
+console.log(JSON.stringify({ experiment: values.experiment, sessions }));
+
 const browser = await openBrowser({ chrome: values.chrome, cdpUrl: values.cdp });
 console.log(JSON.stringify({ browser: browser.version, kind: browser.kind }));
 try {
@@ -611,14 +642,19 @@ try {
 // --- The verdict -------------------------------------------------------------------------------
 
 const measured = results.filter((r) => r.bound !== undefined && !r.control);
+// A press that found no row has no time (NaN): it is unknown, not over its bound.
+const unknown = measured.filter((r) => Number.isNaN(r.ms));
 const over = measured.filter(
   (r) =>
-    !(r.ms <= (r.bound ?? 0)) ||
-    ((r.kind === "load" || r.kind === "window") && r.state !== "content")
+    !Number.isNaN(r.ms) &&
+    (!(r.ms <= (r.bound ?? 0)) ||
+      ((r.kind === "load" || r.kind === "window") && r.state !== "content"))
 );
-const unknown = measured.filter((r) => Number.isNaN(r.ms));
+// The delay control fails as it must only by drawing its content after the bound: a delayed load
+// that ends on an error, or never draws, says nothing about the check.
 const controls = results.filter((r) => r.control === "delay");
-const controlPassed = controls.filter((r) => r.ms <= loadBoundMs && r.state === "content");
+const controlFailedRight = controls.filter((r) => r.state === "content" && r.ms > loadBoundMs);
+const controlPassed = controls.filter((r) => r.state === "content" && r.ms <= loadBoundMs);
 const loads = measured.filter((r) => r.kind === "load");
 const presses = measured.filter((r) => r.kind === "press" && !Number.isNaN(r.ms));
 const quantile = (list: number[], q: number) => {
@@ -647,18 +683,22 @@ const summary = {
     1
   ),
   pressesWithoutTarget: unknown.length,
-  // A read the server preloaded and the page sent again: the preload named the wrong read.
+  // A load that sent a read twice, or left a read the HTML started untaken: the server read twice.
   loadsWithUnusedPreload: loads.filter(({ unusedPreloads = [] }) => unusedPreloads.length > 0)
     .length,
   windowChanges: measured.filter((r) => r.kind === "window").length,
   windowChangesOver: measured.filter((r) => r.kind === "window" && over.includes(r)).length,
+  restart: values.restart ? "before each cell" : "none: cold loads are new browser contexts only",
+  experimentSessions: sessions,
   delayControl: values["no-control"]
     ? "not run"
     : controls.length === 0
       ? "UNKNOWN: no control sample"
-      : controlPassed.length === 0
-        ? `fails as it must: ${controls.length} of ${controls.length} over ${loadBoundMs} ms`
-        : `BROKEN: ${controlPassed.length} of ${controls.length} delayed loads within the bound`,
+      : controlFailedRight.length === controls.length
+        ? `fails as it must: ${controls.length} of ${controls.length} drew content after ${loadBoundMs} ms`
+        : controlPassed.length > 0
+          ? `BROKEN: ${controlPassed.length} of ${controls.length} delayed loads within the bound`
+          : `UNKNOWN: ${controls.length - controlFailedRight.length} of ${controls.length} delayed loads drew no content`,
 };
 console.log(JSON.stringify({ summary }, timeoutAsText));
 if (values.out) {
@@ -666,15 +706,30 @@ if (values.out) {
   await writeFile(join(values.out, "samples.json"), JSON.stringify(results, timeoutAsText, 1));
   await writeFile(join(values.out, "summary.json"), JSON.stringify(summary, timeoutAsText, 1));
 }
+const failures = [
+  ...(over.length > 0 ? [`${over.length} samples over their bound`] : []),
+  ...(summary.loadsWithUnusedPreload > 0
+    ? [`${summary.loadsWithUnusedPreload} loads read the same data twice`]
+    : []),
+];
+const unknowns = [
+  ...(loads.length === 0 ? ["no load was measured"] : []),
+  ...(sessions === null || sessions === 0
+    ? [`the experiment ${values.experiment} has no sessions in the last 7 days`]
+    : []),
+  ...(unknown.length > 0
+    ? [`${unknown.length} presses found no row to press, or no click reached the page`]
+    : []),
+  ...(summary.delayControl.startsWith("fails as it must")
+    ? []
+    : [`the delay control: ${summary.delayControl}`]),
+  ...(values.restart ? [] : ["no --restart, so no load was cold after a restart"]),
+];
 const verdict =
-  loads.length === 0
-    ? "UNKNOWN: no load was measured"
-    : over.length > 0
-      ? `FAIL: ${over.length} samples over their bound`
-      : unknown.length > 0
-        ? `UNKNOWN: ${unknown.length} presses found no row to press`
-        : !values["no-control"] && controlPassed.length + (controls.length === 0 ? 1 : 0) > 0
-          ? "UNKNOWN: the delay control did not fail"
-          : "PASS";
+  failures.length > 0
+    ? `FAIL: ${failures.join("; ")}`
+    : unknowns.length > 0
+      ? `UNKNOWN: ${unknowns.join("; ")}`
+      : "PASS";
 console.log(verdict);
 process.exit(verdict === "PASS" ? 0 : 1);
