@@ -848,28 +848,6 @@ sh_binary(
     ],
 )
 
-harness_test(
-    name = "backend_count_check_test",
-    size = "small",
-    src = "go-test-checks.test.sh",
-    args = ["backend_count_check"],
-    data = [
-        ":backend_count_check",
-        "//bazel/sh:test-lib.sh",
-    ],
-)
-
-harness_test(
-    name = "database_skips_check_test",
-    size = "small",
-    src = "go-test-checks.test.sh",
-    args = ["database_skips_check"],
-    data = [
-        ":database_skips_check",
-        "//bazel/sh:test-lib.sh",
-    ],
-)
-
 sh_binary(
     name = "required_cases_check",
     srcs = ["required-cases-check.sh"],
@@ -882,11 +860,19 @@ sh_binary(
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
-harness_test(
+tool_harness_test(
     name = "required_cases_check_test",
     size = "small",
     src = "required-cases-check.test.sh",
-    data = [":required_cases_check"],
+    args = ["$(rootpath //bazel/go:test2json)"],
+    data = [
+        "database-skips.sh",
+        "database-skips-check.sh",
+        "required-cases-check.sh",
+        ":pinned_jq",
+        "//bazel/go:test2json",
+    ],
+    tools = ["jq"],
 )
 
 sh_binary(

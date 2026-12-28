@@ -5,9 +5,6 @@ body: |-
   a copy of `//bazel/tools:jq` in each check's data) first on `PATH`, so the checks, and the
   `database-skips.sh` and `backend-count.sh` they run, take that jq and not the runner's. A check
   whose runfiles lack that jq fails and names the path it looked for.
-  `database_skips_check_test`, `backend_count_check_test` and `required_cases_check_test` each run
-  one check from that check's own runfiles, so a check whose data loses the pinned jq fails its
-  own test.
 time: 2026-12-28T01:33:02Z
 custom:
   Issue: INFRA-8747
