@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,8 +27,11 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // the settings or the credentials of the machine it runs on: a Legion pod hands every process
 // GIT_ variables of its own. It sets them here, before any test, so the tests can run beside each
 // other. It also makes the directory of the source builds the embedded set's proofs share
-// (embeddedSources), which outlives each test, and removes it after the last.
+// (embeddedSources), which outlives each test, and removes it after the last. The stores the
+// command's own code opens (cut.go's replay, prove.go's proof.migrate), which no test can reach,
+// take the binary's give-up, where it has one, as their default migration deadline.
 func TestMain(m *testing.M) {
+	pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {
 			_ = os.Unsetenv(name)
@@ -71,8 +74,8 @@ func useBaselineHistory(history, scratch string) error {
 		return err
 	}
 	embeddedHistoryRepo = filepath.Join(scratch, "repo")
-	proxy := url.URL{Scheme: "file", Path: filepath.Join(history, "goproxy")}
-	return os.Setenv("GOPROXY", proxy.String())
+	embeddedHistoryDrivers = history
+	return nil
 }
 
 func testServer(t *testing.T) string {
@@ -128,6 +131,7 @@ func migrateWithTexts(t *testing.T, databaseURL string, set crafted) error {
 	if err != nil {
 		t.Fatal(err)
 	}
+	storetest.WithTestDeadline(t, opened)
 	defer opened.Pool.Close()
 	return opened.MigrateSetWithAppliedTexts(ctx, set.fs(), set.appliedTexts(t))
 }

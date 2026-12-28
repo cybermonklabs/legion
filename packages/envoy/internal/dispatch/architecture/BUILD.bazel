@@ -41,6 +41,7 @@ go_test(
     name = "architecture_test",
     srcs = [
         "ci_checks_map_test.go",
+        "importer_content_failure_test.go",
         "importer_line_endings_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",

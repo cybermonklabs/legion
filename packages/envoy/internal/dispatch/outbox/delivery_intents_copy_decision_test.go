@@ -2,13 +2,17 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -96,7 +100,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			batched := &batchEvent{
 				pendingEvent: pendingEvent{event: event, routing: routing{route: new(roleTarget)}},
 				item:         item,
-				delivered:    map[string]struct{}{},
+				delivered:    recordedSet{},
 			}
 			deps := Deps{Store: database}
 			want := newWanted()
@@ -193,6 +197,108 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 		t.Fatalf("the role mention's attempt names the session %q, want none: this test reads the copy decision made "+
 			"while an attempt of a role names no session", *session)
 	}
+}
+
+// A mention of a role nobody holds is kept for the role's next holder, and its attempt settles
+// queued and names no session. That gave the comment to nobody yet, so a copy decided after the keep
+// still goes to the issue's claimant and to an ask's follower. Beside an older attempt for the same
+// role, that older attempt decides: while it waits, the copy for the role's holder waits for it, and
+// where it failed, the copy goes out under the mention's key.
+//
+// The first try of an event can decide these copies while the mention is pending. NATS refuses
+// that try here, and the outbox rests on it with the mention kept before a second try is let go, so
+// no copy decided before the keep is still on its way.
+func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
+	t.Parallel()
+	const claimant = "s-unheld-claimant"
+	const follower = "s-unheld-follower"
+	const holder = "s-unheld-holder"
+	role := legionclaim.RoleToken("t", relayIssue, "reviewer")
+	target := "role:" + role
+	t.Run("the mention has one attempt", func(t *testing.T) {
+		t.Parallel()
+		listener := newStandInListener(t, map[string]string{claimant: answersStored, follower: answersStored}, nil)
+		rig := newRelayRig(t, listener)
+		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
+		ask := seedAsk(t, rig.database, relayIssue, model.Actor{Kind: "user", ID: "alice"}, "Who reads the order?")
+		seedFollower(t, rig.database, ask, follower)
+		comment := rig.mention(t, "the reviewer, please read the order.", map[string]any{"ask_id": ask}, target)
+		intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+		created := eventOfPost(t, rig.database, "comment.created", comment)
+
+		rig.published.setRefuse(func(item contracts.Envelope) error {
+			if strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) {
+				return bus.ErrNotAcknowledged
+			}
+			return nil
+		})
+		timers := clocktest.New(time.Time{})
+		_, atRest := rig.runRelay(t, timers)
+		awaitIntentSettled(t, rig.database, intent.ID)
+		atRest("the outbox resting after the refused first try, with the mention kept")
+		attempt := commentAttempt(t, rig.database, comment, target, 1)
+		if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {
+			t.Fatalf("the role mention's attempt reads %+v, want %s with no session: the listener kept it",
+				attempt, model.DeliveryStateQueued)
+		}
+		if at := publishedAt(t, rig.database, created); at != nil {
+			t.Fatalf("the comment's event was published at %v by the try NATS refused", at)
+		}
+		rig.published.setRefuse(nil)
+		awaitFiring(t, timers, "the comment's event published by a later try", func() bool {
+			return publishedAt(t, rig.database, created) != nil
+		})
+
+		for _, session := range []string{claimant, follower} {
+			if copies := countOfCopies(listener.lanes.of(session), envelopeKey(created)); copies != 1 {
+				t.Errorf("%s's subject holds %d copies of the comment's event, want 1 (%+v)",
+					session, copies, listener.lanes.of(session))
+			}
+		}
+	})
+
+	keptBesideAnOlder := func(t *testing.T, older string) (*relayRig, string) {
+		t.Helper()
+		listener := newStandInListener(t, map[string]string{holder: answersStored}, nil)
+		rig := newRelayRig(t, listener)
+		comment := rig.mention(t, "the reviewer, please read the order.", nil, target)
+		listener.moveRole(role, holder)
+		if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set state = $2 where comment_id = $1`, comment, older); err != nil {
+			t.Fatalf("leave the first attempt %s: %v", older, err)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 2, 'steer', null, 'queued')
+		`, comment, target); err != nil {
+			t.Fatalf("keep a second attempt beside the first: %v", err)
+		}
+		return rig, comment
+	}
+	decide := func(t *testing.T, rig *relayRig, comment string) (bool, string, error) {
+		t.Helper()
+		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target})
+	}
+	t.Run("an older attempt still waits", func(t *testing.T) {
+		t.Parallel()
+		rig, comment := keptBesideAnOlder(t, model.DeliveryStatePending)
+		if skip, key, err := decide(t, rig, comment); !errors.Is(err, errIntentCopyWaits) {
+			t.Errorf("the holder's copy is decided skip %t under %q (%v), want it to wait for the older attempt", skip, key, err)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set state = 'queued' where comment_id = $1`, comment); err != nil {
+			t.Fatalf("settle the older attempt: %v", err)
+		}
+		if skip, key, err := decide(t, rig, comment); err != nil || skip || key != "" {
+			t.Errorf("once the older attempt settled, the holder's copy is decided skip %t under %q (%v), want it sent under the event's own key", skip, key, err)
+		}
+	})
+	t.Run("an older attempt failed", func(t *testing.T) {
+		t.Parallel()
+		rig, comment := keptBesideAnOlder(t, model.DeliveryStateFailed)
+		want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(comment, target, "steer"))
+		if skip, key, err := decide(t, rig, comment); err != nil || skip || key != want {
+			t.Errorf("the holder's copy is decided skip %t under %q (%v), want it sent under %q", skip, key, err, want)
+		}
+	})
 }
 
 // commentAttemptSession is the session the comment mention attempt names, nil while it names none.

@@ -53,8 +53,18 @@ test2json="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}/_main/bazel/go/test
   say "no test2json at $test2json: the check's target holds //bazel/go:test2json in its data"
   exit 2
 }
+pinned_jq="$TEST_SRCDIR/_main/packages/envoy/scripts/pinned-jq"
+[[ -x $pinned_jq/jq ]] || {
+  say "no jq at $pinned_jq/jq: the check's target holds //packages/envoy/scripts:pinned_jq in its data"
+  exit 2
+}
+export PATH="$pinned_jq:$PATH"
 events=$(mktemp)
-trap 'rm -f "$events"' EXIT
+trap 'rm -f "$events" "$events.selected"' EXIT
 "$test2json" -p "$import" <"$log" >"$events"
+if [[ -n ${LEGION_GO_SHARD_FILTER:-} ]]; then
+  jq -r --arg package "$import" 'select(.Package == $package and .Action == "run" and .Test != null) | .Test | split("/")[0]' "$events" >"$events.selected"
+  selection=(--selected "$events.selected")
+fi
 echo "database-skips-check: //packages/envoy/$package:${label##*:}"
 "$TEST_SRCDIR/_main/packages/envoy/scripts/database-skips.sh" --report "$events" "${selection[@]}" --package "$import"

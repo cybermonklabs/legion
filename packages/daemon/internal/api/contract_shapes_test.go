@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"reflect"
 	"slices"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -32,7 +30,7 @@ import (
 const contractShapesFixture = "contract-shapes.json"
 
 const keyPathRule = "a key path is one key of a body, written as the dotted path from the body's root, " +
-	"with a map's key and a list's index written as `*`: `issues.*.pullRequest.fixAttempts` is one path"
+	"with a map's key and a list's index written as `*`: `issues.*.pullRequest.mergeState` is one path"
 
 const valueDomainRule = "a value domain is held under the key path of a field answers.go's EnumeratedFields declares, " +
 	"and holds the sorted values whose arrival is at or below that contract; " +
@@ -260,7 +258,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	partWords := []record.LinePart{record.PartReturned, record.PartStarting}
 	kindWords := []record.LineKind{record.LineReturning, record.LineAnswered, record.LineQueuedRoot,
 		record.LineFirstPhase, record.LineWaitingOnIssue}
-	whyWords := []WhyState{WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted}
+	whyWords := []WhyState{"claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted}
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
@@ -445,7 +443,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	}
 	older, _ := withoutRepositoriesLive(states[0])
 	bodies = append(bodies, older)
-	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	standing, ended := pauseViewOf(controllerPause(false)), pauseViewOf(controllerPause(true))
 	fixtures := map[AnswerID]answerFixture{
 		AnswerState:       {roots: typesOf(State{}), bodies: bodies},
@@ -471,29 +468,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			RepositorySkills: goldenRepositorySkills,
 		}}},
 		AnswerNoContent: {},
-		AnswerReleaseRecords: {roots: typesOf(ReleaseRecordsResponse{}), bodies: []any{releaseRecordsBody(store.PodReleaseRecords{
-			Releases: []store.PodRelease{
-				{ID: 101, Issue: "LEGION-208", Generation: 3, Roles: []string{"implementer", "tester"},
-					At: released, BundleBytes: 4096},
-				{ID: 102, Issue: "LEGION-209", Generation: 1, At: released.Add(15 * time.Minute)},
-			},
-			Resumes: []store.PodResume{
-				{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Kind: "delivery",
-					At: released.Add(30 * time.Minute), PodReadyAt: released.Add(31 * time.Minute),
-					FirstTurnAt: released.Add(32 * time.Minute)},
-				{ID: 202, Issue: "LEGION-207", Role: "architect", Kind: "backstop",
-					At: released.Add(45 * time.Minute), PodReadyAt: released.Add(46 * time.Minute), Stuck: true},
-				{ID: 203, Issue: "LEGION-210", Role: "implementer", Kind: "pause",
-					At: released.Add(50 * time.Minute), PodReadyAt: released.Add(80 * time.Minute),
-					FirstTurnAt: released.Add(81 * time.Minute), Pause: 7},
-			},
-			Holds: []store.PodHold{
-				{ID: 301, Issue: "LEGION-210", Reason: "background_work", Detail: "subagent,async-job",
-					FirstAt: released.Add(time.Hour), At: released.Add(70 * time.Minute), Passes: 11},
-				{ID: 302, Issue: "LEGION-211", Reason: "overtaken",
-					FirstAt: released.Add(65 * time.Minute), At: released.Add(65 * time.Minute), Passes: 1},
-			},
-		})}},
 		AnswerGrant: {roots: typesOf(GrantResponse{}), bodies: []any{GrantResponse{
 			GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
 		}}},
@@ -522,11 +496,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			bodies: []any{
 				claim.SameAgentRefusal,
 				Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"},
-				PauseFailure{
-					Failure: Failure{Code: pause.CodeUnavailable,
-						Error: "this daemon cannot pause its project under runtime: tmux: a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes; nothing was paused"},
-					Setting: string(pause.SettingTmux),
-				},
 				PauseFailure{
 					Failure: Failure{Code: pause.CodeAlreadyPaused,
 						Error: "the project is already paused (" + describePause(controllerPause(false)) + "); this pause changed nothing"},
@@ -569,6 +538,37 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}
 	}
 	return fixtures
+}
+
+func answerRetired(answer Answer) bool {
+	removed := RemovedRoutes()
+	return len(answer.Routes) > 0 && !slices.ContainsFunc(answer.Routes, func(route string) bool {
+		_, gone := removed[route]
+		return !gone
+	})
+}
+
+func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
+	t.Parallel()
+	const removed, live = "POST /legion/v1/claims/release-records", "POST /legion/v1/grants"
+	for _, tc := range []struct {
+		name    string
+		answer  Answer
+		retired bool
+	}{
+		{"every route removed", Answer{ID: "every-route-removed", Routes: []string{removed, "POST /legion/v1/children/park"}}, true},
+		{"a route left", Answer{ID: "a-route-left", Routes: []string{removed, live}}, false},
+		{"no route of its own", Answer{ID: AnswerRefusal, Routes: []string{}}, false},
+	} {
+		if got := answerRetired(tc.answer); got != tc.retired {
+			t.Errorf("%s: answerRetired = %t, want %t", tc.name, got, tc.retired)
+		}
+	}
+	for _, answer := range Answers() {
+		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords; got != want {
+			t.Errorf("the %s answer (routes %v) is retired: %t, want %t", answer.ID, answer.Routes, got, want)
+		}
+	}
 }
 
 func controllerPause(ended bool) store.Pause {
@@ -774,78 +774,33 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 	return domains
 }
 
-type callerKind struct {
-	name   string
-	states bool
-}
+const shapeCaller = "192.0.2.1:41000"
 
-var callerKinds = []callerKind{
-	{name: "a caller stating its contract in the header", states: true},
-	{name: "a caller of a pod whose claims record it", states: false},
-}
-
-func (k callerKind) remote() string {
-	if k.states {
-		return "192.0.2.1:41000"
-	}
-	return statePodAddr + ":41000"
-}
-
-func (k callerKind) stated(contract int) int {
-	if k.states {
-		return contract
-	}
-	return 0
-}
-
-func (k callerKind) claims(contract int) []supervise.Claim {
-	if k.states {
-		return podClaims(DaemonAPIVersion())
-	}
-	return podClaims(contract)
-}
-
-func (k callerKind) reaches(contract int) bool {
-	return k.states || contract < shapedAnswersContract
-}
-
-func (k callerKind) contracts(t *testing.T, contract int, claims []supervise.Claim) (restore, strip int) {
+func statedContracts(t *testing.T, contract int) (restore, strip int) {
 	t.Helper()
-	s := &server{
-		log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		callerPod: fixturePodOf,
-	}
+	s := &server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	request := httptest.NewRequest(http.MethodPost, "/legion/v1/grants", nil)
-	request.RemoteAddr = k.remote()
-	if stated := k.stated(contract); stated > 0 {
-		request.Header.Set(pluginContractHeader, strconv.Itoa(stated))
-	}
-	at := s.contractsFor(request, claims)
+	request.RemoteAddr = shapeCaller
+	request.Header.Set(pluginContractHeader, strconv.Itoa(contract))
+	at := s.contractsFor(request)
 	return at.restore, at.strip
 }
 
-func fixturePodOf(addr netip.Addr) (runtime.CallerPod, bool) {
-	if addr == netip.MustParseAddr(statePodAddr) {
-		return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, true
-	}
-	return runtime.CallerPod{}, false
-}
-
-func (k callerKind) askedBody(t *testing.T, handler http.Handler, target string, contract int) []byte {
+func statedBody(t *testing.T, handler http.Handler, target string, contract int) []byte {
 	t.Helper()
-	recorder := asked(t, handler, k.remote(), target, k.stated(contract))
+	recorder := asked(t, handler, shapeCaller, target, contract)
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("%s from %s = %d, want 200; body %s", target, k.name, recorder.Code, recorder.Body)
+		t.Fatalf("%s from a caller stating %d = %d, want 200; body %s", target, contract, recorder.Code, recorder.Body)
 	}
 	return recorder.Body.Bytes()
 }
 
-func servedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
+func servedShapes(t *testing.T) map[shapeKey]answerShape {
 	t.Helper()
-	return withoutUntypedSettings(carriedShapes(t, caller), typedSettings())
+	return withoutUntypedSettings(carriedShapes(t), typedSettings())
 }
 
-func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
+func carriedShapes(t *testing.T) map[shapeKey]answerShape {
 	t.Helper()
 	fixtures := answerFixtures(t)
 	states := stateFixtures(t)
@@ -853,29 +808,12 @@ func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 	for id, fixture := range fixtures {
 		shapes[id] = fixture.shape(t)
 	}
-	var stated []http.Handler
-	if caller.states {
-		stated = stateHandlers(t, states, caller.claims(DaemonAPIVersion()))
-	}
+	handlers := stateHandlers(t, states, podClaims(DaemonAPIVersion()))
 	served := map[shapeKey]answerShape{}
 	for _, contract := range SupportedContracts() {
-		if !caller.reaches(contract) {
-			continue
-		}
-		handlers := stated
-		if handlers == nil {
-			handlers = stateHandlers(t, states, caller.claims(contract))
-		}
-		restore, strip := caller.contracts(t, contract, nil)
-		placedRestore, placedStrip := caller.contracts(t, contract, caller.claims(contract))
-		placed := func(id AnswerID, body any) (int, int) {
-			if placedByPod(id, body) {
-				return placedRestore, placedStrip
-			}
-			return restore, strip
-		}
+		restore, strip := statedContracts(t, contract)
 		for _, answer := range Answers() {
-			if answer.Since > contract {
+			if answer.Since > contract || answerRetired(answer) {
 				continue
 			}
 			fixture, held := fixtures[answer.ID]
@@ -891,7 +829,7 @@ func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 				continue
 			}
 			paths, carried := collectedShape(t,
-				servedBodies(t, caller, handlers, states, answer.ID, fixture, contract, placed),
+				servedBodies(t, handlers, states, answer.ID, fixture, contract, restore, strip),
 				shapes[answer.ID], enumeratedPathsAt(EnumeratedFields(), answer.ID, contract))
 			values := make(map[string][]string, len(carried))
 			for path, carriedHere := range carried {
@@ -943,15 +881,15 @@ func stateHandlers(t *testing.T, states []State, claims []supervise.Claim) []htt
 	return handlers
 }
 
-func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, states []State, id AnswerID,
-	fixture answerFixture, contract int, placed func(AnswerID, any) (int, int),
+func servedBodies(t *testing.T, handlers []http.Handler, states []State, id AnswerID,
+	fixture answerFixture, contract, restore, strip int,
 ) [][]byte {
 	t.Helper()
 	switch id {
 	case AnswerState:
 		bodies := make([][]byte, 0, len(handlers))
 		for _, handler := range handlers {
-			bodies = append(bodies, caller.askedBody(t, handler, "/legion/v1/state", contract))
+			bodies = append(bodies, statedBody(t, handler, "/legion/v1/state", contract))
 		}
 		return bodies
 	case AnswerIssueRecord:
@@ -962,14 +900,13 @@ func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, stat
 				if state.Issues[key].CompletionPhase != "" || state.Issues[key].CompletionRetroReport != nil {
 					target += "?claim=" + string(completionShapeClaim(key))
 				}
-				bodies = append(bodies, caller.askedBody(t, handlers[i], target, contract))
+				bodies = append(bodies, statedBody(t, handlers[i], target, contract))
 			}
 		}
 		return bodies
 	default:
 		bodies := make([][]byte, 0, len(fixture.bodies))
 		for _, body := range fixture.bodies {
-			restore, strip := placed(id, body)
 			shaped, _ := shapeAnswer(id, body, restore, strip)
 			encoded, err := json.Marshal(shaped)
 			if err != nil {
@@ -1042,29 +979,22 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 func shapeGate(t *testing.T) {
 	t.Helper()
 	records := recordsByKey(shapeRecordsOfBuild(t))
-	for _, caller := range callerKinds {
-		t.Run(caller.name, func(t *testing.T) {
-			served := servedShapes(t, caller)
-			for _, contract := range SupportedContracts() {
-				if !caller.reaches(contract) {
-					continue
-				}
-				for _, answer := range Answers() {
-					if answer.Since > contract {
-						continue
-					}
-					key := shapeKey{contract: contract, answer: answer.ID}
-					record, recorded := records[key]
-					if !recorded {
-						t.Errorf("contract %d: the %s answer has no record", contract, answer.ID)
-						continue
-					}
-					for _, problem := range shapeProblems(key, served[key], record) {
-						t.Error(problem)
-					}
-				}
+	served := servedShapes(t)
+	for _, contract := range SupportedContracts() {
+		for _, answer := range Answers() {
+			if answer.Since > contract || answerRetired(answer) {
+				continue
 			}
-		})
+			key := shapeKey{contract: contract, answer: answer.ID}
+			record, recorded := records[key]
+			if !recorded {
+				t.Errorf("contract %d: the %s answer has no record", contract, answer.ID)
+				continue
+			}
+			for _, problem := range shapeProblems(key, served[key], record) {
+				t.Error(problem)
+			}
+		}
 	}
 }
 
@@ -1092,13 +1022,13 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		carried[path] = true
 	}
 	shaped := key.answer == AnswerState || key.answer == AnswerIssueRecord
-	ownRow := key.answer == AnswerReleaseRecords || key.answer == AnswerRefusal
+	ownRow := key.answer == AnswerRefusal
 	for _, path := range served.paths {
 		if !described[path] {
 			advice := "Write a band that leaves the key out below the contract that adds it (shaping.go's stateNarrowings)."
 			switch {
 			case ownRow:
-				advice = fmt.Sprintf("Write a band in the %s answer's row of shapeAnswer that leaves the key out below the contract that adds it, and return true from placedByPod (shaping.go) for the body that carries the key, so writeAnswer places its caller by its pod.", key.answer)
+				advice = fmt.Sprintf("Write a band in the %s answer's row of shapeAnswer that leaves the key out below the contract that adds it.", key.answer)
 			case !shaped:
 				advice = "Write a band that leaves the key out below the contract that adds it. " + unshapedServingDown("band", key.answer)
 			}
@@ -1108,8 +1038,8 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if !carried[path] {
-			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
+		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional {
+			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withReviewRoundCap is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
 				advice = fmt.Sprintf("Serve the key to this contract with a stand-in: a reader at %d may require the key, and the removed-key half of the serving rule stands for good. %s",
@@ -1133,10 +1063,69 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 	return problems
 }
 
+type answerKeyPath struct {
+	answer AnswerID
+	path   string
+}
+
+var optionalKeysNoLongerWritten = map[answerKeyPath]string{
+	{answer: AnswerRefusal, path: "setting"}: "idle-release-removed (20261225163405): only a PAUSE_UNAVAILABLE refusal for a configuration named " +
+		"a setting, every other refusal of every contract this daemon serves leaves the key out, and no daemon refuses a pause for a configuration now",
+	{answer: AnswerAgentAction, path: "suspendedBy"}: "claim-suspension-removed (20261225163407): no claim is suspended; every reader since " +
+		"agentActionsContract takes the key as optional (legionSuspendedBy.optional() in pi-legion v25.5.0's contracts)",
+	{answer: AnswerAgentAction, path: "suspensionHeld"}: "claim-suspension-removed (20261225163407): no suspension is held; every reader since " +
+		"agentActionsContract takes the key as optional (z.literal(true).optional())",
+	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261225163407): no suspension is held; every reader since " +
+		"agentActionsContract takes the key as optional",
+	{answer: AnswerRefusal, path: "heldPods"}:             heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*"}:           heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.issue"}:     heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.pause"}:     heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:    heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims"}:    heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}:  heldPodsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims"}:         strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*"}:       strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.issue"}: strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.role"}:  strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.state"}: strandedClaimsNoLongerWritten,
+}
+
+const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause holds a pod after the project's resume, so no " +
+	"refusal names a held pod; only a project release's PROJECT_PAUSED refusal while a pod was held ever carried the key " +
+	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
+	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
+	"reads a refusal's code and sentence alone)"
+
+const strandedClaimsNoLongerWritten = "claim-suspension-removed (20261225163407) and the serving floor at 193: no contract the daemon serves is written the key, and every reader from shapedAnswersContract on parses it as optional (strandedClaims: ....optional() since #3659)"
+
+func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
+	t.Parallel()
+	records := shapeRecordsOfBuild(t)
+	served := servedShapes(t)
+	for exempt := range optionalKeysNoLongerWritten {
+		described := false
+		for _, record := range records {
+			if record.Answer == exempt.answer && slices.Contains(record.KeyPaths, exempt.path) {
+				described = true
+				break
+			}
+		}
+		if !described {
+			t.Errorf("optionalKeysNoLongerWritten names `%s` of the %s answer, which no record describes", exempt.path, exempt.answer)
+		}
+		for key, shape := range served {
+			if key.answer == exempt.answer && slices.Contains(shape.paths, exempt.path) {
+				t.Errorf("optionalKeysNoLongerWritten names `%s` of the %s answer, which a body served at contract %d carries", exempt.path, exempt.answer, key.contract)
+			}
+		}
+	}
+}
+
 func unshapedServingDown(kind string, id AnswerID) string {
 	return fmt.Sprintf(
-		"A %s reaches the %s answer only once placedByPod (shaping.go) returns true for it, so writeAnswer places its caller by its pod and carriedShapes places its bodies with the pod's claims. shapeAnswer then needs a row of its own for the %s answer to write the %s in, where today that answer shares the identity row (shaping.go).",
-		kind, id, id, kind)
+		"shapeAnswer needs a row of its own for the %s answer to write the %s in, where today that answer shares the identity row (shaping.go).",
+		id, kind)
 }
 
 type answerField struct {
@@ -1232,6 +1221,12 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 
 	asked := 0
 	for _, field := range EnumeratedFields() {
+		if _, gone := keyPathsNoLongerWritten[field.KeyPath]; gone {
+			if carriedPaths[field.Answer][field.KeyPath] {
+				t.Errorf("the %s answer: a fixture body carries `%s`, which keyPathsNoLongerWritten says no body carries: the exemption is dead", field.Answer, field.KeyPath)
+			}
+			continue
+		}
 		if !carriedPaths[field.Answer][field.KeyPath] {
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s`, and no fixture body carries that key path, so no record describes it and the value comparison reads no value there. Give a fixture body of the answer (answerFixtures) a value at that key path.",
 				field.Answer, field.KeyPath)
@@ -1251,6 +1246,22 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	if asked == 0 {
 		t.Fatal("answers.go's EnumeratedFields declares no value above the floor; this proves nothing")
 	}
+	declared := map[string]bool{}
+	for _, field := range EnumeratedFields() {
+		declared[field.KeyPath] = true
+	}
+	for path := range keyPathsNoLongerWritten {
+		if !declared[path] {
+			t.Errorf("keyPathsNoLongerWritten names `%s`, which answers.go's EnumeratedFields does not declare: the exemption goes with the row", path)
+		}
+	}
+}
+
+var keyPathsNoLongerWritten = map[string]string{
+	"strandedClaims.*.role":  "claim-suspension-removed (20261225163407)",
+	"strandedClaims.*.state": "claim-suspension-removed (20261225163407)",
+	"suspendedBy":            "claim-suspension-removed (20261225163407)",
+	"suspensionHeldBy":       "claim-suspension-removed (20261225163407)",
 }
 
 func sortedAnswerFields[V any](fields map[answerField]V) []answerField {

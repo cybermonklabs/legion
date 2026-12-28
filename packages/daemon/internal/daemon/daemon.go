@@ -119,7 +119,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if cfg.DispatchURL == "" || o.workflowTokens != nil {
 			return errors.New(gitHubQuotaListenAddrVariable + " needs the workflow's own GitHub counting transport")
 		}
-		quota, err = listenGitHubQuota(address)
+		quota, err = listenGitHubQuota(o.quotaListen, address)
 		if err != nil {
 			return err
 		}
@@ -349,7 +349,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
-		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log, plan.pauseFlag)
+		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			workflow.stop()
 			st.Close()
@@ -413,12 +413,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
-	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
+	s.supervisor.keepOverMachines = o.keepOverMachines
+	if workflow != nil {
+		workflow.overSupervisor.Store(s.supervisor)
+	}
 	if o.bootSupervisor != nil {
 		o.bootSupervisor(s.supervisor)
 	}
 	if plan.launchRounds != nil {
-		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook, s.pauseStopCovers, s.recordPauseStopKept)
+		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
 	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)
@@ -447,7 +450,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		workflow.admission.ReportCapabilities(s.reportCapabilities)
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
-		plan.nats.log(log)
+		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
 		opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
 		err := workflow.openUncountedRuns(opening)
@@ -502,11 +505,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
 				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
-		}
-		if err == nil {
-			repair, cancelRepair := context.WithTimeout(probing, bootTimeoutOf(probing))
-			err = workflow.repairCutoverMergers(repair)
-			cancelRepair()
 		}
 		if err != nil {
 			workflow.stopGatewayClassMarks()

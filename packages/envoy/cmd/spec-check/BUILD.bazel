@@ -234,6 +234,7 @@ harness_test(
     data = [
         ":spec-check",
         "//:dispatch_spec",
+        "//tests/models:manifest.json",
     ],
 )
 

@@ -58,6 +58,8 @@ func (e *InvalidError) Unwrap() error { return e.Err }
 
 type cutKey struct{}
 
+// WithCut returns ctx carrying cut. A pool under the cut decorator (Decorate) binds every
+// statement it sends under ctx, or under a context derived from it, to cut.
 func WithCut(ctx context.Context, cut Cut) context.Context {
 	return context.WithValue(ctx, cutKey{}, cut)
 }
@@ -67,6 +69,9 @@ func CutFrom(ctx context.Context) (Cut, bool) {
 	return cut, ok
 }
 
+// WithoutCut returns ctx carrying no cut, for work under a request at a cut that is of the present:
+// who may read, whether the cut can be answered (store.TextVersionsAt), or a write the request
+// makes. The decorator passes its statements on unbound.
 func WithoutCut(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cutKey{}, nil)
 }

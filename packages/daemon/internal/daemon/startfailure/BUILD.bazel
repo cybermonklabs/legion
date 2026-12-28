@@ -17,6 +17,7 @@ go_test(
     name = "startfailure_test",
     size = "small",
     srcs = ["start_failure_queue_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/startfailure/startfailure_test.tsv",
     embed = [":startfailure"],
     race = "on",  # keep
     tags = ["x86_64"],
