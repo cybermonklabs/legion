@@ -20,8 +20,6 @@ import (
 
 const stopMarksVersion = 20261225183748
 
-// The daemon's own status of a stopped child does not follow a reopen without its own todo, so
-// after a close and a reopen it stays done while Dispatch shows the child open.
 func TestAStoppedChildDispatchShowsOpenHoldsItsParentsCloseAndTheWayBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

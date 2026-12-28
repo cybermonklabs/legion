@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -127,8 +128,8 @@ func TestADoneCloseKeepsAnEarlierStopsMarkAndReleasesNoProcess(t *testing.T) {
 			child, got.StoppedBy)
 	}
 	rows := superviseRowsOf(t, pool, child, "end_session")
-	if len(rows) == 0 {
-		t.Fatalf("the close of %s queued no end_session of %s's working implementer, want one with release false", root, child)
+	if !slices.ContainsFunc(rows, func(row record.SuperviseRequest) bool { return row.Role == claim.RoleImplementer }) {
+		t.Fatalf("the close of %s queued no end_session of %s's working implementer among %+v, want one with release false", root, child, rows)
 	}
 	for _, row := range rows {
 		if row.Release {
