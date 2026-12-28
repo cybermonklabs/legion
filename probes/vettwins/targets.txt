@@ -1,0 +1,25 @@
+
+# Scratch, never merged (INFRA-9656): the vet of a few packages in the five settings of go_vet_linux, code_rules_vet and go_vet_darwin.
+[
+    go_vet_test(
+        name = "probe_" + name,
+        size = "small",
+        input_labels = ["//packages/envoy/internal/" + package + ":vet_inputs" for package in packages],
+        tags = ["manual"],
+        variants = {
+            "darwin_arm64": _VET_TAG_SETS,
+            "host": [""] + _VET_TAG_SETS,
+        },
+    )
+    for name, packages in {
+        "plants": [
+            "bus",
+            "dispatch/graphcensus",
+            "kvwatch",
+        ],
+        "time": [
+            "dispatch/api",
+            "dispatch/mergebot",
+        ],
+    }.items()
+]
