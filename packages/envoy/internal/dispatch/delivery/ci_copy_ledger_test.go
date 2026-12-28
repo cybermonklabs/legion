@@ -373,6 +373,80 @@ func TestACopyTheStreamDropsWhileTheLaneHoldsItIsAppliedNotLost(t *testing.T) {
 	}
 }
 
+// TestAFetchedRunSharesNoCopyWithAnotherGapRow pins a fetched_not_applied run beside the other rows
+// of its stream epoch that name copies: the rows stay disjoint, so each copy is named, and counted,
+// once. A watch judges the fetch rows before its tail and its jumps, so a handed-back tail or a held
+// jump of another extent in the same watch writes only the copies past the run. A tail an earlier
+// watch recorded is cut at the run's end, and its part inside the run becomes the proof. A ci-purge
+// row the run holds whole becomes the proof; one that reaches past the run keeps its range, and the
+// run writes only its other copies.
+func TestAFetchedRunSharesNoCopyWithAnotherGapRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := storetest.Open(t).Pool, t.Context()
+	at := time.Date(2026, 12, 28, 17, 0, 0, 0, time.UTC)
+	gap := func(epoch int64, first, last uint64, reason string) ciGap {
+		return ciGap{epoch: epoch, firstSeq: first, lastSeq: last, count: last - first + 1, from: at, to: at.Add(time.Minute), reason: reason}
+	}
+	store := func(gaps ...ciGap) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, _, _, err := storeCIGaps(ctx, tx, ciGapFinding{gaps: gaps}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	purge := func(epoch, first, last int64) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
+			values ($1, $2, $3, $4, $4, $4, true, false)`, epoch, first, last, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, tc := range []struct {
+		name  string
+		write func(epoch int64)
+		want  string
+	}{
+		{"a tail of another extent in the same watch", func(e int64) {
+			store(gap(e, 11, 12, ciGapFetchedNotApplied), gap(e, 11, 13, ciGapRetentionTail))
+		}, "11..12 proved, 13..13"},
+		{"a tail an earlier watch recorded", func(e int64) {
+			store(gap(e, 11, 13, ciGapRetentionTail))
+			store(gap(e, 11, 12, ciGapFetchedNotApplied))
+		}, "11..12 proved, 13..13"},
+		{"a held jump of another extent in the same watch", func(e int64) {
+			store(gap(e, 11, 11, ciGapFetchedNotApplied), gap(e, 11, 12, ciGapUnattributedJump))
+		}, "11..11 proved, 12..12"},
+		{"a purge row the run holds whole", func(e int64) {
+			purge(e, 11, 11)
+			store(gap(e, 11, 12, ciGapFetchedNotApplied))
+		}, "11..11 proved purge, 12..12 proved"},
+		{"a purge row that reaches past the run", func(e int64) {
+			purge(e, 10, 11)
+			store(gap(e, 11, 12, ciGapFetchedNotApplied))
+		}, "10..11 purge, 12..12 proved"},
+	} {
+		epoch := 1_797_000_000_100_000 + int64(i)
+		tc.write(epoch)
+		var got string
+		if err := pool.QueryRow(ctx, `select coalesce(string_agg(first_seq || '..' || last_seq
+				|| case when durable_proved then ' proved' else '' end || case when operator_purge then ' purge' else '' end,
+				', ' order by first_seq, last_seq), '')
+			from ci_event_gaps where stream_epoch = $1`, epoch).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: the epoch's gap rows are %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestTheJudgeReportsEachFetchedCopyTheFloorPassedUnappliedOnce pins judgeCopyFetches on one
 // stream epoch's rows at the floor 8. Two consecutive copies with no claim of their own kind are
 // one loss of two messages, though the first one's delivery has a claim of another effect. A copy
