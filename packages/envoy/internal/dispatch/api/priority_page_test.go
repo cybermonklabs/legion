@@ -198,10 +198,10 @@ func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bo
 	target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
 	response, sent := listingRequest(t, s.pages, s.pageTrace, target)
 	oracle, general := listingRequest(t, s.general, s.generalTrace, target)
-	if sent.sql != priorityPageTexts.stored.unpaged && sent.sql != priorityPageTexts.resolved.unpaged {
+	if sent.sql != priorityPageTexts.unpaged {
 		t.Fatalf("%s sent a statement that is not the complete indexed listing", target)
 	}
-	if general.sql != listingTextsV1.stored.unpaged && general.sql != listingTextsV1.resolved.unpaged {
+	if general.sql != listingTextsV1.resolved.unpaged {
 		t.Fatalf("%s sent a statement that is not the complete general listing", target)
 	}
 	if !bytes.Equal(response.Body.Bytes(), oracle.Body.Bytes()) {
@@ -227,8 +227,8 @@ func (s priorityPageServers) pageOf(t *testing.T, target string) priorityPageAns
 func (s priorityPageServers) generalOf(t *testing.T, target string) priorityPageAnswer {
 	t.Helper()
 	response, sent := listingRequest(t, s.general, s.generalTrace, target)
-	if sent.sql != listingTextsV1.stored.paged && sent.sql != listingTextsV1.resolved.paged {
-		t.Fatalf("%s sent a statement that is not the listing's paged text, stored or resolved", target)
+	if sent.sql != listingTextsV1.resolved.paged {
+		t.Fatalf("%s sent a statement that is not the listing's paged resolved text", target)
 	}
 	return decodeBody[priorityPageAnswer](t, response)
 }
@@ -348,16 +348,15 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 		{"after beside a q search", "/api/v1/issues?advances=ref-p&q=word&limit=50&after=" + cursor, priorityPageAfterRefused},
 		{"after beside advances=any", "/api/v1/issues?advances=any&limit=50&after=" + cursor, priorityPageAfterRefused},
 		{"after at a past time", withAsOf(t, "/api/v1/issues?advances=ref-p&limit=50&after="+cursor, databaseCut(t, database)), priorityPageAfterAtCut},
-		{"after while the server sends the listing's text", "/api/v1/issues?advances=ref-p&limit=50&after=" + cursor, priorityPageAfterUnserved},
 		{"cursor", "/api/v1/issues?advances=ref-p&limit=50&cursor=" + cursor, "cursor is not a query parameter of GET /api/v1/issues"},
 	}
 	for name, value := range undecoded {
 		refusals = append(refusals, refusalCase{"a cursor with " + name,
 			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), priorityPageAfterUndecoded})
 	}
-	refuse := func(on http.Handler, refusal refusalCase) {
+	refuse := func(refusal refusalCase) {
 		t.Run(strings.ReplaceAll(refusal.name, " ", "_"), func(t *testing.T) {
-			response := dispatchRequest(t, on, http.MethodGet, refusal.target, nil, "alice")
+			response := dispatchRequest(t, handler, http.MethodGet, refusal.target, nil, "alice")
 			body := decodeBody[refusalAnswer](t, response)
 			if response.Code != http.StatusBadRequest || body.Code != "INVALID_QUERY" || !strings.Contains(body.Error, refusal.message) {
 				t.Fatalf("%s: status=%d body=%.400s, want 400 INVALID_QUERY saying %q", refusal.target, response.Code, response.Body.String(), refusal.message)
@@ -365,21 +364,19 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 		})
 	}
 	for _, refusal := range refusals {
-		refuse(handler, refusal)
+		refuse(refusal)
 	}
 
-	fillPriorityMembers(t, database)
-	paging, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database})
 	target := "/api/v1/issues?advances=ref-p&limit=50&after=" + cursor
-	if admitted := dispatchRequest(t, paging, http.MethodGet, target, nil, "alice"); admitted.Code != http.StatusOK {
-		t.Fatalf("%s on the filled store: status=%d body=%.300s, want 200", target, admitted.Code, admitted.Body.String())
+	if admitted := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); admitted.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%.300s, want 200", target, admitted.Code, admitted.Body.String())
 	}
 	unrepresentable := map[string]string{
 		"a NUL in its rank": base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U\u0000","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
 		"a NUL in its key":  base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-\u00001"}`)),
 	}
 	for name, value := range unrepresentable {
-		refuse(paging, refusalCase{"a cursor with " + name,
+		refuse(refusalCase{"a cursor with " + name,
 			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), priorityPageAfterUndecoded})
 	}
 }
