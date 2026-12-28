@@ -86,14 +86,14 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	if len(control.FilterSubjects) != len(ClickHouseFilters())-1 {
 		t.Fatalf("the control's filters %v hold no fewer than the declaration's %v", control.FilterSubjects, ClickHouseFilters())
 	}
-	if _, err := client.JS().AddConsumer(Stream, &control); err != nil {
-		t.Fatalf("create the control durable: %v", err)
-	}
 	const id = "github-rate.dispatch.d.p/1.1.none.dispatch.1"
 	item := contracts.GithubRateEnvelope("dispatch", id, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "dispatch", ""),
 		contracts.GithubRateSummary("dispatch", contracts.GithubRateScopeNone, "dispatch", 1, 0, 0), []byte(`{}`))
 	if _, err := client.PublishGithubRate(t.Context(), item); err != nil {
 		t.Fatalf("publish the github_rate message: %v", err)
+	}
+	if _, err := client.JS().AddConsumer(Stream, &control); err != nil {
+		t.Fatalf("create the control durable: %v", err)
 	}
 	pending := func(durable string) uint64 {
 		t.Helper()
@@ -111,7 +111,7 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 		t.Errorf("%s holds %d pending messages, want 1", ClickHouseDurable, held)
 	}
 	if held := pending(without); held != 0 {
-		t.Errorf("%s holds %d pending messages once ClickHouse's durable counted the message, want 0", without, held)
+		t.Errorf("%s, created after the message was stored, holds %d pending messages, want 0", without, held)
 	}
 	subscription, err := client.JS().PullSubscribe("", ClickHouseDurable, nats.Bind(Stream, ClickHouseDurable))
 	if err != nil {
