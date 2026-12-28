@@ -2387,6 +2387,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
 
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
     for (const [reply, parent] of [
       [toRemark.id, seed.comments.remark],

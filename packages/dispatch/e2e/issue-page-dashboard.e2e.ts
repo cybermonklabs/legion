@@ -100,7 +100,7 @@ import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const PART_M_DETAILS = existsSync(
@@ -339,6 +339,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
   test.setTimeout(240_000);
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
+    const reads = watchApiRequests(page);
     const widths =
       test.info().project.name === "iphone" ? [PHONE_WIDTH] : [DESKTOP_WIDTH, PHONE_WIDTH];
     for (const width of widths) {
@@ -360,8 +361,9 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       if (width >= TOOLBAR_FROM) await pressView(page, "dashboard", width);
       else await pressView(page, "conversation", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
-      await expectConversation(page, `the press that leaves Dashboard ${at}`);
-
+      await expectQueriesSettled(page, reads, () =>
+        expectConversation(page, `the press that leaves Dashboard ${at}`)
+      );
       if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
       await chord(page, "w");
       await expect(page, `t w did not open Dashboard ${at}`).toHaveURL(
