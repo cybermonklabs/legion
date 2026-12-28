@@ -59,10 +59,10 @@ func TestSearchItemBM25CountsFollowWorkerUpdates(t *testing.T) {
 // writer's transaction changes the text and holds; the fill's batch reads the old text and waits
 // on the row; the writer commits; the fill's write must then count the committed text.
 //
-// Control: the fill's write as it stood at 6aeef5e5, which counted the text in the same statement
-// that waits for the row (bm25CountsCountedWhereItLocks), keeps the old text's counts under the
-// current stamp (PostgreSQL re-checks the newest row version for the lock but not the counts a
-// function of the row already computed), which no later fill repairs, and fails the same check.
+// Control: a write that counts the text in the same statement that waits for the row
+// (bm25CountsCountedWhereItLocks) keeps the old text's counts under the current stamp (PostgreSQL
+// re-checks the newest row version for the lock but not the counts a function of the row already
+// computed), which no later fill repairs, and fails the same check.
 func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) {
 	t.Parallel()
 	requireCommitted := func(tb testing.TB, name string, lexemes []string, current bool) {
@@ -375,20 +375,28 @@ func TestBM25CountsFillStartsNewKindWithOneLongRow(t *testing.T) {
 
 func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {
 	t.Parallel()
-	cheap := searchItemsFillBatchResult{held: time.Millisecond}
+	cheap := bm25CountsFillBatchResult{held: time.Millisecond}
 	if got := nextBM25CountsFillBatch(200, cheap); got != 1 {
 		t.Fatalf("no writes: next batch = %d, want 1", got)
 	}
-	if old := NextTimedBatch(200, SearchItemsFillBatch, cheap.held, SearchItemsFillBatchTarget, false); old != 200 {
+	if old := NextTimedBatch(200, BM25CountsFillBatch, cheap.held, BM25CountsFillBatchTarget, false); old != 200 {
 		t.Fatalf("control: original sizing = %d, want 200", old)
 	}
-	sparse := searchItemsFillBatchResult{written: 1, held: time.Millisecond}
+	sparse := bm25CountsFillBatchResult{written: 1, held: time.Millisecond}
 	if got := nextBM25CountsFillBatch(200, sparse); got != 2 {
 		t.Fatalf("one write: next batch = %d, want 2", got)
 	}
-	boundary := searchItemsFillBatchResult{written: 20, held: time.Millisecond, newKind: true}
+	long := bm25CountsFillBatchResult{written: 100, held: 2 * BM25CountsFillBatchTarget}
+	if got := nextBM25CountsFillBatch(200, long); got != 50 {
+		t.Fatalf("100 writes held twice the target: next batch = %d, want 50", got)
+	}
+	boundary := bm25CountsFillBatchResult{written: 20, held: time.Millisecond, newKind: true}
 	if got := nextBM25CountsFillBatch(20, boundary); got != 1 {
 		t.Fatalf("new kind: next batch = %d, want 1", got)
+	}
+	steady := bm25CountsFillBatchResult{written: 100, held: (BM25CountsFillBatchTarget + SearchWordCountsFillBatchTarget) / 2}
+	if got := nextBM25CountsFillBatch(100, steady); got != 100 {
+		t.Fatalf("a batch that held the lock %s: next batch = %d, want 100", steady.held, got)
 	}
 	t.Log("control: original sizing kept 200 after a short-only batch; new sizing reset to one")
 }
@@ -575,8 +583,8 @@ func TestBM25CountsFollowCountsUnawareWriter(t *testing.T) {
 // text at or below the threshold. The insert trigger reads the threshold where the write function
 // and the fill do (search_items_bm25_min_bytes): lowered, an insert past it has counts.
 //
-// Control: the insert trigger as it stood at 428aa5e7, with a fixed WHEN of 4,096 bytes, gives an
-// insert of 2,048 bytes under the lowered threshold no counts, and fails the same check.
+// Control: an insert trigger with a fixed WHEN of 4,096 bytes gives an insert of 2,048 bytes under
+// the lowered threshold no counts, and fails the same check.
 func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

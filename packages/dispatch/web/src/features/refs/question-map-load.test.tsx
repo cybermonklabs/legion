@@ -30,23 +30,6 @@ afterEach(realClock);
 const SOURCE_ASK = "ask-1";
 const SOURCE_ASK_REFERENCE = `dispatch://CORE-1/ask/${SOURCE_ASK}`;
 
-const BOUND_TO_D: readonly TextSource[] = Array.from({ length: 40 }, (_, n) => ({
-  id: `c-${n}`,
-  issue: "CORE-1",
-  kind: "comment",
-}));
-const BOUND_TO_E: readonly TextSource[] = Array.from({ length: 5 }, (_, n) => ({
-  id: `e-${n}`,
-  issue: "CORE-2",
-  kind: "comment",
-}));
-const BOUND_TO_F: readonly TextSource[] = Array.from({ length: 5 }, (_, n) => ({
-  id: `f-${n}`,
-  issue: "CORE-3",
-  kind: "comment",
-}));
-const TEXTS = [...BOUND_TO_D, ...BOUND_TO_E, ...BOUND_TO_F];
-
 function documentOf(kind: string, id: string): string {
   if (kind === "artifact") {
     return id;
@@ -63,21 +46,52 @@ function documentOf(kind: string, id: string): string {
   throw new Error(`no text of this page has the source ${kind} ${id}`);
 }
 
-function PageView({ client, without }: { client: QueryClient; without?: string }): ReactNode {
+function textsOf(named: boolean): readonly TextSource[] {
+  return [
+    ...Array.from({ length: 40 }, (_, n) => ({ id: `c-${n}`, issue: "CORE-1" })),
+    ...Array.from({ length: 5 }, (_, n) => ({ id: `e-${n}`, issue: "CORE-2" })),
+    ...Array.from({ length: 5 }, (_, n) => ({ id: `f-${n}`, issue: "CORE-3" })),
+  ].map(({ id, issue }) => ({
+    document: named ? documentOf("comment", id) : undefined,
+    id,
+    issue,
+    kind: "comment" as const,
+  }));
+}
+const TEXTS = textsOf(true);
+const BOUND_TO_D = TEXTS.filter((source) => source.issue === "CORE-1");
+
+const DOCUMENT_MAPS = [
+  ["artifact", "doc-d"],
+  ["artifact", "doc-e"],
+  ["artifact", "doc-f"],
+];
+
+function PageView({
+  client,
+  texts = TEXTS,
+  without,
+}: {
+  client: QueryClient;
+  texts?: readonly TextSource[];
+  without?: string;
+}): ReactNode {
   return (
     <QueryClientProvider client={client}>
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
-        {TEXTS.filter((source) => source.id !== without).map((source) => (
-          <section data-source={source.id} key={source.id}>
-            <MarkdownBody
-              taskComments={WHOLE_TEXT}
-              markdown={
-                source.issue === "CORE-1" ? "Holding on #q2, see #6224." : "Copied as #copy."
-              }
-              source={source}
-            />
-          </section>
-        ))}
+        {texts
+          .filter((source) => source.id !== without)
+          .map((source) => (
+            <section data-source={source.id} key={source.id}>
+              <MarkdownBody
+                taskComments={WHOLE_TEXT}
+                markdown={
+                  source.issue === "CORE-1" ? "Holding on #q2, see #6224." : "Copied as #copy."
+                }
+                source={source}
+              />
+            </section>
+          ))}
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -105,7 +119,10 @@ function linksBySource(container: HTMLElement): Record<string, (string | null)[]
 const byKindAndId = (one: readonly string[], other: readonly string[]): number =>
   `${one[0]} ${one[1]}`.localeCompare(`${other[0]} ${other[1]}`);
 
-function expectCalls(page: Page, expected: readonly string[][]): void {
+function expectCalls(
+  page: Pick<Page, "getReferenceQuestions">,
+  expected: readonly string[][]
+): void {
   const calls = page.getReferenceQuestions.mock.calls
     .map(([kind, id]): string[] => [kind, id])
     .sort(byKindAndId);
@@ -114,7 +131,8 @@ function expectCalls(page: Page, expected: readonly string[][]): void {
   );
 }
 
-async function openPage(): Promise<Page> {
+async function openPage({ named = true }: { named?: boolean } = {}): Promise<Page> {
+  const texts = textsOf(named);
   const maps: Record<string, ReferenceQuestions> = {
     "doc-d": {
       document: "doc-d",
@@ -171,7 +189,7 @@ async function openPage(): Promise<Page> {
   );
   const client = appClient();
   trackQueryFetches(client);
-  const view = render(<PageView client={client} />);
+  const view = render(<PageView client={client} texts={texts} />);
   const page: Page = {
     client,
     close: () => {
@@ -189,18 +207,17 @@ async function openPage(): Promise<Page> {
     await tick(200, 10);
     expect(linksBySource(view.container), "the page drew each text's #id").toEqual(
       Object.fromEntries(
-        TEXTS.map((source) => [
+        texts.map((source) => [
           source.id,
           source.issue === "CORE-3" ? [] : [`/issues/CORE-1/asks/${SOURCE_ASK}`],
         ])
       )
     );
-    const sources = getReferenceQuestions.mock.calls
-      .map(([kind, id]): string[] => [kind, id])
-      .filter(([kind]) => kind === "comment")
-      .sort(byKindAndId);
-    expect(sources, "the page read the question map of each text's source").toEqual(
-      TEXTS.map((source): string[] => [source.kind, source.id]).sort(byKindAndId)
+    expectCalls(
+      { getReferenceQuestions },
+      named
+        ? DOCUMENT_MAPS
+        : [...texts.map((source): string[] => [source.kind, source.id]), ...DOCUMENT_MAPS]
     );
   } catch (error) {
     page.close();
@@ -352,14 +369,22 @@ for (const row of [
       { issue: null },
       { change: "visibility", project: "CORE" }
     ),
+    expected: DOCUMENT_MAPS,
+    title: "a change of project access reads each document's map again",
+  },
+  {
+    event: eventOf(
+      "project.access_changed",
+      { issue: null },
+      { change: "visibility", project: "CORE" }
+    ),
     expected: [
-      ...TEXTS.map((source): string[] => [source.kind, source.id]),
-      ["artifact", "doc-d"],
-      ["artifact", "doc-e"],
-      ["artifact", "doc-f"],
+      ...textsOf(false).map((source): string[] => [source.kind, source.id]),
+      ...DOCUMENT_MAPS,
     ],
+    named: false,
     title:
-      "a change of project access reads each question-map read again, the read of each source among them",
+      "a change of project access reads each question-map read again, the read of each source a page an older Dispatch answered holds among them",
   },
   {
     event: eventOf(
@@ -387,7 +412,7 @@ for (const row of [
   },
 ]) {
   test(row.title, async () => {
-    const page = await openPage();
+    const page = await openPage({ named: "named" in row ? row.named : true });
     try {
       await deliver(page, row.event);
       expectCalls(page, row.expected);
