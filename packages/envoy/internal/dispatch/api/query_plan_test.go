@@ -162,6 +162,22 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	}
 }
 
+func TestTheCommentThreadWalkLooksUpRepliesAndAnswersApart(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	plan := planWithoutSeqScans(t, database, commentThreadRepliesQuery, "10000000-0000-0000-0000-000000000001")
+	if strings.Contains(string(plan), `"BitmapOr"`) {
+		t.Errorf("one lookup joins reply_to and answers, which costs a bitmap of both for each walked reply:\n%s", plan)
+	}
+	for _, keyed := range []string{"reply_to = r.id", "answers = r.id"} {
+		if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+			return strings.Contains(scan.Cond, keyed)
+		}) {
+			t.Errorf("no index read is keyed by the walked reply (%s):\n%s", keyed, plan)
+		}
+	}
+}
+
 func assertPlanAvoidsSequentialRelation(t *testing.T, ctx context.Context, tx queryer, query, relation string, args ...any) {
 	t.Helper()
 	var planJSON []byte

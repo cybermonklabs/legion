@@ -443,12 +443,20 @@ const commentThreadRepliesQuery = `
 			select c.reply_to is null and c.ask_id is null as whole from comments c where c.id = $1
 		), replies as (
 			select ` + inboxsql.CommentThreadColumns + `
-			from comments c, head h
-			where c.reply_to = $1 or (not h.whole and c.answers = $1)
+			from head h
+			join lateral (
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.reply_to = $1 offset 0)
+				union all
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.answers = $1 and not h.whole offset 0)
+			) c on true
 			union
 			select ` + inboxsql.CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
-				or (c.answers = r.id and not (select h.whole from head h))
+			from replies r cross join head h
+			join lateral (
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.reply_to = r.id offset 0)
+				union all
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.answers = r.id and not h.whole offset 0)
+			) c on true
 		)
 		select ` + inboxsql.CommentColumns + `
 		from replies
