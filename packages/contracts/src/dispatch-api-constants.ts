@@ -9,13 +9,15 @@
  * read at a past time and the bounds of a spec check's observed text) and
  * `BROKER_REQUEST_REASON_MAX` in `dispatch-api-core.ts`.
  *
- * Why they are a module of their own rather than beside the schemas of their area. Most area
- * modules that `dispatch-api.ts` re-exports build zod schemas, and a bundler can keep them with the
- * module of a value that is used. A reader who only needs a header's name would therefore be given
- * zod as well, on a page that validates nothing. A constant a reader needs must not drag a schema
- * builder into a browser. An area module that reads one of this module's imports it from here,
- * and `dispatch-api.ts` re-exports every one of them, so that module and the package index answer
- * each of them beside the names of the area modules.
+ * Why they are a module of their own rather than beside the schemas of their area. The area
+ * modules `dispatch-api.ts` re-exports build about two hundred zod schemas at their top level,
+ * and a bundler may drop none of them: a value is used, so its module is kept, and the schemas
+ * are kept with it. A reader who only needs a header's name would therefore be given zod as well,
+ * on a page that validates nothing. A constant a reader needs must not drag a schema builder into
+ * a browser, so each one the dashboard reads lives here or in `dispatch-api-limits.ts`. An area
+ * module that reads one of this module's imports it from here, and `dispatch-api.ts` re-exports
+ * every one of them, so that module and the package index answer each of them beside the names
+ * of the area modules.
  *
  * The dashboard takes a value of this module through its own subpath,
  * `@legion/contracts/dispatch-api-constants`, never through `@legion/contracts/dispatch-api` or
