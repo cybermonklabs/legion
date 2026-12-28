@@ -263,6 +263,36 @@ async function executeWrite(
         )
       );
     }
+    const askRead =
+      method === "GET" ? /^\/api\/v1\/asks\/(.+)$/.exec(target.pathname)?.[1] : undefined;
+    if (askRead !== undefined) {
+      return response({
+        ask: {
+          id: askRead,
+          issue_key: "DSP-42",
+          question: "Previous question",
+          state: "answered",
+          urgency: "med",
+          kind: "ask",
+          answer: { user: "sami", selected: [], text: "Earlier answer", at: "2026-09-01T00:00:00Z" },
+          multiple: false,
+          options: null,
+          revision: 1,
+          referenced_by_count: 0,
+          created_at: "2026-09-01T00:00:00Z",
+          author: { kind: "session", id: "session-1" },
+        },
+        replies: [],
+        edits: [],
+        answers: [{ user: "sami", selected: [], text: "Earlier answer", at: "2026-09-01T00:00:00Z" }],
+        followers: [],
+        claimant: null,
+        route: null,
+        route_status: null,
+        route_holder: null,
+        route_status_reason: null,
+      });
+    }
     throw new Error(`unexpected request: ${method} ${target.pathname}`);
   };
 
@@ -1932,10 +1962,10 @@ describe("the answered questions of other projects", () => {
     "Related items (searched by meaning and keywords):",
     "- DSP-9 [in_progress] Billing retries → http://dispatch.test/issues/DSP-9",
   ];
-  const opsLines = [
-    "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
-    "  Answered. Open the link to read the answer.",
-  ];
+  const opsLinkLine =
+    "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9";
+  const opsLines = [opsLinkLine, "  Answered. Open the link to read the answer."];
+  const opsInlinedLines = [opsLinkLine, "  sami answered: Earlier answer"];
   const opsItem = otherProjectAsk("OPS-9", "a9", "OPS", "Back off exponentially.");
 
   // If this test fails because it is brittle, delete it.
@@ -1961,9 +1991,9 @@ describe("the answered questions of other projects", () => {
         askedLine,
         ...ownLines,
         "Answered questions in other projects:",
-        ...opsLines,
+        ...opsInlinedLines,
         "- WEB: WEB-3 [done] Webhook retries → http://dispatch.test/issues/WEB-3#ask-a3",
-        "  Answered. Open the link to read the answer.",
+        "  sami answered: Earlier answer",
         decisionSupportLine,
         followsLine,
       ].join("\n")
@@ -2004,7 +2034,7 @@ describe("the answered questions of other projects", () => {
         ...ownLines,
         "Answered questions in other projects:",
         "- Delivery runbook (OPS/delivery-runbook) → http://dispatch.test/projects/OPS/documents/delivery-runbook?ask=a7",
-        "  Answered. Open the link to read the answer.",
+        "  sami answered: Earlier answer",
         decisionSupportLine,
         followsLine,
       ].join("\n")
@@ -2101,7 +2131,7 @@ describe("the answered questions of other projects", () => {
         askedLine,
         ...ownLines,
         "Answered questions in other projects:",
-        ...opsLines,
+        ...opsInlinedLines,
         decisionSupportLine,
         followsLine,
       ].join("\n")
@@ -2128,7 +2158,7 @@ describe("the answered questions of other projects", () => {
         askedLine,
         "Related-item check searched (meaning and keywords) and found nothing.",
         "Answered questions in other projects:",
-        ...opsLines,
+        ...opsInlinedLines,
         decisionSupportLine,
         followsLine,
       ].join("\n")

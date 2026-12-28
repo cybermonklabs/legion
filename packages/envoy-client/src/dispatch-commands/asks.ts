@@ -5,9 +5,11 @@ import type {
   CreateAskInput,
   EditAskInput,
   OpenAsk,
+  Suggestions,
+  WriteSuggestion,
 } from "@legion/contracts";
 import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
-import { textHead } from "../ask-answer";
+import { askAnswerText, textHead } from "../ask-answer";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
@@ -21,6 +23,7 @@ import {
   renderAdvice,
 } from "./advice";
 import { leftOutWords } from "./as-of";
+import { linkFor } from "./links";
 import { askQuestionWithRef } from "./check";
 import {
   asObject,
@@ -276,6 +279,87 @@ export async function openAsksCommand(
     details: { ...response },
   };
 }
+const PREVIOUS_ANSWERS_LIMIT = 5;
+const ANSWER_LOOKUP_TIMEOUT_MS = 2000;
+
+const OPEN_LINK_LINE = "  Answered. Open the link to read the answer.";
+
+function sanitizeControl(text: string): string {
+  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+async function fetchPreviousAnswers(
+  client: DispatchClient,
+  suggestions: Suggestions | null | undefined,
+  newAskId: string,
+  linkBase: string | undefined,
+): Promise<Map<string, string>> {
+  if (suggestions === null || suggestions === undefined) return new Map();
+  const all = [
+    ...(suggestions.related ?? []),
+    ...(suggestions.other_projects ?? []),
+  ];
+  const seen = new Set<string>();
+  const answered: WriteSuggestion[] = [];
+  for (const item of all) {
+    if (
+      item.kind === "ask" &&
+      item.ask?.state === "answered" &&
+      item.id !== newAskId &&
+      !seen.has(item.id)
+    ) {
+      seen.add(item.id);
+      answered.push(item);
+    }
+  }
+  if (answered.length === 0) return new Map();
+  const toFetch = answered.slice(0, PREVIOUS_ANSWERS_LIMIT);
+  const results = await Promise.allSettled(
+    toFetch.map(async (item) => {
+      const read = client.getAsk(item.id);
+      const { promise: timeout, reject: expire } = Promise.withResolvers<never>();
+      const id = setTimeout(() => expire(new Error("timeout")), ANSWER_LOOKUP_TIMEOUT_MS);
+      try {
+        const { ask } = await Promise.race([read, timeout]);
+        return { item, ask };
+      } finally {
+        clearTimeout(id);
+      }
+    }),
+  );
+  const answerMap = new Map<string, string>();
+  for (const result of results) {
+    if (result.status !== "fulfilled") continue;
+    const { item, ask } = result.value;
+    if (ask.id !== item.id) continue;
+    if (ask.state !== "answered") continue;
+    if (ask.answer === null || ask.answer === undefined) continue;
+    const text = sanitizeControl(askAnswerText(ask.answer));
+    const href = linkFor(item.href, linkBase);
+    if (text === "") {
+      answerMap.set(href, "  Answered, but the answer is empty.");
+    } else {
+      const who = ask.answer.user ? sanitizeControl(ask.answer.user) : undefined;
+      const prefix = who !== undefined && who !== "" ? `${who} answered: ` : "Answer: ";
+      answerMap.set(href, `  ${prefix}${text}`);
+    }
+  }
+  return answerMap;
+}
+
+function inlineAnswers(checkLines: string[], answerMap: Map<string, string>): string[] {
+  if (answerMap.size === 0) return checkLines;
+  return checkLines.map((line, i) => {
+    if (line !== OPEN_LINK_LINE || i === 0) return line;
+    const prev = checkLines[i - 1];
+    if (prev === undefined) return line;
+    for (const [href, answerLine] of answerMap) {
+      if (prev.includes(href)) return answerLine;
+    }
+    return line;
+  });
+}
+
 
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
@@ -330,6 +414,13 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     text: stringArg(args, "question"),
     linkBase,
   });
+  const answerMap = await fetchPreviousAnswers(
+    client,
+    ask.advice?.suggestions,
+    ask.id,
+    linkBase,
+  );
+  const finalCheckLines = inlineAnswers(checkLines, answerMap);
   const declinedLines =
     ask.issue_key === null ? [] : declinedAskLines(ask.advice, ask.issue_key, linkBase);
   const adviceLines = await otherAdviceLines(async () =>
@@ -342,7 +433,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     {
       text: [
         `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
-        ...checkLines,
+        ...finalCheckLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,
         await followsAsk(askOwner, input.subscriptions),
