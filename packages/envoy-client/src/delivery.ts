@@ -498,6 +498,10 @@ export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
   };
 }
 
+export function directReplyCommand(commentId: string): string {
+  return commandLine("dispatch_comment", { reply_to: commentId, body: "..." });
+}
+
 const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "issue.created": IssuePayloadSchema,
   "issue.updated": IssuePayloadSchema,
@@ -1263,9 +1267,9 @@ export type TargetedDelivery = {
 /** The delivery a targeted Dispatch frame asks of the session (`requested`, the frame's
  *  `delivery`): a `message.created` event whose message the targeted schema reads, under a
  *  message delivery, with the `dispatch message` command that answers it, or a `comment.created`
- *  event whose comment that schema reads, under a comment delivery, with that command too for a
- *  direct post. Undefined for any other event, for a frame that requests no delivery, and for a
- *  delivery of the other resource. */
+ *  event whose comment that schema reads, under a comment delivery, with the command that answers
+ *  a direct post (`directReplyCommand`). Undefined for any other event, for a frame that requests
+ *  no delivery, and for a delivery of the other resource. */
 export function targetedDelivery(
   event: DispatchEvent,
   requested: DispatchEventFrame["delivery"]
@@ -1317,12 +1321,7 @@ export function targetedDelivery(
       },
       ...(direct
         ? {
-            reply: {
-              command: commandLine("dispatch_message", {
-                in_reply_to: requested.comment_id,
-                body: "...",
-              }),
-            },
+            reply: { command: directReplyCommand(requested.comment_id) },
           }
         : {}),
     };

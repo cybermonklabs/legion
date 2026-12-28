@@ -79,7 +79,7 @@ import {
   prepareManagedCodexHandoff,
   readCodexPhaseNews,
   readManagedCodexHandoff,
-  readManagedCodexHandoffByMessage,
+  readManagedCodexHandoffOfEvent,
   readPreparedCodexHandoffs,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
@@ -1695,10 +1695,14 @@ function startCodexThreadRuntime(
       resumeManagedHandoff:
         phaseRole === undefined
           ? undefined
-          : async (inbox, messageId) => {
+          : async (inbox, messageId, eventId) => {
               if (record.session_id !== managedSession || record.codex_home !== bound.codex_home)
                 return
-              const handoff = await readManagedCodexHandoffByMessage(await phaseRole(), messageId)
+              const handoff = await readManagedCodexHandoffOfEvent(
+                await phaseRole(),
+                messageId,
+                eventId,
+              )
               return handoff === null ? undefined : planHandoff(handoff, inbox)
             },
       managedHandoffTaken:
@@ -1910,7 +1914,7 @@ function startCodexThreadRuntime(
         notifier,
         pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state, reply, taken) =>
+        router: (state, reply, taken, tell) =>
           createCodexUserTurnRouter({
             ask: async (question) => {
               if (legacy === undefined) await requireActive()
@@ -1957,6 +1961,7 @@ function startCodexThreadRuntime(
             reply,
             sessionId: () => id.id,
             state,
+            tell,
             warn,
           }),
         reopen,
