@@ -56,6 +56,10 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
 	issue, ours := w.launchOf(path)
 	switch {
+	case req.Method == http.MethodGet && req.URL.Path == "/api/v2/openapi":
+		// VERIFY-ONLY: the launch's confirmation first asks Dispatch whether it advertises durable run
+		// reports (dispatch.requireDurableReportRoute), which S5 added.
+		writeOutsideTaskTestJSON(w.r.t, rw, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
 	case !ours:
 		w.r.board.ServeHTTP(rw, req)
 	case execution && req.Method == http.MethodPut:
@@ -74,7 +78,7 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		w.mu.Lock()
 		w.binding[issue] = append(w.binding[issue], binding)
 		w.mu.Unlock()
-		writeOutsideTaskTestJSON(w.r.t, rw, map[string]any{"placement": report.Placement{
+		writeOutsideTaskTestJSON(w.r.t, rw, map[string]any{"report_write_route": report.DurableWriteRoute, "placement": report.Placement{
 			Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
 		}})
 	default:
