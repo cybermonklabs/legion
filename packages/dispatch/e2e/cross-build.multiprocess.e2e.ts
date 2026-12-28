@@ -229,6 +229,24 @@ async function liveFleet(): Promise<{ minVersion: number; maxCreatable: number }
   return { maxCreatable, minVersion };
 }
 
+async function expectLiveFleet(processes: readonly DispatchProcess[]): Promise<void> {
+  const entries = processes.map((process) => entryChunkOf(webDistOf(process))).sort();
+  const names = processes.map((process) => builds[process]);
+  await expect
+    .poll(
+      async () => {
+        const read = await sql(
+          `select coalesce(b.entry, 'no dashboard build') from server_processes p
+           left join dashboard_builds b on b.build = p.dashboard_build
+           where p.heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
+        );
+        return read === "" ? [] : read.split("\n").sort();
+      },
+      { message: `live Dispatch fleet: ${names.join(", ") || "no process"}` }
+    )
+    .toEqual(entries);
+}
+
 async function pageWritable(
   pageProcess: DispatchProcess,
   server: DispatchProcess
@@ -2289,10 +2307,12 @@ test(`residual R-1: a page of ${builds.b} admitted read-only by the server of ${
   await residualPass(browser, "R-1", true, "readonly", "pruned");
 });
 
-function documentAdmissions(page: Page): string[] {
+function documentAdmissions(page: Page, artifactId?: string): string[] {
   const scopes: string[] = [];
   page.on("websocket", (socket) => {
-    if (!/\/ws\/doc\//u.test(new URL(socket.url()).pathname)) return;
+    const pathname = new URL(socket.url()).pathname;
+    if (!pathname.startsWith("/ws/doc/")) return;
+    if (artifactId !== undefined && pathname !== `/ws/doc/${artifactId}`) return;
     socket.on("framereceived", ({ payload }) => {
       const frame = decodeFrame(typeof payload === "string" ? payload : frameBytes(payload));
       if (frame.kind !== "auth" || frame.subtype === "token") return;
@@ -2300,6 +2320,39 @@ function documentAdmissions(page: Page): string[] {
     });
   });
   return scopes;
+}
+
+async function expectReadonlyOnA(
+  page: Page,
+  artifactId: string,
+  admissions: readonly string[],
+  socketsBefore: number
+): Promise<void> {
+  await expect
+    .poll(async () => {
+      const sockets = (await socketsProxied()).slice(socketsBefore);
+      return sockets.some(
+        ({ path, upstream }) =>
+          upstream === "a" && new URL(path, baseUrl).pathname === `/ws/doc/${artifactId}`
+      );
+    }, `${builds.a} upgrades the old page's document socket`)
+    .toBe(true);
+  await expect
+    .poll(() => [...new Set(admissions)], `${builds.a} authenticates the old page`)
+    .toEqual(["readonly"]);
+  await expect(page.getByText("Reload to edit.", { exact: true })).toBeVisible();
+  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "false");
+}
+
+async function expectSavedBytes(
+  page: Page,
+  id: string,
+  rows: readonly StoredEditRow[],
+  message: string
+): Promise<void> {
+  expect(rows.length, `${message}: saved rows before the transition`).toBeGreaterThan(0);
+  const held = new Map((await storedRows(page, id)).map((row) => [rowName(row), row.update]));
+  expect(rows.map((row) => held.get(rowName(row))), message).toEqual(rows.map((row) => row.update));
 }
 
 // SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
