@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -9,182 +13,112 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs: a claim may name any session as
-// the one it replaces. Where the private rule hides that session, the claim's warnings and the notice of
-// a later pass are those of a session with no record. A pass copies the messages of each once both sessions
-// register as one principal, and waits while the named session holds the role. The operators' line and count
-// are for the session with no record alone.
-func TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *testing.T) {
-	t.Parallel()
-	const missing, stopped, running, unrecorded, holder = "ses_handover_missing", "ses_handover_stopped", "ses_handover_running", "ses_handover_unrecorded", "ses_handover_holder"
-	const runningAlone, holderAlone, returned, own = "ses_handover_running_alone", "ses_handover_holder_alone", "ses_handover_returned", "ses_handover_own"
-	previous := []string{missing, stopped, running, unrecorded, holder, runningAlone, holderAlone, returned}
-	live, holders := []string{running, holder, runningAlone, holderAlone}, []string{holder, holderAlone}
-	claimantOf := func(id string) string { return id + "_claimant" }
-	roleOf := func(id string) string { return "role-" + strings.ReplaceAll(id, "_", "-") }
-	rig := newGateRig(t)
+const stranger = "person:other@example.com"
+
+type hiddenHandoverRig struct{ *gateRig }
+
+func newHiddenHandoverRig(t *testing.T) hiddenHandoverRig {
+	t.Helper()
+	rig := hiddenHandoverRig{newGateRig(t)}
 	countHandoversPending(rig.deps.delivery, rig.harness.metrics)
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+	rig.listPrivate()
+	t.Cleanup(rig.listenerClock.unpin)
+	return rig
+}
+
+func (rig hiddenHandoverRig) listPrivate() {
 	rig.deps.privateProjects = listedCopy("PRIV")
 	rig.deps.privateProjects.stale = time.Hour
-	registerScoped(t, rig.deps.known, "person:other@example.com", []string{"PRIV"}, stopped, running, unrecorded, holder, returned)
-	dropPrincipal(t, rig, unrecorded)
-	for _, id := range live {
-		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
-			t.Fatalf("register %s: %v", id, err)
-		}
-	}
-	giveRole := func(id string) {
-		if _, _, err := rig.deps.registry.SetRole(id, "shared-listener", roleOf(id), false); err != nil {
-			t.Fatalf("give %s its role: %v", id, err)
-		}
-	}
-	for _, id := range holders {
-		giveRole(id)
-	}
-	for _, id := range append([]string{own}, previous...) {
+}
+
+func (rig hiddenHandoverRig) loseList() {
+	rig.deps.privateProjects = newPrivateProjects(nil, logging.New("test"))
+}
+
+func claimantOf(previous string) string { return previous + "_claimant" }
+
+func handedRole(previous string) string { return "role-" + strings.ReplaceAll(previous, "_", "-") }
+
+func (rig hiddenHandoverRig) awaitClaims(t *testing.T, previous ...string) {
+	t.Helper()
+	for _, id := range previous {
 		rig.storeOn(t, contracts.LegacyAgentSubject(id))
 		rig.registerOn(t, rig.personToken(claimantOf(id), gatePerson), claimantOf(id))
 	}
-
-	told := map[string]string{}
-	for _, id := range previous {
-		warnings := rig.claimNaming(t, rig.personToken(claimantOf(id), gatePerson), claimantOf(id), roleOf(id), id)
-		if id == returned {
-			giveRole(id)
-		}
-		rig.sweepPass()
-		notice := rig.requireOneNoticeOf(t, claimantOf(id), id)
-		told[id] = strings.NewReplacer(claimantOf(id), "<claimant>", roleOf(id), "<role>", id, "<previous>").
-			Replace(utcTimes.ReplaceAllString(fmt.Sprintf("%q\n%s", warnings, notice), "<time>"))
-	}
-	for _, id := range previous[1:] {
-		if told[id] != told[missing] {
-			t.Errorf("a claim that names %s is told\n%s\nwant what one that names a missing session is told\n%s", id, told[id], told[missing])
-		}
-	}
-	pages := handoverPendingRecords(t, rig.harness.logs.String())
-	if n := handoversPendingOn(t, rig.harness); len(pages) == 0 || n != int64(len(pages)) {
-		t.Errorf("the passes page %d times and count %d held handovers, want the same number, and one at least for the missing session, whose message waits", len(pages), n)
-	}
-	for _, page := range pages {
-		if page.Previous != missing {
-			t.Errorf("a pass pages for %s, whose messages no pass hands over: %+v", page.Previous, page)
-		}
-	}
-
-	for _, id := range live {
-		if err := rig.deps.sessions.Delete(testwait.Context(t), id); err != nil {
-			t.Fatalf("stop %s: %v", id, err)
-		}
-	}
-	copied := func(id string) (n int) {
-		for _, held := range rig.stored(t, contracts.LegacyAgentSubject(claimantOf(id))) {
-			if held.item.Source != "envoy" {
-				n++
-			}
-		}
-		return n
-	}
-	names := func(warnings []string, id string) bool {
-		return slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, id) })
-	}
-	registerScoped(t, rig.deps.known, "person:"+gatePerson, []string{"PRIV"}, own)
-	if warnings := rig.claimNaming(t, rig.personToken(claimantOf(own), gatePerson), claimantOf(own), roleOf(own), own); names(warnings, own) {
-		t.Errorf("a claim that names a hidden session of its own principal warns %q, want nothing of that session", warnings)
-	}
-	passToTheEnd := func() {
-		for range 2 {
-			rig.sweepPass()
-		}
-	}
-	registerAs(t, rig.deps.known, "person:"+gatePerson, previous...)
-	passToTheEnd()
-	if n, notices := copied(own), rig.envoyNotices(t, claimantOf(own)); n != 1 || len(notices) != 0 {
-		t.Errorf("%s's own subject holds %d messages of %s and the notices %v, want 1 and none: both register as one principal", claimantOf(own), n, own, notices)
-	}
-	for _, id := range previous {
-		if n, want := copied(id), map[bool]int{false: 1}[id == returned]; n != want {
-			t.Errorf("%s's own subject holds %d messages of %s once both register as one principal, want %d", claimantOf(id), n, id, want)
-		}
-	}
-	if warnings := rig.claimNaming(t, rig.personToken(claimantOf(stopped), gatePerson), claimantOf(stopped), roleOf(stopped), stopped); names(warnings, stopped) {
-		t.Errorf("a claim made again that names a session of its own principal warns %q, want nothing of that session", warnings)
-	}
-	passToTheEnd()
-	if n := copied(stopped); n != 1 {
-		t.Errorf("%s's own subject holds %d messages of %s after the claim made again, want the 1 that was copied", claimantOf(stopped), n, stopped)
-	}
 }
 
-// TestAClaimMadeWithoutTheListOfPrivateProjectsLosesNoHandover: while the listener cannot read which
-// projects are private, a claim that names a public session with no known-session record, a hidden one or a
-// missing one gets one warning and one notice. The public session's message is handed over all the same
-// once its record names the claimant's principal. A session of a project that the token names, and one of
-// the claimant's own principal, need no list.
-func TestAClaimMadeWithoutTheListOfPrivateProjectsLosesNoHandover(t *testing.T) {
-	t.Parallel()
-	const missing, public, hidden, hiddenAlone = "ses_unlisted_missing", "ses_unlisted_public", "ses_unlisted_hidden", "ses_unlisted_hidden_alone"
-	const ownProject, ownPrincipal = "ses_unlisted_own_project", "ses_unlisted_own_principal"
-	unjudged := []string{missing, public, hidden, hiddenAlone}
-	claimantOf := func(id string) string { return id + "_claimant" }
-	roleOf := func(id string) string { return "role-" + strings.ReplaceAll(id, "_", "-") }
-	rig := newGateRig(t)
-	countHandoversPending(rig.deps.delivery, rig.harness.metrics)
-	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
-	rig.deps.privateProjects = listedCopy("PRIV")
-	rig.deps.privateProjects.stale = time.Hour
-	registerScoped(t, rig.deps.known, "person:other@example.com", []string{"PRIV"}, hidden)
-	registerScoped(t, rig.deps.known, "person:"+gatePerson, []string{"PRIV"}, ownPrincipal)
-	for id, project := range map[string]string{public: "PUB", hiddenAlone: "PRIV", ownProject: "INFRA"} {
+func (rig hiddenHandoverRig) run(t *testing.T, project string, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
 		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Projects: []string{project}, BrokerToken: true}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	token := func(id string) string {
-		if id == ownProject {
-			return rig.personPodToken(claimantOf(id), gatePerson, "INFRA")
-		}
-		return rig.personToken(claimantOf(id), gatePerson)
-	}
-	for _, id := range append([]string{ownProject, ownPrincipal}, unjudged...) {
-		rig.storeOn(t, contracts.LegacyAgentSubject(id))
-		rig.registerOn(t, token(id), claimantOf(id))
-	}
+}
 
-	rig.deps.privateProjects = newPrivateProjects(nil, rig.harness.config.logger)
-	told := map[string]string{}
-	for _, id := range unjudged {
-		warnings := rig.claimNaming(t, token(id), claimantOf(id), roleOf(id), id)
-		rig.sweepPass()
-		notice := rig.requireOneNoticeOf(t, claimantOf(id), id)
-		told[id] = strings.NewReplacer(claimantOf(id), "<claimant>", roleOf(id), "<role>", id, "<previous>").
-			Replace(utcTimes.ReplaceAllString(fmt.Sprintf("%q\n%s", warnings, notice), "<time>"))
-		if told[id] != told[missing] {
-			t.Errorf("a claim that names %s is told\n%s\nwant what one that names a missing session is told\n%s", id, told[id], told[missing])
-		}
-	}
-	for _, id := range []string{ownProject, ownPrincipal} {
-		rig.claimNaming(t, token(id), claimantOf(id), roleOf(id), id)
-		if held, err := rig.harness.client.TakeoverRecords(testwait.Context(t), roleOf(id)); err != nil || len(held) != 1 || held[0].Record.NotShown {
-			t.Errorf("a claim that names %s wrote %+v (%v), want one record with no mark", id, held, err)
-		}
-	}
-
-	for _, id := range []string{public, ownProject} {
+func (rig hiddenHandoverRig) stop(t *testing.T, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
 		if err := rig.deps.sessions.Delete(testwait.Context(t), id); err != nil {
 			t.Fatalf("stop %s: %v", id, err)
 		}
 	}
-	registerScoped(t, rig.deps.known, "person:"+gatePerson, []string{"PUB"}, public)
+}
+
+func (rig hiddenHandoverRig) hold(t *testing.T, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if _, _, err := rig.deps.registry.SetRole(id, "shared-listener", handedRole(id), false); err != nil {
+			t.Fatalf("give %s its role: %v", id, err)
+		}
+	}
+}
+
+func (rig hiddenHandoverRig) dropPrincipal(t *testing.T, id string) {
+	t.Helper()
+	rewriteWithout(t, rig.harness.client.JS(), bus.KnownSessionBucket, id, "principal", "principal_recorded")
+	testwait.Eventually(t, "the leader's record of "+id+" with no principal", func() bool {
+		record, found, err := rig.deps.known.Read(testwait.Context(t), id)
+		return err == nil && found && !record.PrincipalRecorded
+	})
+}
+
+func (rig hiddenHandoverRig) claimOf(t *testing.T, previous string) []string {
+	t.Helper()
+	return rig.claimNaming(t, rig.personToken(claimantOf(previous), gatePerson), claimantOf(previous), handedRole(previous), previous)
+}
+
+func (rig hiddenHandoverRig) told(t *testing.T, previous string, warnings []string) string {
+	t.Helper()
+	notice := rig.requireOneNoticeOf(t, claimantOf(previous), previous)
+	if end := rig.listenerClock.Now().Add(handoverRecordLife).UTC().Format(time.RFC3339); !strings.Contains(notice, end) {
+		t.Errorf("the notice of a claim that names %s is %q, want it to end at %s", previous, notice, end)
+	}
+	return strings.NewReplacer(claimantOf(previous), "<claimant>", handedRole(previous), "<role>", previous, "<previous>").
+		Replace(utcTimes.ReplaceAllString(fmt.Sprintf("%q\n%s", warnings, notice), "<end>"))
+}
+
+func (rig hiddenHandoverRig) requireRecords(t *testing.T, want int, previous ...string) {
+	t.Helper()
+	for _, id := range previous {
+		if n := rig.handoverRecords(t, handedRole(id), id, claimantOf(id)); n != want {
+			t.Errorf("a claim that names %s leaves %d handover records, want %d", id, n, want)
+		}
+	}
+}
+
+func (rig hiddenHandoverRig) requireHandedOver(t *testing.T, want int, previous ...string) {
+	t.Helper()
 	for range 2 {
 		rig.sweepPass()
 	}
-	for id, want := range map[string]int{public: 1, ownPrincipal: 1, missing: 0, hidden: 0, hiddenAlone: 0, ownProject: 0} {
+	for _, id := range previous {
 		copied := 0
 		for _, held := range rig.stored(t, contracts.LegacyAgentSubject(claimantOf(id))) {
 			if held.item.Source != "envoy" {
@@ -197,11 +131,252 @@ func TestAClaimMadeWithoutTheListOfPrivateProjectsLosesNoHandover(t *testing.T) 
 	}
 }
 
-func dropPrincipal(t *testing.T, rig *gateRig, sessionID string) {
+func (rig hiddenHandoverRig) requireNothingToldOf(t *testing.T, previous string) {
 	t.Helper()
-	rewriteStoredWithout(t, rig.harness.client.JS(), bus.KnownSessionBucket, sessionID, "principal", "principal_recorded")
-	testwait.Eventually(t, "the leader's record of "+sessionID+" with no principal", func() bool {
-		record, found, err := rig.deps.known.Read(testwait.Context(t), sessionID)
-		return err == nil && found && !record.PrincipalRecorded
+	for _, warning := range rig.claimOf(t, previous) {
+		if strings.Contains(warning, previous) {
+			t.Errorf("a claim that names %s, of the claimant's own principal, warns %q, want nothing of that session", previous, warning)
+		}
+	}
+}
+
+// TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs: a claim may name any session as
+// the one it replaces. Where the private rule hides that session, the claim's warnings and the one notice
+// are those of a session that no store knows, and the notice is there once the claim is answered. The claim
+// writes the handover record that it writes where nothing is hidden: none for a session of another principal,
+// or with none recorded, so a later claim that is rightful hands its messages over.
+func TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *testing.T) {
+	t.Parallel()
+	const missing, runningAlone, holderAlone = "ses_handover_missing", "ses_handover_running_alone", "ses_handover_holder_alone"
+	const stopped, running, unrecorded, holder, own = "ses_handover_stopped", "ses_handover_running", "ses_handover_unrecorded", "ses_handover_holder", "ses_handover_own"
+	pending, refused := []string{missing, runningAlone, holderAlone}, []string{stopped, running, unrecorded, holder}
+	live := []string{runningAlone, holderAlone, running, holder}
+	rig := newHiddenHandoverRig(t)
+	registerScoped(t, rig.deps.known, stranger, []string{"PRIV"}, refused...)
+	registerScoped(t, rig.deps.known, "person:"+gatePerson, []string{"PRIV"}, own)
+	rig.dropPrincipal(t, unrecorded)
+	rig.run(t, "PRIV", live...)
+	rig.hold(t, holderAlone, holder)
+	previous := slices.Concat(pending, refused)
+	rig.awaitClaims(t, append([]string{own}, previous...)...)
+	rig.listenerClock.pin(time.Now())
+
+	told := map[string]string{}
+	for _, id := range previous {
+		told[id] = rig.told(t, id, rig.claimOf(t, id))
+		if told[id] != told[missing] {
+			t.Errorf("a claim that names %s is told\n%s\nwant what one that names a missing session is told\n%s", id, told[id], told[missing])
+		}
+	}
+	rig.requireRecords(t, 1, pending...)
+	rig.requireRecords(t, 0, refused...)
+	rig.sweepPass()
+	for _, id := range previous {
+		rig.requireOneNoticeOf(t, claimantOf(id), id)
+	}
+	pages := handoverPendingRecords(t, rig.harness.logs.String())
+	if n := handoversPendingOn(t, rig.harness); len(pages) == 0 || n != int64(len(pages)) {
+		t.Errorf("the passes page %d times and count %d held handovers, want the same number, and one at least for the missing session, whose message waits", len(pages), n)
+	}
+	for _, page := range pages {
+		if page.Previous != missing {
+			t.Errorf("a pass pages for %s, which runs or has no handover record: %+v", page.Previous, page)
+		}
+	}
+
+	rig.requireNothingToldOf(t, own)
+	rig.requireHandedOver(t, 1, own)
+	if notices := rig.envoyNotices(t, claimantOf(own)); len(notices) != 0 {
+		t.Errorf("a claim that names a hidden session of its own principal leaves the notices %v, want none", notices)
+	}
+	rig.stop(t, live...)
+	registerAs(t, rig.deps.known, "person:"+gatePerson, previous...)
+	rig.requireHandedOver(t, 1, pending...)
+	rig.requireHandedOver(t, 0, refused...)
+	for _, id := range refused {
+		rig.requireNothingToldOf(t, id)
+	}
+	rig.requireHandedOver(t, 1, refused...)
+}
+
+// TestAHoldersConditionalClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs: a session that holds
+// its role claims it again on the conditional route, and names the session it replaces there.
+func TestAHoldersConditionalClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *testing.T) {
+	t.Parallel()
+	const missing, hidden = "ses_conditional_missing", "ses_conditional_hidden"
+	rig := newHiddenHandoverRig(t)
+	registerScoped(t, rig.deps.known, stranger, []string{"PRIV"}, hidden)
+	rig.run(t, "PRIV", hidden)
+	rig.awaitClaims(t, missing, hidden)
+	rig.listenerClock.pin(time.Now())
+	told := map[string]string{}
+	for _, id := range []string{missing, hidden} {
+		token := rig.personToken(claimantOf(id), gatePerson)
+		rig.claimNaming(t, token, claimantOf(id), handedRole(id), "")
+		claim := rig.postOn(t, token, "/v1/roles/set-if-holder",
+			fmt.Sprintf(`{"session_id":%[1]q,"role":%[2]q,"if_holder_session_id":%[1]q,"previous_session_id":%[3]q}`, claimantOf(id), handedRole(id), id))
+		requireStatus(t, claim, http.StatusOK, "the conditional claim that names "+id)
+		var answer roleSetResponse
+		if err := json.Unmarshal(claim.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode the claim's answer %s: %v", claim.Body.String(), err)
+		}
+		told[id] = rig.told(t, id, answer.Warnings)
+	}
+	if told[hidden] != told[missing] {
+		t.Errorf("a conditional claim that names a hidden session is told\n%s\nwant what one that names a missing session is told\n%s", told[hidden], told[missing])
+	}
+	rig.requireRecords(t, 1, missing)
+	rig.requireRecords(t, 0, hidden)
+}
+
+// TestAHandoverRecordOrNoticeThatDoesNotStoreIsOneRefusal: the claim of a missing session writes a record and
+// a notice, and the claim of a hidden one the notice alone. Whichever does not store, the answer is one text,
+// the log says which it was, and the claim made again is told once. A record that was written stands.
+func TestAHandoverRecordOrNoticeThatDoesNotStoreIsOneRefusal(t *testing.T) {
+	t.Parallel()
+	const unwritten, untold, hidden = "ses_unstored_record", "ses_unstored_notice", "ses_unstored_hidden"
+	rig := newHiddenHandoverRig(t)
+	registerScoped(t, rig.deps.known, stranger, []string{"PRIV"}, hidden)
+	rig.awaitClaims(t, unwritten, untold, hidden)
+	refusing := map[string]bool{unwritten: true, untold: true, hidden: true}
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
+		skipClaimHandover: func(string) bool { return true },
+		handoverRecordWrite: func(_, previous, _ string) error {
+			if previous == unwritten && refusing[previous] {
+				return errors.New("the record of " + previous + " does not store")
+			}
+			return nil
+		},
 	})
+	publish := rig.deps.delivery.publishDeadLetter
+	rig.deps.delivery.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+		for _, previous := range []string{untold, hidden} {
+			if refusing[previous] && subject == contracts.LegacyAgentSubject(claimantOf(previous)) {
+				return errors.New("the notice of " + previous + " does not store")
+			}
+		}
+		return publish(ctx, subject, item, msgID)
+	}
+	for _, id := range []string{unwritten, untold, hidden} {
+		claim := rig.postOn(t, rig.personToken(claimantOf(id), gatePerson), "/v1/roles/set",
+			fmt.Sprintf(`{"session_id":%q,"role":%q,"previous_session_id":%q}`, claimantOf(id), handedRole(id), id))
+		if body := claim.Body.String(); claim.Code != http.StatusServiceUnavailable || claim.Header().Get("Retry-After") != "1" || !strings.Contains(body, errHandoverUnrecorded.Error()+`"`) {
+			t.Errorf("a claim that names %s answers %d (Retry-After %q) %s, want 503 with Retry-After: 1 and %q alone", id, claim.Code, claim.Header().Get("Retry-After"), body, errHandoverUnrecorded)
+		}
+		if !strings.Contains(rig.harness.logs.String(), id+" does not store") {
+			t.Errorf("no line says why the claim that names %s was refused", id)
+		}
+	}
+	rig.requireRecords(t, 1, untold)
+	rig.requireRecords(t, 0, unwritten, hidden)
+	clear(refusing)
+	for _, id := range []string{unwritten, untold, hidden} {
+		rig.claimOf(t, id)
+		rig.requireOneNoticeOf(t, claimantOf(id), id)
+	}
+	rig.requireRecords(t, 1, unwritten, untold)
+}
+
+// TestAClaimMadeWithoutTheListOfPrivateProjectsLosesNoHandover: while the listener cannot read which
+// projects are private, a claim that names a public session with no known-session record, a hidden one or a
+// missing one gets one warning and one notice. The public session's message is handed over all the same
+// once its record names the claimant's principal. A session of a project that the token names, and one of
+// the claimant's own principal, need no list.
+func TestAClaimMadeWithoutTheListOfPrivateProjectsLosesNoHandover(t *testing.T) {
+	t.Parallel()
+	const missing, public, hidden, hiddenAlone = "ses_unlisted_missing", "ses_unlisted_public", "ses_unlisted_hidden", "ses_unlisted_hidden_alone"
+	const ownProject, ownPrincipal = "ses_unlisted_own_project", "ses_unlisted_own_principal"
+	rig := newHiddenHandoverRig(t)
+	registerScoped(t, rig.deps.known, stranger, []string{"PRIV"}, hidden)
+	registerScoped(t, rig.deps.known, "person:"+gatePerson, []string{"PRIV"}, ownPrincipal)
+	rig.run(t, "PUB", public)
+	rig.run(t, "PRIV", hiddenAlone)
+	rig.run(t, "INFRA", ownProject)
+	unjudged := []string{missing, public, hidden, hiddenAlone}
+	rig.awaitClaims(t, append([]string{ownPrincipal}, unjudged...)...)
+	pod := rig.personPodToken(claimantOf(ownProject), gatePerson, "INFRA")
+	rig.registerOn(t, pod, claimantOf(ownProject))
+	rig.listenerClock.pin(time.Now())
+
+	rig.loseList()
+	told := map[string]string{}
+	for _, id := range unjudged {
+		told[id] = rig.told(t, id, rig.claimOf(t, id))
+		if told[id] != told[missing] {
+			t.Errorf("a claim that names %s is told\n%s\nwant what one that names a missing session is told\n%s", id, told[id], told[missing])
+		}
+	}
+	rig.requireNothingToldOf(t, ownPrincipal)
+	rig.claimNaming(t, pod, claimantOf(ownProject), handedRole(ownProject), ownProject)
+	if notices := rig.envoyNotices(t, claimantOf(ownProject)); len(notices) != 0 {
+		t.Errorf("a claim that names a running session of the token's own project leaves the notices %v, want none before that session stops", notices)
+	}
+	rig.requireRecords(t, 1, missing, public, hiddenAlone, ownPrincipal, ownProject)
+	rig.requireRecords(t, 0, hidden)
+
+	rig.stop(t, public)
+	registerScoped(t, rig.deps.known, "person:"+gatePerson, []string{"PUB"}, public)
+	rig.requireHandedOver(t, 1, public, ownPrincipal)
+	rig.requireHandedOver(t, 0, missing, hidden, hiddenAlone)
+}
+
+// TestARightfulHandoverOutlivesAClaimThatNamedTheSessionWhileItWasHidden: each session is named while the
+// private rule hides it or the list cannot be read, registers as the claimant's principal later, also once
+// the life of a handover record is over, and stops. Its message is handed over, once.
+func TestARightfulHandoverOutlivesAClaimThatNamedTheSessionWhileItWasHidden(t *testing.T) {
+	t.Parallel()
+	const previous = "ses_rightful"
+	const pastLife = handoverRecordLife + time.Hour
+	for _, row := range []struct {
+		name      string
+		project   string
+		principal string
+		unlisted  bool
+		meanwhile func(t *testing.T, rig hiddenHandoverRig)
+		claims    bool
+	}{
+		{name: "a public session, the list readable", project: "PUB"},
+		{name: "a public session, no list at the claim", project: "PUB", unlisted: true},
+		{name: "a hidden session with no record", project: "PRIV"},
+		{name: "a hidden session that is public at a second claim", project: "PRIV", meanwhile: func(t *testing.T, rig hiddenHandoverRig) { rig.run(t, "PUB", previous) }, claims: true},
+		{name: "a hidden session of another principal, past the life of a record", project: "PRIV", principal: stranger, claims: true,
+			meanwhile: func(_ *testing.T, rig hiddenHandoverRig) { rig.listenerClock.pin(rig.listenerClock.Now().Add(pastLife)) }},
+		{name: "a hidden session with no record that runs as another principal past the life of a record", project: "PRIV",
+			meanwhile: func(t *testing.T, rig hiddenHandoverRig) {
+				registerScoped(t, rig.deps.known, stranger, []string{"PRIV"}, previous)
+				for range 2 {
+					rig.listenerClock.pin(rig.listenerClock.Now().Add(pastLife / 2))
+					rig.sweepPass()
+				}
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHiddenHandoverRig(t)
+			if row.principal != "" {
+				registerScoped(t, rig.deps.known, row.principal, []string{row.project}, previous)
+			}
+			rig.run(t, row.project, previous)
+			rig.awaitClaims(t, previous)
+			rig.listenerClock.pin(time.Now())
+			if row.unlisted {
+				rig.loseList()
+			}
+			rig.claimOf(t, previous)
+			rig.listPrivate()
+			rig.sweepPass()
+			if row.meanwhile != nil {
+				row.meanwhile(t, rig)
+				rig.sweepPass()
+			}
+			registerAs(t, rig.deps.known, "person:"+gatePerson, previous)
+			if row.claims {
+				rig.requireNothingToldOf(t, previous)
+			}
+			rig.stop(t, previous)
+			rig.requireHandedOver(t, 1, previous)
+			rig.requireNothingToldOf(t, previous)
+			rig.requireHandedOver(t, 1, previous)
+		})
+	}
 }

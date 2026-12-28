@@ -2367,16 +2367,12 @@ a warning that the handover is pending, logged at INFO, and the record's passes 
 a known-session record of the replaced session names the claimant's principal, after which the
 passes copy under the rules above; a record that comes back naming another principal
 refuses the handover while it does (`handoverStands`). Where the private rule hides the replaced
-session from the claim's caller or cannot judge it, a claim that would be refused for what that
-session's record says is answered as one for a session with no record, and the handover record of
-either carries a mark (`bus.TakeoverRecord.NotShown`, `passNotShown`). The mark chooses only what the
-claimant is told, never whether messages are copied. While the two sessions' records do not name one
-principal, a pass over a marked record sends the pending message, also while the replaced session is
-live or holds the role. It logs and counts a held handover only where the replaced session has no
-record, is not live and does not hold the role. Once both records name one principal, it copies or
-waits as a pass over any other record does. A listener of an earlier build reads no mark and drops it
-when its pass writes the record again: it copies by the same principals, and sends no pending message
-where they differ. A pending pass sends the claimant one
+session from the claim's caller or cannot judge it, a claim that is refused for what that session's
+record says writes no handover record either, but is answered as pending, as one that names a session
+with no record. Its claimant then needs the message that a pending pass sends, which no pass sends
+without a record: the claim sends it, after the record where it writes one (`tellHandoverPending`), under
+the same dedupe key, so the pass's own is dropped as a repeat. A message that did not store answers
+the claim the `503` of a record that did not, in one text for both, and the log holds the cause. A pending pass sends the claimant one
 message from Envoy on its own agent subject under one dedupe key for each pair of sessions, so the
 stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying the handover is
 pending, that the messages wait until both records name one principal, and when the handover

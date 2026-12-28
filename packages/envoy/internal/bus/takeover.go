@@ -78,7 +78,6 @@ type TakeoverRecord struct {
 	FloorMissed  bool   `json:"floor_missed,omitempty"`
 	Finished     bool   `json:"finished,omitempty"`
 	HolderSeenAt int64  `json:"holder_seen_at,omitempty"`
-	NotShown     bool   `json:"not_shown,omitempty"`
 }
 
 type StoredTakeoverRecord struct {

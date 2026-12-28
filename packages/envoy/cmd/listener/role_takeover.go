@@ -419,7 +419,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if handover && (copied+handed > 0 || (writes && verdict == passRefused)) {
 			why := "the replaced session is live, so what it has not read stays its own"
 			switch verdict {
-			case passRefused, passNotShown:
+			case passRefused:
 				why = "the replaced session and the session that replaced it do not last register as one principal, so nothing more of the replaced session's is copied"
 			case passPending:
 				why = "the replaced session has no known-session record, so nothing more of the replaced session's is copied until a record shows both sessions register as one principal"
@@ -433,8 +433,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				slog.Bool("finished", record.Finished))
 		}
 		var pending error
-		if (verdict == passPending || verdict == passNotShown) && !record.Finished {
-			pending = handoverPending(ctx, cfg, record, successor, verdict, started, lifeFrom.Add(life))
+		if verdict == passPending && !record.Finished {
+			pending = handoverPending(ctx, cfg, record, successor, started, lifeFrom.Add(life))
 		}
 		if !writes {
 			result.done = pending == nil
@@ -464,11 +464,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	var fence *handoverFence
 	if handover {
-		fence = &handoverFence{cfg: cfg, previous: record.Previous, successor: successor, holds: holder == record.Previous, notShown: record.NotShown}
+		fence = &handoverFence{cfg: cfg, previous: record.Previous, successor: successor}
 	}
 	verdict := passCopies
 	switch {
-	case holder == record.Previous && !record.NotShown:
+	case holder == record.Previous:
 		verdict = passWaits
 	case fence != nil:
 		if verdict, err = fence.judge(ctx); err != nil {
@@ -611,7 +611,6 @@ const (
 	passWaits
 	passRefused
 	passPending
-	passNotShown
 )
 
 func takeoverBase(record bus.TakeoverRecord) time.Time {

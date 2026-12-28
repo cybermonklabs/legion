@@ -525,8 +525,10 @@ A token sees no private project unless it names it, whatever its project scope.
   A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim;
   a lapsed holder whose session entry is gone is judged by its known-session record.
   A claim's `503` for a takeover record that did not store names no such holder either, nor the record's failure.
-  A claim whose `previous_session_id` names a session the rule hides is answered as one that names a session with no known-session record, a pending handover;
-  messages are handed over only where both sessions register as one principal, as for any other claim.
+  A claim whose `previous_session_id` names a session the rule hides or cannot judge is told what one is told that names a session no store knows, that the handover is pending, and the claim itself sends the claimant that notice;
+  one that names a session of its own principal hands over as any other claim does, with no warning.
+  Whether a handover record is written and messages are handed over does not depend on this rule.
+  A claim's `503` for a handover record or a notice that did not store says neither which it was nor why; the listener logs both.
   A claim that names the role's holder as the session it replaces can take the role from it, also where the rule hides that holder from the caller; a soft claim leaves the role to a live holder of another client process.
   A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show;
   one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.

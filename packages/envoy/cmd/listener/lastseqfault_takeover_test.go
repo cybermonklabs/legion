@@ -216,7 +216,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context, _ func()) error {
 					return race.claimAndPass(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor, passCopies)
+						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -228,7 +228,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context, _ func()) error {
-					return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor, passCopies)
+					return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
 				},
 				// WriteHandoverRecord answers a refusal nil, as the record already there, so the
 				// second writer's value is a handover record of the claim standing: the first
@@ -362,7 +362,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context, _ func()) error {
 					return race.claimOnly(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor, passCopies)
+						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -375,7 +375,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context, answered func()) error {
 					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor, passCopies)
+						return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					}, answered, true)
 				},
 				Owns: func(data []byte) bool {

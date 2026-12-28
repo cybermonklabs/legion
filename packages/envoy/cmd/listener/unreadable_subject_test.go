@@ -226,7 +226,7 @@ func requireHeldHandoverAlertOnTheMiss(t *testing.T, previous, agent, filter str
 	now := time.Now()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: now.UnixMilli()}
 	reads.Fail(bustest.NextRead, filter, -1)
-	if err := handoverPending(ctx, harness.config, record, successor, passPending, now, now.Add(time.Hour)); err != nil {
+	if err := handoverPending(ctx, harness.config, record, successor, now, now.Add(time.Hour)); err != nil {
 		t.Fatalf("hold the handover: %v", err)
 	}
 	held := handoverPendingRecords(t, harness.logs.String())
@@ -237,7 +237,7 @@ func requireHeldHandoverAlertOnTheMiss(t *testing.T, previous, agent, filter str
 		t.Fatalf("the held handover counted %d; want 1", n)
 	}
 	reads.Heal()
-	if err := handoverPending(ctx, harness.config, record, successor, passPending, now, now.Add(time.Hour)); err != nil {
+	if err := handoverPending(ctx, harness.config, record, successor, now, now.Add(time.Hour)); err != nil {
 		t.Fatalf("hold the handover once the leader reads %s again: %v", agent, err)
 	}
 	if held := handoverPendingRecords(t, harness.logs.String()); len(held) != 2 || held[1].MailCheck != mailFound {
