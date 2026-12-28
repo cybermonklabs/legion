@@ -373,7 +373,7 @@ func phraseBoundAtOnce(t *testing.T, count int, write func(index int) error) {
 	close(indexes)
 	failed := make([]error, count)
 	var writers sync.WaitGroup
-	for range min(phraseBoundWriters, count) {
+	for range min(2, count) {
 		writers.Go(func() {
 			for index := range indexes {
 				failed[index] = write(index)
