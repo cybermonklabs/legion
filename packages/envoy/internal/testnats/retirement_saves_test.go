@@ -17,7 +17,7 @@ func TestTheRetirementOfAnAbandonedLaunchWaitsForAConsumerSaveThatHadBegun(t *te
 	if err := awaitReady(t, launch.end, launch.srv, server.log); err != nil {
 		t.Fatal(err)
 	}
-	release := holdConsumerSaves(t, server, Connect(t, server.URL()), 1)
+	release := holdConsumerSaves(t, server, Connect(t, launch.srv.ClientURL()), 1)
 	launch.abandon()
 	server.mu.Lock()
 	retiring := server.retiring
