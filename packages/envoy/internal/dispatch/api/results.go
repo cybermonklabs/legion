@@ -662,7 +662,7 @@ type resultsView struct {
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
+	body, reader, err := s.judgeIssueChecks(ctx, issueKey, at, readOnly, gate, trees)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return issueCheckResults{}, nil, flushErr
@@ -671,10 +671,38 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, r
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
+	given, err := s.hideUnseenResults(ctx, reader, body.Checks)
+	if err != nil {
+		return issueCheckResults{}, nil, err
+	}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		checksAtTheCut(ctx, body.Checks)
+	}
+	if view.check != "" {
+		index := slices.IndexFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.check })
+		if index == -1 {
+			body.Checks = body.Checks[:0]
+		} else {
+			body.Checks = body.Checks[index : index+1]
+		}
+	}
+	for index := range body.Checks {
+		check := &body.Checks[index]
+		if view.standing {
+			keepStandingResults(check, given[check.BlockID])
+		}
+		if view.noComparisons {
+			check.ComparedWith = check.ComparedWith[:0]
+			check.PassStands.Subjects = nil
+		}
+		for i := range check.Results {
+			trees.text(&check.Results[i].ObservedTree, check.Results[i].Observed)
+		}
+	}
 	return body, reader, nil
 }
 
-func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+func (s *server) judgeIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -704,12 +732,16 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
-	if err != nil {
-		return issueCheckResults{}, nil, err
-	}
-	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
-	if err != nil {
+	var recorded map[string][]displaymodel.CheckResult
+	var retracted map[string]model.CheckResultRetracted
+	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		var err error
+		if recorded, err = loadCheckResults(ctx, q, artifact.ID); err != nil {
+			return err
+		}
+		retracted, err = loadCheckResultRetractions(ctx, q, artifact.ID)
+		return err
+	}); err != nil {
 		return issueCheckResults{}, nil, err
 	}
 	for index := range checks {
@@ -742,57 +774,34 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			return issueCheckResults{}, nil, err
 		}
 		reader.headCI = headCI
-	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
-	} else {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
 			}
 		}
 	}
-	if view.check != "" {
-		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.check })
-		if index == -1 {
-			checks = checks[:0]
-		} else {
-			checks = checks[index : index+1]
-		}
-	}
-	for index := range checks {
-		check := &checks[index]
-		if view.standing {
-			keepStandingResults(check)
-		}
-		if view.noComparisons {
-			check.ComparedWith = check.ComparedWith[:0]
-			check.PassStands.Subjects = nil
-		}
-		for i := range check.Results {
-			trees.text(&check.Results[i].ObservedTree, check.Results[i].Observed)
-		}
-	}
 	body.Checks = checks
 	return body, reader, nil
 }
 
-func keepStandingResults(check *displaymodel.CheckBlock) {
+func keepStandingResults(check *displaymodel.CheckBlock, given ...displaymodel.CheckPassStands) {
 	count := len(check.Results)
 	check.ResultCount = &count
 	if count < 2 {
 		return
 	}
 	keep := make(map[string]struct{})
-	for _, id := range check.PassStands.Results {
-		keep[id] = struct{}{}
-	}
-	for _, subject := range check.PassStands.Subjects {
-		for _, id := range subject.Results {
+	for _, stands := range append(given, check.PassStands) {
+		for _, id := range stands.Results {
 			keep[id] = struct{}{}
 		}
-		if subject.CI != nil && subject.CI.Result != "" {
-			keep[subject.CI.Result] = struct{}{}
+		for _, subject := range stands.Subjects {
+			for _, id := range subject.Results {
+				keep[id] = struct{}{}
+			}
+			if subject.CI != nil && subject.CI.Result != "" {
+				keep[subject.CI.Result] = struct{}{}
+			}
 		}
 	}
 	if check.CI != nil {

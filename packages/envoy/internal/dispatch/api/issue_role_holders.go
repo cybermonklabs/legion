@@ -252,7 +252,7 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
 	return held, nil
 }
 
-func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
+func readIssueRoleHolders(ctx context.Context, q store.Queryer, issueKey string) (issueRoleHolders, bool, error) {
 	set, found, err := readIssueRoleHolderSet(ctx, q, issueKey)
 	if err != nil {
 		return issueRoleHolders{}, false, err
@@ -281,7 +281,7 @@ const issueRoleHolderSetStatement = `
 	order by array_position($2::text[], h.role) nulls last, h.role collate "C", h.session collate "C"
 `
 
-func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (issueRoleHolderSet, bool, error) {
+func readIssueRoleHolderSet(ctx context.Context, q store.Queryer, issueKey string) (issueRoleHolderSet, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
 	if err != nil {
 		return issueRoleHolderSet{}, false, err
@@ -606,7 +606,7 @@ func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	getRoleHolders(s, w, r, readIssueRoleHolderSet)
 }
 
-func getRoleHolders[A roleHolderAnswer[A]](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
+func getRoleHolders[A roleHolderAnswer[A]](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q store.Queryer, key string) (A, bool, error)) {
 	key := r.PathValue("key")
 	set, found, err := read(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
