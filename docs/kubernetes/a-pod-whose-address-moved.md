@@ -50,7 +50,7 @@ the generation's exit is confirmed or reported (its container terminated, or its
 or an operator acts on the claim.
 Loss of contact settles nothing, and no timer ends the hold: a launcher and a worker shim that cannot reach this daemon may still run the turn.
 So with no route back to this daemon, a held claim waits in its turn until the route returns, Kubernetes reports its container terminated, or an operator acts.
-While the launcher has not reached this daemon, the hold also reads the address record of the generation the claim runs: a move there no turn waits for is reported at once.
+While the launcher has not reached this daemon, the hold also reads the address record of the generation the claim runs: a move there no turn waits for, or a record that cannot be read, is reported at once, as either is with the launcher connected.
 A role not in a turn is relaunched at once.
 
 An issue pod whose launcher dials a stale stream, or which runs the layout before one container, cannot run its roles as a pod created now would, and no worker of it can be asked to push first:

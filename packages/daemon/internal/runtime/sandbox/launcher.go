@@ -92,7 +92,6 @@ func (d *launchers) accept(token claim.Token, issue string, hello shimwire.Launc
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
-	delete(d.lostExits, token)
 	d.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -188,26 +187,32 @@ func (s *launcherSession) deliver(id string, frame shimwire.Frame) {
 	}
 }
 
+// remove drops the session from the claim's live sessions, and keeps the generation exit it
+// reported, the claim's newest, whether or not a later hello replaced the session first: a hello
+// is no report, and the evidence goes only with the claim (forgetExit).
 func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	session.mu.Lock()
 	exit := session.state.LastExit
 	session.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.sessions[token] != session {
+	if d.sessions[token] == session {
+		delete(d.sessions, token)
+	}
+	if exit == nil {
 		return
 	}
-	delete(d.sessions, token)
-	if exit != nil {
-		if d.lostExits == nil {
-			d.lostExits = map[claim.Token]lostExit{}
-		}
-		d.lostExits[token] = lostExit{podUID: session.podUID, exit: *exit}
+	if kept, ok := d.lostExits[token]; ok && kept.exit.Generation > exit.Generation {
+		return
 	}
+	if d.lostExits == nil {
+		d.lostExits = map[claim.Token]lostExit{}
+	}
+	d.lostExits[token] = lostExit{podUID: session.podUID, exit: *exit}
 }
 
-// lostExit returns the generation exit the claim's launcher in pod podUID reported before its
-// stream closed, while no later launcher of the claim has said its hello.
+// lostExit returns the newest generation exit a launcher of the claim in pod podUID reported
+// before its stream closed.
 func (d *launchers) lostExit(token claim.Token, podUID string) (shimwire.LauncherExit, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

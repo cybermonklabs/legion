@@ -221,11 +221,6 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if pod.Status.Phase != corev1.PodRunning {
 		return observe(runtime.Alive, "pod %s (uid %s) %s", name, pod.UID, phaseOf(pod))
 	}
-	heldForTurn := func(why string) observation {
-		held := observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s; %s", name, pod.UID, describeMoved(podMoved), why)
-		held.AfterTurn = true
-		return held
-	}
 	status, statusNote := containerStatus(pod, container), ""
 	if status == nil {
 		if len(podMoved) == 0 {
@@ -260,17 +255,18 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		gone.markOutOfMemory(pod, outOfMemory(container, ended))
 		return gone
 	}
-	if !connected && len(podMoved) == 0 {
-		return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
-	}
 	if !connected {
-		// Loss of contact proves no exit, so the move waits for the turn; an exit the launcher
-		// reported before it lost contact still ends the generation, and a move the turn does not
-		// wait for, in the record of the generation the claim runs, is decided at once.
+		// Loss of contact proves no exit, but an exit the launcher reported before it lost contact
+		// still ends the generation.
 		if exit, ok := r.launchers.lostExit(loc.Claim, loc.Sandbox.PodUID); ok && exit.Generation == loc.Sandbox.Generation {
 			return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s), then its launcher lost contact with this daemon",
 				name, pod.UID, role, exit.Generation, exit.Code, exit.Signal)
 		}
+		if len(podMoved) == 0 {
+			return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
+		}
+		// The pod's move waits for the turn, unless the record of the generation the claim runs
+		// holds a move the turn does not wait for, or cannot be read.
 		moved, _, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
 		switch moved = append(slices.Clip(podMoved), moved...); {
 		case err != nil:
@@ -280,7 +276,10 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 			return observe(runtime.StaleAddress, "pod %s (uid %s) role %s's generation %d holds addresses a generation started now is not handed: %s",
 				name, pod.UID, role, loc.Sandbox.Generation, describeMoved(moved))
 		}
-		return heldForTurn(fmt.Sprintf("role %s's launcher has not reached this daemon%s%s", role, statusNote, containerRestarts(status)))
+		held := observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s; role %s's launcher has not reached this daemon%s%s",
+			name, pod.UID, describeMoved(moved), role, statusNote, containerRestarts(status))
+		held.AfterTurn = true
+		return held
 	}
 	switch {
 	case state.Child != nil:
