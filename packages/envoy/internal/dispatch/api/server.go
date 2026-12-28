@@ -3137,19 +3137,44 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, err := admittedPerson(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
+	}
+	return actor, true
+}
+
+// admittedPerson is the person that the admitted caller of r acts as, with its credential, or the
+// refusal of a caller that acts for none.
+func admittedPerson(r *http.Request) (model.Actor, error) {
+	actor, _, ok := admittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, errNoAdmittedCaller
 	}
 	if !actor.Credential.Holds(model.ScopePerson) {
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+		return model.Actor{}, missingScopeError(model.ScopePerson, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
-		return model.Actor{}, false
 	}
-	return actingPersonOf(w, r, actor)
+	person, refusal := personActing(r, actor)
+	if refusal != nil {
+		return model.Actor{}, refusal
+	}
+	return person, nil
 }
 
 func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
+	person, refusal := personActing(r, actor)
+	if refusal != nil {
+		writeError(w, r, refusal.code, refusal.message)
+		return model.Actor{}, false
+	}
+	return person, true
+}
+
+// personActing is the person actor's credential acts for on r, with that credential, or the
+// refusal of a session parameter that names another session than the credential's own.
+func personActing(r *http.Request, actor model.Actor) (model.Actor, *apiError) {
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		sent := requestSessionSent(r)
@@ -3157,9 +3182,8 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				writeError(w, r, apicode.ActorSessionMismatch,
+				return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
-				return model.Actor{}, false
 			}
 			session = named
 		}
@@ -3169,7 +3193,7 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 		personWithCredential.Act = actor.Act
 	}
 	personWithCredential.Credential = actor.Credential
-	return personWithCredential, true
+	return personWithCredential, nil
 }
 
 // personActor is the actor of the person caller's credential acts for, as actingPerson answers

@@ -95,7 +95,7 @@ const (
 // itself, as register does with the sockets' check, is listed here. Exempt permits calls alone,
 // never direct reads.
 var Allowed = []Entry{
-	{Function: "server.optionalActor", CalledBy: []string{"server.gateCallerScopes", "server.withResolvedCaller", "server.decideServiceToken", "server.callerStillResolves", "server.refuseDocumentSocketCredential", "server.pageCallerOf"}, Reads: []string{"resolvedCallerKey", "Deps.Identity"}, Reason: "the resolution itself: the caller decided before the gate where the request carries one (resolvedCallerKey), else the credential it presents (credentialOf, signInLogin)"},
+	{Function: "server.optionalActor", CalledBy: []string{"server.gateCallerScopes", "server.withResolvedCaller", "server.decideServiceToken", "server.callerStillResolves", "server.refuseDocumentSocketCredential", "server.pageCallerOf", "server.requestCallers"}, Reads: []string{"resolvedCallerKey", "Deps.Identity"}, Reason: "the resolution itself: the caller decided before the gate where the request carries one (resolvedCallerKey), else the credential it presents (credentialOf, signInLogin)"},
 	{Function: "server.credentialOf", CalledBy: []string{"server.optionalActor", "server.decideServiceToken", "server.resolvePersonalToken", "server.refuseDocumentSocketCredential"}, Reads: []string{"Deps.AgentTokens", "Deps.OIDC"}, Reason: "names the kind of the credential the request presents, the deployment's shared token (Deps.AgentTokens) and a JWT the service-account verifier reads (Deps.OIDC) among them, for the resolution (optionalActor) and the decisions outside the caller gate"},
 	{Function: "server.serviceTokenActor", CalledBy: []string{"server.optionalActor"}, Reads: []string{"Deps.OIDC"}, Reason: "verifies a service-account token (Deps.OIDC) for optionalActor's resolution"},
 	{Function: "server.brokerTokenActor", CalledBy: []string{"server.decideBrokerToken", "server.optionalActor"}, Reads: []string{"Deps.BrokerTokens"}, Reason: "verifies a broker-issued token (Deps.BrokerTokens) for the decision outside the caller gate (decideBrokerToken) and optionalActor's resolution"},
@@ -181,6 +181,7 @@ var Exempt = []Entry{
 	{Function: "server.githubAccount", Reason: "links a GitHub account to the verified principal of the person at a browser its route's rule admitted (browserPrincipal)"},
 	{Function: "server.snippetReader", Reason: "reads a snippet through the GitHub account linked to the verified principal of the person at a browser the gate admitted (browserPrincipal)"},
 	{Function: "server.postPushSubscription", Reason: "stores a push subscription under the current browser session of the person at a browser its route's rule admitted (currentBrowserSession)"},
+	{Function: "server.requestCallers", Reason: "binds the resolvers a handler outside package api asks for its caller: behind the caller gate the resolution (optionalActor) answers the caller the gate decided"},
 	{Function: "AgentListener.claimOne", Reason: agentMessage},
 	{Function: "AgentListener.step", Reason: agentMessage},
 	{Function: "AgentListener.call", Reason: agentMessage},
