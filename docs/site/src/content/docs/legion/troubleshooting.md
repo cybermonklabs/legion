@@ -498,7 +498,8 @@ Check, in order:
    sentence.
    Dispatch's committed delivery-rank order decides the line: one order per project, which
    `admission.rank.order` carries and `admission.rank.revision` names the revision of.
-   Returned work stands before new starts, oldest first.
+   The whole line, returned work and new starts alike, follows that order; only where it places
+   neither of two issues does returned work stand first, oldest first.
    An issue's priority has no part in that order, so no issue's `waitingLine` carries a priority.
    Check the `rank:` line of `legion state` if the line's order looks wrong: it reads
    `rank: Dispatch's committed order, revision N`, or `none yet` before the daemon has taken one.

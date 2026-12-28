@@ -8,7 +8,7 @@ package api
 // `issue.eligibility_changed` event; it reads no blocker keys and ignores `unmet_blockers`.
 // In `GET /legion/v1/state`, `admission.rank` keeps `setting` (`board_rank_alone`) and `order`
 // (the order the line takes), and gains `revision`: the revision of Dispatch's committed order the
-// daemon last took (`dispatch_issues.order_revision`, record.Store.RankOrderRevision), absent before
+// daemon last took (`dispatch_rank_orders.revision`, record.Store.RankOrderRevision), absent before
 // the daemon has taken an order. `readAt` and `unread`, the status of the decision read this release
 // ends, are served at no contract any more: a retired field is not served empty, and every
 // reader's schema takes both as optional, so a caller below this entry reads the rank without them,

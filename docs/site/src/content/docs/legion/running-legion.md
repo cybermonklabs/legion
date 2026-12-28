@@ -2223,7 +2223,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   admission: 3 issues hold a slot, cap 4, 2 waiting; 2 live trees; 9 issues
   slots: 3 of 4 in use (0 P0): 1 working (oldest 2026-10-03T10:12Z), 0 stopped, 1 person (oldest 2026-10-02T16:20Z), 0 issue, 1 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 1 wait only for a slot (oldest 2026-10-03T09:58Z), 1 in all (oldest 2026-10-03T09:58Z). 2 holders rank below WIDGETS-14, which waits for a slot.
   P0: 0 of the 3 issues holding a slot are P0 and hold it outside the cap of 4; P0 bound none in force, none in legion.yaml; none set while the daemon runs
-  rank: priority first, read 2026-10-03T10:00:00Z
+  rank: Dispatch's committed order, revision 12
   waiting line: 2
     WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It is 1st of 1 issue whose work came back, and no issue that has not started stands ahead of it.
     WIDGETS-15 2 of 2, starting: It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it.
@@ -2337,20 +2337,13 @@ Closing the terminal leaves the project without one, and the daemon logs
   When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
   A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
 
-  The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
-  While a fresh read is due, the line adds `; unread:` and the reason, such as a rank input that changed since the read or the restart of the daemon.
+  The `rank:` line names Dispatch's committed order and the revision of it the daemon last took (`rank: Dispatch's committed order, revision N`), or reads `rank: Dispatch's committed order: none yet` before the daemon has taken one.
   The `waiting line` block lists `admission.waiting`.
-  Dispatch decides its bands: one band, `rank: board rank alone`, in one board order across projects, where no priority and no project orders an issue.
-  A Dispatch release before that order decides priority bands instead, as the sample above shows with `rank: priority first` and reasons that name a band.
-  Within each band, returned work stands before new starts, oldest first.
-  Dispatch orders new starts within the band.
-  The daemon passes over an issue that still waits on another issue.
-  The daemon starts the issues of the line in the order of the last decision it read, current or not, and reads Dispatch again where a fresh read is due.
-  An issue that the last decision does not rank waits behind the issues it ranks until the next decision, and its reason says so: an issue new to the line, or one that moved from one part to the other.
-  The daemon starts no issue from a line that no decision ranks, such as before its first read of Dispatch.
-  The one exception is a Dispatch with no delivery-rank route, a release before the reader release.
-  There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority first.
-  Each such read logs `delivery rank fallback` with the project, and each issue's reason says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
+  The whole line, the issues whose work came back and the new starts alike, stands in Dispatch's committed order, which already puts an eligible active issue before a `todo` one at the same rank.
+  Where the order places neither of two issues, the work that came back goes first, oldest first, and the new starts follow by issue number within the project (`WIDGETS-9` before `WIDGETS-10`).
+  The daemon passes over an issue that still waits on another issue, and holds an issue Dispatch has not reported eligible.
+  The daemon takes the order with the listing of its boot or a relist, before either admits anything, and again from each `project.updated` that carries `rank_order`.
+  Where Dispatch answers that it cannot read the order (a `blocked_by` cycle, or a dependency closure past its bound), the daemon logs `Dispatch cannot read the project's committed order` with the code and reason, keeps the order it took last, and goes on.
   Each line gives the issue's key, place in the list, part and reason.
   The block names ten issues at most and then `and <N> more`, because a busy deployment
   queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads
