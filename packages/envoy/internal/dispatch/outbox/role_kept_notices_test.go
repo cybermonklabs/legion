@@ -316,11 +316,14 @@ func (r *noticeRun) check() {
 	exact := 0
 	for _, read := range r.reads {
 		switch {
+		case read.Last != "" && keptLaneSubject(read.Last):
+			// The handover's read of a kept role lane that answers no message reads the lane's end
+			// to tell an empty lane from an unreadable one (bus.Client.NextStoredMessage).
 		case read.Last != "":
 			r.t.Errorf("I1: the outbox read the last message of %s", read.Last)
 		case read.Next == "":
 			exact++
-		case !strings.HasPrefix(read.Next, bus.KeptRoleSubjectPrefix) && !strings.HasPrefix(read.Next, bus.KeptRoleForPrefix):
+		case !keptLaneSubject(read.Next):
 			r.t.Errorf("I1: the outbox read %s by subject from %d", read.Next, read.Seq)
 		}
 	}
@@ -374,6 +377,10 @@ func (r *noticeRun) check() {
 	}
 }
 
+func keptLaneSubject(subject string) bool {
+	return strings.HasPrefix(subject, bus.KeptRoleSubjectPrefix) || strings.HasPrefix(subject, bus.KeptRoleForPrefix)
+}
+
 func noticeSeed(seed uint64, steps int) []noticeOp {
 	random := rand.New(rand.NewPCG(seed, seed^0x6b65707473))
 	kinds := []string{"expire", "give-up", "give-up", "pass", "pass", "restart", "lose-ack", "wait", "claim", "due"}
@@ -388,7 +395,8 @@ func noticeSeed(seed uint64, steps int) []noticeOp {
 // through the listeners' own bus functions, with passes, restarts, lost acknowledgements, a
 // holder's claim and the notes falling due, in fixed rows and seeded runs. After each run:
 //   - I1: the outbox read the notification stream only by exact sequence, but for the handover's
-//     read of a kept role lane, never a notice subject or the last message of a subject;
+//     read of a kept role lane and that read's check of the lane's end after a miss, never a notice
+//     subject or the last message of any other subject;
 //   - I2: each notice is recorded exactly once - an expiry row per expiry notice, a note per
 //     given-up stretch - and no note names a stretch no notice gave up, so a role with expiry
 //     notices alone has no note (C3);
