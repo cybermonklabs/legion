@@ -9,7 +9,7 @@ go_library(
 
 go_test(
     name = "reponame_test",
+    size = "small",
     srcs = ["reponame_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/reponame/reponame_test.tsv",
     embed = [":reponame"],
 )
