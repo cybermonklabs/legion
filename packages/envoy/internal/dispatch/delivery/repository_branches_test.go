@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -284,5 +285,58 @@ func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
 	}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
 		t.Fatalf("the retry left %+v, want one protected correction after the original event", found)
+	}
+}
+
+// TestARepositoryBranchWriteOfAHolderThatLostItsLeaseWritesNothing checks the fence of
+// writeRepositoryBranch itself, the write of a pass's "record repository" stage and of the branch
+// refresh: a holder of the window reconcile's lease whose generation a later holder has passed
+// writes no default branch and runs no window write, and the later holder's write lands.
+func TestARepositoryBranchWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	holder := func() context.Context {
+		t.Helper()
+		fence, err := duty.AdvanceGeneration(ctx, pool, windowReconcileLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, end := duty.WithFence(ctx, fence)
+		t.Cleanup(end)
+		return held
+	}
+	rows := func() string {
+		t.Helper()
+		var held string
+		if err := pool.QueryRow(ctx, `select coalesce(jsonb_agg(to_jsonb(b) order by b.repo), '[]')::text from repository_default_branches b`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	var windowWrites atomic.Int32
+	write := func(held context.Context) error {
+		return writeRepositoryBranch(held, pool, nil, repo, "main", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
+			windowWrites.Add(1)
+			_, err := tx.Exec(writeCtx, `select 1`)
+			return false, err
+		})
+	}
+	former, successor := holder(), holder()
+	before := rows()
+	if err := write(former); !errors.Is(err, duty.ErrFenced) {
+		t.Errorf("the former holder's write answered %v, want %v", err, duty.ErrFenced)
+	}
+	if after := rows(); after != before {
+		t.Errorf("the former holder's write left %s, want %s", after, before)
+	}
+	if err := write(successor); err != nil {
+		t.Fatalf("the successor's write: %v", err)
+	}
+	if rows() == before {
+		t.Error("control: the successor's write recorded no default branch")
+	}
+	if got := windowWrites.Load(); got < 1 {
+		t.Errorf("control: the window write ran %d times, want the successor's at least", got)
 	}
 }
