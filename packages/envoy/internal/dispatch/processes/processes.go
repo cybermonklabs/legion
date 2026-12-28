@@ -86,8 +86,7 @@ const registryLock int64 = 0x4450524F43524547
 // LockRegistry takes registryLock in tx until tx ends, a wait that lifts the session's default
 // statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
 // admission or the renewal of another process, or the dashboard prune, ahead holds it through its
-// whole transaction. An admission then takes its own process's row by the same rule
-// (lockInstanceRow), behind a transaction that holds that row.
+// whole transaction.
 func LockRegistry(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return fmt.Errorf("lock the server process registry: %w", err)

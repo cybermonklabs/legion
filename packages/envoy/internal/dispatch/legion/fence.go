@@ -177,9 +177,7 @@ const (
 // transaction that wrote nothing, a read-only snapshot inside the write among them, commits as it
 // would with no step, and is counted nowhere.
 // A transaction that wrote is judged so, at read committed on the fence read after the gate, which
-// it holds shared to its commit. Its wait for the gate lifts the session's default
-// statement_timeout and keeps any bound the transaction set of its own
-// (store.QueueLiftDefaultStatementTimeout):
+// it holds shared to its commit:
 //
 //   - at an isolation level other than read committed it is refused (*FenceIsolationError, which
 //     is ErrFenceIsolation), counted OutcomeIsolation, whatever its epoch, and logged with the
@@ -190,6 +188,9 @@ const (
 //   - at or above it, it is counted OutcomePassed, and testAfterGate, when not nil, runs then,
 //     with the gate held and before the step returns: a test's barrier between the step and the
 //     COMMIT.
+//
+// The wait for the gate lifts the session's default statement_timeout and keeps any bound the
+// transaction set of its own (store.QueueLiftDefaultStatementTimeout).
 //
 // A refusal rolls the transaction back before its COMMIT (store.BeforeCommitError). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR

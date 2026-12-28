@@ -46,11 +46,7 @@ func EarlierFenceBuilds(ctx context.Context, db store.Queryer) ([]EarlierFenceBu
 	if err != nil {
 		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
 	}
-	earlier, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (EarlierFenceBuild, error) {
-		var p EarlierFenceBuild
-		err := row.Scan(&p.ID, &p.Commit, &p.HeartbeatAt)
-		return p, err
-	})
+	earlier, err := pgx.CollectRows(rows, pgx.RowToStructByPos[EarlierFenceBuild])
 	if err != nil {
 		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
 	}
