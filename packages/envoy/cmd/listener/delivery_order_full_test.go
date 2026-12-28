@@ -4,6 +4,35 @@ package main
 
 import "testing"
 
+func orderSplits() []orderSplit {
+	return []orderSplit{
+		{[]func(*testing.T){
+			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes,
+			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFiveAsTheOracleDoes,
+		}, twoCopiesUnderOneFrameScope().onlyLayouts(0), 241_720},
+		{[]func(*testing.T){
+			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartTwoAsTheOracleDoes,
+			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSixAsTheOracleDoes,
+		}, twoCopiesUnderOneFrameScope().onlyLayouts(1), 288_320},
+		{[]func(*testing.T){
+			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartThreeAsTheOracleDoes,
+			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSevenAsTheOracleDoes,
+		}, twoCopiesUnderOneFrameScope().onlyLayouts(2, 3), 267_830},
+		{[]func(*testing.T){
+			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFourAsTheOracleDoes,
+			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartEightAsTheOracleDoes,
+		}, twoCopiesUnderOneFrameScope().onlyLayouts(4, 5), 273_030},
+		{[]func(*testing.T){
+			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes,
+			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticePartTwoAsTheOracleDoes,
+		}, changedClient(noticeLayouts(), nil, 2), 268_100},
+		{[]func(*testing.T){
+			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes,
+			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbePartTwoAsTheOracleDoes,
+		}, changedClient(probeLayouts(), orderWithheldAnswers[:1], 2), 286_300},
+	}
+}
+
 func TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartTwoAsTheOracleDoes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the original case checks the complete short scope")
@@ -57,7 +86,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartTwoAsTheOracleDoes(
 		t.Skip("the original case checks the complete short scope")
 	}
 	t.Parallel()
-	checkOrderScope(t, twoCopiesUnderOneFrameScope().onlyLayouts(1), 288_320)
+	checkOrderPart(t)
 }
 
 func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartThreeAsTheOracleDoes(t *testing.T) {
@@ -65,7 +94,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartThreeAsTheOracleDoe
 		t.Skip("the original case checks the complete short scope")
 	}
 	t.Parallel()
-	checkOrderScope(t, twoCopiesUnderOneFrameScope().onlyLayouts(2, 3), 267_830)
+	checkOrderPart(t)
 }
 
 func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFourAsTheOracleDoes(t *testing.T) {
@@ -73,7 +102,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFourAsTheOracleDoes
 		t.Skip("the original case checks the complete short scope")
 	}
 	t.Parallel()
-	checkOrderScope(t, twoCopiesUnderOneFrameScope().onlyLayouts(4, 5), 273_030)
+	checkOrderPart(t)
 }
 
 func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartTwoAsTheOracleDoes(t *testing.T) {
@@ -106,4 +135,52 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPu
 	}
 	t.Parallel()
 	checkOrderScope(t, threeCopyFailureScopes()[4], 185_600)
+}
+
+func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFiveAsTheOracleDoes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the original case checks the complete short scope")
+	}
+	t.Parallel()
+	checkOrderPart(t)
+}
+
+func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSixAsTheOracleDoes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the original case checks the complete short scope")
+	}
+	t.Parallel()
+	checkOrderPart(t)
+}
+
+func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSevenAsTheOracleDoes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the original case checks the complete short scope")
+	}
+	t.Parallel()
+	checkOrderPart(t)
+}
+
+func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartEightAsTheOracleDoes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the original case checks the complete short scope")
+	}
+	t.Parallel()
+	checkOrderPart(t)
+}
+
+func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticePartTwoAsTheOracleDoes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the original case checks the complete short scope")
+	}
+	t.Parallel()
+	checkOrderPart(t)
+}
+
+func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbePartTwoAsTheOracleDoes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the original case checks the complete short scope")
+	}
+	t.Parallel()
+	checkOrderPart(t)
 }

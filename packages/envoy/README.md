@@ -141,7 +141,8 @@ GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel sui
 The listener's mode-dependent answer-order tests run full walks in `listener_order_norace_test` and its named parts.
 Their race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.
 Each worker reuses metric registrations only after the preceding order's work drains, reads real counter deltas, and keeps fresh relay state and absolute gauges for every order.
-Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests.
+Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests, and `orderSplits` deals the orders of each of the six largest walks to two tests.
+The plain parts run with `GOGC=400`: a walk makes garbage at a high rate, and fewer collections shorten it.
 
 The last parts of `listener_order_norace_test` and `consumernames_found_none_walk_test` walk every short order of the calls that reach the restart count.
 [The walks of the restart count](docs/restart-walks.md) says how they work and lists what they leave out.

@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1237,6 +1239,7 @@ type orderRun struct {
 	mu     sync.Mutex
 	groups map[string]*orderGroup
 	failed int
+	played int
 }
 
 func (r *orderRun) record(failure *orderFailure) {
@@ -1283,6 +1286,9 @@ func (r *orderRun) check(sequences []orderSequence) {
 		previous = s.events
 		r.record(failure)
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.played += len(sequences)
 }
 
 const (
@@ -1291,6 +1297,40 @@ const (
 )
 
 func checkOrderScope(t *testing.T, scope orderScope, floor int) {
+	t.Helper()
+	playOrders(t, scope, floor, 0, 1)
+}
+
+// An orderSplit deals the orders of one scope to its tests, for a scope that one test cannot play
+// in its time on a slow machine.
+type orderSplit struct {
+	tests []func(*testing.T)
+	scope orderScope
+	floor int
+}
+
+// checkOrderPart plays the part of a scope that orderSplits deals to the calling test.
+func checkOrderPart(t *testing.T) {
+	t.Helper()
+	var split orderSplit
+	place, listed := 0, 0
+	for _, s := range orderSplits() {
+		for i, test := range s.tests {
+			if strings.HasSuffix(runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name(), "."+t.Name()) {
+				split, place, listed = s, i, listed+1
+			}
+		}
+	}
+	if listed != 1 {
+		t.Fatalf("orderSplits lists %s %d times, want once", t.Name(), listed)
+	}
+	playOrders(t, split.scope, split.floor, place, len(split.tests))
+}
+
+// playOrders lists every order of the scope and plays each block of orderRunLength of them whose
+// index is place modulo parts. The walk lists a scope's orders in one sequence, so the parts play
+// each order once between them; the digest that a part logs shows that it listed the same sequence.
+func playOrders(t *testing.T, scope orderScope, floor, place, parts int) {
 	t.Helper()
 	workers := min(runtime.GOMAXPROCS(0), orderWorkers)
 	runs := make(chan []orderSequence, workers)
@@ -1304,6 +1344,15 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 		})
 	}
 	seen := map[uint64]bool{}
+	digest := fnv.New64a()
+	block, dealt := 0, 0
+	deal := func(sequences []orderSequence) {
+		if block%parts == place {
+			dealt += len(sequences)
+			runs <- sequences
+		}
+		block++
+	}
 	layouts := scope.layouts()
 	for _, copies := range layouts {
 		roles := scope.roles
@@ -1320,14 +1369,15 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 				s := orderSequence{message: message, hostless: scope.hostless, events: slices.Clone(events)}
 				if key := s.key(); !seen[key] {
 					seen[key] = true
+					_, _ = digest.Write(binary.BigEndian.AppendUint64(nil, key))
 					if sequences = append(sequences, s); len(sequences) == orderRunLength {
-						runs <- sequences
+						deal(sequences)
 						sequences = nil
 					}
 				}
 			})
 			if len(sequences) > 0 {
-				runs <- sequences
+				deal(sequences)
 			}
 		}
 	}
@@ -1336,6 +1386,12 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 	t.Logf("%d orders of %d layouts; %d fail, in %d groups", len(seen), len(layouts), run.failed, len(run.groups))
 	if len(seen) < floor {
 		t.Errorf("the walk made %d orders, want at least %d", len(seen), floor)
+	}
+	if parts > 1 {
+		t.Logf("part %d of %d plays %d orders; the list's digest is %016x", place+1, parts, run.played, digest.Sum64())
+	}
+	if share := floor/parts - orderRunLength; run.played != dealt || run.played < share {
+		t.Errorf("part %d of %d played %d orders, want the %d dealt to it and at least %d", place+1, parts, run.played, dealt, share)
 	}
 	causes := make([]string, 0, len(run.groups))
 	for cause := range run.groups {
@@ -1371,13 +1427,13 @@ func twoCopiesUnderOneFrameScope() orderScope {
 // Two copies under one frame, including its pause probe, must match the oracle after each step.
 func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
-	scope, floor := twoCopiesUnderOneFrameScope(), 241_720
-	if raceEnabled || testing.Short() {
-		scope.extras, scope.breaks, scope.forgets, floor = 1, 1, []orderEventKind{orderRestartAtFloor, orderRestartPastFloor}, 34_400
-	} else {
-		scope = scope.onlyLayouts(0)
+	if !raceEnabled && !testing.Short() {
+		checkOrderPart(t)
+		return
 	}
-	checkOrderScope(t, scope, floor)
+	scope := twoCopiesUnderOneFrameScope()
+	scope.extras, scope.breaks, scope.forgets = 1, 1, []orderEventKind{orderRestartAtFloor, orderRestartPastFloor}
+	checkOrderScope(t, scope, 34_400)
 }
 
 // Two copies under separate frames must match the oracle after each step.
@@ -1549,7 +1605,7 @@ func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOra
 	if raceEnabled || testing.Short() {
 		extras, floor = 1, 15_500
 	}
-	checkClientChanges(t, layouts, extras, floor)
+	checkOrderScope(t, changedClient(layouts, nil, extras), floor)
 	if raceEnabled || testing.Short() {
 		checkOrderScope(t, replacedClient(layouts, nil), 7_100)
 	}
@@ -1558,34 +1614,37 @@ func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOra
 // Copies that include a notice must match the oracle through client replacement and reconnect.
 func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
-	extras, floor := 2, 268_100
-	if raceEnabled || testing.Short() {
-		extras, floor = 1, 22_400
+	if !raceEnabled && !testing.Short() {
+		checkOrderPart(t)
+		return
 	}
-	checkClientChanges(t, [][]orderCopy{
+	checkOrderScope(t, changedClient(noticeLayouts(), nil, 1), 22_400)
+}
+
+func noticeLayouts() [][]orderCopy {
+	return [][]orderCopy{
 		{{frame: 0}, {frame: 1, notice: true}}, {{frame: 0, notice: true}, {frame: 1}}, {{frame: 0, notice: true}, {frame: 1, notice: true}},
-	}, extras, floor)
+	}
 }
 
 // Probe copies must match the oracle when a withheld settlement, sweep or replacement changes
 // the message while the client holds an open entry or an unanswered copy.
 func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
-	layouts := [][]orderCopy{{{frame: 0}, {frame: 0}}, {{frame: 0}, {frame: 0, notice: true}}}
-	withheld := orderWithheldAnswers[:1]
-	scope, floor := orderScope{copies: 2, chosen: layouts, plain: true, extras: 2, breaks: 1, features: orderClientChanges | orderClosing,
-		withholdings: withheld, roles: []bool{true}, receiptSteps: true, forgets: []orderEventKind{orderRestartAtFloor}}, 286_300
-	if raceEnabled || testing.Short() {
-		scope, floor = replacedClient(layouts[:1], withheld), 12_800
+	if !raceEnabled && !testing.Short() {
+		checkOrderPart(t)
+		return
 	}
-	checkOrderScope(t, scope, floor)
+	checkOrderScope(t, replacedClient(probeLayouts()[:1], orderWithheldAnswers[:1]), 12_800)
 }
 
-func checkClientChanges(t *testing.T, layouts [][]orderCopy, extras, floor int) {
-	t.Helper()
-	scope := orderScope{copies: 2, chosen: layouts, plain: true, extras: extras, breaks: 1, features: orderClientChanges | orderClosing,
-		roles: []bool{true}, receiptSteps: true, forgets: []orderEventKind{orderRestartAtFloor}}
-	checkOrderScope(t, scope, floor)
+func probeLayouts() [][]orderCopy {
+	return [][]orderCopy{{{frame: 0}, {frame: 0}}, {{frame: 0}, {frame: 0, notice: true}}}
+}
+
+func changedClient(layouts [][]orderCopy, withholdings []orderEvent, extras int) orderScope {
+	return orderScope{copies: 2, chosen: layouts, plain: true, extras: extras, breaks: 1, features: orderClientChanges | orderClosing,
+		withholdings: withholdings, roles: []bool{true}, receiptSteps: true, forgets: []orderEventKind{orderRestartAtFloor}}
 }
 
 func replacedClient(layouts [][]orderCopy, withholdings []orderEvent) orderScope {
