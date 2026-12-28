@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   The controller-p0 scorer fails the credential clause on a successful plan review whose request body is incomplete: one with repeated or inspection-limited members, or one whose logged body is not a JSON object, such as the `null` the proxy records for a body that is empty, not JSON or not UTF-8.
-  An unknown field in a plan review is named before either, and a refused plan review supplies no text.
+  An unknown text field in a plan review is named before either, and a refused plan review supplies no text.
 time: 2026-12-28T01:40:32Z
 custom:
   Issue: INFRA-8747

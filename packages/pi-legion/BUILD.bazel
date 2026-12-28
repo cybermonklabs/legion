@@ -176,9 +176,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
 
 _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
     "//packages/daemon/internal/api:rig_plan_test.go",
-    "//packages/daemon/internal/daemon:rig_daemon_live_test.go",
-    "//packages/daemon/internal/daemon:rig_daemon_test.go",
-    "//packages/daemon/internal/daemon:rig_launch_test.go",
+    "//packages/daemon/internal/daemon:reads_pi_legion",
     "//packages/pi-envoy:package.json",
     "//packages/pi-shared:srcs",
 ]

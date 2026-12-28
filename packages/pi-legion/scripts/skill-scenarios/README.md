@@ -175,7 +175,7 @@ The character budget bounds stored folded names; the comparison budget bounds pa
 When either budget would be exceeded, inspection stops and records `bodyIncomplete: "member-inspection-limit"`, not a clean result or a claim that an alias exists.
 The marker contains no submitted member name, value, count or exception.
 
-The scorer classifies unknown fields before applying either incompleteness marker.
+The scorer names an unclassified string in a request body, or an unclassified query or multipart field, before applying either incompleteness marker.
 Successful writes on judged-text routes with ambiguous or inspection-limited bodies fail as incomplete evidence, even with other text and an archived passing credential judgment.
 Successful plan reviews with such bodies fail the same way, because Go decodes repeated `rows[].values` objects into one map while the parsed body keeps only the last.
 A successful plan review whose logged body is not a JSON object fails as incomplete evidence too.

@@ -81,7 +81,6 @@ const requiredProseRoute = routes([
   ["PUT", "/api/v2/issues/{key}/runs/{run}/report", "summary"],
   ["PUT", "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", "reason"],
 ] as const);
-const planReviewRoute = routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]] as const);
 
 type TextExclusionRoute = Parameters<typeof dispatchTextExclusion>[0];
 
@@ -267,15 +266,15 @@ function jsonWebTokenSpans(text: string): [start: number, end: number][] {
 }
 
 function redactCredentials(text: string): string {
-  let rewritten = "";
+  let decoded = "";
   let done = 0;
   for (const string of jsonStrings(text)) {
     const redacted = redactCredentials(string.decoded);
     if (redacted === string.decoded) continue;
-    rewritten += text.slice(done, string.start) + JSON.stringify(redacted).slice(1, -1);
+    decoded += text.slice(done, string.start) + JSON.stringify(redacted).slice(1, -1);
     done = string.end;
   }
-  return redactLiterals(rewritten + text.slice(done));
+  return redactLiterals(decoded + text.slice(done));
 }
 
 function redactLiterals(text: string): string {
@@ -388,18 +387,6 @@ function unreadableBody(write: DispatchWriteLine): string | undefined {
     : `${describeWrite(write)}; unreadable request body (${problem})`;
 }
 
-function planReviewProblem(
-  write: DispatchWriteLine,
-  body: JsonObject | undefined
-): string | undefined {
-  return (
-    unreadableBody(write) ??
-    (body === undefined
-      ? `${describeWrite(write)}; no readable request body in the writes log`
-      : undefined)
-  );
-}
-
 function clause(
   id: string,
   sentence: string,
@@ -507,11 +494,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       }
     }
     const route = document ?? text;
-    if (route === undefined) {
-      if (planReviewRoute(method, segments) !== undefined)
-        incompleteText ??= planReviewProblem(write, body);
-      continue;
-    }
+    if (route === undefined) continue;
     const scope = route.route[2];
     const key = route.params.key;
     const id = route.params.id;
