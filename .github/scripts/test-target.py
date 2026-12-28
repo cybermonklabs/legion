@@ -197,7 +197,11 @@ def run(args):
     ]
     write_json(args.output / "command.json", command)
     with (args.output / "bazel.log").open("ab") as log:
-        process = subprocess.Popen(command, cwd=args.tested_checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        bare = {name: value for name, value in os.environ.items() if name not in ("LANG", "LC_ALL")}
+        print("removed from the environment of bazel test:", sorted(set(os.environ) - set(bare)), flush=True)
+        process = subprocess.Popen(
+            command, cwd=args.tested_checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=bare,
+        )
         with process.stdout:
             while chunk := process.stdout.read1(65536):
                 log.write(chunk)
