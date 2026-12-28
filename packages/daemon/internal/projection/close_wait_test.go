@@ -122,6 +122,18 @@ func TestTheStateNamesAnApprovedCheckMissingFromTheRead(t *testing.T) {
 	}
 }
 
+func TestCloseWaitKeepsTheStructuredIndependentPassDebt(t *testing.T) {
+	issue := lineIssue("LEGION-819", "LEGION-819", "testing", phase.Verifying, "A")
+	issue.CloseWait = []byte(`{"independentPassesOwed":["index-data","publish-data"]}`)
+	wait, owed, err := closeWaitView(issue)
+	if err != nil || wait == nil {
+		t.Fatalf("close wait = %+v, %v, want a wait in verifying", wait, err)
+	}
+	if want := []string{"index-data", "publish-data"}; !reflect.DeepEqual(owed, want) {
+		t.Fatalf("projected independent passes owed = %v, want %v", owed, want)
+	}
+}
+
 func TestACloseWaitWithNilChecksMarshalsNoNull(t *testing.T) {
 	since := projectedAt.Add(-time.Hour)
 	issue := lineIssue("LEGION-820", "LEGION-820", "testing", phase.Verifying, "A")

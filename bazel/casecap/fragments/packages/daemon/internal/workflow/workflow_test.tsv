@@ -965,7 +965,6 @@
 ["TestAnIssueWithPlanRowsCountsOnItsTask"]	300
 ["TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge"]	300
 ["TestAnItemLeavingThePersonMovesTheWait"]	300
-["TestAnObservedMergeDeliversWhileAnIndependentPassIsStillOwed"]	300
 ["TestAnOffGateStillTellsAnOlderChangesRequest"]	300
 ["TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod"]	300
 ["TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended"]	300

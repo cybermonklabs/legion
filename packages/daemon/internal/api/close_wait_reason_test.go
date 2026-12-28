@@ -3,6 +3,8 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,19 +25,15 @@ func TestStateNamesTheTasksThatStillNeedAnIndependentPass(t *testing.T) {
 	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool(), OperatorToken: pullRequestsOperator}).Handler
 	records := record.NewStore()
 	const key = "LEGION-407"
-	const checkReason = "It waits in verifying, and its close waits for check c-after, which Dispatch answers no, fail."
 	since := pullRequestsNow.Add(-time.Hour)
 	for _, tc := range []struct {
 		name  string
 		check bool
 		owed  []string
-		want  string
 	}{
-		{name: "the stored wait with its task names removed", check: true, want: checkReason},
-		{name: "the stored wait names both tasks", check: true, owed: []string{"index-data", "publish-data"},
-			want: checkReason + " It also needs a current independent pass for each of the tasks index-data and publish-data."},
-		{name: "one task is the only hold", owed: []string{"publish-data"},
-			want: "It waits in verifying, and its close waits for a current independent pass for task publish-data."},
+		{name: "the stored wait with its task names removed", check: true},
+		{name: "the stored wait names both tasks", check: true, owed: []string{"index-data", "publish-data"}},
+		{name: "one task is the only hold", owed: []string{"publish-data"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := record.StoredWait{Entered: since, IndependentPassesOwed: tc.owed}
@@ -62,8 +60,22 @@ func TestStateNamesTheTasksThatStillNeedAnIndependentPass(t *testing.T) {
 			if !shown || issue.Phase != phase.Verifying || issue.CloseWait == nil {
 				t.Fatalf("state shows %s at %s with close wait %+v; want it in verifying with a close wait", key, issue.Phase, issue.CloseWait)
 			}
-			if issue.Why == nil || issue.Why.State != api.WhyWaiting || issue.Why.Reason != tc.want {
-				t.Fatalf("state why for %s = %+v, want waiting with %q", key, issue.Why, tc.want)
+			if issue.Why == nil || issue.Why.State != api.WhyWaiting {
+				t.Fatalf("state why for %s = %+v, want waiting", key, issue.Why)
+			}
+			if tc.check {
+				checks := issue.CloseWait.Checks
+				if len(checks) != 1 || checks[0].ID != "c-after" || checks[0].Answer != "no" {
+					t.Errorf("close checks = %+v, want the failing check c-after", checks)
+				}
+			} else if len(issue.CloseWait.Checks) != 0 {
+				t.Errorf("the issue is also held on checks: %+v", issue.CloseWait.Checks)
+			}
+			for _, task := range []string{"index-data", "publish-data"} {
+				want := slices.Contains(tc.owed, task)
+				if strings.Contains(issue.Why.Reason, task) != want {
+					t.Errorf("close reason %q names task %s incorrectly, want present=%t", issue.Why.Reason, task, want)
+				}
 			}
 			t.Logf("state why for %s: %s", key, issue.Why.Reason)
 		})

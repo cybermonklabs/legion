@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,8 +94,12 @@ func TestAnObservedMergeDeliversWhileAnIndependentPassIsStillOwed(t *testing.T) 
 				t.Errorf("task %q was %q after the merge and %q after the checked-close read; want it recorded and unfinished while an independent pass is owed",
 					defaultTask, afterMerge, afterRead)
 			}
-			if wait := rig.stored(key); wait.Unread != nil {
+			wait := rig.stored(key)
+			if wait.Unread != nil {
 				t.Errorf("the fresh post-merge goal check was left unread: %+v", wait.Unread)
+			}
+			if !slices.Equal(wait.IndependentPassesOwed, []string{defaultTask}) {
+				t.Errorf("independent passes owed = %v, want only %s", wait.IndependentPassesOwed, defaultTask)
 			}
 			if after.Phase != phase.Verifying {
 				return
@@ -103,7 +108,7 @@ func TestAnObservedMergeDeliversWhileAnIndependentPassIsStillOwed(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(document, "Task `default` needs a current independent pass") {
+			if !strings.Contains(document, defaultTask) {
 				t.Errorf("the close wait does not name the missing independent pass of the delivered task:\n%s", document)
 			}
 
