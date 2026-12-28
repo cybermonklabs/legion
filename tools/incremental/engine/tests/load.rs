@@ -71,6 +71,15 @@ impl Project {
     fn loads(&self) -> usize {
         std::fs::read_to_string(self.scratch.path("state/loads.log")).map_or(0, |log| log.lines().count())
     }
+
+    /// What `incremental-engine` with these words printed, with the plug-in started with these arguments.
+    fn printed(&self, words: &[&str], plugin: &[&str]) -> String {
+        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        engine.args(words).arg("--store").arg(self.scratch.store_dir()).arg("--root").arg(self.scratch.path(""));
+        let done = engine.arg("--").arg(env!("CARGO_BIN_EXE_loader-plugin")).args(plugin).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8(done.stdout).unwrap()
+    }
 }
 
 #[test]
@@ -109,6 +118,31 @@ fn an_edit_of_an_input_does_not_start_the_load_and_an_edit_of_the_project_does()
     assert_eq!(project.loads(), 2, "{}", after.errors);
 }
 
+/// An answer that rests on the load counts as unchanged only where this run looked at all that the recorded load read, or
+/// ran the load. Else it is asked again: in `status`, where the recorded load does not hold, and where the plug-in names no
+/// load, in `status`, in a run of one unit, and in a run of all.
+#[test]
+fn where_nothing_looked_at_what_the_load_read_what_rests_on_it_is_asked_again() {
+    // `status` changes nothing, so the first three share a project; the run of `a` does, so the run of all has its own.
+    let cases: [&[(&[&str], &[&str])]; 2] =
+        [&[(&["status"], &["--load"]), (&["status"], &[]), (&["run", "a"], &[])], &[(&["run"], &[])]];
+    for steps in cases {
+        let project = Project::new(&[("a", "one"), ("b", "two")]);
+        project.run();
+        let again = project.run();
+        assert!(again.units.values().all(|how| how.starts_with("kept")), "{:?}", again.units);
+        project.scratch.write("pipeline.txt", "a=three\nb=two\n");
+        for (words, plugin) in steps {
+            let printed = project.printed(words, plugin);
+            let a = printed.lines().find(|line| line.split_whitespace().nth(1) == Some("a:")).unwrap_or_default();
+            assert!(a.starts_with("runs ") || a.starts_with("ran "), "{words:?} {plugin:?}: {printed}");
+            if words[0] == "run" {
+                assert!(project.scratch.read("out/a.txt").starts_with("three"), "{words:?}");
+            }
+        }
+    }
+}
+
 /// Each way in which the load is not recorded: nothing that rests on it is kept, the run makes no set, and the next run starts
 /// the load again.
 fn is_not_recorded(fault: &str, said: &str) {
@@ -119,8 +153,9 @@ fn is_not_recorded(fault: &str, said: &str) {
     assert!(first.errors.contains("the load of the project is not recorded"), "no set: {}", first.errors);
     assert_eq!(project.if_unchanged(), Some(3), "{}", first.errors);
     let again = project.run();
-    // More than "may it be kept": the answers that rested on the load are asked anew.
-    assert!(again.counts["questions_to_the_plug_in"].as_u64() > Some(1), "{}", again.errors);
+    // No layer was kept that rested on the load: the answers that rested on it are asked anew, and none was there to drop.
+    let (kept, dropped) = (&again.counts["answers_from_layers"], &again.counts["layers_that_no_longer_held"]);
+    assert!(kept == 0 && dropped == 0, "{}", again.errors);
     assert_eq!(project.loads(), 2, "{}", again.errors);
 }
 
@@ -183,5 +218,7 @@ fn a_layer_made_while_the_load_ran_holds_in_no_later_run() {
     engine.wait().unwrap();
     std::fs::remove_file(project.scratch.path("slow.txt")).unwrap();
     let again = project.run();
-    assert!(again.counts["questions_to_the_plug_in"].as_u64() > Some(1), "{}", again.errors);
+    // The layers of the killed run are there, and none of them holds.
+    let (kept, dropped) = (&again.counts["answers_from_layers"], &again.counts["layers_that_no_longer_held"]);
+    assert!(kept == 0 && dropped.as_u64() > Some(0), "{}", again.errors);
 }
