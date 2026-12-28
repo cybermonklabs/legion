@@ -758,15 +758,10 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		code  int
-		start func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, rec *controlWrites, token string) (time.Time, <-chan struct{})
+		start func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, token string) (time.Time, <-chan struct{})
 	}{
 		{name: "a revoke", code: relaySocketCloseRefused,
-			start: func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, rec *controlWrites, token string) (time.Time, <-chan struct{}) {
-				fake.AwaitArmedAt(t, "the socket's first check, at its configured interval", fake.Now().Add(testwait.PastTheRun))
-				fake.Advance(testwait.PastTheRun)
-				if ping := testwait.Receive(t, "the first check's ping", rec.calls); ping.kind != websocket.PingMessage {
-					t.Fatalf("the first check wrote a control frame of type %d, want its ping (%d)", ping.kind, websocket.PingMessage)
-				}
+			start: func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, token string) (time.Time, <-chan struct{}) {
 				rig.revoke(token)
 				fake.AwaitArmedAt(t, "the socket's next check, armed at its configured interval once the first one's work has returned", fake.Now().Add(testwait.PastTheRun))
 				before := time.Now()
@@ -774,7 +769,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 				return before, nil
 			}},
 		{name: "the listener's stop", code: websocket.CloseServiceRestart,
-			start: func(_ *testing.T, rig *relaySocketRig, _ *clocktest.Fake, _ *controlWrites, _ string) (time.Time, <-chan struct{}) {
+			start: func(_ *testing.T, rig *relaySocketRig, _ *clocktest.Fake, _ string) (time.Time, <-chan struct{}) {
 				stopped := make(chan struct{})
 				before := time.Now()
 				go func() {
@@ -805,13 +800,25 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			held.hold(t)
 			flood(t, rig.owner.url, session, 1)
 			held.waitHeld(t, "the socket's write of the frame to wait at the gate")
+			if socket.writeMu.TryLock() {
+				socket.writeMu.Unlock()
+				t.Fatal("the socket's write of the frame waits at the gate without the writer's lock, want the lock held through the write")
+			}
 			flood(t, rig.owner.url, session, 1)
 			testwait.Until(t, "the socket to hold a frame behind the one it is writing", func() (int, bool) {
 				frames, _ := socket.held()
 				return frames, frames > 1
 			})
 
-			before, stopped := row.start(t, rig, fake, rec, token)
+			fake.AwaitArmedAt(t, "the socket's first check, at its configured interval", fake.Now().Add(testwait.PastTheRun))
+			fake.Advance(testwait.PastTheRun)
+			if ping := testwait.Receive(t, "the first check's ping", rec.calls); ping.kind != websocket.PingMessage {
+				t.Fatalf("the first check wrote a control frame of type %d, want its ping (%d)", ping.kind, websocket.PingMessage)
+			}
+			if !socket.pinging.Load() {
+				t.Fatal("the first check's ping waits behind the held frame with no ping marked in flight, want the mark set until its write returns")
+			}
+			before, stopped := row.start(t, rig, fake, token)
 			if stopped != nil {
 				t.Cleanup(func() {
 					held.release()
