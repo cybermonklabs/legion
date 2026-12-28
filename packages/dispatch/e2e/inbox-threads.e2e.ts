@@ -138,7 +138,7 @@ test("an issue thread's expanded Inbox header can change its issue priority @pho
   const thread = await seedCommentThread(issue.key, "What is the replay limit?", "Try the mirror.");
   const id = replyRowId(thread);
   for (const [width, previous, next] of [
-    [1024, 3, 1],
+    [1280, 3, 1],
     [390, 1, 2],
   ] as const) {
     await page.setViewportSize({ height: 900, width });
@@ -231,7 +231,7 @@ for (const host of ["split pane", "drawer"] as const) {
     });
     const ask = await indexedBlockAsk(issue.key, block);
     expect(ask.options).toHaveLength(9);
-    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.setViewportSize({ height: 900, width: 1280 });
     await createAsk(issue.key, { question: "What changed in the other reply?" }, asSession());
     let card: Locator;
     if (host === "split pane") {
@@ -435,7 +435,7 @@ test("the opened reply to a question has one reference action", async ({ page })
   const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
   const question = "Which checkpoint should we keep?";
   const askId = await seedAskThread(issue.key, question, "Keep the morning checkpoint.");
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: 1280 });
   await page.goto(`/?${new URLSearchParams({ item: replyRowId(askId) })}`);
   const card = inboxPane(page);
   await expect(card.getByText("Keep the morning checkpoint.")).toBeVisible();
@@ -458,7 +458,7 @@ test("the Inbox card head keeps the whole issue key and shortens its title at a 
   const issue = await createIssue({ project: "CORE", title });
   const question = "Which checkpoint should we keep?";
   const ask = await createAsk(issue.key, { question }, asSession());
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: 1280 });
   await page.goto("/");
   await selectRow(page, ask.id);
   const splitOwner = inboxPane(page).getByRole("link", { exact: true, name: `${issue.key} ${title}` });

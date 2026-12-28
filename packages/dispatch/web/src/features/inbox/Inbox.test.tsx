@@ -5249,7 +5249,10 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
   const { queryClient, unmount } = renderInbox("/?group=none");
   try {
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "More" }));
+    const search = await screen.findByRole("searchbox", { name: "Search asks" });
+    const bar = search.closest<HTMLElement>('[data-control="control-row"]');
+    if (bar === null) throw new Error("the search box is in no list bar");
+    await user.click(await within(bar).findByRole("button", { name: "More" }));
     const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
     jest.useFakeTimers();
     await userOnFakeClock().click(markAll);
