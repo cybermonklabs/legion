@@ -649,8 +649,9 @@ that the GitHub client counts on every request a pass sends:
 - GitHub gave no answer: a network error, the client's own 20-second timeout, or a body the client
   could not read or that was past its size limit.
 - GitHub answered with a 408, a 5xx status or 401.
-- A rate limit: a 429, a 403 that carries a limit, a GraphQL answer that reports a limit (also
-  with status 200), or a limit already recorded that held the request before it was sent.
+- A rate limit: a 4xx the shared hold rule holds (githubrate's `HoldOf`, below), every 429 among
+  them, a GraphQL answer that reports a limit (also with status 200), or a limit already recorded
+  that held the request before it was sent.
 
 The second kind is a part of its read that a loop gives up:
 

@@ -53,7 +53,14 @@ body: |-
   with a `Retry-After` that is neither seconds nor a date. The last two hold whatever class the
   rule gives the answer, a permission's refusal among them, so no answer holds for less than
   before. A hold that ends at a reset is published with cause `primary_limit` and holds no rate
-  reading; any other is `secondary_limit` and holds the readings too. The airlock's call line
+  reading; any other is `secondary_limit` and holds the readings too. Dispatch's GitHub client
+  writes its persisted holds (`github_rate_limits`) by the same reading of every 4xx answer, REST
+  and GraphQL, with no classifier and no list of statuses of its own: a 404 or a 422 with a
+  `Retry-After`, or with no request remaining and a reset, now holds, and so does a 422 whose body
+  mentions a rate limit. A REST answer with no request remaining, a reset and GitHub's secondary
+  or abuse wording now holds the installation's REST calls alone (a primary limit) for the same
+  wait, where it held every transport; one with no request remaining and no reset now holds every
+  transport (a secondary limit), where it held REST calls alone. The airlock's call line
   `airlock proxy: a call to a bound host` names `class` by the same rule for a call to GitHub's
   API, to `uploads.github.com` and to `github.com`, and `inspection_gap` where the body was not
   read whole; a 403's or a 429's body of git's smart HTTP on github.com is read as text, where a
