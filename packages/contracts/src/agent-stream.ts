@@ -514,7 +514,7 @@ const FENCE = /^(`{3,})\n/u;
 const CUT_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.cut;
 const WITHHELD_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.withheld;
 const EXIT_STATUS_DETAIL = /^-?[1-9]\d*$/u;
-const SIGNAL_DETAIL = /^SIG[A-Z0-9]+(?:[+-]\d+)?$/u;
+const SIGNAL_DETAIL = /^(?:SIG[A-Z0-9]+(?:[+-]\d+)?|[1-9]\d*)$/u;
 const TIMEOUT_DETAIL = /^-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)$/u;
 
 function matchesStatus(

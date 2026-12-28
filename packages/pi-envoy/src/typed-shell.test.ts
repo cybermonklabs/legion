@@ -369,6 +369,23 @@ describe("running a person's command", () => {
     }
   });
 
+  test("names a signal Bun gives as a number, in a report Dispatch reads as complete", async () => {
+    const directory = scratch();
+    try {
+      const result = await runShellCommand("kill -36 $$", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
+      expect(result.status).toBe("The command was killed by 36.");
+      const report = shellCommandReport("!kill -36 $$", result);
+      expect(completedShellOutput(report, "!kill -36 $$")).toBe(
+        "The command printed nothing.\n\nThe command was killed by 36."
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   // If this test fails because it is brittle, delete it.
   test("puts multiline spawn errors on one line in the completed report", async () => {
     const spawn = spyOn(Bun, "spawn").mockImplementationOnce(() => {

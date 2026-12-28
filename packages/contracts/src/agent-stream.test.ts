@@ -257,6 +257,10 @@ test.each([
   ["stopped", "The command printed nothing.\n\nThe command was stopped."],
   ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM."],
   [
+    "killed by a signal Bun gives as a number",
+    "The command printed nothing.\n\nThe command was killed by 36.",
+  ],
+  [
     "cut, timed out and withheld",
     [
       "```\nhello\n```",
@@ -278,6 +282,14 @@ test("a spawn failure with multiline details is not a completed report", () => {
   const body = "!pwd";
   for (const lineBreak of ["\n", "\r", "\r\n"]) {
     const output = `The command printed nothing.\n\nThe command could not start: shell not found${lineBreak}Check settings.`;
+    expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
+  }
+});
+
+test("a signal status names a signal or a positive number", () => {
+  const body = "!wait";
+  for (const signal of ["0", "036", "-36", "36a", "SIG", "sigterm"]) {
+    const output = `The command printed nothing.\n\nThe command was killed by ${signal}.`;
     expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
   }
 });
