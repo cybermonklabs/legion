@@ -28,8 +28,6 @@ CREATE OR REPLACE TEMP MACRO subject_matches(subject, filter) AS
         )
     );
 
--- A session's own subjects, as bus.SessionOwnSubjects lists them. A consumer whose filter on a
--- followed topic holds one of them has no filter of its own for it.
 CREATE OR REPLACE TEMP MACRO is_own_subject(subject, session) AS
     subject_matches(subject, 'notifications.agent.' || session)
     OR subject_matches(subject, 'notifications.agent.*.' || session)
