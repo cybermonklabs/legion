@@ -388,15 +388,6 @@ func RecordCIPurgeGap(ctx context.Context, tx pgx.Tx, epoch int64, first, last u
 	return wrote, nil
 }
 
-// MarkCIPurged marks as a purge every ci_purge row of the stream epoch below cutoff that is not
-// marked yet, after a purge of the stream below cutoff succeeded: that purge removed all its copies,
-// whichever run of ci-purge wrote it.
-func MarkCIPurged(ctx context.Context, pool *store.Pool, epoch int64, cutoff uint64) error {
-	_, err := pool.Exec(ctx, `update ci_event_gaps set operator_purge = true
-		where stream_epoch = $1 and reason = $2 and not operator_purge and last_seq < $3`, epoch, CIGapPurged, int64(cutoff))
-	return err
-}
-
 func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int64]string, epochs []int64) ([]ciGap, error) {
 	rows, err := tx.Query(ctx, `update ci_event_gaps set counted_at = $1 where counted_at is null
 		and ($2::bigint[] is null or stream_epoch = any($2))

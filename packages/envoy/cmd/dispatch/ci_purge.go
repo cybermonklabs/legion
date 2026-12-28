@@ -123,7 +123,11 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
-	if err = delivery.MarkCIPurged(ctx, db.Pool, plan.Epoch, plan.Cutoff); err != nil {
+	// The purge removed every copy below the cutoff, so it marks every ci_purge row of the epoch
+	// below it: its own, and those of an earlier run whose mark failed.
+	if _, err = db.Pool.Exec(ctx, `update ci_event_gaps set operator_purge = true
+		where stream_epoch = $1 and reason = $2 and not operator_purge and last_seq < $3`,
+		plan.Epoch, delivery.CIGapPurged, int64(plan.Cutoff)); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: the purge succeeded, but its gap rows are not marked as purged: %v; "+
 			"the CI intake marks them once it finds their copies gone, or run the command again\n", err)
 		return 1
