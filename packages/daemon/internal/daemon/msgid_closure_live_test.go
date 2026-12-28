@@ -3,6 +3,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,7 +47,9 @@ import (
 // builds (record.OutboxPublishKey and record.UpdateAskKey) with two other callers, one that holds
 // the listener's shared bearer and one that presents no identity, against two real listener
 // processes on one isolated JetStream server, with the daemon's real broker token from a real broker.
-// The stored copies are read straight from JetStream, apart from what any listener answers.
+// Each role topic has a live holder session, as in production, so each stored publish is the
+// listener's forward to that holder. The stored copies are read straight from JetStream, apart from
+// what any listener answers.
 
 const (
 	msgidEnforce = "enforce"
@@ -86,14 +90,13 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		permissive := r.listener(msgidObserve, caller)
 		fixed := r.listener(msgidEnforce, caller)
 		send := r.send(family)
+		r.holdRole(permissive, send.role)
 
 		if _, _, err := r.caller(permissive, caller).PublishKept(t.Context(), send.topic, send.message, send.payload, send.key); err != nil {
 			t.Fatalf("the %s publish of %s through the permissive listener: %v; want it stored, as the attack the refusal closes", caller, send.key, err)
 		}
 		first := r.stored(t, send.key)
-		if len(first) == 0 {
-			t.Fatalf("the %s publish of %s through the permissive listener left no copy in any stream (%s)", caller, send.key, r.streams(t))
-		}
+		r.forwardedOnce(t, send.key, first)
 		answered := len(fixed.front.exchanges())
 		_, _, daemonErr := r.daemon(fixed).PublishKept(t.Context(), send.topic, send.message, send.payload, send.key)
 		daemon := fixed.front.exchanges()[answered:]
@@ -117,6 +120,7 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 		fixed := r.listener(msgidEnforce, caller)
 		r.listener(msgidObserve, caller) // the second listener on the stream, as in production
 		send := r.send(family)
+		r.holdRole(fixed, send.role)
 		other := r.caller(fixed, caller)
 
 		seen := len(fixed.front.exchanges())
@@ -148,7 +152,7 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 		if len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].duplicate {
 			t.Fatalf("the daemon's publish exchanges %+v, want a DPoP publish answered as no duplicate", daemon)
 		}
-		onePerSubject(t, send.key, r.stored(t, send.key))
+		r.forwardedOnce(t, send.key, r.stored(t, send.key))
 	})
 }
 
@@ -193,6 +197,7 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		}
 
 		first := r.listener(msgidEnforce, caller)
+		r.holdRole(first, send.role)
 		first.front.dropAnswers.Store(true)
 		held := claimRow(time.Now())
 		key, err := record.SendKey(held, send.record, r.project, false)
@@ -204,7 +209,7 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 			t.Fatal("the first send succeeded through a front that drops every answer")
 		}
 		stored := r.stored(t, send.key)
-		onePerSubject(t, send.key, stored)
+		r.forwardedOnce(t, send.key, stored)
 
 		fresh := r.listener(msgidEnforce, caller)
 		seen := len(fresh.front.exchanges())
@@ -264,6 +269,8 @@ type msgidRig struct {
 	client  *cipherclient.Client
 	// project is the daemon's project token, as boot reads it from its configured project.
 	project string
+	// holder is the live session that holds each role the rig sends to; holdRole sets it.
+	holder string
 }
 
 func newMsgidRig(t *testing.T) *msgidRig {
@@ -304,6 +311,8 @@ func newMsgidRig(t *testing.T) *msgidRig {
 type msgidListener struct {
 	front    *msgidFront
 	listener *testenvoy.Listener
+	// bearer is the listener's shared bearer, or empty when it takes none.
+	bearer string
 }
 
 // listener starts a listener process on the rig's stream under policy, behind a front whose URL is
@@ -332,7 +341,89 @@ func (r *msgidRig) listener(policy string, caller msgidCaller) *msgidListener {
 			r.t.Logf("the %s listener's output:\n%s", policy, l.Output())
 		}
 	})
-	return &msgidListener{front: front, listener: l}
+	bearer := l.Token()
+	if caller == msgidNoIdentity {
+		bearer = ""
+	}
+	return &msgidListener{front: front, listener: l, bearer: bearer}
+}
+
+// holdRole makes one live session the holder of role, as a Legion agent claims its role: the
+// session reads its relay subject and answers each relay, registers with its own consumer, and
+// claims role. Sessions and roles are in the server's buckets, so every listener of the rig sees
+// the holder. These calls go straight to the listener, not through the front, so the front records
+// the publishes alone.
+func (r *msgidRig) holdRole(through *msgidListener, role string) {
+	r.t.Helper()
+	session := fmt.Sprintf("ses-msgid-holder-%d", time.Now().UnixNano())
+	conn := testnats.Connect(r.t, r.natsURL)
+	r.t.Cleanup(conn.Close)
+	reply := func(msg *nats.Msg, word string) {
+		if err := conn.Publish(msg.Reply, []byte(word)); err == nil {
+			_ = conn.Flush()
+		}
+	}
+	if _, err := conn.Subscribe(idleRigDeliverSubjectPrefix+session, func(msg *nats.Msg) {
+		if msg.Reply == "" {
+			return
+		}
+		if msg.Header.Get(idleRigProbeHeader) != "1" {
+			reply(msg, idleRigRelayReceived)
+		}
+		reply(msg, idleRigRelayDone)
+	}); err != nil {
+		r.t.Fatalf("subscribe to the relay subject of %s: %v", session, err)
+	}
+	if err := conn.Flush(); err != nil {
+		r.t.Fatalf("flush the subscription of %s: %v", session, err)
+	}
+	status, body := through.call(r.t, "/v1/interests/subscribe", map[string]any{
+		"session_id": session, "dir": "/legion/workspaces/msgid-pod", "topics": []string{},
+		"host": "127.0.0.1", "title": role, "self_subscribed": true, "capabilities": []string{"prompt_async"},
+		"plugin": "msgid-closure", "plugin_version": "0",
+		"delivery": map[string]any{"consumer": true, "epoch": fmt.Sprintf("msgid-closure-%d-%d", os.Getpid(), time.Now().UnixNano())},
+	})
+	var answer struct {
+		Delivery *struct {
+			Mode    string `json:"mode"`
+			Subject string `json:"subject"`
+		} `json:"delivery"`
+	}
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusOK || answer.Delivery == nil ||
+		answer.Delivery.Mode != idleRigDeliveryConsumer || answer.Delivery.Subject != idleRigDeliverSubjectPrefix+session {
+		r.t.Fatalf("the listener's registration of %s answered %d %s, want its own consumer relayed on %s", session, status, body, idleRigDeliverSubjectPrefix+session)
+	}
+	if status, body := through.call(r.t, "/v1/roles/set", map[string]any{"role": role, "session_id": session}); status != http.StatusOK {
+		r.t.Fatalf("the listener's claim of the role %s by %s answered %d %s, want 200", role, session, status, body)
+	}
+	r.holder = session
+}
+
+// call posts body to the listener itself, with its shared bearer when it takes one.
+func (l *msgidListener) call(t *testing.T, path string, body map[string]any) (int, string) {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, l.listener.BaseURL()+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if l.bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+l.bearer)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	read, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, string(read)
 }
 
 func (r *msgidRig) daemon(through *msgidListener) *notify.HTTPPublisher {
@@ -347,9 +438,9 @@ func (r *msgidRig) caller(through *msgidListener, caller msgidCaller) notify.Pub
 }
 
 type msgidSend struct {
-	issue, topic, message, key string
-	record                     record.OutboxPayload
-	payload                    any
+	issue, topic, message, key, role string
+	record                           record.OutboxPayload
+	payload                          any
 }
 
 // send is one daemon publish of family, with the key the daemon's own builder makes.
@@ -361,7 +452,7 @@ func (r *msgidRig) send(family msgidFamily) msgidSend {
 		r.t.Fatal(err)
 	}
 	row := record.OutboxRow{ID: time.Now().UnixNano() % 1_000_000, Issue: issue, CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
-	s := msgidSend{issue: issue, topic: notify.RoleTopicPrefix + string(token), message: "msgid closure " + string(family)}
+	s := msgidSend{issue: issue, topic: notify.RoleTopicPrefix + string(token), role: string(token), message: "msgid closure " + string(family)}
 	switch family {
 	case msgidOutbox:
 		s.record = record.Notice{Kind: "phase-finished", Role: claim.RoleMerger, Phase: phase.Merging, Reason: "the msgid closure proof"}
@@ -381,6 +472,7 @@ func (r *msgidRig) send(family msgidFamily) msgidSend {
 
 type msgidCopy struct {
 	stream, subject, msgID, eventID string
+	dedupeKey, summary, payload     string
 	seq                             uint64
 	data                            []byte
 }
@@ -390,11 +482,13 @@ func sameCopy(a, b msgidCopy) bool {
 }
 
 // stored reads every message stream of the server and returns each message whose envelope or
-// message ID names key. Key-value and object buckets are not message streams and are skipped.
+// message ID names key, as it is or as the key of a role forward. Key-value and object buckets are
+// not message streams and are skipped.
 func (r *msgidRig) stored(t *testing.T, key string) []msgidCopy {
 	t.Helper()
 	ctx := t.Context()
 	quoted := []byte(strconv.Quote(key))
+	forwardQuoted := []byte(strconv.Quote(msgidRoleForwardPrefix + key))
 	var copies []msgidCopy
 	for _, name := range r.streamNames(t) {
 		if strings.HasPrefix(name, "KV_") || strings.HasPrefix(name, "OBJ_") {
@@ -414,14 +508,18 @@ func (r *msgidRig) stored(t *testing.T, key string) []msgidCopy {
 				t.Fatalf("read message %d of %s: %v", seq, name, err)
 			}
 			msgID := msg.Header.Get(nats.MsgIdHdr)
-			if !bytes.Contains(msg.Data, quoted) && !strings.HasPrefix(msgID, key) {
+			if !bytes.Contains(msg.Data, quoted) && !bytes.Contains(msg.Data, forwardQuoted) && !strings.Contains(msgID, key) {
 				continue
 			}
 			var envelope struct {
-				EventID string `json:"event_id"`
+				EventID        string `json:"event_id"`
+				DedupeKey      string `json:"dedupe_key"`
+				PayloadSummary string `json:"payload_summary"`
+				Payload        string `json:"payload"`
 			}
 			_ = json.Unmarshal(msg.Data, &envelope)
-			copies = append(copies, msgidCopy{stream: name, subject: msg.Subject, msgID: msgID, eventID: envelope.EventID, seq: msg.Sequence, data: msg.Data})
+			copies = append(copies, msgidCopy{stream: name, subject: msg.Subject, msgID: msgID, eventID: envelope.EventID,
+				dedupeKey: envelope.DedupeKey, summary: envelope.PayloadSummary, payload: envelope.Payload, seq: msg.Sequence, data: msg.Data})
 		}
 	}
 	return copies
@@ -448,19 +546,42 @@ func (r *msgidRig) streams(t *testing.T) string {
 	return "streams: " + strings.Join(r.streamNames(t), ", ")
 }
 
-func onePerSubject(t *testing.T, key string, copies []msgidCopy) {
+// msgidRoleForwardPrefix is contracts.RoleForwardDedupePrefix (packages/envoy/internal/contracts/dedupe.go),
+// which the listener puts before the key of a role publish it forwards to the holder.
+const msgidRoleForwardPrefix = "envoy.role.forward."
+
+// forwardMsgID is the Nats-Msg-Id the listener gives its forward of a daemon-keyed role publish to
+// the rig's holder, made as the listener makes it: pastWithdrawn.forward (role_forward_retry.go) is
+// bus.KeyedMsgID(forwarded, contracts.LegacyAgentSubject(holder)), roleSend.forwarded (confirmed.go)
+// puts msgidRoleForwardPrefix before the key, and bus.MsgIDKey (internal/bus/nats.go) keeps a
+// legion- key as it is and follows a legion-outbox: key with '#' and the hex SHA-256 of the decimal
+// byte length of the summary, ':', the summary and the payload. The summary and the payload are the
+// stored envelope's, as the listener built them from the publish.
+func (r *msgidRig) forwardMsgID(key, summary, payload string) string {
+	base := msgidRoleForwardPrefix + key
+	if strings.HasPrefix(key, "legion-outbox:") {
+		sum := sha256.Sum256([]byte(strconv.Itoa(len(summary)) + ":" + summary + payload))
+		base += "#" + hex.EncodeToString(sum[:])
+	}
+	return base + ":" + r.holderSubject()
+}
+
+func (r *msgidRig) holderSubject() string {
+	return "notifications.agent." + r.holder
+}
+
+// forwardedOnce holds when the stream keeps one copy under key: the listener's forward to the rig's
+// holder, on the holder's subject, under the forward's key and the message ID the listener makes.
+func (r *msgidRig) forwardedOnce(t *testing.T, key string, copies []msgidCopy) {
 	t.Helper()
-	if len(copies) == 0 {
-		t.Fatalf("no copy of %s in any stream", key)
+	if len(copies) != 1 {
+		t.Fatalf("%d copies of %s, want the one forward to %s: %+v (%s)", len(copies), key, r.holder, copies, r.streams(t))
 	}
-	subjects := map[string]int{}
-	for _, c := range copies {
-		subjects[c.subject]++
-	}
-	for subject, n := range subjects {
-		if n != 1 {
-			t.Fatalf("%d copies of %s on %s, want one: %+v", n, key, subject, copies)
-		}
+	c := copies[0]
+	want := r.forwardMsgID(key, c.summary, c.payload)
+	if c.subject != r.holderSubject() || c.dedupeKey != msgidRoleForwardPrefix+key || c.msgID != want {
+		t.Fatalf("the copy of %s is on %s under the key %s and the message ID %s, want %s, %s and %s",
+			key, c.subject, c.dedupeKey, c.msgID, r.holderSubject(), msgidRoleForwardPrefix+key, want)
 	}
 }
 

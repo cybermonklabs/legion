@@ -109,13 +109,13 @@ def daemon_test_parts(daemon_test_env):
 
     go_test_part(
         name = "daemon_msgid_closure_test",
-        size = "medium",
+        size = "small",
         of = "daemon_test",
         args = [
             "-test.run",
             anchored(_MSGID_CLOSURE),
         ],
-        deadline = 300,
+        deadline = 60,
         env = daemon_test_env,
         services = ["postgres"],
         shared = True,
