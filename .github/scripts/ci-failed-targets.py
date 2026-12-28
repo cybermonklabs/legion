@@ -15,6 +15,12 @@ BUILD_STATUS = 'FAILED_TO_BUILD'
 RETRY_TAGS = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
 CASE_TAGS = RETRY_TAGS | {'failure', 'error', 'skipped'}
 MAX_XML_BYTES = 16 << 20
+# One error that Bazel printed, up to its next line of another kind. The errors left out say only that a command ended.
+CONSOLE_ERROR = re.compile(
+    r'^ERROR: (?!build interrupted|Build did NOT complete|No test targets were found).*?'
+    r'(?=^(?:(?:ERROR|WARNING|INFO|DEBUG|FAILED|Target|Loading|Analyzing)\b|\[[\d,]+ / [\d,]+\])|\Z)', re.M | re.S)
+MAX_CONSOLE = 64 << 10
+MAX_ERROR = 4000
 
 
 @dataclass
@@ -24,6 +30,25 @@ class Evidence:
     failures: set = field(default_factory=set)
     unjudged: set = field(default_factory=set)
     attempts: dict = field(default_factory=dict)
+    read: bool = False
+    error: str = ''
+    error_output: str = ''
+    error_ended: bool = False
+
+    def printed(self, stderr, stdout):
+        # A long error comes in several events. What the failed action wrote to its standard output is apart.
+        found = None if self.error_ended else CONSOLE_ERROR.search(self.error + stderr)
+        if found:
+            self.error = found[0]
+            self.error_output += stdout
+            self.error_ended = found.end() < len(found.string) or len(self.error) > MAX_CONSOLE
+
+    def first_error(self):
+        if not self.error:
+            return None
+        text = f'{self.error.rstrip()}\n{self.error_output}'.rstrip()
+        # Bazel prints the failed command first, which can be long, and the action's own message last.
+        return text if len(text) <= MAX_ERROR else f'{text[:MAX_ERROR // 4]}\n[...]\n{text[-MAX_ERROR * 3 // 4:]}'
 
     def target(self, kind, identity, event):
         label = identity.get('label')
@@ -56,12 +81,17 @@ class Evidence:
             self.attempts[k] = event['testResult']
 
 
-def read_events(path, command, exit_code, head_sha):
+def read_events(path, command, exit_code, head_sha, stopped_at=None):
+    """Read the event file of a command that exited, or the first stopped_at bytes of one that was stopped."""
     evidence = Evidence()
     started = finished = last = False
+    size = 0
     try:
         with path.open('rb') as source:
             for line in source:
+                size += len(line)
+                if stopped_at is not None and size > stopped_at:
+                    return evidence
                 event = json.loads(line)
                 if last or not isinstance(event, dict) or not isinstance(event.get('id'), dict):
                     return evidence
@@ -76,12 +106,16 @@ def read_events(path, command, exit_code, head_sha):
                         return Evidence()
                 if 'buildFinished' in ids:
                     code = event.get('finished', {}).get('exitCode', {})
-                    if finished or not code.get('name') or code.get('code', 0) != exit_code:
+                    if finished or not code.get('name') or stopped_at is None and code.get('code', 0) != exit_code:
                         return Evidence()
                     finished = True
                 last = event.get('lastMessage') is True
                 if not started:
                     continue
+                evidence.read = True
+                if 'progress' in ids:
+                    progress = event.get('progress', {})
+                    evidence.printed(progress.get('stderr', ''), progress.get('stdout', ''))
                 for kind in ('targetConfigured', 'targetCompleted', 'targetSummary', 'testSummary', 'testResult'):
                     if kind in ids and (command == 'test' or kind.startswith('target')):
                         evidence.target(kind, ids[kind], event)
@@ -90,7 +124,7 @@ def read_events(path, command, exit_code, head_sha):
         return Evidence(state='missing')
     except (OSError, ValueError, AttributeError, TypeError):
         return evidence
-    if started and finished and last:
+    if started and finished and last and stopped_at is None:
         evidence.state = 'complete'
     return evidence
 
@@ -186,7 +220,11 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--command', choices=('build', 'test'))
     parser.add_argument('--termination', required=True, choices=('exited', 'timed_out', 'interrupted', 'not_started'))
+    parser.add_argument('--phase', help='name of the command in its CI step, if that is not the command')
     parser.add_argument('--exit-code', type=int)
+    parser.add_argument('--stopped-at', type=int, metavar='BYTES',
+                        help='size of the event file when the command was stopped; without it no event of a stopped command counts')
+    parser.add_argument('--earlier', type=Path, help='record of the build before these tests, whose other failures this record also names')
     parser.add_argument('--head-sha', required=True, type=revision)
     parser.add_argument('--base-sha', type=revision)
     parser.add_argument('--producer', required=True)
@@ -195,13 +233,24 @@ def main():
     args = parser.parse_args()
     if args.termination == 'exited' and (args.command is None or args.exit_code is None or not 0 <= args.exit_code < 124 or args.exit_code == 8):
         parser.error('exited requires the Bazel command and its non-interrupted exit code')
-    if args.termination == 'exited':
-        evidence = read_events(args.bep, args.command, args.exit_code, args.head_sha)
+    if args.termination == 'exited' or args.stopped_at is not None:
+        evidence = read_events(args.bep, args.command, args.exit_code, args.head_sha, args.stopped_at)
     else:
         evidence = Evidence(state='incomplete' if args.bep.exists() else 'missing')
     tests = len(evidence.tests)
     if args.command == 'test' and evidence.state != 'complete' and not tests:
         tests = None
+    phase = args.phase or args.command
+    failed = [dict(label=label, configuration=config or None, kind=kind, status=status, phase=phase)
+              for label, config, kind, status in sorted(evidence.failures)]
+    error = evidence.first_error()
+    first_error = error and dict(phase=phase, text=error)
+    if args.earlier:
+        earlier = json.loads(args.earlier.read_text(encoding='utf-8'))
+        # Bazel gives one target different configurations in a build and in a test.
+        named = {(row['label'], row['kind']) for row in failed}
+        failed[:0] = [row for row in earlier['failed_targets'] if (row['label'], row['kind']) not in named]
+        first_error = earlier['first_error'] or first_error
     record = {
         'version': 1,
         'producer': args.producer,
@@ -212,16 +261,20 @@ def main():
         'termination': args.termination,
         'exit_code': args.exit_code,
         'event_file': evidence.state,
+        'events_read': evidence.read,
         'tests_judged': tests,
         'test_summaries': [dict(label=label, configuration=config or None, status=status)
                            for (label, config), status in sorted(evidence.tests.items())],
-        'failed_targets': [dict(label=label, configuration=config or None, kind=kind, status=status)
-                           for label, config, kind, status in sorted(evidence.failures)],
+        'failed_targets': failed,
+        'first_error': first_error,
         'unjudged_targets': [dict(label=label, configuration=config or None, status=status)
                              for label, config, status in sorted(evidence.unjudged)],
         'test_attempts': list(test_attempts(evidence.attempts, args.xml_index)),
     }
-    args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    # A full disk must not cut a record that an earlier call wrote.
+    partial = args.output.with_suffix('.part')
+    partial.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    partial.replace(args.output)
 
 
 if __name__ == '__main__':
