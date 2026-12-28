@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  When a database migration of Dispatch or of the secrets broker loses a deadlock, the release runs it again, as it does
+  after a lock timeout; before, the release stopped. A migration that is refused a lock at once (`nowait`) is tried again
+  after 200 ms, where the pause was two to ten seconds. Both servers log each warning that a migration raises, with the
+  migration's file name.
+time: 2026-12-28T18:40:00Z
