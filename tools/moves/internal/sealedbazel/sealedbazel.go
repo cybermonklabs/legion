@@ -89,7 +89,7 @@ func Prepare(work string, in Inputs) (Sealed, error) {
 			if d.IsDir() {
 				return os.MkdirAll(dst, 0o755)
 			}
-			return copyFile(p, dst)
+			return CopyFile(p, dst)
 		}); err != nil {
 			return Sealed{}, err
 		}
@@ -145,14 +145,15 @@ func copyRepositoryCache(listing, dir string) error {
 	}
 	declared := filepath.Join(filepath.Dir(listing), "repository-cache")
 	for _, p := range files {
-		if err := copyFile(filepath.Join(declared, filepath.FromSlash(p)), filepath.Join(dir, filepath.FromSlash(p))); err != nil {
+		if err := CopyFile(filepath.Join(declared, filepath.FromSlash(p)), filepath.Join(dir, filepath.FromSlash(p))); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func copyFile(from, to string) error {
+// CopyFile writes a private copy of from, one its owner can write, and makes the directory that holds it.
+func CopyFile(from, to string) error {
 	in, err := os.Open(from)
 	if err != nil {
 		return err

@@ -317,7 +317,7 @@ func projectedComparison(t *testing.T, out, mode string) (*gitx.Repo, []comparis
 	}
 	var repo *gitx.Repo
 	if data.ObjectFormat != "" {
-		repo = loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
+		repo = loadTrees(t, out, data.ObjectFormat)
 	}
 	return repo, data.Entries
 }

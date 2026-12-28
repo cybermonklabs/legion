@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
@@ -68,20 +69,28 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 		t.Fatal("the fixture's move applied no patch")
 	}
 
+	testrepo.Git(t, dir, "commit-graph", "write", "--reachable")
 	out, err := projectInputs(t, projector, dir, "head", mainTip, head)
 	if err != nil {
+		t.Fatal(err)
+	}
+	pack, made := filepath.Join(out, "trees.pack"), time.Unix(1, 0)
+	if err := os.Chtimes(pack, made, made); err != nil {
 		t.Fatal(err)
 	}
 	report, err := compareProjectedTargets(t, out, "head", target)
 	if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{asksMoveID}) {
 		t.Fatalf("declared comparison of the patches map = %+v, %v; want %s regenerated", report, err, asksMoveID)
 	}
+	if info, err := os.Stat(pack); err != nil || !info.ModTime().Equal(made) {
+		t.Fatalf("the comparison changed the file time of its input %s (%v)", pack, err)
+	}
 
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
-	if present, err := loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat).Exists(ctx, parent+"^{commit}"); err != nil || present {
+	if present, err := loadTrees(t, out, data.ObjectFormat).Exists(ctx, parent+"^{commit}"); err != nil || present {
 		t.Fatalf("the tree pack holds %s, patches_base's parent (%v); want patches_base without its history", parent, err)
 	}
-	writePack(t, dir, filepath.Join(out, "trees.pack"), data.Entries[0].BaseTree, data.Entries[0].HeadTree)
+	writePack(t, dir, pack, data.Entries[0].BaseTree, data.Entries[0].HeadTree)
 	_, err = compareProjected(t, out, "head")
 	var refusal *refuse.Refusal
 	if !errors.As(err, &refusal) || refusal.Kind != "bad-move-map" || !strings.Contains(err.Error(), patchesBase) {
@@ -445,6 +454,7 @@ func writePack(t *testing.T, dir, path string, trees ...string) {
 	if err := errors.Join(runErr, out.Close()); err != nil {
 		t.Fatalf("git pack-objects: %v", err)
 	}
+	testrepo.Git(t, dir, "index-pack", "--no-rev-index", "-o", strings.TrimSuffix(path, ".pack")+".idx", path)
 }
 
 func fixtureModules(t *testing.T) string {
