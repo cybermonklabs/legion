@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -393,6 +394,41 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems(t *testing
 func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode(t *testing.T) {
 	t.Parallel()
 	requireWriteLimits(t)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginEmptyFootnotes, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginEmptyListItems, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginParenUnderscores, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginTwoColumnTables, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginHTMLSpans, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginHardBreaks, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginImages, 1)
 }
 
 type shapePart struct {
@@ -834,6 +870,13 @@ type fullMarginPart string
 
 const (
 	fullMarginHeaviest           fullMarginPart = "heaviest"
+	fullMarginEmptyFootnotes     fullMarginPart = "empty footnote definitions"
+	fullMarginEmptyListItems     fullMarginPart = "empty list items"
+	fullMarginParenUnderscores   fullMarginPart = ")_"
+	fullMarginTwoColumnTables    fullMarginPart = "two-column tables"
+	fullMarginHTMLSpans          fullMarginPart = "HTML spans"
+	fullMarginHardBreaks         fullMarginPart = "hard breaks"
+	fullMarginImages             fullMarginPart = "images"
 	fullMarginOther              fullMarginPart = "other"
 	fullMarginLast               fullMarginPart = "last"
 	fullMarginDelimiters         fullMarginPart = "delimiters"
@@ -841,29 +884,35 @@ const (
 	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
 )
 
-func fullMarginPartOf(name string) fullMarginPart {
-	switch name {
-	case ")_", "a two-column table", "headings", "hard breaks of two spaces",
-		"HTML spans", "images", "empty list items", "empty footnote definitions":
-		return fullMarginHeaviest
-	case "list items":
-		return fullMarginOther
-	case "a_b*":
-		return fullMarginDelimiters
-	case "a four-column table", "autolinks":
-		return fullMarginTablesAndLinks
-	case "hard breaks of a backslash", "footnote references":
-		return fullMarginBreaksAndFootnotes
-	case "empty quotes":
-		return fullMarginLast
-	default:
-		return ""
+var fullMarginDocumentIndexSlot = sync.OnceValue(func() chan struct{} {
+	slot := make(chan struct{}, 2)
+	for range cap(slot) {
+		slot <- struct{}{}
+	}
+	return slot
+})
+
+func fullMarginParts() map[fullMarginPart]shapePart {
+	return map[fullMarginPart]shapePart{
+		fullMarginHeaviest:           {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"headings"}},
+		fullMarginEmptyFootnotes:     {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions, []string{"empty footnote definitions"}},
+		fullMarginEmptyListItems:     {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
+		fullMarginParenUnderscores:   {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores, []string{")_"}},
+		fullMarginTwoColumnTables:    {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables, []string{"a two-column table"}},
+		fullMarginHTMLSpans:          {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans, []string{"HTML spans"}},
+		fullMarginHardBreaks:         {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks, []string{"hard breaks of two spaces"}},
+		fullMarginImages:             {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages, []string{"images"}},
+		fullMarginOther:              {TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"list items"}},
+		fullMarginLast:               {TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"empty quotes"}},
+		fullMarginDelimiters:         {TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound, []string{"a_b*"}},
+		fullMarginTablesAndLinks:     {TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound, []string{"a four-column table", "autolinks"}},
+		fullMarginBreaksAndFootnotes: {TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound, []string{"hard breaks of a backslash", "footnote references"}},
 	}
 }
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHeaviest, 8)
+	requireFullMarginMemoryBound(t, fullMarginHeaviest, 1)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
@@ -894,13 +943,22 @@ func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMem
 func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	t.Helper()
 	builds := heaviestAdmittedBuilds()
+	names := make([]string, 0, len(builds))
+	for _, build := range builds {
+		names = append(names, build.name)
+	}
+	table := fullMarginParts()
+	parts := make([]shapePart, 0, len(table))
+	for _, name := range slices.Sorted(maps.Keys(table)) {
+		parts = append(parts, table[name])
+	}
+	mine := shapesOfThisPart(t, "Test", names, parts)
+	if own := table[part].shapes; len(own) != len(mine) || slices.ContainsFunc(own, func(shape string) bool { return !mine[shape] }) {
+		t.Fatalf("%s runs the full-margin part %q, whose shapes %q are another test's", t.Name(), part, own)
+	}
 	selected := builds[:0]
 	for _, build := range builds {
-		group := fullMarginPartOf(build.name)
-		if group == "" {
-			t.Fatalf("no full-margin test group for %q", build.name)
-		}
-		if group == part {
+		if mine[build.name] {
 			selected = append(selected, build)
 		}
 	}
@@ -908,11 +966,10 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 		t.Fatalf("full-margin part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
 	}
 	var documentIndexSlot chan struct{}
-	if part == fullMarginHeaviest {
-		documentIndexSlot = make(chan struct{}, 2)
-		for range cap(documentIndexSlot) {
-			documentIndexSlot <- struct{}{}
-		}
+	switch part {
+	case fullMarginHeaviest, fullMarginEmptyFootnotes, fullMarginEmptyListItems, fullMarginParenUnderscores,
+		fullMarginTwoColumnTables, fullMarginHTMLSpans, fullMarginHardBreaks, fullMarginImages:
+		documentIndexSlot = fullMarginDocumentIndexSlot()
 	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
