@@ -527,7 +527,14 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	const none = `{"1": null, "2": null}`
 
 	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
+	p.WaitForOutput(t, p.listeningLine())
+	readyz := testwait.Until(t, "/readyz to answer ready or to name a release pass", func() (readyzObservation, bool) {
+		got := readReadyz(t, p.url(""), 2*time.Second)
+		return got, got.Ready || slices.ContainsFunc(got.Missing, func(missing string) bool { return strings.HasPrefix(missing, "pass ") })
+	})
+	if !readyz.Ready {
+		t.Errorf("/readyz with task run starts owed = %+v, want ready", readyz)
+	}
 	if got := migrateRead[string](t, db, stored, doc); got != none {
 		t.Errorf("task run starts by version once the server is ready = %s, want none stored", got)
 	}

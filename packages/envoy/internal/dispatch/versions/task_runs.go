@@ -78,10 +78,11 @@ func ReadTaskRunStarts(ctx context.Context, q Querier, artifactID string, number
 
 // TaskRunStartsForWrite answers the task run starts that version number of the document
 // artifactID, whose text is markdown, stores: for each plan task it holds, the number of the
-// version at which that task's run began. pending is the previous version's starts when the same
-// transaction wrote that version, and nil when it did not; *pending is nil when that version stores
-// no starts. It answers an empty map for a version that holds no plan task, and nil, so that the
-// version stores no starts, when the previous version stores none.
+// version at which that task's run began. pending is the previous version's starts when the caller
+// queued that version and the table does not hold it yet, and nil when the table holds it;
+// *pending is nil when that queued version stores no starts. It answers an empty map for a version
+// that holds no plan task, and nil, so that the version stores no starts, when the previous version
+// has text and stores no starts.
 func TaskRunStartsForWrite(ctx context.Context, q Querier, artifactID string, number int, markdown string, pending *map[string]int) (map[string]int, error) {
 	ids, err := taskIDs(markdown)
 	if err != nil {
