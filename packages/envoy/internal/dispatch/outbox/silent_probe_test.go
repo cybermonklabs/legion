@@ -47,12 +47,12 @@ func (p *heldProbe) Probe(timeout time.Duration) error {
 }
 
 type failsNextStatement struct {
-	statementTracer
+	storetest.StatementRecorder
 	armed atomic.Bool
 }
 
 func (f *failsNextStatement) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = f.statementTracer.TraceQueryStart(ctx, conn, data)
+	ctx = f.StatementRecorder.TraceQueryStart(ctx, conn, data)
 	if !f.armed.CompareAndSwap(true, false) {
 		return ctx
 	}
@@ -149,7 +149,7 @@ func requireEndOnceAnotherBatchFails(t *testing.T, publisher *heldProbe, want sc
 	tracer.armed.Store(true)
 	outbox.wake <- struct{}{}
 	testwait.Until(t, "the first batch to write its record with its probe unanswered", func() (int, bool) {
-		records := len(tracer.matching(batchRecord))
+		records := batchRecords(&tracer.StatementRecorder)
 		return records, records == 1
 	})
 	answer()
