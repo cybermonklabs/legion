@@ -76,6 +76,9 @@ pub struct Seen {
     pub moved: bool,
     /// The digests of the files that it had to read since the last unit.
     pub stamps: Stamps,
+    /// The paths of the parts with `start` that the unit's program used only before its own code began, with all below each
+    /// that it used. They are named as in the questions, and go out of what this unit used as a part would.
+    pub at_start: Vec<String>,
 }
 
 /// A way to start a program.
@@ -94,8 +97,9 @@ pub trait Started {
     /// Whether this program is watched, and some process of it marked the begin of this unit.
     fn is_marked(&mut self, unit: &str) -> bool;
     /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
-    /// the paths in `parts` and for all below them, so nothing about them is missing.
-    fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen>;
+    /// the paths in `parts` and for all below them, so nothing about them is missing. For those in `starts` it answers only
+    /// as far as the unit's program used them before its own code began: [`Seen::at_start`] says which these are.
+    fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf], starts: &[PathBuf]) -> Option<Seen>;
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
@@ -139,7 +143,7 @@ impl Started for Child {
         false
     }
 
-    fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
+    fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
         None
     }
 
@@ -246,8 +250,8 @@ mod watched {
             self.process.is_marked(unit)
         }
 
-        fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
-            let seen = self.process.seen(unit, made, parts);
+        fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf], starts: &[PathBuf]) -> Option<Seen> {
+            let seen = self.process.seen(unit, made, parts, starts);
             let missing = seen.missing();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
@@ -261,7 +265,8 @@ mod watched {
                 let (file, size) = ((dev, ino), size.unsigned_abs());
                 (one.path, (Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime }, one.content))
             });
-            Some(Seen { own, lists, names: seen.names, missing, moved, stamps: stamps.collect() })
+            let at_start = seen.at_start;
+            Some(Seen { own, lists, names: seen.names, missing, moved, stamps: stamps.collect(), at_start })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {

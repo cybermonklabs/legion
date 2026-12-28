@@ -89,7 +89,10 @@ impl Names {
     }
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
-        let parts = ran.parts.into_iter().map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)? }));
+        let parts = ran
+            .parts
+            .into_iter()
+            .map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start }));
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,
@@ -272,9 +275,12 @@ impl Program {
             Output::Text(_) => None,
         };
         let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
-        let parts: Vec<PathBuf> =
-            ran.parts.iter().flat_map(|part| &part.files).map(|path| self.root.join(path)).collect();
-        let Some(seen) = self.process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
+        let files = |start: bool| -> Vec<PathBuf> {
+            let files = ran.parts.iter().filter(|part| part.start == start).flat_map(|part| &part.files);
+            files.map(|path| self.root.join(path)).collect()
+        };
+        let (parts, starts) = (files(false), files(true));
+        let Some(seen) = self.process.seen(&ran.unit, &made, &parts, &starts) else { return Event::Ran(ran) };
         let asked =
             |used: Vec<(Question, Answer)>| used.into_iter().map(|(question, answer)| Asked::Got(question, answer));
         self.events.push_back(Event::Stamps(seen.stamps));
@@ -289,9 +295,15 @@ impl Program {
                 *file = below.to_owned();
             }
         }
+        // What the program used only to start goes out of what the engine saw as with a part, for this unit alone. A part
+        // with `start` makes nothing go out itself: the recorder says which of its files the program used only so.
+        if !seen.at_start.is_empty() {
+            ran.parts.push(Part { files: seen.at_start, asked: Vec::new(), start: false });
+        }
         // For a file the questions beside it stand. For all below a directory only the word of the plug-in does, so the
         // client has to accept that, and the record says it. What is gone by now can have been a directory.
-        for path in ran.parts.iter().flat_map(|part| &part.files).filter(|path| !self.root.join(path).is_file()) {
+        let hidden = ran.parts.iter().filter(|part| !part.start).flat_map(|part| &part.files);
+        for path in hidden.filter(|path| !self.root.join(path).is_file()) {
             let what = Question::Accepted(format!("{PLUG_IN}: it answers for all below {path}"));
             own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
         }

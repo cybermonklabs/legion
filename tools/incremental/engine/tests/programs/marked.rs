@@ -7,6 +7,11 @@
 //! `asks:` asks it for that line, and it says that only the ends of units change it: another such fault. `memory` is a
 //! directory of its own that every unit reads and writes, and it answers for that. It answers for `gone` too, which a unit
 //! can make and remove.
+//!
+//! A unit `start:` runs `prog`, a copy of this program in the project, as the unit's program, and names that file in a part
+//! with `start`: the program uses it only because it starts. `prog` then looks at `$INCREMENTAL_MARK/ready/<unit>` and does
+//! what follows: `nothing`, `read:<path>`, `child` (it starts itself again, and the child makes no mark) or `again` (it becomes
+//! itself again in the same process). With `never` it makes no look and does nothing.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -25,7 +30,7 @@ fn names(dir: &str) -> std::io::Result<String> {
     Ok(names.join(" "))
 }
 
-fn work(how: &str, what: &str) -> Value {
+fn work(name: &str, how: &str, what: &str) -> Value {
     let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
     let found = match how {
         "read" => text(std::fs::read_to_string(what)),
@@ -49,6 +54,11 @@ fn work(how: &str, what: &str) -> Value {
             std::fs::write(&made, text(std::fs::read_to_string(what)).to_uppercase()).expect("its output");
             return json!({"file": {"path": made}});
         }
+        // The unit's own program, which does the rest.
+        "start" => {
+            let out = std::process::Command::new("./prog").args(["started", name, what]).output();
+            text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
+        }
         _ => panic!("no unit works like {how}"),
     };
     json!({"found": {"text": found}})
@@ -70,16 +80,45 @@ fn first_line() -> String {
     plan.lines().next().unwrap_or_default().to_owned()
 }
 
+/// The program of a unit `start:`.
+fn started(unit: &str, what: &str) {
+    if what == "never" {
+        return;
+    }
+    mark("ready", unit);
+    let itself = std::env::args().next().expect("its own name");
+    match what.split_once(':') {
+        Some(("read", path)) => drop(std::fs::read(path).expect("the file")),
+        _ if what == "child" => {
+            let child = std::process::Command::new(&itself).arg("quiet").status().expect("a child");
+            assert!(child.success());
+        }
+        _ if what == "again" => {
+            let error = std::os::unix::process::CommandExt::exec(std::process::Command::new(&itself).arg("quiet"));
+            panic!("it did not start again: {error}");
+        }
+        _ => assert_eq!(what, "nothing", "no program of a unit works like {what}"),
+    }
+    print!("{what}");
+}
+
 fn main() {
     let mut units: Vec<String> = std::env::args().skip(1).collect();
     let hands_out = std::env::var_os("HAND_OUT").is_some();
     let mut plan = String::new();
+    if units.first().is_some_and(|word| word == "started") {
+        return started(&units[1], &units[2]);
+    }
+    // The child of a unit's program, which makes no mark.
+    if units.first().is_some_and(|word| word == "quiet") {
+        return;
+    }
     if units.first().is_some_and(|word| word == "work") {
         let (name, work_of) = units[1].split_once('=').expect("a unit");
         let (how, what) = work_of.split_once(':').expect("how and what");
         mark("begin", name);
         remember(name);
-        let outputs = work(how, what);
+        let outputs = work(name, how, what);
         mark("end", name);
         return say(&outputs);
     }
@@ -137,12 +176,17 @@ fn main() {
                 continue;
             }
             mark("begin", name);
-            let outputs = work(how, what);
+            let outputs = work(name, how, what);
             // One that forgets to say where it ends.
             if name != "open" {
                 mark("end", name);
             }
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
+            // Its program uses that file only because it starts. What stands for its content does not change here.
+            if how == "start" {
+                let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
+                ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": true}]);
+            }
             // One that knows of something that nobody can see.
             if name == "claims" {
                 (ran["complete"], ran["observed_by"]) = (json!(true), json!("plug-in"));

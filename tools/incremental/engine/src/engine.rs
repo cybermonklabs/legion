@@ -1311,7 +1311,9 @@ impl<'a> Engine<'a> {
         let held = self.held.get(&unit).ok_or_else(|| Error::new(format!("nobody asked whether {unit} holds")))?;
         let (under, asker, before) = (held.number, held.asker, held.before.clone());
         let asks_all = held.asks.complete == Complete::Yes;
-        let mut parts: Vec<String> = ran.parts.iter().flat_map(|part| part.files.iter().cloned()).collect();
+        // A part with `start` hides nothing itself. What the recorder saw used only at the start is in a part without it.
+        let hides = ran.parts.iter().filter(|part| !part.start);
+        let mut parts: Vec<String> = hides.flat_map(|part| part.files.iter().cloned()).collect();
         parts.sort_unstable();
         let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
         let asked = asked.map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;

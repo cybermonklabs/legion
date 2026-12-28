@@ -378,6 +378,70 @@ fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
     assert!(record.contains(r#"{"accepted":"plug-in: it answers for all below gone"}"#), "{record}");
 }
 
+/// A project with `prog`, the program of each unit `start:`, and two other names of that file: `alias` leads to it, and
+/// `other` is the same file.
+fn with_program(units: &[&'static str]) -> Project {
+    let project = Project::new(units, &["--watch"]);
+    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("prog")).unwrap();
+    symlink("prog", project.scratch.path("alias")).unwrap();
+    fs::hard_link(project.scratch.path("prog"), project.scratch.path("other")).unwrap();
+    project
+}
+
+/// Gives `prog` one more byte at its end, where it still runs.
+fn edit_program(project: &Project) {
+    let mut prog = fs::OpenOptions::new().append(true).open(project.scratch.path("prog")).unwrap();
+    std::io::Write::write_all(&mut prog, b"\n").unwrap();
+}
+
+/// Test 12 of the contract: a part with `start` names the program's own file, and the program uses that file again after
+/// its own code began: by its name, by another path to it, or by starting itself again, as a child that makes no mark or in
+/// the same process. An edit of the file runs each of these, and the unit that used the file only to start is kept.
+#[test]
+fn a_program_that_uses_its_own_file_after_its_code_began_runs_when_that_changes() {
+    let units = [
+        "early=start:nothing",
+        "reads=start:read:prog",
+        "exe=start:read:/proc/self/exe",
+        "link=start:read:alias",
+        "named=start:read:other",
+        "child=start:child",
+        "again=start:again",
+    ];
+    let project = with_program(&units);
+    assert_eq!(project.ran().len(), units.len());
+    let again = project.run();
+    assert!(again.values().all(|how| how.starts_with("kept")), "{again:?}");
+    edit_program(&project);
+    assert_eq!(project.ran(), ["again", "child", "exe", "link", "named", "reads"]);
+}
+
+/// Test 13 of the contract: the same part, and the program never looks at its `ready` mark. Then the part hides nothing.
+#[test]
+fn a_part_of_the_start_hides_nothing_where_the_program_never_looks() {
+    let project = with_program(&["never=start:never"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("never")[0].to_string();
+    assert!(record.contains(r#"{"file":"prog"}"#), "{record}");
+    edit_program(&project);
+    assert_eq!(project.ran(), ["never"]);
+}
+
+/// Test 14 of the contract, which must be kept: the part of test 12, and the program used its file only to start. An edit
+/// of the file that leaves the questions of the part as they were runs nothing, and a unit of the same process that read
+/// the file runs.
+#[test]
+fn a_program_that_used_its_own_file_only_to_start_is_kept_when_that_changes() {
+    let project = with_program(&["early=start:nothing", "late=read:prog"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("early")[0].to_string();
+    assert!(!record.contains(r#"{"file":"prog"}"#) && record.contains(r#"{"own":["start","prog"]}"#), "{record}");
+    edit_program(&project);
+    assert_eq!(project.ran(), ["late"]);
+}
+
 /// Checks what only the plug-in read. Gives whether all was well, and the lines that it printed.
 fn check_beside(project: &Project) -> (bool, Vec<Value>, String) {
     let mut engine = project.engine("check");

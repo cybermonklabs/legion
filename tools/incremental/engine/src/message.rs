@@ -427,6 +427,12 @@ pub struct Part<Q = Question> {
     pub files: Vec<String>,
     /// The questions that stand for them all. They count for the unit, and the content of a file as a whole does not.
     pub asked: Vec<Asked<Q>>,
+    /// `"start": true`: the program uses these files only because it starts, such as its own binary. They go out of what the
+    /// engine saw only as far as the unit's program used them before its own code began, which it shows by a look at
+    /// `$INCREMENTAL_MARK/ready/<unit>`. Where nobody saw that look, as in a run that is not watched, they go out of nothing.
+    /// The questions in `asked` count all the same.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub start: bool,
 }
 
 /// How a unit ended.
