@@ -335,10 +335,12 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
           `() => { const d = window.__speedTarget.parentElement; if (!d.open) return false;
              return [...d.children].some((c) => c.tagName !== "SUMMARY" && c.getBoundingClientRect().height > 0); }`,
         ];
-  const done = evaluate<{ ms: number | null; stateMs: number | null; clicked: string | null }>(
+  // The listener is in place before the input is sent: on a busy page an input sent at once could
+  // reach the page first, and the press would read as a timeout with no click seen.
+  await evaluate(
     cdp,
     tab,
-    `new Promise((resolve) => {
+    `(() => { window.__speedPress = new Promise((resolve) => {
        setTimeout(() => resolve({ ms: null, stateMs: null, clicked: null }), 12000);
        addEventListener("click", (event) => {
          const at = event.timeStamp;
@@ -348,7 +350,7 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
          Promise.all([window.__speedFrame(${state}, 10000), window.__speedFrame(${content}, 10000)])
            .then(([s, c]) => resolve({ ms: since(c), stateMs: since(s), clicked }));
        }, { once: true, capture: true });
-     })`
+     }); return true; })()`
   );
   if (size.mobile) {
     for (const type of ["touchStart", "touchEnd"]) {
@@ -367,7 +369,11 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
       );
     }
   }
-  const result = await done;
+  const result = await evaluate<{
+    ms: number | null;
+    stateMs: number | null;
+    clicked: string | null;
+  }>(cdp, tab, "window.__speedPress");
   return {
     ms: result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms),
     stateMs: result.stateMs === null ? null : Math.round(result.stateMs),
@@ -378,7 +384,7 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
 // A change of the window, to the first frame with the new window's data.
 async function changeWindow(cdp: Cdp, tab: Tab, hours: number) {
   const next = hours === 24 ? 168 : 24;
-  const result = await evaluate<{ ms: number | null }>(
+  const result = await evaluate<{ ms: number | null; state?: string }>(
     cdp,
     tab,
     `(async () => {
@@ -393,6 +399,7 @@ async function changeWindow(cdp: Cdp, tab: Tab, hours: number) {
         return entry.startTime >= at && url.pathname.startsWith("/api/") &&
           url.searchParams.get("hours") === "${next}";
       });
+      // The first frame with the new window's data or an error; only content counts as done.
       const frame = await window.__speedFrame(() => {
         if (new URLSearchParams(location.search).get("hours") !== "${next}") return false;
         if (!answered()) return false;
@@ -401,7 +408,10 @@ async function changeWindow(cdp: Cdp, tab: Tab, hours: number) {
       return { ms: frame.ms === null ? null : frame.ms - at, state: frame.value };
     })()`
   );
-  return result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms);
+  return {
+    ms: result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms),
+    state: result.state ?? "no window control",
+  };
 }
 
 // --- The run -----------------------------------------------------------------------------------
@@ -556,7 +566,7 @@ async function measureCell(
         kind: "window",
         ...where,
         phase: "warm",
-        ms: await changeWindow(cdp, tab, hours),
+        ...(await changeWindow(cdp, tab, hours)),
         bound: loadBoundMs,
       });
     }
@@ -602,7 +612,9 @@ try {
 
 const measured = results.filter((r) => r.bound !== undefined && !r.control);
 const over = measured.filter(
-  (r) => !(r.ms <= (r.bound ?? 0)) || (r.kind === "load" && r.state !== "content")
+  (r) =>
+    !(r.ms <= (r.bound ?? 0)) ||
+    ((r.kind === "load" || r.kind === "window") && r.state !== "content")
 );
 const unknown = measured.filter((r) => Number.isNaN(r.ms));
 const controls = results.filter((r) => r.control === "delay");

@@ -1,6 +1,6 @@
 import type { Checkin } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Overview } from "../../../../server/surfaces/overview/contract";
-import type { Coverage, Selection } from "../../../../shared/contract";
+import { type Coverage, type Selection, selectionParams } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
 import {
   CheckinColumns,
@@ -100,7 +100,11 @@ export function OverviewPage({
                     </>
                   )}
                 </Claimed>{" "}
-                Experiments have no issue records.
+                Experiments have no issue records, so the issue figures below are unknown.{" "}
+                <a className="text-link" href={`/experiment?${selectionParams(selection)}`}>
+                  Experiment
+                </a>{" "}
+                shows the agent work, merges and grades of the selected experiments.
               </>
             ) : (
               <Claimed figure="issues" claim={claims.issues} value={activity.issues}>

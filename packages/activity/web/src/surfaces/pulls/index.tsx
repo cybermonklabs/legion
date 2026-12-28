@@ -373,16 +373,21 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
     requestAnimationFrame(restore);
   }, [targetKey]);
 
-  const main =
-    "group/pulls w-full wrap-anywhere";
+  const main = "group/pulls w-full wrap-anywhere";
   if (experiments)
     return (
       <main className={main}>
         <EmptyState
           label="Pull requests for experiments"
           marks={{ "data-empty": "experiments" }}
-          message="Pull requests get their credit from issues. No record links a pull request to an experiment. To see pull requests, select an issue tree or a project."
+          message="This page lists pull requests by the issues that credit them, and experiments have no issue records. To see pull requests here, select an issue tree or a project."
         />
+        <p className="mt-3 text-sm">
+          <a className="text-primary underline" href={`/experiment?${selectionParams(selection)}`}>
+            Experiment
+          </a>{" "}
+          lists the pull requests merged in the repositories of the selected experiments.
+        </p>
       </main>
     );
 

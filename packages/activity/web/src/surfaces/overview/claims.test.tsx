@@ -7,7 +7,7 @@ import {
   overviewFixture,
 } from "../../../../server/surfaces/overview/claims-fixture";
 import { type Overview, overviewSchema } from "../../../../server/surfaces/overview/contract";
-import type { Coverage, Selection } from "../../../../shared/contract";
+import { type Coverage, type Selection, selectionParams } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import { formatUtc } from "./present";
 
@@ -660,6 +660,39 @@ test("an experiment selection: open work, the check-in and the forecast say that
   for (const figure of ["merged", "counts", "forecast", "series"])
     expect([figure, rendered(container, figure) > 0]).toEqual([figure, true]);
   expect(container.querySelectorAll("[data-empty]")).toHaveLength(0);
+});
+
+const doneValue = (container: HTMLElement) =>
+  kpi(container, "Done since the checkpoint").querySelector("dd > strong")?.textContent ?? "";
+
+// Fails if the Done figure says its one reason twice, or puts a comma after "Unknown" and its reason.
+test("an experiment selection: the Done figure says Unknown and its reason once, with no stray comma", () => {
+  const value = doneValue(show(pages.experiments));
+  const reason = pages.experiments.checkin.claims.merged.detail ?? expect.unreachable();
+  expect(pages.experiments.checkin.claims.finished.detail).toBe(reason);
+  expect(value.split("Unknown").length - 1).toBe(1);
+  expect(value.split(reason).length - 1).toBe(1);
+  expect(value.replace(reason, "")).not.toMatch(/,\s/);
+});
+
+// Fails if a comma joins an unknown part of the Done figure, with its reason, to the known part.
+test("pulls missing: the Done figure puts no comma after the unknown part's reason", () => {
+  const { claims } = pages.pullsMissing.checkin;
+  expect([claims.merged.state, claims.finished.state === "unknown"]).toEqual(["unknown", false]);
+  const value = doneValue(show(pages.pullsMissing));
+  expect(value).toContain("issues done");
+  expect(value.replace(claims.merged.detail ?? expect.unreachable(), "")).not.toMatch(/,\s/);
+});
+
+// Fails if the experiment page of Overview, whose issue figures are all unknown, does not send the
+// reader to Experiment on the same selection.
+test("an experiment selection links to Experiment on the same selection", () => {
+  const container = show(pages.experiments);
+  const link = [...container.querySelectorAll("a")].find((a) => a.textContent === "Experiment");
+  expect(link?.getAttribute("href")).toBe(
+    `/experiment?${selectionParams(pages.experiments.selection)}`
+  );
+  expect(pages.experiments.selection.scope.kind).toBe("experiments");
 });
 
 test("a ready cohort with no sessions or pull requests renders its zeros as zeros", () => {

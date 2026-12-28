@@ -4,7 +4,7 @@
 //
 //   bun perf/c-prototype.ts <origin>           the served stylesheet
 //   bun perf/c-prototype.ts --control          a build without Dispatch's stylesheet import
-//   bun perf/c-prototype.ts <origin> --pictures <dir> [--experiment <id>] [--dispatch <url>]
+//   bun perf/c-prototype.ts <origin> --pictures <dir> [--experiment <id>] [--dispatch <url>] [--cdp <ws>]
 //
 // The origin is the preview's HTTPS address on the private network, or http://127.0.0.1:<port>
 // on the preview host, where the script sends the probe caller header that the edge would set.
@@ -13,6 +13,9 @@
 // which must fail. Exit status: 0 when the check passes (or, with --control, when it fails).
 // --pictures writes a picture of the screen and of the whole page for each page (Overview,
 // Timeline, Experiment), each window (1 day, 7 days) and each size, and for the --dispatch page.
+// Dispatch answers a browser that is not signed in with its sign-in page, which the script reports
+// as UNKNOWN; --cdp attaches to a signed-in browser and uses its own context. When the browser has
+// none of the page's fonts, the script says so: the pictures then show a fallback face.
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,12 +124,47 @@ const pictureSizes = [
   { width: 390, height: 844, mobile: true },
 ] as const;
 
-// The page has drawn its data: no loading or warming notice, and its main region has text.
-const drawn = `(() => document.readyState === "complete" &&
-  !document.querySelector(".loading, .warming-notice") &&
-  (document.querySelector("main")?.textContent ?? "").trim().length > 0)()`;
+// The page has drawn its data: no loading or warming notice, no status in view that still says
+// "Loading", text in its main region, and on the Timeline the bars of its chart.
+const drawn = `(() => {
+  if (document.readyState !== "complete") return false;
+  if (document.querySelector(".loading, .warming-notice")) return false;
+  const visible = (element) => { const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.top < innerHeight && box.bottom > 0; };
+  for (const status of document.querySelectorAll("[role=status]"))
+    if (visible(status) && /^\\s*Loading/.test(status.textContent ?? "")) return false;
+  if ((document.querySelector("main")?.textContent ?? "").trim().length === 0) return false;
+  const result = document.querySelector('[data-testid="timeline-result"]');
+  if (!result) return true;
+  const canvas = result.querySelector(".minimap-plot canvas");
+  if (!canvas || !canvas.width || !canvas.height) return false;
+  const pixels = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data ?? [];
+  for (let alpha = 3; alpha < pixels.length; alpha += 4) if (pixels[alpha]) return true;
+  return false;
+})()`;
 
-async function pictures(origin: string, out: string, experiment: string, dispatch?: string) {
+// The body's fonts when none of them is installed and the text falls back to a monospace face, as
+// in a pod without desktop fonts: the pictures then cannot show type. Null when one is drawn.
+const fallbackFont = `(() => {
+  const context = document.createElement("canvas").getContext("2d");
+  const family = getComputedStyle(document.body).fontFamily;
+  context.font = "16px " + family;
+  const page = context.measureText("Activity Wmi 0123").width;
+  context.font = "16px monospace";
+  return page === context.measureText("Activity Wmi 0123").width ? family : null;
+})()`;
+
+// Dispatch answers a browser that is not signed in with its sign-in page.
+const signIn = `!!document.querySelector('input[type=password], a[href*="login"], a[href*="oauth"]') ||
+  /\\bSign in\\b/.test(document.querySelector("main, body")?.textContent ?? "")`;
+
+async function pictures(
+  origin: string,
+  out: string,
+  experiment: string,
+  dispatch?: string,
+  cdpUrl?: string
+) {
   const base = new URL(origin);
   const shots = ["/", "/timeline", "/experiment"].flatMap((path) =>
     [24, 168].map((hours) => ({
@@ -136,19 +174,22 @@ async function pictures(origin: string, out: string, experiment: string, dispatc
   );
   if (dispatch) shots.push({ name: "dispatch", url: new URL(dispatch) });
   await mkdir(out, { recursive: true });
-  const browser = await openBrowser({});
+  const browser = await openBrowser({ cdpUrl });
   const { cdp } = browser;
   const failures: string[] = [];
+  let fontNoted = false;
   try {
     for (const size of pictureSizes) {
       for (const shot of shots) {
-        const { browserContextId } = await cdp.send<{ browserContextId: string }>(
-          "Target.createBrowserContext",
-          {}
-        );
+        // A browser this script attached to keeps its own sign-ins only in its default context.
+        const browserContextId =
+          browser.kind === "launched"
+            ? (await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {}))
+                .browserContextId
+            : undefined;
         const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
           url: "about:blank",
-          browserContextId,
+          ...(browserContextId ? { browserContextId } : {}),
         });
         const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
           targetId,
@@ -168,19 +209,34 @@ async function pictures(origin: string, out: string, experiment: string, dispatc
           const loaded = cdp.once("Page.loadEventFired", sessionId, 60_000);
           await cdp.send("Page.navigate", { url: shot.url.href }, sessionId);
           await loaded;
+          const read = async (expression: string) =>
+            (
+              await cdp.send<{ result: { value?: unknown } }>(
+                "Runtime.evaluate",
+                { expression, returnByValue: true },
+                sessionId
+              )
+            ).result.value;
           const deadline = Date.now() + 30_000;
           let ready = false;
           while (!ready && Date.now() < deadline) {
-            const answer = await cdp.send<{ result: { value?: unknown } }>(
-              "Runtime.evaluate",
-              { expression: drawn, returnByValue: true },
-              sessionId
-            );
-            ready = answer.result.value === true;
+            ready = (await read(drawn)) === true;
             if (!ready) await Bun.sleep(250);
           }
           const label = `${shot.name}-${size.width}x${size.height}`;
           if (!ready) failures.push(`${label}: the page did not draw its data within 30 s.`);
+          if (shot.name === "dispatch" && (await read(signIn)) === true) {
+            failures.push(
+              `UNKNOWN ${label}: Dispatch shows its sign-in page; attach a signed-in browser with --cdp.`
+            );
+          }
+          const fallback = await read(fallbackFont);
+          if (typeof fallback === "string" && !fontNoted) {
+            fontNoted = true;
+            console.log(
+              `NOTE: this browser has none of ${fallback} and draws the text in a monospace face; judge type from the stylesheet, not the pictures.`
+            );
+          }
           for (const whole of [false, true]) {
             const { data } = await cdp.send<{ data: string }>(
               "Page.captureScreenshot",
@@ -193,7 +249,8 @@ async function pictures(origin: string, out: string, experiment: string, dispatc
           }
         } finally {
           await cdp.send("Target.closeTarget", { targetId }).catch(() => undefined);
-          await cdp.send("Target.disposeBrowserContext", { browserContextId });
+          if (browserContextId)
+            await cdp.send("Target.disposeBrowserContext", { browserContextId });
         }
       }
     }
@@ -211,6 +268,7 @@ const { values, positionals } = parseArgs({
     pictures: { type: "string" },
     experiment: { type: "string", default: "linux-exp-vlx-x86-02" },
     dispatch: { type: "string" },
+    cdp: { type: "string" },
   },
 });
 if (values.control) {
@@ -226,14 +284,22 @@ if (values.control) {
 const [origin] = positionals;
 if (!origin) {
   console.error(
-    "Usage: bun perf/c-prototype.ts <origin> [--pictures <dir> [--experiment <id>] [--dispatch <url>]] | --control"
+    "Usage: bun perf/c-prototype.ts <origin> [--pictures <dir> [--experiment <id>] [--dispatch <url>] [--cdp <ws url>]] | --control"
   );
   process.exit(2);
 }
 const failures = await served(origin);
 if (values.pictures) {
-  failures.push(...(await pictures(origin, values.pictures, values.experiment, values.dispatch)));
+  failures.push(
+    ...(await pictures(origin, values.pictures, values.experiment, values.dispatch, values.cdp))
+  );
 }
 for (const failure of failures) console.log(failure);
-console.log(failures.length === 0 ? "PASS: the served stylesheet holds Dispatch's font." : "FAIL");
+console.log(
+  failures.length === 0
+    ? "PASS: the served stylesheet holds Dispatch's font."
+    : failures.every((failure) => failure.startsWith("UNKNOWN"))
+      ? "UNKNOWN"
+      : "FAIL"
+);
 process.exit(failures.length === 0 ? 0 : 1);

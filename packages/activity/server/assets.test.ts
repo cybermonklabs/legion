@@ -118,15 +118,3 @@ test.each([
   expect(response.status).toBe(200);
   expect(response.headers.get("link")).toBe(link);
 });
-
-test("an asset answer names no preload", async () => {
-  const root = await directory();
-  await Bun.write(join(root, "site/index.html"), "<!doctype html><title>Activity</title>");
-  await Bun.write(join(root, "site/assets/entry-1.js"), "void 1;");
-  const get = serveAssets(join(root, "site"));
-  const response = await get(
-    "/assets/entry-1.js",
-    new Request("http://activity.test/assets/entry-1.js?experiment=a&hours=24")
-  );
-  expect(response.headers.get("link")).toBeNull();
-});

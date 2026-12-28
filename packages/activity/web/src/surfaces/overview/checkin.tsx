@@ -352,6 +352,14 @@ export function DoneFigure({
   const known =
     claims !== undefined &&
     (claims.merged.state !== "unknown" || claims.finished.state !== "unknown");
+  // A part is drawn as a figure when its claim is known and its value is there (as `Claimed` does).
+  const mergedDrawn = claims?.merged.state !== "unknown" && checkin?.pullCounts != null;
+  const finishedDrawn = claims?.finished.state !== "unknown" && checkin?.counts != null;
+  const bothKnown = mergedDrawn && finishedDrawn;
+  // One reason that covers both parts is said once; two parts that are not both known stand on
+  // their own lines, so no comma follows a reason.
+  const oneReason =
+    !mergedDrawn && !finishedDrawn && claims?.merged.detail === claims?.finished.detail;
   return (
     <Kpi
       label="Done since the checkpoint"
@@ -359,13 +367,25 @@ export function DoneFigure({
       value={
         checkin && claims ? (
           <>
-            <Claimed figure="merged" claim={claims.merged} value={checkin.pullCounts}>
+            <Claimed
+              block={!bothKnown}
+              figure="merged"
+              claim={claims.merged}
+              value={checkin.pullCounts}
+            >
               {({ merged }) => `${formatCount(merged)} pull requests merged`}
             </Claimed>
-            ,{" "}
-            <Claimed figure="finished" claim={claims.finished} value={checkin.counts}>
-              {({ finished }) => `${formatCount(finished)} issues done`}
-            </Claimed>
+            {bothKnown && ", "}
+            {!oneReason && (
+              <Claimed
+                block={!bothKnown}
+                figure="finished"
+                claim={claims.finished}
+                value={checkin.counts}
+              >
+                {({ finished }) => `${formatCount(finished)} issues done`}
+              </Claimed>
+            )}
           </>
         ) : pending ? (
           "Loading…"

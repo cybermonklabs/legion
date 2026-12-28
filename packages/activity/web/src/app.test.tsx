@@ -125,6 +125,63 @@ test("closing the drawer returns focus to the header Ask button", async () => {
   expect(document.activeElement).toBe(button);
 });
 
+async function openNavigation() {
+  const page = renderShell();
+  const menu = page.getByRole("button", { name: "Open navigation" });
+  fireEvent.click(menu);
+  const element = await page.findByRole("dialog", { name: "Navigation" });
+  return { page, menu, element, drawer: within(element) };
+}
+
+// Fails if the narrow shell has no Menu, or its drawer lacks the pages, Ask, or focus on Close.
+test("Menu opens the navigation drawer with the pages and Ask", async () => {
+  const { menu, drawer } = await openNavigation();
+  expect(menu.getAttribute("aria-expanded")).toBe("true");
+  expect(drawer.getByRole("link", { name: "Probe" }).getAttribute("aria-current")).toBe("page");
+  expect(drawer.getByRole("button", { name: /^Ask a question/ })).toBeTruthy();
+  expect(document.activeElement).toBe(drawer.getByRole("button", { name: "Close navigation" }));
+});
+
+// Fails if Escape or Close leaves the drawer open, or focus does not go back to Menu.
+test.each(["Escape", "Close"])("%s closes the navigation drawer and focuses Menu", async (how) => {
+  const { page, menu, element, drawer } = await openNavigation();
+  if (how === "Escape") fireEvent.keyDown(element, { key: "Escape" });
+  else fireEvent.click(drawer.getByRole("button", { name: "Close navigation" }));
+  await waitFor(() => expect(page.queryByRole("dialog", { name: "Navigation" })).toBeNull());
+  expect(menu.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(menu);
+});
+
+// Fails if Tab moves focus out of the open drawer to the page behind it.
+test("Tab stays inside the navigation drawer", async () => {
+  const { element } = await openNavigation();
+  const controls = [...element.querySelectorAll<HTMLElement>("a[href], button")];
+  const first = controls[0];
+  const last = controls.at(-1);
+  if (!first || !last || first === last) throw new Error("The drawer has fewer than two controls.");
+  last.focus();
+  fireEvent.keyDown(last, { key: "Tab" });
+  expect(document.activeElement).toBe(first);
+  fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(last);
+});
+
+// Fails if a page link in the drawer leaves the drawer open over the page it opens.
+test("a page link in the navigation drawer closes it", async () => {
+  const { page, drawer } = await openNavigation();
+  fireEvent.click(drawer.getByRole("link", { name: "Probe" }));
+  await waitFor(() => expect(page.queryByRole("dialog", { name: "Navigation" })).toBeNull());
+});
+
+// Fails if Ask in the drawer does not close it and open Ask on the page selection.
+test("Ask in the navigation drawer opens Ask on the page selection", async () => {
+  const { page, drawer } = await openNavigation();
+  fireEvent.click(drawer.getByRole("button", { name: /^Ask a question/ }));
+  await page.findByRole("dialog", { name: "Ask Activity" });
+  expect(page.queryByRole("dialog", { name: "Navigation" })).toBeNull();
+  expect(drawerSelection()).toBe("DEMO-3 + DEMO-11");
+});
+
 // Fails if the header Ask button refuses the experiment selection.
 test("the header Ask button opens the drawer on the experiment selection", async () => {
   history.replaceState(null, "", experimentAddress);
