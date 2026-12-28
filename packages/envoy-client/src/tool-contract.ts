@@ -530,7 +530,10 @@ const EXPECTS_REPLY_SPELLINGS: ReadonlyMap<unknown, ExpectsReply> = new Map<unkn
   ["true", "required"],
 ]);
 
-function withSpelledExpectsReply(parameters: Record<string, unknown>): Record<string, unknown> {
+export function withSpelledExpectsReply(parameters: unknown): unknown {
+  if (typeof parameters !== "object" || parameters === null || !("expects_reply" in parameters)) {
+    return parameters;
+  }
   const value = EXPECTS_REPLY_SPELLINGS.get(parameters.expects_reply);
   return value === undefined ? parameters : { ...parameters, expects_reply: value };
 }

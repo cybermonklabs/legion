@@ -92,6 +92,7 @@ import {
   type ToolArgumentsByOperation,
   type ToolSpec,
   toMessageMetadata,
+  withSpelledExpectsReply,
 } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
@@ -925,7 +926,9 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   spec: ToolSpec & { readonly operation: Operation },
   input: unknown,
 ): ToolArgumentsByOperation[Operation] {
-  return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
+  return argumentsSchema(spec).parse(
+    withSpelledExpectsReply(input),
+  ) as ToolArgumentsByOperation[Operation]
 }
 
 export function mcpResult(value: unknown): {
