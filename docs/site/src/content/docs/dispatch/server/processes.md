@@ -824,7 +824,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
   The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 
-The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in Bazel `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks ./cmd/dispatch`, in Bazel `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
 That target is `medium`, and CI runs only `small` tests.
 In CI, two smaller checks run the previous release on this tree's schema.
 `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts it there and calls its API.
