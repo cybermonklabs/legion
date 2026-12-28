@@ -179,3 +179,36 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 		t.Errorf("the text names %d agents to judge, want its 3 places", got)
 	}
 }
+
+// TestAnUntitledAgentKeepsItsNameAndLosesItsOrigin: the agent and its owner stay, and nothing else in the text changes.
+func TestAnUntitledAgentKeepsItsNameAndLosesItsOrigin(t *testing.T) {
+	t.Parallel()
+	const origin = `{"host":"h1","cwd":"/work/secret","tmux":"secret:0","session_title":"Secret work"}`
+	is := func(id string) func(DispatchWorkflowActor) bool {
+		return func(actor DispatchWorkflowActor) bool { return actor.ID == id }
+	}
+	for _, row := range []struct{ name, stored, want string }{
+		{"a session actor", `{"author":{"kind":"session","origin":` + origin + `,"id":"untitled","owner":"alice"},"body":"b"}`,
+			`{"author":{"kind":"session","origin":{},"id":"untitled","owner":"alice"},"body":"b"}`},
+		{"a person who acted through it", `{"kind":"user","id":"alice","origin":` + origin + `,"act":{"session":"untitled","session_proven":true}}`,
+			`{"kind":"user","id":"alice","origin":{},"act":{"session":"untitled","session_proven":true}}`},
+		{"one author beside a hidden one", `{"authors":[{"kind":"session","id":"hidden","origin":` + origin + `},{"kind":"session","id":"untitled","origin":` + origin + `}],"by":{"kind":"session","id":"untitled","origin":` + origin + `}}`,
+			`{"authors":[{"kind":"session","id":"untitled","origin":{}}],"by":{"kind":"session","id":"untitled","origin":{}}}`},
+	} {
+		agents, err := FindDispatchAgents([]byte(row.stored))
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		got, changed := agents.HideAndUntitle(is("hidden"), is("untitled"))
+		if !changed || string(got) != row.want {
+			t.Errorf("%s: changed=%t\n got %s\nwant %s", row.name, changed, got, row.want)
+		}
+		again, err := FindDispatchAgents(got)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if same, changed := again.HideAndUntitle(is("hidden"), is("untitled")); changed || string(same) != string(got) {
+			t.Errorf("%s: a second pass changed the text: %s", row.name, same)
+		}
+	}
+}
