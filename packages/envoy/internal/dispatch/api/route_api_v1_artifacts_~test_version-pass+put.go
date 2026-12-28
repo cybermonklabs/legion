@@ -5,7 +5,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
+	Method:      http.MethodPut,
 	Pattern:     "/api/v1/artifacts/_test/version-pass",
 	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightDeployment,

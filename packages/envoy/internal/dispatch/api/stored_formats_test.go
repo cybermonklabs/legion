@@ -209,8 +209,8 @@ func (d *storedFormatDocument) runVersionPass(t *testing.T) {
 		return
 	}
 	const hook = "/api/v1/artifacts/_test/version-pass"
-	if response := dispatchRequest(t, d.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("POST %s answered %d %s, want 200: the version pass run to its end", hook, response.Code, response.Body.String())
+	if response := dispatchRequest(t, d.handler, http.MethodPut, hook, nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("PUT %s answered %d %s, want 200: the version pass run to its end", hook, response.Code, response.Body.String())
 	}
 	var whole []int
 	if err := d.database.Pool.QueryRow(context.Background(), `

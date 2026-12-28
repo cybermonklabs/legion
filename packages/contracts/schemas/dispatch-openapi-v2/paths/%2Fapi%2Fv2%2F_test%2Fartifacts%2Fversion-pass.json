@@ -1,7 +1,7 @@
 {
-  "post": {
+  "put": {
     "description": "Test hook: run the version pass in this process until no document is owed and its sweep has finished, and answer its totals.",
-    "operationId": "postApiV2TestArtifactsVersionPass",
+    "operationId": "putApiV2TestArtifactsVersionPass",
     "parameters": [
       {
         "name": "session",
