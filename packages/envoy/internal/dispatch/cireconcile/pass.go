@@ -38,11 +38,16 @@ const (
 	currentCIStamp = `(h.ci_read_sha is not distinct from h.head_sha
 		and h.ci_read_version is not distinct from h.ci_head_version
 		and coalesce(h.ci_read_version, 0) > 0)`
-	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null and lower(h.read_via) <> lower(h.repo))`
+	// wholeReadVia holds where a row's whole-read request is for another repository than the row's
+	// key: the head's commit repository (pull_request_head_repository: head_repo, else read_via),
+	// whose record each reader takes the head's CI from and asks the whole read for. The read lists
+	// that repository (takeUpWholeReadVia) and keeps the row's key for its lock, its mark and its
+	// clear. A row whose head is its own repository's is read under its key (takeUpHead).
+	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo))`
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
 	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false),
-	  case when ` + wholeReadVia + ` then h.read_via else '' end
+	  case when ` + wholeReadVia + ` then pull_request_head_repository(h.repo, h.head_repo, h.read_via) else '' end
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
 	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen

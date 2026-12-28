@@ -24,10 +24,11 @@ const PullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\
 // an issue resolves to none) and whether the issue's walk ran out of depth. The first arm is each
 // issue and the repository it resolves to; the others name no issue, and are each pull request a
 // stored row attributes to an issue of the project, of any state (pull_request_heads, every one
-// Dispatch has seen, but a pull request of a fork's parent read through the fork, read_via, whose
-// repository the App is installed on nowhere and the project does not own; and
-// delivery_pull_requests, the merged ones), and each one an issue of the project links
-// (PullRequestURLPattern).
+// Dispatch has seen, but a pull request of a fork's parent, whose head is another repository's
+// (pull_request_head_repository: head_repo, else read_via) and whose own repository the project
+// does not own, installed or not; and delivery_pull_requests, the merged ones, but one whose head
+// row is such a parent's or whose stored head repository is another), and each one an issue of the
+// project links (PullRequestURLPattern).
 var projectRepositoriesQuery = `
 	with recursive subjects as (select key from issues where project_key = $1), ` + IssueRepoTerms + `
 	select i.key, lower(` + IssueRepoResolved + `), ` + IssueRepoTooDeep + `
@@ -36,11 +37,14 @@ var projectRepositoriesQuery = `
 	union all
 	select '', lower(h.repo), false
 	from pull_request_heads h join issues i on i.key = h.issue_key
-	where i.project_key = $1 and h.read_via is null
+	where i.project_key = $1 and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = lower(h.repo)
 	union all
 	select '', lower(d.repo), false
 	from delivery_pull_requests d join issues i on i.key = d.issue_key
 	where i.project_key = $1
+		and not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
+			and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo))
+		and (d.attribution_head_repo is null or d.attribution_head_repo = '' or lower(d.attribution_head_repo) = lower(d.repo))
 	union all
 	select '', lower(link.part[1] || '/' || link.part[2]), false
 	from issue_external_links l
@@ -50,8 +54,8 @@ var projectRepositoriesQuery = `
 
 // ProjectRepositories is every repository an issue of project resolves to, read through q by the
 // rule IssueRepository reads one issue by, and every repository of a pull request of those
-// issues, attributed to one or linked from one, but a pull request of a fork's parent read through
-// the fork (read_via), which the attribution does not add: each in lower case and once, sorted byte by byte,
+// issues, attributed to one or linked from one, but a pull request of a fork's parent, whose head
+// is the fork's, which the attribution does not add: each in lower case and once, sorted byte by byte,
 // and an empty list, never nil, where there is none, as for a key no project has. The pull
 // requests are in it because a role is given the repositories of its issue's pull requests, which
 // can be another repository than the issue's own, and the broker holds a credential's
