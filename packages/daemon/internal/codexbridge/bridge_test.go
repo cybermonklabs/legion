@@ -198,25 +198,29 @@ func (r *bridgeRig) finished(status string) map[string]any {
 	return got
 }
 
+// TestBridgeAcknowledgesOnlyItsOwnAcceptedTurn runs on synctest's clock, so the bridge's startup
+// fsyncs do not count against the fixture's 10 s pipe deadline.
 func TestBridgeAcknowledgesOnlyItsOwnAcceptedTurn(t *testing.T) {
-	r := bridgeFixture(t, nil)
-	r.start()
-	r.negotiate()
-	r.state("idle", false)
-	request := r.prompt()
-	r.state("starting", true)
-	r.send(r.shim, `{"type":"prompt","id":"other","deliveryId":"d2","message":"must not run"}`)
-	if got := r.read(r.shimRead, "id", "other"); got["success"] != false || got["code"] != "session_busy" {
-		t.Fatalf("busy refusal = %v", got)
-	}
-	r.complete("child-thread", "turn-1", "completed")
-	r.complete(rootThread, "stale-turn", "completed")
-	r.accepted(request)
-	r.complete("child-thread", "turn-1", "failed")
-	r.complete(rootThread, "stale-turn", "completed")
-	r.complete(rootThread, "turn-1", "completed")
-	r.finished("completed")
-	r.state("idle-again", false)
+	synctest.Test(t, func(t *testing.T) {
+		r := bridgeFixture(t, nil)
+		r.start()
+		r.negotiate()
+		r.state("idle", false)
+		request := r.prompt()
+		r.state("starting", true)
+		r.send(r.shim, `{"type":"prompt","id":"other","deliveryId":"d2","message":"must not run"}`)
+		if got := r.read(r.shimRead, "id", "other"); got["success"] != false || got["code"] != "session_busy" {
+			t.Fatalf("busy refusal = %v", got)
+		}
+		r.complete("child-thread", "turn-1", "completed")
+		r.complete(rootThread, "stale-turn", "completed")
+		r.accepted(request)
+		r.complete("child-thread", "turn-1", "failed")
+		r.complete(rootThread, "stale-turn", "completed")
+		r.complete(rootThread, "turn-1", "completed")
+		r.finished("completed")
+		r.state("idle-again", false)
+	})
 }
 
 func TestBridgeHandlesCompletionBeforeTurnResponse(t *testing.T) {
