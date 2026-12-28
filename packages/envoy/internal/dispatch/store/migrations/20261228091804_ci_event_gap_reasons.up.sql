@@ -17,6 +17,6 @@ begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     return;
   end if;
-  grant select (reason) on public.ci_event_gaps to dispatch_reader;
+  perform 1;
 end
 $$;
