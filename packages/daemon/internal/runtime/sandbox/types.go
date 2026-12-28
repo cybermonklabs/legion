@@ -50,7 +50,13 @@ type MicroVM struct {
 	RuntimeClass               string
 	DefaultMemory              int
 	KeepVolume                 bool
+	BlockWork                  *BlockWork
 	Metadata                   *MetadataEndpoint
+}
+
+type BlockWork struct {
+	Image, WorkerImage string
+	Issues             []string
 }
 
 type MetadataEndpoint struct {
