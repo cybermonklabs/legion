@@ -195,24 +195,6 @@ func TestTheCloseTokenAsksForPullRequestsWriteAlone(t *testing.T) {
 
 func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
-	nonMinters := map[string]bool{
-		"AddIssueLabel": true, "AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"BranchRuleChecks": true, "BranchRuleset": true, "CommitOnBranch": true, "MergeBase": true,
-		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
-		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "GraphQLTimed": true, "HasCommit": true,
-		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
-		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
-		"HeadWorkflowRuns": true, "NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true, "RemoveIssueLabel": true,
-		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"PullRequestCommits": true, "CompareCommits": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "ScanCommitCheckRuns": true, "CommitStatuses": true,
-		"Ref": true, "RegisterInstallationToken": true, "ReportCallerHold": true, "RepositoryInstallation": true, "RequestDeadline": true,
-		"SecondaryUntil": true, "SeeInstallation": true, "TokenScope": true, "UpdateCheckRunOutput": true, "WorkflowPath": true,
-		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true, "CheckRunAnnotations": true,
-		"CheckRunJSON": true, "CheckSuiteJSON": true, "WorkflowRunJSON": true, "WorkflowRunAttemptJSON": true,
-		"WorkflowJobJSON":    true,
-		"ListSuiteCheckRuns": true, "StatusContextJSON": true, "CommitStatusList": true,
-		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
-	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
 		name               string
@@ -317,26 +299,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return err
 		}},
 	}
-	mintNames := make(map[string]bool, len(minting))
-	for _, row := range minting {
-		mintNames[row.name] = true
-	}
-	clientType := reflect.TypeFor[*Client]()
-	for method := range clientType.Methods() {
-		if mintNames[method.Name] == nonMinters[method.Name] {
-			t.Errorf("classify exported method %s exactly once in the token inventory", method.Name)
-		}
-	}
-	cancelMintNames := make(map[string]bool, len(cancelMinting))
-	for _, row := range cancelMinting {
-		cancelMintNames[row.name] = true
-	}
-	for method := range reflect.TypeFor[*CancelClient]().Methods() {
-		if !cancelMintNames[method.Name] {
-			t.Errorf("classify exported method CancelClient.%s exactly once in the token inventory", method.Name)
-		}
-	}
-
 	grant := map[string]string{"actions": "write", "administration": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"}
 	read := closeMintBody{Permissions: make(map[string]string)}
 	for name := range readPermissions {

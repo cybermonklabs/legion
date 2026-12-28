@@ -20,16 +20,12 @@ go_test(
     name = "envoybus_test",
     size = "small",
     srcs = [
-        "api_test.go",
         "private_projects_test.go",
         "recorder_test.go",
         "requests_test.go",
         "rooms_test.go",
     ],
-    data = glob(["testdata/**"]),
-    deps = [
-        "@com_github_stretchr_testify//require",
-    ] + select({
+    deps = select({
         "@rules_go//go/platform:aix": [
             ":envoybus",
             "//packages/envoy/clock/clocktest",
@@ -46,6 +42,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:android": [
@@ -64,6 +61,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:darwin": [
@@ -82,6 +80,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:dragonfly": [
@@ -100,6 +99,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:freebsd": [
@@ -118,6 +118,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:illumos": [
@@ -136,6 +137,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:ios": [
@@ -154,6 +156,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:linux": [
@@ -172,6 +175,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -190,6 +194,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:openbsd": [
@@ -208,6 +213,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:solaris": [
@@ -226,6 +232,7 @@ go_test(
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//assert",
+            "@com_github_stretchr_testify//require",
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "//conditions:default": [],

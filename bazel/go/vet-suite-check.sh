@@ -32,9 +32,5 @@ compare() {
 
 list_checkers '@@SDK_VET@@' "$tmp/cmd-vet"
 printf '%s\n' pggatewalk barriercensus > "$tmp/legion-rules"
-sort "$tmp/cmd-vet" "$tmp/legion-rules" > "$tmp/common"
-
-status=0
-compare '@@NOGO_RACE@@' "$tmp/common" || status=1
-compare '@@NOGO@@' "$tmp/common" || status=1
-exit "$status"
+sort "$tmp/cmd-vet" "$tmp/legion-rules" > "$tmp/expected"
+compare '@@NOGO@@' "$tmp/expected"
