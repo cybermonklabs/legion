@@ -55,7 +55,8 @@ The candidate's `20261225235258` deletes the first mark and the session it kept;
 
 1. It checks that the checkout holds the producing commit, and that a release's tag, where the checkout has it, names that commit.
 
-2. It extracts `git archive <commit>` into a work directory, copies the driver into the package as `zz_store_precheck_fixture_test.go`, and builds the package's test binary with `go test -c`.
+2. It extracts `git archive <commit>` into a work directory, copies the driver into the package as `zz_store_precheck_fixture_test.go`, and `store-precheck-fixtures/shared/fixture_dump.go.in`, the `fixtureDump` every driver calls to dump its store, as `zz_store_precheck_fixture_dump_test.go` under the driver's own package clause.
+   It builds the package's test binary with `go test -c`.
    A case that drives the release's CLI also builds its `legion` with `go build -trimpath`.
 
 3. It starts a private PostgreSQL 18 cluster on a unix socket in the work directory, with `pg_textsearch` preloaded, `vector` and `pg_textsearch` in `template1`, and a `legion_fixture` login role that may create databases.
@@ -85,4 +86,4 @@ Each build takes about a gigabyte of tree and build cache, so run the cases one 
 - `<case>.driver.log` — the driver's `-test.v` output.
 
 - `manifest.json` — `{"cases": [...]}`, one entry for each case, in case order.
-  An entry names the dump and its SHA-256, the project, the producing commit, release and tree, the driver and its SHA-256, the checkout that ran it, the Go version, each binary with its SHA-256 and the command that built it, the exact command of the run and of the driver, the server's version, the applied `schema_version` set, the readback, the time it was written and the run's seconds.
+  An entry names the dump and its SHA-256, the project, the producing commit, release and tree, the driver and the shared file with their SHA-256, the checkout that ran it, the Go version, each binary with its SHA-256 and the command that built it, the exact command of the run and of the driver, the server's version, the applied `schema_version` set, the readback, the time it was written and the run's seconds.
