@@ -92,7 +92,6 @@ func plainInboxSubscriptions(inbox string) []string {
 	return []string{inbox + ".Fq3kZ.*", inbox + ".Fq3kZ", inbox + ".Fq3kZ.>"}
 }
 
-// reachingEntries is each entry of allow whose subject overlaps the subject family family.
 func reachingEntries(allow []string, family string) []string {
 	var reach []string
 	for _, entry := range allow {
