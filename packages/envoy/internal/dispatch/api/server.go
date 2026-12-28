@@ -1129,14 +1129,18 @@ type RouteMux interface {
 // server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every agent listener, every keyed write's handler, every delivery a handler
-// detached from its request (a broadcast's recipients) and the comment lists' warm-up
+// WaitConsumers blocks until every agent listener, every keyed write's handler, every delivery a
+// handler detached from its request (a broadcast's recipients) and the comment lists' warm-up
 // (WarmCommentLists) have settled, and until the hub, every live socket (and every subscription
-// it ran), the relay and the test hooks' listener have ended. Call Wait only after lifetime has
-// been cancelled and every agent listener has been closed, and both before the database pool
-// closes.
-// ArmExit sets the deadline for agent subscriptions, agent interrupts and queued publishes before
-// the server drains HTTP. Wait still joins the database work that prepares and settles delivery.
+// it ran), the relay and the test hooks' listener have ended. Call it only after lifetime has
+// been cancelled and every agent listener has been closed, and before the database pool closes.
+// Background.Wait also joins the retained queued-publisher invocations and their scoped requests,
+// then stops and joins the exit-deadline timer. Call Wait only after every external queued-publish
+// producer, including every admitted outbox relay closure, has returned; keep the publisher's
+// dependencies available until those invocations return, and finish Wait before the dedicated
+// agent-stream source's cleanup and the database pool's close.
+// ArmExit sets the deadline for agent subscriptions and queued publishes before the server
+// drains HTTP. WaitConsumers still joins the database work that prepares and settles delivery.
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -1150,6 +1154,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
+		WaitConsumers:             s.waitBackgroundConsumers,
 		CloseAfterDrain:           s.closeAfterDrain,
 		Running:                   s.running,
 		ListenAgent:               s.listenAgentAtItsDirectory,
@@ -1173,15 +1178,23 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
-	// Wait is the wait Register describes, for shutdown.
+	// Wait is the complete background wait Register describes: WaitConsumers, then the retained
+	// queued-publisher invocations and the exit-deadline timer. Every external queued-publish
+	// producer, including every admitted outbox relay closure, must have returned before Wait is
+	// called, and the publisher's dependencies must stay available until those invocations return.
+	// Finish Wait before the dedicated agent-stream source's cleanup or the database pool's close.
 	Wait func()
+	// WaitConsumers is the wait Register describes, for shutdown's background steps. Concurrent
+	// calls, Wait's among them, join the same pass. It leaves queued-publish admission and the
+	// exit-deadline cutoff armed for the external producers still running, which Wait then joins.
+	WaitConsumers func()
 	// CloseAfterDrain refuses detached work, GitHub snippet fetches, read workers and agent interrupts
-	// from then on and waits for those still running, the agent interrupts only until the exit
-	// deadline (ArmExit), past which it logs a WARN that counts them. Shutdown calls it once HTTP
-	// has drained, so no request is left to start any of them, and before the database pool closes.
+	// from then on and waits for those still running. An agent interrupt held on the agent stream's
+	// transport returns once that stream's own exit deadline cuts it. Shutdown calls it once HTTP has
+	// drained, so no request is left to start any of them, and before the database pool closes.
 	CloseAfterDrain func()
-	// Running counts the work still running of each kind that Wait and CloseAfterDrain join, leaving
-	// out a kind with none, so shutdown can name what it stopped waiting for.
+	// Running counts the work still running of each kind that WaitConsumers and CloseAfterDrain join,
+	// leaving out a kind with none, so shutdown can name what it stopped waiting for.
 	Running func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*AgentListener, error)
@@ -1246,43 +1259,35 @@ type Background struct {
 	WarmCommentLists func()
 }
 
-// waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, and for the comment lists' warm-up, then for every live socket and the
-// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
-// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
-// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for.
 func (s *server) waitBackground() {
-	s.agentListeners.Close()
-	s.detached.Wait()
-	s.liveSockets.wait()
-	s.subscriptions.Stop()
-	_ = s.subscriptions.WaitContext(s.natsExit.ctx)
-	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
-		s.log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
-	}
-	s.deliveryHub.wait()
-	s.eventRelay.wait()
-	if s.testHooks != nil {
-		s.testHooks.wait()
-	}
+	s.waitBackgroundConsumers()
+	s.queuedPublishes.Close()
+	s.natsExit.wait()
+}
+
+func (s *server) waitBackgroundConsumers() {
+	s.consumersOnce.Do(func() {
+		s.agentListeners.Close()
+		s.detached.Wait()
+		s.liveSockets.wait()
+		s.subscriptions.Close()
+		if count := s.natsExit.deferredSubscriptions.Swap(0); count != 0 {
+			s.log().Info("dispatch: joined agent-stream subscriptions after the socket stop deadline", "subscriptions", count)
+		}
+		s.deliveryHub.wait()
+		s.eventRelay.wait()
+		if s.testHooks != nil {
+			s.testHooks.wait()
+		}
+	})
 }
 
 func (s *server) closeAfterDrain() {
 	s.detached.Close()
 	s.githubSnippets.running.Close()
 	s.readWork.Close()
-	s.agentInterrupts.Stop()
-	if s.agentInterrupts.WaitContext(s.natsExit.ctx) != nil {
-		if count := s.agentInterrupts.Running(); count != 0 {
-			s.log().Warn(agentInterruptExitWarning, "interrupts", count)
-		}
-	}
+	s.agentInterrupts.Close()
 }
-
-const agentInterruptExitWarning = "dispatch: stopped waiting for agent-stream interrupts at exit"
 
 type countedWork struct {
 	kind string

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,16 +164,17 @@ func endsWithServiceRestart(conn *gws.Conn) error {
 
 const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
 
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
-func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
+func TestDispatchAgentSubscriptionsJoinTerminatedTransportAtExitDeadline(t *testing.T) {
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	conn := dialShutdownAgentStream(t, hold.URL())
-	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn)}, nil)
+	transport := agentstream.NewNATS(conn)
+	release, finish := heldUntilReleased(t)
+	source := exitedAgentUnsubscribe{Source: transport, returned: make(chan time.Time, 2), release: release}
+	logged, logger := serverLog()
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, logger: logger}, nil)
 	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
 	for _, client := range clients {
 		client.subscribeAgent(t, "agent", plannerSessionID)
@@ -185,19 +185,32 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 		return
 	}
 
-	logged := captureLog(t)
 	rig.stop()
 	deadline := time.Now().Add(time.Second)
-	var continued time.Time
-	testnats.AnswersWithin(t, 10*time.Second, "shutdown to continue past the live sockets with the NATS write still held", func() error {
+	continued := make(chan time.Time, 1)
+	go func() {
+		transport.ArmExit(deadline)
 		rig.served.natsExit.arm(deadline)
 		rig.served.waitBackground()
-		continued = time.Now()
-		return nil
-	})
-	testnats.RequireLockHeld(t, conn)
-	if late := continued.Sub(deadline); late < 0 || late > time.Second {
-		t.Errorf("shutdown continued %s after the exit deadline, want between 0 and 1s", late)
+		transport.Close()
+		continued <- time.Now()
+	}()
+	for i := range clients {
+		returned := testwait.Receive(t, fmt.Sprintf("agent subscription %d of %d to have its transport unsubscribe return once the agent stream's exit cut its stalled writer", i+1, len(clients)), source.returned)
+		if late := returned.Sub(deadline); late < 0 || late > time.Second {
+			t.Fatalf("an agent subscription's transport unsubscribe returned %s after the exit deadline, want between 0 and 1s: only the agent stream's exit releases its stalled writer", late)
+		}
+	}
+	testwait.Quiet(t, "the background wait's return while the agent subscriptions whose transport returned still run", continued, 500*time.Millisecond,
+		"the test holds each agent subscription after its transport unsubscribe returned at the exit deadline, and a full join of agent subscriptions waits for those subscriptions")
+
+	released := time.Now()
+	finish()
+	if joinedAt := testwait.Receive(t, "the background wait to return once the agent subscriptions returned", continued); joinedAt.Before(released) {
+		t.Fatalf("the background wait returned at %s, before the agent subscriptions it joins were released at %s", joinedAt, released)
+	}
+	if !conn.IsClosed() {
+		t.Fatalf("the joined dedicated agent transport is %v, want CLOSED", conn.Status())
 	}
 	if open := rig.served.liveSockets.all(); len(open) != 0 {
 		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
@@ -207,12 +220,27 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 			t.Errorf("live socket closed with %d, want service restart (1012)", code)
 		}
 	}
-	warning := logged.Lines(agentSubscriptionExitWarning)
-	if strings.Count(warning, agentSubscriptionExitWarning) != 1 ||
-		!strings.Contains(warning, "level=WARN") || !strings.Contains(warning, "subscriptions=2") {
-		t.Fatalf("shutdown logged %q, want one warning counting two agent subscriptions", logged.String())
+	if warning := logged.Lines(agentSubscriptionExitWarning); warning != "" {
+		t.Fatalf("joined shutdown reported abandoned agent subscriptions: %s", warning)
 	}
-	t.Logf("shutdown continued %s after the exit deadline with the NATS write still held: %s", continued.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
+}
+
+type exitedAgentUnsubscribe struct {
+	agentstream.Source
+	returned chan time.Time
+	release  <-chan struct{}
+}
+
+func (s exitedAgentUnsubscribe) Subscribe(sessionID string, deliver func(agentstream.Frame)) (func(), error) {
+	stop, err := s.Source.Subscribe(sessionID, deliver)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		stop()
+		s.returned <- time.Now()
+		<-s.release
+	}, nil
 }
 
 func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testing.T) {

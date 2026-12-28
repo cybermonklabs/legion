@@ -65,7 +65,7 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 		cancel()
 		return KeyScan{}, err
 	}
-	return scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, nil)
+	return scanFirstDelivery(ctx, kv.Conn(), watcher, cancel, what, idle, clock.Real(), log, visitLive, nil)
 }
 
 func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
@@ -108,7 +108,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		watchOpts = append(watchOpts, jetstream.MetaOnly())
 	}
 	watchCtx, cancel := context.WithCancel(ctx)
-	var watcher jetstream.KeyWatcher
+	var watcher *bus.KeyWatcher
 	if filtered {
 		watcher, err = kv.WatchFilteredKeys(watchCtx, patterns, watchOpts...)
 	} else {
@@ -119,7 +119,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		return KeyScan{}, err
 	}
 
-	scan, err := scanFirstDelivery(ctx, watcher, cancel, what, idle, idleClock, log, visitLive, func(live Entry) {
+	scan, err := scanFirstDelivery(ctx, kv.Conn(), watcher, cancel, what, idle, idleClock, log, visitLive, func(live Entry) {
 		settled[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
 	})
 	if err != nil {
@@ -145,7 +145,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 	return scan, nil
 }
 
-func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
+func scanFirstDelivery(ctx context.Context, conn *nats.Conn, watcher *bus.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
 	if idleClock == nil {
 		idleClock = clock.Real()
 	}
@@ -158,20 +158,24 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 		}
 		stops := scanStopsOf(ctx)
 		stops.add()
-		go func() {
-			stopped := make(chan struct{})
-			go func() {
-				defer close(stopped)
-				defer stops.done()
-				defer cancel()
-				if err := watcher.Stop(); err != nil && ctx.Err() == nil {
-					log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
-				}
-			}()
+		stopped := make(chan struct{})
+		if !bus.GoOnConnection(context.Background(), conn, func(retained context.Context) {
+			defer close(stopped)
+			defer stops.done()
+			defer cancel()
+			if err := watcher.StopWithin(retained); err != nil && ctx.Err() == nil {
+				log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
+			}
+		}) {
+			cancel()
+			stops.done()
+			return
+		}
+		bus.GoOnConnection(context.Background(), conn, func(context.Context) {
 			drainAfterStop(updates, stopped, func(d time.Duration, f func()) Timer {
 				return idleClock.AfterFunc(d, f)
 			}, nil)
-		}()
+		})
 	}()
 	timer := idleClock.NewTimer(idle)
 	defer timer.Stop()

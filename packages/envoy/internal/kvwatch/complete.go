@@ -1,7 +1,6 @@
 package kvwatch
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"time"
@@ -112,7 +111,7 @@ func (w *Watcher) settleFor() (uint64, error) {
 	w.mu.RLock()
 	kv := w.kv
 	w.mu.RUnlock()
-	return kv.LastRevisionFromLeader(context.Background(), w.keys)
+	return kv.LastRevisionFromLeader(w.haltContext(), w.keys)
 }
 
 func (w *Watcher) finishRead(generation uint64, read Read) {

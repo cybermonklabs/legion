@@ -47,18 +47,20 @@ type refusalReads struct {
 	owner     *Client
 	conn      *nats.Conn
 	unwatched bool
+	ctx       context.Context
 }
 
 func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error)) (T, error) {
 	return watchedRequest(namedRequests{conn: r.conn, unwatched: r.unwatched}, ctx, func() (T, error) {
 		r.unwatched = true
+		r.ctx = ctx
 		r.JetStreamContext = unwatchedJetStream(r.JetStreamContext)
 		return send(r)
 	})
 }
 
 func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)) (T, error) {
-	return refusedBy(r.owner, subjects, send)
+	return refusedBy(r.ctx, r.owner, r.conn, subjects, send)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

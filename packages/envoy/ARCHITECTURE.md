@@ -120,12 +120,27 @@ The three share one module, which pins their dependency versions, and one image;
   `docs/site/src/content/docs/dispatch/server/access-log.md` gives each bound and describes the deadline and panic fields.
 
 - The API package starts no bare goroutine: each runs on a counted owner (`duty.Work`, or a `duty.Group`, which counts its own), and shutdown joins them before the pools close.
-  Agent subscriptions and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so shutdown waits for them until the exit deadline and then passes them with a WARN that names them.
+  Agent subscriptions and agent interrupts are joined whole: the agent stream's own exit deadline cuts its dedicated transport, so a writer stalled on its socket holds neither past that deadline.
   Detached work, GitHub snippet fetches, read workers and agent interrupts are closed only once HTTP has drained, since a request may start them until then.
   The exit deadline cancels each shared snippet fetch from its start, also one a request still waits on while HTTP drains, and a cancelled fetch releases its cross-process claim on a short bound of its own.
   Shutdown runs its joins beside its database-silence probe: if the database stops answering first, one WARN names each join that started and has not returned, a held boot repair, fill or intake by its own name, and each kind of the API's work still running with its count.
   The process then exits without closing the pool, and without waiting again for the intakes that shutdown took over.
   No test refuses a bare `go` statement in the package, so a reviewer checks each new goroutine for its owner.
+
+- An agent conversation's in-memory subscription closes delivery admission before unsubscribe joins its admitted callbacks.
+  Registry removal alone cannot fence a callback a publisher already copied.
+  Delivery and its final join run outside the registry mutex.
+
+- The agent-stream source hands each NATS subscription's sequential callbacks to one counted delivery loop without another buffered queue.
+  Its final close joins that loop only after NATS reports the last callback returned; local unsubscribe alone is not that join.
+  Pre-pool and deferred cleanup share one transport-Close observation and actual join.
+  Expiry of that observation is not transport or source completion.
+
+- Dispatch's normal idle exit returns every producing, database-using and finalizer body before it captures a NATS connection.
+  A lower call that may remain belongs to that exact connection's transport owner from admission to its actual return, reads no database and starts no producer.
+  Capture fences redial and replacement, keeps the original bounded Close observation, and releases only that connection's captured raw sockets, without a reset, after the observation expires.
+  Close, the transport join and Background.Wait return before agent-stream cleanup, deregistration and pool close.
+  Cancellation, release and an expired observation are not returns.
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
@@ -482,6 +497,19 @@ The three share one module, which pins their dependency versions, and one image;
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
+
+- Envoy's NATS client is a bounded fork, `github.com/cybermonklabs/nats.go`: `packages/envoy`, `packages/daemon` and `packages/envoy/infra`, the modules whose `go.sum` holds `nats.go`, carry one identical `replace` of `github.com/nats-io/nats.go` with it, and the root `go.work` holds no override of it.
+  The fork adds reads of a connection's payload limit and status and a status-listener registration that each end with their context (`Conn.MaxPayloadWithContext`, `Conn.StatusWithContext`, `Conn.StatusChangedWithContext`), and its `Conn.RemoveStatusListener` does not wait for a connection writer.
+  `internal/bus`, `internal/kvwatch`, the outbox and Dispatch's shutdown rely on them, so no owner they join waits on the lock of a writer stalled on its socket.
+  INFRA's Legion team owns it, as part of the `envoy-listener` component.
+  Its upstream base is the version `packages/envoy/go.mod` requires (`v1.56.1-0.20261214110948-3817e088bf1f`, upstream commit `3817e088bf1f`); the fork's version stands in the `replace` lines alone.
+  The fork may change only `nats.go`, `payload.go`, `payload_test.go`, `js_test.go`, `jetstream/jetstream_test.go`, its root `NOTICE`, which names every file it changes, `README.md`, `CONTRIBUTING.md` and `CLAUDE.md`.
+  A pull request that moves the pin posts the file list of `gh api repos/cybermonklabs/nats.go/compare/<upstream base commit>...<pin commit>` and checks it against that list.
+  The deployment's weekly check fails when the three modules pin different versions or none, when a `nats-io/nats.go` release is newer than the fork's base, or when OSV names an advisory for the upstream base.
+  On such a failure the operator files an `INFRA` issue on `envoy-listener`, at P1 for an advisory or for a release whose notes name security fixes.
+  The owning team then merges the upstream release into the fork's branch without rewriting its history, qualifies it, and moves the three modules' `replace` and `require`, the sums and the notices in one pull request that shows the `compare` file list.
+  When the check fails because a source does not answer, the operator runs it once more, then files an `INFRA` issue.
+  Once an upstream release passes every consumer test that proves the fork's methods, the team removes the `replace` lines, this record and the weekly check, and keeps those tests.
 
 - Compact issue-tree cursors (`SourceArtifact` and `BranchDigest` in `internal/dispatch/api/issue_tree_branch.go`) follow a reader-first rollout: a release that reads compact checkpoints deploys to every serving process before a later release mints them, so a token handed across two builds during a roll neither replays from an empty order key nor fails branch verification.
   A cursor binds no membership snapshot across builds: a continuation served by a preceding build uses its listing and can omit ordinary documents newly included by a later build.

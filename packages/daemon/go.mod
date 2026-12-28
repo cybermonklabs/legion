@@ -294,3 +294,5 @@ replace github.com/cybermonklabs/legion/packages/daemon/stockgit => ./stockgit
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
 
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+replace github.com/nats-io/nats.go => github.com/cybermonklabs/nats.go v1.56.1-0.20261228150907-a4d438cc7c6b

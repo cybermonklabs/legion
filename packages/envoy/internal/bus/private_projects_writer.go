@@ -47,6 +47,13 @@ func (p *PrivateProjects) Connected() bool { return p.client.Connected() }
 
 func (p *PrivateProjects) Close() { p.client.Close() }
 
+// CaptureClose ends the client's callback work (Client.EndEvents) and captures its connection
+// (Client.CaptureClose), answering what CaptureClose answers.
+func (p *PrivateProjects) CaptureClose() (closeIt, release, joinTransport func()) {
+	p.client.EndEvents()
+	return p.client.CaptureClose()
+}
+
 func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context) ([]string, error)) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
