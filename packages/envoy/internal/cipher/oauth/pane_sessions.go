@@ -208,10 +208,11 @@ func (p *Provider) holdingPerson(held oauthstore.LiveSessionHolding) string {
 // "" for a machine no entry lists and one whose entry names none, such as an entry that gives a
 // job list. The actor pilot's entry names a person, whom it acts for, though it registers no pane.
 func (p *Provider) entryPerson(machine string) string {
-	if listing, listed := p.exchange.Registry.Policy().Listed(machine); listed {
-		return listing.Person
+	listing, listed := p.exchange.Registry.Policy().Listed(machine)
+	if p.isActorPilot(machine) || !paneEntry(listing, listed) {
+		return ""
 	}
-	return ""
+	return listing.Person
 }
 
 // ReleasePaneSession marks released the machine identity machine's live registration of session
