@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 const relayTooLargeReason = "too_large"
@@ -162,11 +163,11 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 }
 
 func relayNoticeClaimed(data []byte) bool {
-	source, named, err := exactFrameField(data, "source")
+	source, named, err := roleframe.Field(data, "source")
 	if err != nil || !named || source != "envoy" {
 		return false
 	}
-	key, named, err := exactFrameField(data, "dedupe_key")
+	key, named, err := roleframe.Field(data, "dedupe_key")
 	return err != nil || (named && strings.HasPrefix(key, relayNoticeDedupePrefix))
 }
 
