@@ -227,7 +227,8 @@ So before the first serve in a deployment, and before any release that deletes t
    Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and check that each one's copy expired while its receipt survived.
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
    It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
-   The gap also leaves each commit status stored before it reading `status_before_lane_gap`, so a head reads whole again only after `ci-backfill --statuses-only`, whose reads count under `ci_backfill`, not `ci_repair`.
+   A covered loss range holds that gap whole ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves"), so each commit status stored before the gap reads whole again with no backfill.
+   A gap no covered range holds leaves those statuses reading `status_before_lane_gap` until `ci-backfill --statuses-only`, whose reads count under `ci_backfill`, not `ci_repair`.
 
 ## An outage nobody planned
 
