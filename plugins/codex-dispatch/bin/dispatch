@@ -1,0 +1,13 @@
+#!/bin/sh
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+here=$(CDPATH='' cd -P "$(dirname "$self")" && pwd -P)
+cli="$here/../dist/dispatch.js"
+[ -f "$cli" ] || { echo "dispatch: $cli is missing; the published @sjawhar/codex-dispatch carries it, or build a copy with the build script" >&2; exit 2; }
+exec bun "$cli" "$@"

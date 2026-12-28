@@ -1,0 +1,37 @@
+{
+  "name": "@sjawhar/codex-envoy",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Envoy messaging for Codex: the one Envoy connection per app server, with per-thread sessions",
+  "type": "module",
+  "bin": {
+    "dispatch": "bin/dispatch"
+  },
+  "files": [
+    ".codex-plugin/**",
+    "bin/**",
+    "dist/**",
+    "hooks/**",
+    "skills/**",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bun build src/envoy-channel.ts --outfile dist/envoy-channel.js --target bun --format esm && bun build hooks/codex-hook.ts --outfile dist/codex-hook.js --target bun --format esm",
+    "typecheck": "bun x --no-install tsgo --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cybermonklabs/legion"
+  },
+  "devDependencies": {
+    "@legion/contracts": "workspace:*",
+    "@legion/envoy-client": "workspace:*",
+    "@legion/host-abi": "workspace:*",
+    "@legion/test-fixtures": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "bun-types": "latest",
+    "nats": "^2.29.2",
+    "typescript": "^5.3.0",
+    "zod": "4.3.6"
+  }
+}

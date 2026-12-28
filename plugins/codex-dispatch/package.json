@@ -1,0 +1,35 @@
+{
+  "name": "@sjawhar/codex-dispatch",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "description": "Dispatch for Codex: the dispatch tool, bin/dispatch, a person's turns and the live view",
+  "type": "module",
+  "bin": {
+    "dispatch": "bin/dispatch"
+  },
+  "files": [
+    ".codex-plugin/**",
+    "bin/**",
+    "dist/**",
+    "skills/**",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bun build src/dispatch-server.ts --outfile dist/dispatch-server.js --target bun --format esm && bun build src/dispatch-hook.ts --outfile dist/dispatch-hook.js --target bun --format esm",
+    "typecheck": "bun x --no-install tsgo --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cybermonklabs/legion"
+  },
+  "devDependencies": {
+    "@legion/contracts": "workspace:*",
+    "@legion/envoy-client": "workspace:*",
+    "@legion/host-abi": "workspace:*",
+    "@legion/test-fixtures": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "bun-types": "latest",
+    "typescript": "^5.3.0",
+    "zod": "4.3.6"
+  }
+}

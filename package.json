@@ -36,7 +36,9 @@
     "packages/envoy/internal/dispatch/pmdoc/gen",
     "docs/site",
     "scripts",
-    "plugins/host-abi"
+    "plugins/host-abi",
+    "plugins/codex-envoy",
+    "plugins/codex-dispatch"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",
