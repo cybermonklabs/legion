@@ -2739,6 +2739,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestNativeTurnRunningAtOwnFinalRowGoesOn"]	300	-
+//packages/daemon/internal/claudebridge:claudebridge_test	go	["TestNativeUnnamedResultEndsStartedInputNotTaken"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestOnlyAProviderFailureFillsThePromptResultsError"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestOnlyTheStepsTheProviderRefusedAreReportedRefused"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestTheBridgeEndsEachResponseOfBackgroundTurnOnce"]	300	-

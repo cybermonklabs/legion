@@ -80,6 +80,7 @@
 ["TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun"]	300
 ["TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun"]	300
 ["TestNativeTurnRunningAtOwnFinalRowGoesOn"]	300
+["TestNativeUnnamedResultEndsStartedInputNotTaken"]	300
 ["TestOnlyAProviderFailureFillsThePromptResultsError"]	300
 ["TestOnlyTheStepsTheProviderRefusedAreReportedRefused"]	300
 ["TestTheBridgeEndsEachResponseOfBackgroundTurnOnce"]	300
