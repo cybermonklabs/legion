@@ -346,15 +346,18 @@ type planCancellationWrite struct {
 	body      []byte
 }
 
+// planCancellationReplayQuery reads the answer a plan version's first cancellation write kept, the
+// request body it was made with and its plan event, from the plan node's plan_cancellation_answers.
+const planCancellationReplayQuery = `
+	select saved->'body' = $4::jsonb, saved->'record', (saved->>'event_id')::bigint
+	from workflow_nodes, lateral jsonb_extract_path(plan_cancellation_answers, $3::bigint::text) saved
+	where kind = 'plan' and id = $2 and attributes->>'issue' = $1 and saved is not null`
+
 func (s *server) answerPlanCancellationReplay(w http.ResponseWriter, r *http.Request, q store.Queryer, sent *planCancellationWrite, release func()) bool {
-	const query = `
-		select saved->'body' = $4::jsonb, saved->'record', (saved->>'event_id')::bigint
-		from workflow_nodes, lateral jsonb_extract_path(plan_cancellation_answers, $3::bigint::text) saved
-		where kind = 'plan' and id = $2 and attributes->>'issue' = $1 and saved is not null`
 	var same bool
 	var record model.PlanRecord
 	var eventID int64
-	err := q.QueryRow(r.Context(), query, sent.issue, sent.id, sent.version, sent.body).Scan(&same, &record, &eventID)
+	err := q.QueryRow(r.Context(), planCancellationReplayQuery, sent.issue, sent.id, sent.version, sent.body).Scan(&same, &record, &eventID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
