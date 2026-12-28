@@ -2903,7 +2903,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestLoadRunsTheShippedHookWithoutTheKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadingAnswersReadsNoProviderKey"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoopbackBrokerMayBePlainHTTP"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsRefusesAnUnusableFile"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsWritesTheHeadedCopy"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeProviderKeysHandsThePaneTheAirlockProxyAsAFile"]	300	-
@@ -14273,7 +14272,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupsDeleteReadsEachProjectAfterItsLock"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAProjectWriteTakesTheOwnerLockBeforeTheRow"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestARestrictedMemberIsNeverAdmittedByAGroup"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestATokensTieAndListedReachAnnounceThemselves"]	900	-
@@ -14287,7 +14285,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryClauseAnswersTrueOrFalseNeverNull"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryProjectClauseReadsPresentProjects"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEverySQLFragmentStartsWithTheMarker"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestListedAgreesWithTheReadRule"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedComparesTheEmailInLowerCase"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedIsFalseForAGroupNamedLikeTheEmail"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedIsFalseForAMemberOfAListedGroup"]	900	-
@@ -15802,7 +15799,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAnswersBeforeItsRecordIsStored"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestASearchAnswersBeforeItsRecordIsStored"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAnswersWhenItsRecordCannotBeStored"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestASearchAnswersWhenItsRecordCannotBeStored"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutNamesItsKeyAndShape"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestASearchAtACutNamesItsKeyAndShape"]]
@@ -16984,7 +16980,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_13","go",["TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationAllowedOperations"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationAttributionConsumers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_47","go",["TestDelegationAttributionConsumers"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationForbiddenOperations"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestDelegationForbiddenOperations"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationPolicyHoldsRowReadsToComputations"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_3","go",["TestDelegationPolicyHoldsRowReadsToComputations"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationPolicyInventory"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestDelegationPolicyInventory"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationReplayIsolation"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestDelegationReplayIsolation"]]
@@ -22073,7 +22068,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/identity:identity_test	go	["TestDomainMembershipEndsTheSessionWhenTheRefreshedAccountNoLongerQualifies"]	300	-
 //packages/envoy/internal/dispatch/identity:identity_test	go	["TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart"]	300	-
 //packages/envoy/internal/dispatch/identity:identity_test	go	["TestDomainMembershipKeepsAMemberOfTheDomain"]	300	-
-//packages/envoy/internal/dispatch/identity:identity_test	go	["TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatAccount"]	300	-
 //packages/envoy/internal/dispatch/identity:identity_test	go	["TestEachRuleReadsOnlyItsOwnClaims"]	300	-
 //packages/envoy/internal/dispatch/identity:identity_test	go	["TestEachRulesBootLineNamesNoCredentialOfTheIssuer"]	300	-
 //packages/envoy/internal/dispatch/identity:identity_test	go	["TestForgetAllDropsEveryEntry"]	300	-
@@ -22207,7 +22201,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAskCountsOnlyForTheIssueItWasOpenedOn"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAskTurnEndsAtTheWaitTheDaemonRecordedAsAnswered"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnEmptyLogOwesNoFill"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnIssueThatClosedWithNoLegionWorkIsNotCounted"]	300	-
@@ -25401,8 +25394,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	go	["TestBrowserPrincipalABindingStandsUntilAnotherSignInWritesTheAddress"]	300	-
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	go	["TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack"]	300	-
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	go	["TestPeopleTableRefusesAnEmailThatIsNotLowercase"]	300	-
-//packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	go	["TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount"]	300	-
-//packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	go	["TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames"]	300	-
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	go	["TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn"]	300	-
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	go	["TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo"]	300	-
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	go	["TestPgPeopleStoreKeepsEachPersonsMembership"]	300	-
@@ -25804,7 +25795,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestScannedTimestampsCarryUTCWhateverTheHostZone"]	1800	-
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_10","go",["TestSearchIndexesAPathologicalBodyInBoundedTime"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchMigrationsLockOneTableAtATime"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_9","go",["TestSearchMigrationsLockOneTableAtATime"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableFillCompleteFromTheMigration"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_29","go",["TestSearchTableFillCompleteFromTheMigration"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableHoldsFixedValuesOnly"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_5","go",["TestSearchTableHoldsFixedValuesOnly"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_28","go",["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableNormalizesNames"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_8","go",["TestSearchTableNormalizesNames"]]
