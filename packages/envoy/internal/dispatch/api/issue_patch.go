@@ -231,6 +231,11 @@ type issueWriteResult struct {
 	admissionReply  json.RawMessage
 }
 
+// issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
+// waits: the notice is Dispatch's, never the blocker's writer's, whose project a reader of the
+// waiting issue may not see.
+var issueEligibilityActor = model.Actor{Kind: "system", ID: "issue-eligibility"}
+
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
@@ -958,7 +963,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			blockers = append(blockers, move.before.Key)
 		}
 	}
-	eligibility, err := events.IssueEligibilityNotices(ctx, tx, blockers, actor)
+	eligibility, err := events.IssueEligibilityNotices(ctx, tx, blockers, issueEligibilityActor)
 	if err != nil {
 		return issueWriteResult{}, err
 	}

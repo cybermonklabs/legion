@@ -936,9 +936,10 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
 
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
 // report of each joined input: the gate's joined carry before the merge, or the post-merge proof
-// (UnheldJoinedInputs), shows that the merged head contains that input's passed commit. A joined
-// delivery delivers its inputs' work too, and unknown evidence is not delivery (R51). Each set of
-// inputs is read before any delivery changes, so the order of the attempts changes nothing.
+// (UnheldJoinedInputs), shows that the joined head or the protected merge commit holds that input's
+// passed commit. A joined delivery delivers its inputs' work too, and unknown evidence is not
+// delivery (R51). Each set of inputs is read before any delivery changes, so the order of the
+// attempts changes nothing.
 func (w *TaskWorkflow) holdJoinedDeliveries() {
 	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
 	for i := range w.Attempts {
@@ -958,19 +959,20 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 }
 
 // JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the
-// merged head: its receipt, that commit, and the review base its launch read the commit from.
+// protected merge commit: its receipt, that commit, and the review base its launch read the commit
+// from.
 type JoinedInputProof struct {
 	Receipt, Commit, Base string
 }
 
 // UnheldJoinedInputs returns, sorted by receipt, the joined inputs of source that its protected
-// merged pull request does not hold yet. A post-merge read of each against the merged head lets the
-// pull request hold them (R51: a verified merge can deliver another task's work). It returns nil
-// when no post-merge proof applies: pull is not source's protected merge at the head source
-// reported, source is delivered already, or the gate's joined carry owns that head
-// (HasJoinedApproval, also when the gate withdrew it). It also returns nil when an input has no
-// standing pass, or no launch review base to read from: that input stays unknown, so the delivery
-// stays held.
+// merged pull request does not hold yet. A post-merge read of each against the protected merge
+// commit, the tree that landed, lets the pull request hold them (R51: a verified merge can deliver
+// another task's work). It returns nil when no post-merge proof applies: pull is not source's
+// protected merge at the head source reported, source is delivered already, or the gate's joined
+// carry owns that head (HasJoinedApproval, also when the gate withdrew it). It also returns nil
+// when an input has no standing pass, or no launch review base to read from: that input stays
+// unknown, so the delivery stays held.
 func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
 	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
 		w.DeliveryMerge(pull) == "" || pull.Head != source.Report.Commit || w.HasJoinedApproval(pull, source.Report.ID) {

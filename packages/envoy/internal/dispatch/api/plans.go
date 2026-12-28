@@ -349,7 +349,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			}
 		}
 		if taskForm {
-			eligibility, err = events.IssueEligibilityNotices(ctx, tx, []string{key}, actor)
+			eligibility, err = events.IssueEligibilityNotices(ctx, tx, []string{key}, issueEligibilityActor)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return

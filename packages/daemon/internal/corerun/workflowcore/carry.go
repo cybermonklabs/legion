@@ -557,6 +557,15 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		return err
 	}
 	for _, r := range refused {
+		stopped, err := workerStopHolds(ctx, tx, issue, r.owe.Owe.Role)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			// Spec R36: "No older queued start, wait or retry starts stopped work." The refusal stands for the next
+			// authorized start.
+			continue
+		}
 		if r.on.issue, err = e.core.issue(ctx, tx, issue); err != nil {
 			return err
 		}
@@ -581,6 +590,18 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		}
 	}
 	return nil
+}
+
+// workerStopHolds reports whether a person's or the controller's stop holds the issue's worker of the role: its claim's
+// stop mark stands with no start row written after it (supervise.Claim.StopHolds, spec R36). A refusal records no
+// outbox position (core_start_errors), so a start refused after the stop also waits for an asked retry to lift it.
+func workerStopHolds(ctx context.Context, tx pgx.Tx, issue, role string) (bool, error) {
+	var holds bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from claims where issue = $1 and role = $2
+		and stopped_start_row <> 0 and last_start_row <= greatest(stopped_start_row, 0))`, issue, role).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read the stop of the %s of %s: %w", role, issue, err)
+	}
+	return holds, nil
 }
 
 func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {

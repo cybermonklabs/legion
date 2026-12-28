@@ -316,7 +316,7 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 		return launch.Placement.PullRequest == 0
 	}
 	for _, pull := range pulls {
-		if pull.GitHubReadiness == nil || w.joinCarriesReview(a, pull) {
+		if pull.GitHubReadiness == nil || w.joiningPull(a, pull) != nil {
 			continue
 		}
 		if !w.pullHoldsReport(pull, a.Report) {
@@ -332,15 +332,15 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 	return true
 }
 
-// joinCarriesReview reports whether the review a made on pull reaches the merge through a joined
-// pull request instead of through pull. That is so when pull belongs only to joined inputs and
-// never merges itself (it has no MergeProducer), and the pull request of a separately merging task
-// that joins an input a attests holds a's report. The joined pull request's own readiness and
-// checks gate that merge, so a forward merge into pull, or its close before the joined merge, does
-// not hold a's successor.
-func (w *TaskWorkflow) joinCarriesReview(a *TaskAttempt, pull *TaskPull) bool {
+// joiningPull returns the joined pull request that carries the review a made on pull to the merge
+// instead of pull, or nil. That is so when pull belongs only to joined inputs and never merges
+// itself (it has no MergeProducer), and the pull request of a separately merging task that joins an
+// input a attests holds a's report. The joined pull request's own readiness and checks gate that
+// merge, so a forward merge into pull, or its close before the joined merge, neither holds a's
+// successor nor keeps a's checks unread.
+func (w *TaskWorkflow) joiningPull(a *TaskAttempt, pull *TaskPull) *TaskPull {
 	if w.MergeProducer(pull.Repository, pull.Number) != nil {
-		return false
+		return nil
 	}
 	for i := range w.Attempts {
 		source := &w.Attempts[i]
@@ -356,11 +356,11 @@ func (w *TaskWorkflow) joinCarriesReview(a *TaskAttempt, pull *TaskPull) bool {
 				continue
 			}
 			if joinedInput := contributors[input.TaskKey]; joinedInput != nil && joinedInput.ID == input.ID {
-				return true
+				return joined
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 type ReviewCheckReadiness = report.ReviewCheckReadiness
@@ -413,12 +413,24 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 	}
 	var reads []ReviewCheckReadiness
 	for _, pull := range pulls {
-		read := ReviewCheckReadiness{Repository: pull.Repository, Number: pull.Number, Head: head}
+		at := head
+		// A review a joined pull request carries reads its checks there, at that pull request's head:
+		// the input's own pull request never merges, so its forward merge or close leaves the review
+		// to the joined one. Without such a pull request the review keeps reading its own.
+		if joined := w.joiningPull(a, pull); joined != nil {
+			pull, at = joined, joined.Head
+		}
+		if slices.ContainsFunc(reads, func(read ReviewCheckReadiness) bool {
+			return read.Number == pull.Number && strings.EqualFold(read.Repository, pull.Repository)
+		}) {
+			continue
+		}
+		read := ReviewCheckReadiness{Repository: pull.Repository, Number: pull.Number, Head: at}
 		switch {
-		case pull.Head != head || pull.State == "closed":
+		case pull.Head != at || pull.State == "closed":
 			read.Reason = "pull_not_current"
 		case pull.State == "open" || pull.State == "merged":
-			held, err := evidence(ctx, q, pull.Repository, head)
+			held, err := evidence(ctx, q, pull.Repository, at)
 			if err != nil {
 				return nil, err
 			}

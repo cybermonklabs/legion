@@ -6,35 +6,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
-
-func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID})
-}
-
-func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
-	source, eventID := w.bootFact(fact.Boot)
-	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
-		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
-	}
-	return nil
-}
-
-func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
-	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
-}
-
-func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {
-	id := "owners-acceptance-repair:" + w.dispatchProject
-	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
-		return fmt.Errorf("repair the owners' acceptances of %s a release before left: %w", w.dispatchProject, err)
-	}
-	return nil
-}
 
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.TransactScoped(ctx, w.pool, "open the uncounted runs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {

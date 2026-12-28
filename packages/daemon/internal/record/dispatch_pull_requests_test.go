@@ -87,3 +87,35 @@ func TestDispatchsPullRequestsAreWrittenWithTheirProtectionAndOnlyAChangeIsRetur
 		}
 	})
 }
+
+// TestADispatchMergeThatNamesNoHeadKeepsTheRecordedHead: Dispatch's snapshot is the only writer of
+// a merge. A merged pull request that names no head writes nothing, so the row keeps its recorded
+// head, unconfirmed, and an implementer's completion at that head is not refused as "merged at
+// head , not at this commit".
+func TestADispatchMergeThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	at := time.Date(2026, 12, 27, 7, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, phase.Implementing)
+		open := record.DispatchPull{Repo: "acme/widgets", Number: 42, Head: "h1", State: record.PullRequestOpen, Base: "main"}
+		_, err := record.PutDispatchPullRequests(t.Context(), tx, issue.Key, []record.DispatchPull{open}, at)
+		must(t, err)
+
+		for _, head := range []string{"", "  "} {
+			headless := record.DispatchPull{Repo: "acme/widgets", Number: 42, Head: head, Merge: "m1", State: record.PullRequestMerged, Base: "main", Protected: true}
+			changed, err := record.PutDispatchPullRequests(t.Context(), tx, issue.Key, []record.DispatchPull{headless}, at.Add(time.Minute))
+			must(t, err)
+			if len(changed) != 0 {
+				t.Fatalf("a merge that names head %q changed %+v, want nothing", head, changed)
+			}
+			rows, err := record.DispatchPullRequestRows(t.Context(), tx, issue.Key)
+			must(t, err)
+			if len(rows) != 1 || rows[0].HeadSHA != "h1" || rows[0].HeadConfirmed || rows[0].State != record.PullRequestOpen {
+				t.Fatalf("after a merge that names head %q the row reads %+v, want #42 open at h1, unconfirmed", head, rows)
+			}
+		}
+	})
+}

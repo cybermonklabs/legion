@@ -58,9 +58,38 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
 	if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
+		return m.cutShortEndFailed(request, cutShort, err)
+	}
+	if err := m.endNow(ctx, kind, release); err != nil {
+		return m.cutShortEndFailed(request, cutShort, err)
+	}
+	return nil
+}
+
+func (m *Machine) cutShortEndFailed(request RequestEnd, cutShort bool, err error) error {
+	if !cutShort {
 		return err
 	}
-	return m.endNow(ctx, kind, release)
+	if m.launchRecordsNoProcess() {
+		m.startMu.Lock()
+		m.startStopped = true
+		m.startMu.Unlock()
+	}
+	m.cutShortEnd = &request
+	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+	m.log.Warn("supervise: the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, ends it again",
+		"pause", request.Pause, "state", m.claim.State, "retry", m.deps.Timeouts.Probe, "error", err)
+	return err
+}
+
+func (m *Machine) endCutShortAgain(ctx context.Context) error {
+	request := m.cutShortEnd
+	m.cutShortEnd = nil
+	if request == nil || !m.startCutShort() {
+		return nil
+	}
+	m.log.Info("supervise: ending again the start an end cut short", "pause", request.Pause, "reason", request.Reason)
+	return endSession(m, ctx, *request)
 }
 
 func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd, cutShort bool) error {
@@ -212,6 +241,23 @@ func (m *Machine) stopHeldStart(request string) error {
 	m.log.Info("supervise: a person or the controller stopped this claim, and this start was written before the stop; it starts nothing",
 		"request", request, "lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
 	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
+}
+
+// LiftStop lifts a person's or the controller's stop for a start the daemon writes after it without an outbox
+// start row: the task roster's first launch of a new task attempt (spec R36; a new task lifts a stop).
+func (m *Machine) LiftStop(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.StoppedStartRow == 0 {
+		return nil
+	}
+	m.log.Info("supervise: a new task lifts the stop of this claim", "lastStartRow", m.claim.LastStartRow,
+		"stoppedStartRow", m.claim.StoppedStartRow)
+	m.claim.StoppedStartRow = 0
+	return m.persist(ctx)
 }
 
 // askedStopKind is the end a stop asked by by makes: a person's or the controller's stop marks the claim
