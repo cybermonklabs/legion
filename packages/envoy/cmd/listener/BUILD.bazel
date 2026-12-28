@@ -47,7 +47,6 @@ _DISPATCH_ROLE_ROUTE = [
 go_library(
     name = "listener_lib",
     srcs = [
-        "absence_census.go",
         "api.go",
         "apiauth.go",
         "body_limit.go",
@@ -151,7 +150,6 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/census",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
@@ -285,17 +283,8 @@ _LISTENER_DEFS = {
 
 _NATSLIVE_DEFS = {
     "plain": [],
-    "absence_census": [("main.absenceCensusTickBuild", "500ms")],
     "relay_check": [("main.relaySocketCheckBuild", "1s")],
 }
-
-# keep
-go_binary(
-    name = "listener_test_absence_census",
-    embed = [":listener_lib"],
-    race = "off",
-    x_defs = dict(_NATSLIVE_DEFS["absence_census"]),
-)
 
 # keep
 go_binary(
@@ -595,8 +584,6 @@ go_test(
     name = "listener_test",
     size = "medium",  # keep
     srcs = [
-        "absence_census_live_test.go",
-        "absence_census_test.go",
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
         "api_pods_test.go",
@@ -1160,6 +1147,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubbody",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
@@ -1196,7 +1184,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/googleidentity",
@@ -1364,6 +1351,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_STORE),
     ],
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
@@ -1375,6 +1363,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
