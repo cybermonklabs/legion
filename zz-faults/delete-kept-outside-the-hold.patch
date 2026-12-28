@@ -1,0 +1,15 @@
+# TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn fails: delete-kept-outside-the-hold: the operator keeps the delete of clickhouse-notifications in every phase
+# package: ./natsgrant/
+# must fail: TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -316,6 +316,9 @@
+ 			return consumerReaderCalls
+ 		}
+ 	case ownerOperator:
++		if name.family == consumerClickHouse {
++			return consumerDelete
++		}
+ 		if owner.phase != OperatorPhaseHeld {
+ 			return 0
+ 		}

@@ -1,0 +1,14 @@
+# TestTheDenyReadJudgesEachBuilderOfTheRelease fails: builder-left-out: the deny read's table lacks the builder Listener
+# package: ./infra/topology/
+# must fail: TestTheDenyReadJudgesEachBuilderOfTheRelease
+--- a/packages/envoy/infra/topology/families.go
++++ b/packages/envoy/infra/topology/families.go
+@@ -40,7 +40,7 @@
+ }
+ 
+ func releasedFamilies() familyTable {
+-	return familyTable{families: staticcensus.ReleasedFamilies(), builders: natsgrant.Builders()}
++	return familyTable{families: staticcensus.ReleasedFamilies(), builders: slices.DeleteFunc(natsgrant.Builders(), func(b natsgrant.Builder) bool { return b.Name == "Listener" })}
+ }
+ 
+ type familyVerdict struct {

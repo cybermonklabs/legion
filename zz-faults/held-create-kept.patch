@@ -1,0 +1,19 @@
+# TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn fails: held-create-kept: the held operator keeps the create of clickhouse-notifications beside its delete
+# package: ./natsgrant/
+# must fail: TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn
+# package: ./internal/cipher/natscallout/
+# must fail: TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn/operator/held
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheHeldOperatorDeletesClickHousesConsumerAndTheTopologyServiceMakesItAgain
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -319,6 +319,9 @@
+ 		if owner.phase != OperatorPhaseHeld {
+ 			return 0
+ 		}
++		if name.family == consumerClickHouse {
++			return consumerCreate | consumerDelete
++		}
+ 		// No other grant can delete dispatch-ci or clickhouse-notifications on the notification stream.
+ 		// The rollout of the dedicated CI streams retires the first under a hold. The topology service
+ 		// makes the second again, so the operator keeps no create of it.

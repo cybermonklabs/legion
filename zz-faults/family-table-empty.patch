@@ -1,0 +1,18 @@
+# TestTheReleasedFamiliesRefuseAHubUserThatReachesARow fails: family-table-empty: ReleasedFamilies returns no row
+# package: ./staticcensus/
+# must fail: TestTheReleasedFamiliesRefuseAHubUserThatReachesARow
+# package: ./infra/topology/
+# must fail: TestTheReleasesOwnTableFindsNoFaultInAnyGatedFamily
+# package: ./infra/topology/
+# must fail: TestTopologyApplyAndDenyCheckOnOneHub/deny-check_judges_each_family_the_run_would_capture
+--- a/packages/envoy/staticcensus/staticcensus.go
++++ b/packages/envoy/staticcensus/staticcensus.go
+@@ -80,7 +80,7 @@
+ // ReleasedFamilies returns the rows of the release's own family table,
+ // natsgrant.ProtectedFamilies(), the table the deny read of `envoy-infra topology deny-check`
+ // judges with. StaticUserCensus takes them as its families.
+-func ReleasedFamilies() []Family { return natsgrant.ProtectedFamilies() }
++func ReleasedFamilies() []Family { return natsgrant.ProtectedFamilies()[:0] }
+ 
+ // StaticUsers are the static users of one rendered auth.conf, each with the subjects its publishes
+ // land on.

@@ -1,0 +1,18 @@
+# TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName/two_denies_that_cover_a_capture_only_together fails: census-judges-each-deny-alone: the census passes a static user only where one of its denies covers the subject alone
+# package: ./staticcensus/
+# must fail: TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName/two_denies_that_cover_a_capture_only_together
+# package: ./staticcensus/
+# must fail: TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName/a_service_import_whose_local_subject_two_denies_cover_only_together
+--- a/packages/envoy/staticcensus/authconf.go
++++ b/packages/envoy/staticcensus/authconf.go
+@@ -36,7 +36,9 @@
+ }
+ 
+ func (u staticUser) passes(subject string) bool {
+-	return natsgrant.PassesFamily(natsgrant.Permissions{Publish: u.allow, PublishDeny: u.deny}, subject)
++	return slices.ContainsFunc(append([]string{""}, u.deny...), func(deny string) bool {
++		return natsgrant.PassesFamily(natsgrant.Permissions{Publish: u.allow, PublishDeny: []string{deny}}, subject)
++	})
+ }
+ 
+ func (u staticUser) publishesOn(subject string) bool {

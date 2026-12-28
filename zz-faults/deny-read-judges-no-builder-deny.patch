@@ -1,0 +1,16 @@
+# TestTheDenyReadFindsAFaultByEachRule/a_builder_whose_deny_covers_the_family fails: deny-read-judges-no-builder-deny: the deny read judges a builder's publish allow without its denies
+# package: ./infra/topology/
+# must fail: TestTheDenyReadFindsAFaultByEachRule/a_builder_whose_deny_covers_the_family
+# package: ./infra/topology/
+# must fail: TestTheDenyReadFindsAFaultByEachRule/a_builder_whose_denies_cover_the_family_only_together
+--- a/packages/envoy/infra/topology/families.go
++++ b/packages/envoy/infra/topology/families.go
+@@ -105,7 +105,7 @@
+ 		}
+ 		covered = true
+ 		for _, builder := range d.table.builders {
+-			if !slices.Contains(row.Writers, builder.Name) && !natsgrant.PassesFamily(builder.Grant, family) {
++			if !slices.Contains(row.Writers, builder.Name) && !natsgrant.PassesFamily(natsgrant.Permissions{Publish: builder.Grant.Publish}, family) {
+ 				reasons = append(reasons, fmt.Sprintf("the builder %s, no writer of %s, can publish on it", builder.Name, row.Capture))
+ 			}
+ 		}
