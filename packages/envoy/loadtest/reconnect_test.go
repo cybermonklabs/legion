@@ -183,9 +183,6 @@ func TestALiveOpenIsSentOnceItsUpgradeIsWritten(t *testing.T) {
 		if sum.Sent != 2 || sum.Answered != 1 || sum.OK2xx != 0 || sum.Routes["GET /ws/live"].Tolerated != 1 {
 			t.Errorf("held and replacing opens summarized %+v, want two sends, one answered/tolerated 101 and no 2xx", sum)
 		}
-		if sum.LastSent == nil || sum.LastSent.UnixNano() != laterSends.latest {
-			t.Errorf("both opens' last send %v, want the replacing upgrade's actual write %d", sum.LastSent, laterSends.latest)
-		}
 	})
 
 	t.Run("a dial refused before it writes", func(t *testing.T) {

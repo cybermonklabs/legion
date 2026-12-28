@@ -859,6 +859,7 @@ go_test(
     data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -1255,6 +1256,7 @@ go_test_part(
         "-test.run",
         anchored(_SEED_PHASE_CASES),
     ],
+    tags = ["cpu:4"],
 )
 
 # keep
