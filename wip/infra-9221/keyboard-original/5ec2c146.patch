@@ -1,0 +1,43 @@
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index d780ad2da7bcaf4d1b9c3df345431ab1292ff7d7..337e71bcf45611df26aac3d46390ba4f1521a7ea 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -1733,10 +1733,10 @@ function InboxBody({
+   };
+   const doneControl = <DoneControl done={done} onPress={toggleDone} />;
+   const headerLineOf = (controls?: ReactNode, insideColumns = false): ReactNode =>
+-    columns && !insideColumns ? null : header.kind === "page" ? (
++    insideColumns !== (columns && tightHead) ? null : header.kind === "page" ? (
+       columns ? (
+         <div
+-          className={tightHead ? "col-start-1 row-start-1 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
++          className={tightHead ? "col-start-1 row-start-1 mb-2 pr-3" : "mb-4"}
+           data-inbox-head=""
+         >
+           <h1 className="sr-only">Inbox</h1>
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDivider.tsx b/packages/dispatch/web/src/features/inbox/PaneDivider.tsx
+index f15650c7bd10e1570e6a4fd53680ee72de272739..d55aa621833161daf0381387f568dd901f628005 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDivider.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDivider.tsx
+@@ -56,7 +56,7 @@ export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNo
+       aria-valuemin={LIST_MIN_WIDTH}
+       aria-valuenow={drawn}
+       aria-valuetext={`List ${drawn} px wide`}
+-      className={`col-start-2 row-start-2 mx-2 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
++      className={`col-start-2 row-start-2 mx-2 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 xl:mx-3 ${borderDefault} ${focusVisibleRing}`}
+       data-testid="inbox-pane-divider"
+       onDoubleClick={() => setWidth(DEFAULT_LIST_WIDTH)}
+       onKeyDown={(event) => {
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index a0d48cdfaa1af6a1e83a607fdc3ce7d9fdbd2185..077e05466574eb63a86ff3b106de36a3b9d77aae 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -145,7 +145,7 @@ export function PaneFrame({
+             />
+           )}
+           {}
+-          <div className={sectionBar === undefined ? undefined : "pl-3"} data-inbox-pane-content="" ref={content}>
++          <div className={sectionBar === undefined ? "xl:pl-3" : "pl-3"} data-inbox-pane-content="" ref={content}>
+             {children}
+           </div>
+         </div>

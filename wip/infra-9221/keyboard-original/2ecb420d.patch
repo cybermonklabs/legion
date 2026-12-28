@@ -1,0 +1,32 @@
+diff --git a/packages/dispatch/e2e/keyboard-inbox.e2e.ts b/packages/dispatch/e2e/keyboard-inbox.e2e.ts
+index 269b614a8ff1ecce9d8f1209b5378e6cb9396aff..7d0c0ae35151d96f28b78bf3d025f40c4c7a19d0 100644
+--- a/packages/dispatch/e2e/keyboard-inbox.e2e.ts
++++ b/packages/dispatch/e2e/keyboard-inbox.e2e.ts
+@@ -61,6 +61,7 @@ test.describe("inbox selection", () => {
+       const rows = page.locator("[data-inbox-row]");
+       const first = await askIdOf(page, 0);
+       const second = await askIdOf(page, 1);
++      const next = await askIdOf(page, 2);
+ 
+       await markFromKeyboard(page, 2);
+       await expect(rows.nth(0).getByRole("checkbox")).toBeChecked();
+@@ -84,7 +85,8 @@ test.describe("inbox selection", () => {
+       await page.keyboard.press("h");
+       await expect(picker).toHaveAttribute("aria-expanded", "true");
+       const writes = Promise.all([snoozeRequest(page, first), snoozeRequest(page, second)]);
+-      await pickFromList(picker, "Later today");
++      await expect(page.getByRole("combobox", { name: "Search snooze times" })).toBeFocused();
++      await page.keyboard.press("Enter");
+       for (const request of await writes) {
+         expect(Date.parse(request.postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
+       }
+@@ -94,7 +96,8 @@ test.describe("inbox selection", () => {
+       await expect(page.locator(`[data-inbox-row="${second}"]`)).toHaveCount(0);
+       await expect(bar).toHaveCount(0);
+ 
+-      await goToRow(page, 0);
++      await expect(inboxRow(page, next)).toBeFocused();
++      await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", next);
+       await page.keyboard.press("x");
+       await expect(bar).toContainText("1 selected");
+       await page.keyboard.press("Escape");

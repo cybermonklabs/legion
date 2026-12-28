@@ -1,0 +1,2230 @@
+diff --git a/packages/dispatch/e2e/keyboard-complete.e2e.ts b/packages/dispatch/e2e/keyboard-complete.e2e.ts
+index a9732843a53b3dffd9d57ae43e81a0e9478f662b..20f013b4edb7d15061b8d10ef50685ec1ee8b281 100644
+--- a/packages/dispatch/e2e/keyboard-complete.e2e.ts
++++ b/packages/dispatch/e2e/keyboard-complete.e2e.ts
+@@ -3,18 +3,21 @@ import type { Locator, Page } from "@playwright/test";
+ 
+ import { setLiveSessions } from "./agents";
+ import {
++  answerAsk,
+   createAsk,
+   createComment,
++  createMessage,
+   createIssue,
+   createProject,
+   createProjectDocument,
+   editArtifact,
+   patchIssue,
+ } from "./api";
+-import { selectEditorText } from "./editor";
++import { indexedBlockAsk, selectEditorText } from "./editor";
+ import { barAction } from "./filters";
+ import { tabTo } from "./focus";
+ import { inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
++import { decisionBlock } from "./inbox-reading-pane";
+ import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+ import { pressOnceTheShellListens } from "./keyboard";
+ import { refPicker } from "./ref-picker";
+@@ -603,6 +606,11 @@ test("k-filter-keys: the Inbox page, drawer and phone return focus after keyboar
+       await expect(filter).toBeVisible();
+       const priority = filter.getByRole("button", { name: "Filter by priority" });
+       await expect(priority).toBeFocused();
++      await filter.getByRole("button", { name: "Filter by project" }).focus();
++      await expect(filter).toHaveAttribute("id", /.+/);
++      await page.keyboard.press("Shift+F");
++      await expect(filter).toBeVisible();
++      await expect(priority).toBeFocused();
+       await page.keyboard.press("Enter");
+       await page.getByRole("option", { name: /^P1(?:,|$)/ }).click();
+       await expect(row).toHaveCount(0);
+@@ -627,6 +635,10 @@ test("k-filter-keys: the Inbox page, drawer and phone return focus after keyboar
+       ).toBeFocused();
+       await page.keyboard.press("ArrowDown");
+       await expect(view.getByRole("group", { name: "Sort by" }).getByRole("radio").nth(1)).toBeChecked();
++      await page.keyboard.press("Shift+V");
++      await expect(
++        view.getByRole("group", { name: "Sort by" }).getByRole("radio").first()
++      ).toBeFocused();
+       await page.keyboard.press("Escape");
+       await expect(view).toHaveCount(0);
+       await expect(next).toBeFocused();
+@@ -866,3 +878,495 @@ test("k-keyboard-reach: on a project document page and on a past version of a sp
+   await expect(version.getByRole("link", { name: /Ledger handover/ })).toBeVisible();
+   await expectDocumentControlsReachable(page);
+ });
++
++// SLOW(>=2s): draw two questions in the live split pane and drive both sets of keys.
++test("k-list-and-document: Space, Shift+Space, g g and Shift+G scroll the open document from the list, and leave the selection, the focus and a control's own Space alone", async ({
++  page,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
++  for (const who of ["M", "L"]) {
++    await createAsk(
++      issue.key,
++      {
++        question: Array.from(
++          { length: 100 },
++          (_, index) => `${who}${index + 1}`
++        ).join("\n\n"),
++      },
++      asSession()
++    );
++  }
++  await page.goto("/");
++  const list = page.getByTestId("inbox-list");
++  const rows = list.locator("[data-inbox-row]");
++  await expect(rows).toHaveCount(2);
++  const first = rows.nth(0);
++  const second = rows.nth(1);
++  await first.focus();
++  const scroller = paneScroller(page);
++  await expect(scroller.getByText("L100", { exact: true })).toBeAttached();
++  const height = await scroller.evaluate((node) => node.clientHeight);
++  const size = await scroller.evaluate((node) => node.scrollHeight);
++  expect(size).toBeGreaterThanOrEqual(4 * height);
++  const top = () => scroller.evaluate((node) => node.scrollTop);
++  const press = async (key: string) => {
++    const before = await top();
++    await page.keyboard.press(key);
++    await expect.poll(top, { message: `${key} scrolls the open document` }).not.toBe(before);
++    await expect(first).toBeFocused();
++    await expect(first).toHaveAttribute("aria-current", "true");
++    return (await top()) - before;
++  };
++  const down = await press("Space");
++  expect(down).toBeGreaterThanOrEqual(height / 2);
++  expect(down).toBeLessThanOrEqual(height);
++  const up = await press("Shift+Space");
++  expect(-up).toBeGreaterThanOrEqual(height / 2);
++  expect(-up).toBeLessThanOrEqual(height);
++  await press("Shift+G");
++  expect(Math.abs((await top()) - (size - height))).toBeLessThanOrEqual(1);
++  const end = await top();
++  await page.keyboard.press("g");
++  expect(await top()).toBe(end);
++  await press("g");
++  expect(await top()).toBe(0);
++  await first.blur();
++  await expect(page.locator("body")).toBeFocused();
++  await page.keyboard.press("Space");
++  await expect.poll(top).toBeGreaterThanOrEqual(height / 2);
++  await expect(page.locator("body")).toBeFocused();
++  const mark = first.getByRole("checkbox", { name: /^Select / });
++  await mark.focus();
++  await page.keyboard.press("Space");
++  await expect(mark).toBeChecked();
++  await expect(mark).toBeFocused();
++  await first.focus();
++  await page.keyboard.press("j");
++  await expect(second).toHaveAttribute("aria-current", "true");
++  await expect(scroller.getByText("M100", { exact: true })).toBeAttached();
++});
++
++// SLOW(>=2s): open the real menu, save one choice and undo the write with the menu's own digit.
++test("k-snooze-menu: beside the reading pane Home and End highlight without writing, and a digit writes or clears Snooze", async ({
++  page,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
++  const ask = await createAsk(issue.key, { question: "Ship the ledger rollout?" }, asSession());
++  await page.goto(`/?item=${encodeURIComponent(ask.id)}`);
++  const row = inboxRow(page, ask.id);
++  const search = page.getByRole("combobox", { name: "Search snooze times" });
++  const choices = page.getByRole("listbox", { name: /^Snooze .* options$/ });
++  const snoozePath = `/api/v1/me/asks/${ask.id}/snooze`;
++  const writes: string[] = [];
++  page.on("request", (request) => {
++    if (new URL(request.url()).pathname === snoozePath && request.method() !== "GET") {
++      writes.push(request.method());
++    }
++  });
++  await row.focus();
++  await page.keyboard.press("b");
++  await expect(search).toBeFocused();
++  const highlighted = async (name: string) => {
++    const option = choices.getByRole("option", { exact: true, name });
++    await expect(option).toBeVisible();
++    const id = await option.getAttribute("id");
++    expect(id).toBeTruthy();
++    await expect(search).toHaveAttribute("aria-activedescendant", id ?? "");
++  };
++  await highlighted("Later today");
++  await page.keyboard.press("ArrowDown");
++  await highlighted("Tomorrow");
++  await page.keyboard.press("End");
++  await highlighted("Until I clear it");
++  await page.keyboard.press("Home");
++  await highlighted("Later today");
++  expect(writes).toEqual([]);
++  await page.keyboard.press("Escape");
++  await expect(row).toBeFocused();
++  await page.keyboard.press("h");
++  await expect(search).toBeFocused();
++  const saved = page.waitForResponse(
++    (response) => new URL(response.url()).pathname === snoozePath && response.request().method() === "PUT"
++  );
++  await page.keyboard.press("2");
++  expect((await saved).ok()).toBe(true);
++  const snoozed = page.getByRole("button", { name: /^Snoozed \(/ });
++  await expect(snoozed).toBeVisible();
++  if ((await snoozed.getAttribute("aria-expanded")) === "false") await snoozed.click();
++  await row.focus();
++  await page.keyboard.press("b");
++  await expect(search).toBeFocused();
++  await expect(choices.getByRole("option", { exact: true, name: "Un-snooze" })).toBeVisible();
++  const cleared = page.waitForResponse(
++    (response) => new URL(response.url()).pathname === snoozePath && response.request().method() === "DELETE"
++  );
++  await page.keyboard.press("0");
++  expect((await cleared).ok()).toBe(true);
++  expect(writes).toEqual(["PUT", "DELETE"]);
++});
++
++// SLOW(>=2s): write an actual issue priority by digit and verify cancellation from the same row.
++test("k-priority-menu: p priorities start on the current value and a digit saves without answering the ask", async ({
++  page,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ priority: 2, project: "CORE", title: "Ledger rollout" });
++  const ask = await createAsk(issue.key, { question: "Ship the ledger rollout?" }, asSession());
++  await page.goto(`/?item=${encodeURIComponent(ask.id)}`);
++  const row = inboxRow(page, ask.id);
++  const search = page.getByRole("combobox", { name: "Search priorities" });
++  const menu = page.getByRole("listbox", { name: `Priority of ${issue.key} options` });
++  const current = menu.getByRole("option", { exact: true, name: "P2" });
++  await row.focus();
++  await page.keyboard.press("p");
++  await expect(search).toBeFocused();
++  await expect(current).toHaveAttribute("aria-selected", "true");
++  const active = await current.getAttribute("id");
++  expect(active).toBeTruthy();
++  await expect(search).toHaveAttribute("aria-activedescendant", active ?? "");
++  await page.keyboard.press("Tab");
++  await expect(menu).toHaveCount(0);
++  await expect(row).toBeFocused();
++  await page.keyboard.press("p");
++  await expect(search).toBeFocused();
++  const saved = page.waitForResponse(
++    (response) =>
++      new URL(response.url()).pathname === `/api/v1/issues/${issue.key}` &&
++      response.request().method() === "PATCH"
++  );
++  await page.keyboard.press("0");
++  const response = await saved;
++  expect(response.ok()).toBe(true);
++  expect(response.request().postDataJSON()).toMatchObject({ priority: 0 });
++  await expect(menu).toHaveCount(0);
++  await expect(row).toBeVisible();
++});
++
++// SLOW(>=2s): open a short row into the served question and verify native typing.
++test("k-answer-box: Enter on a short Inbox row puts the caret in the answer box", async ({ page }) => {
++  await page.setViewportSize({ width: 1024, height: 768 });
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
++  const ask = await createAsk(
++    issue.key,
++    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the ledger rollout?" },
++    asSession()
++  );
++  await page.goto("/");
++  const row = inboxRow(page, ask.id);
++  await row.focus();
++  await expect(row).toBeFocused();
++  await page.keyboard.press("Enter");
++  const view = readingView(page);
++  await expect(view).toHaveAttribute("data-inbox-reading-row", ask.id);
++  const answer = view.locator("[data-ask-answer]");
++  await expect(answer).toBeFocused();
++  await page.keyboard.type("The ledger is ready.");
++  await expect(answer).toHaveValue("The ledger is ready.");
++});
++
++// SLOW(>=2s): seed a reply thread and exercise the native held key across the focus change.
++test("k-answer-box: beside the reading pane an r held down on a reply thread's row puts the caret in its reply box, and its repeats type nothing there @firefox", async ({
++  page,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
++  const thread = await seedCommentThread(issue.key, "Check the ledger?", "The ledger is ready.");
++  await page.goto(`/?item=${encodeURIComponent(replyRowId(thread))}`);
++  const row = inboxRow(page, replyRowId(thread));
++  await row.focus();
++  await expect(row).toBeFocused();
++  const reply = paneScroller(page).getByRole("textbox", { name: "Reply", exact: true });
++  await page.keyboard.down("r");
++  try {
++    await expect(reply).toBeFocused();
++    for (let repeat = 0; repeat < 4; repeat++) await page.keyboard.down("r");
++    await expect(reply).toHaveValue("");
++  } finally {
++    await page.keyboard.up("r");
++  }
++  await page.keyboard.press("r");
++  await expect(reply).toHaveValue("r");
++});
++
++// SLOW(>=2s): page through a real Hand on list and check the issue write.
++test("k-choice-writes-on-enter: Hand on navigation writes nothing before Enter", async ({ page }) => {
++  await page.setViewportSize({ width: 1024, height: 768 });
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
++  const ask = await createAsk(issue.key, { question: "Ship the ledger rollout?" }, asSession());
++  await page.goto(`/?item=${encodeURIComponent(ask.id)}`);
++  const more = readingView(page).getByRole("button", { name: "More actions", exact: true });
++  const dialog = page.getByRole("dialog", { name: "Hand this question to", exact: true });
++  const search = dialog.getByRole("combobox");
++  const options = dialog.getByRole("option");
++  const writePath = `/api/v1/asks/${ask.id}/asked-of`;
++  const writes: unknown[] = [];
++  page.on("request", (request) => {
++    if (request.method() === "PUT" && new URL(request.url()).pathname === writePath) {
++      writes.push(request.postDataJSON());
++    }
++  });
++  const open = async () => {
++    await more.click();
++    await page.getByRole("menuitem", { name: "Hand this question to…" }).click();
++    await expect(search).toBeFocused();
++    await expect(options.filter({ hasText: "bob" })).toBeVisible();
++  };
++  const active = async (option: Locator) => {
++    const id = await option.getAttribute("id");
++    expect(id).toBeTruthy();
++    await expect(search).toHaveAttribute("aria-activedescendant", id ?? "");
++  };
++  await open();
++  await page.keyboard.press("End");
++  await active(options.last());
++  await page.keyboard.press("Home");
++  await active(options.first());
++  await page.keyboard.press("PageDown");
++  await active(options.last());
++  await page.keyboard.press("PageUp");
++  await active(options.first());
++  await page.keyboard.type("bob");
++  await active(options.filter({ hasText: "bob" }));
++  expect(writes).toEqual([]);
++  await page.keyboard.press("Escape");
++  await expect(dialog).toHaveCount(0);
++  expect(writes).toEqual([]);
++  await open();
++  await page.keyboard.press("Tab");
++  await expect(dialog).toHaveCount(0);
++  expect(writes).toEqual([]);
++  await open();
++  await page.keyboard.type("bob");
++  const handed = page.waitForResponse((response) =>
++    new URL(response.url()).pathname === writePath && response.request().method() === "PUT"
++  );
++  await page.keyboard.press("Enter");
++  expect((await handed).ok()).toBe(true);
++  expect(writes).toEqual([{ asked_of: "bob" }]);
++});
++
++for (const { digit, options } of [{ digit: "4", options: 3 }, { digit: "0", options: 9 }]) {
++  // SLOW(>=2s): press the digit in the real short-row view and type into the answer.
++  test(`k-other-key: ${digit} picks Other for a question with ${options} choices`, async ({ page }) => {
++    await page.setViewportSize({ width: 1024, height: 768 });
++    await createProject({ key: "CORE", name: "Core" });
++    const choices = Array.from({ length: options }, (_, index) => `Window ${index + 1}`);
++    const issue = await createIssue({
++      project: "CORE",
++      spec: decisionBlock("ledger-window", "Which rollout window?", choices).join("\n"),
++      title: "Ledger rollout",
++    });
++    const ask = await indexedBlockAsk(issue.key, "ledger-window");
++    expect(ask.options).toHaveLength(options);
++    await page.goto("/");
++    await inboxRow(page, ask.id).focus();
++    await page.keyboard.press(digit);
++    const view = readingView(page);
++    await expect(view).toHaveAttribute("data-inbox-reading-row", ask.id);
++    const other = view.getByRole("radio", { exact: true, name: "Other" });
++    await expect(other).toBeChecked();
++    const marker = other.locator("..").locator("kbd");
++    await expect(marker).toBeVisible();
++    await expect(marker).toHaveText(digit);
++    const answer = view.locator("[data-ask-answer]");
++    await expect(answer).toBeFocused();
++    await page.keyboard.type("A later window");
++    await expect(answer).toHaveValue("A later window");
++  });
++}
++
++// SLOW(>=2s): compare actual rendered choice text and background in two schemes.
++test("k-menu-contrast: each visible Snooze and priority choice reads at 4.5:1 or more in both themes", async ({ page }) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ priority: 2, project: "CORE", title: "Ledger rollout" });
++  const ask = await createAsk(issue.key, { question: "Ship the ledger rollout?" }, asSession());
++  for (const colorScheme of ["light", "dark"] as const) {
++    await page.emulateMedia({ colorScheme });
++    await page.goto(`/?item=${encodeURIComponent(ask.id)}`);
++    const row = inboxRow(page, ask.id);
++    for (const [key, count] of [["b", 4], ["p", 5]] as const) {
++      await row.focus();
++      await page.keyboard.press(key);
++      const options = page.getByRole("listbox").getByRole("option");
++      await expect(options).toHaveCount(count);
++      const results = await options.evaluateAll((nodes) => {
++        const canvas = document.createElement("canvas");
++        canvas.width = canvas.height = 1;
++        const context = canvas.getContext("2d");
++        if (context === null) throw new Error("A 2D canvas is required to resolve CSS colors");
++        const channels = (css: string) => {
++          context.clearRect(0, 0, 1, 1);
++          context.fillStyle = css;
++          context.fillRect(0, 0, 1, 1);
++          return context.getImageData(0, 0, 1, 1).data;
++        };
++        const luminance = (rgba: Uint8ClampedArray) =>
++          [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
++            const value = (rgba[index] ?? 0) / 255;
++            return sum + weight * (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
++          }, 0);
++        return nodes.map((node) => {
++          const foreground = luminance(channels(getComputedStyle(node).color));
++          const ancestors: Element[] = [];
++          for (let parent: Element | null = node; parent; parent = parent.parentElement) ancestors.unshift(parent);
++          context.clearRect(0, 0, 1, 1);
++          for (const parent of ancestors) {
++            context.fillStyle = getComputedStyle(parent).backgroundColor;
++            context.fillRect(0, 0, 1, 1);
++          }
++          const backing = context.getImageData(0, 0, 1, 1).data;
++          if (backing[3] !== 255) throw new Error(`No opaque background for ${node.textContent}`);
++          const background = luminance(backing);
++          return { name: node.textContent, ratio: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05) };
++        });
++      });
++      for (const { name, ratio } of results) {
++        expect.soft(ratio, `${colorScheme} ${key} option ${name}`).toBeGreaterThanOrEqual(4.5);
++      }
++      await page.keyboard.press("Escape");
++      await expect(row).toBeFocused();
++    }
++  }
++});
++
++// SLOW(>=2s): exercise both choice menus with native touch on a real Inbox question.
++test("k-phone: a tap opens the Snooze and the priority menus, whose choices take a tap and write only when tapped @phone @phone-only", async ({
++  page,
++}) => {
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ priority: 2, project: "CORE", title: "Ledger rollout" });
++  const ask = await createAsk(issue.key, { question: "Ship the ledger rollout?" }, asSession());
++  await page.goto(`/?item=${encodeURIComponent(ask.id)}`);
++  const view = readingView(page);
++  await expect(view).toHaveAttribute("data-inbox-reading-row", ask.id);
++  expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
++  const more = view.getByRole("button", { exact: true, name: "More" });
++  const priority = view.locator("[data-inbox-more-menu] [data-issue-priority]");
++  const snooze = page.getByRole("button", { name: /^Snooze / });
++  const choiceList = page.getByRole("listbox");
++  const writes: string[] = [];
++  const priorityPath = `/api/v1/issues/${issue.key}`;
++  const snoozePath = `/api/v1/me/asks/${ask.id}/snooze`;
++  page.on("request", (request) => {
++    const path = new URL(request.url()).pathname;
++    if (request.method() !== "GET" && (path === priorityPath || path === snoozePath)) writes.push(path);
++  });
++  const openFromMore = async (trigger: Locator, searchName: string, count: number) => {
++    if ((await more.getAttribute("aria-expanded")) !== "true") await more.tap();
++    await trigger.tap();
++    const options = choiceList.getByRole("option");
++    await expect(options).toHaveCount(count);
++    const search = page.getByRole("combobox", { name: searchName });
++    await expect(search).toBeVisible();
++    await expect(search).not.toBeFocused();
++    for (const option of await options.all()) {
++      expect((await option.boundingBox())?.height).toBeGreaterThanOrEqual(44);
++    }
++    return search;
++  };
++  await openFromMore(snooze, "Search snooze times", 4);
++  await view.locator("[data-inbox-reading-bar]").getByRole("button", { exact: true, name: "More" }).tap();
++  await expect(choiceList).toHaveCount(0);
++  expect(writes).toEqual([]);
++  await openFromMore(priority, "Search priorities", 5);
++  const prioritized = page.waitForResponse((response) =>
++    new URL(response.url()).pathname === priorityPath && response.request().method() === "PATCH"
++  );
++  await choiceList.getByRole("option", { exact: true, name: "P1" }).tap();
++  const priorityResponse = await prioritized;
++  expect(priorityResponse.ok()).toBe(true);
++  expect(priorityResponse.request().postDataJSON()).toMatchObject({ priority: 1 });
++  await expect(choiceList).toHaveCount(0);
++  const search = await openFromMore(snooze, "Search snooze times", 4);
++  await search.tap();
++  await expect(search).toBeFocused();
++  const snoozed = page.waitForResponse((response) =>
++    new URL(response.url()).pathname === snoozePath && response.request().method() === "PUT"
++  );
++  await choiceList.getByRole("option", { exact: true, name: "Tomorrow" }).tap();
++  expect((await snoozed).ok()).toBe(true);
++  await expect(choiceList).toHaveCount(0);
++  expect(writes).toEqual([priorityPath, snoozePath]);
++});
++
++// SLOW(>=2s): observe the byte-for-byte reference each real thread turn copies.
++test("k-threads: each visible comment and issue message in the Inbox has a Copy reference that Tab reaches", async ({
++  context,
++  page,
++}) => {
++  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
++  const comment = await createComment(issue.key, { body: "Comment on the ledger." });
++  const commentReply = await createComment(
++    issue.key, { body: "Reply to the comment.", reply_to: comment.id }, asSession()
++  );
++  const message = await createMessage(issue.key, { body: "Message on the ledger." });
++  const messageReply = await createMessage(
++    issue.key, { body: "Reply to the message.", in_reply_to: message.id }, asSession()
++  );
++  for (const [kind, head, reply] of [
++    ["comment", comment, commentReply],
++    ["message", message, messageReply],
++  ] as const) {
++    for (const host of ["split", "compact", "drawer"] as const) {
++      await page.setViewportSize({ width: host === "compact" ? 1024 : 1440, height: 900 });
++      await page.goto(host === "drawer" ? "/agents" : "/");
++      if (host === "drawer") await pressOnceTheShellListens(page, "i");
++      const row = inboxRow(page, replyRowId(head.id));
++      await expect(row).toBeVisible();
++      if (host !== "drawer") await selectRow(page, replyRowId(head.id));
++      const scope = host === "drawer" ? row : paneScroller(page);
++      for (const turn of [head, reply]) {
++        const copy = scope.locator(`[data-inbox-thread-turn="${turn.id}"]`).getByRole("button", {
++          exact: true, name: "Copy reference",
++        });
++        await tabTo(page, copy, `${host} ${kind} turn ${turn.id}`, 96);
++        await page.evaluate(() => navigator.clipboard.writeText("clipboard control"));
++        await page.keyboard.press("Enter");
++        await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
++          `dispatch://${issue.key}/${kind}/${turn.id}`
++        );
++      }
++    }
++  }
++});
++
++// SLOW(>=2s): reopen an actual answered card and compare its two navigation paths.
++test("k-open-new-tab: Shift+O on an answered row opens the same address as o", async ({ context, page }) => {
++  await page.setViewportSize({ width: 1024, height: 768 });
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
++  const ask = await createAsk(
++    issue.key, { options: [{ label: "Ship" }], question: "Ship the ledger rollout?" }, asSession()
++  );
++  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
++  await page.goto("/?show=done");
++  const row = page.locator("[data-inbox-row]").filter({ hasText: "Ledger rollout" });
++  await expect(row).toHaveCount(1);
++  const from = page.url();
++  await row.focus();
++  const opened = context.waitForEvent("page");
++  await page.keyboard.press("Shift+O");
++  const tab = await opened;
++  try {
++    await expect(tab).toHaveURL(new RegExp(`/issues/${issue.key}`));
++    await expect(page).toHaveURL(from);
++    await row.focus();
++    await page.keyboard.press("o");
++    await expect(page).toHaveURL(tab.url());
++  } finally {
++    await tab.close();
++  }
++});
+diff --git a/packages/dispatch/web/src/components/DisplayMenu.tsx b/packages/dispatch/web/src/components/DisplayMenu.tsx
+index c9736c8448d8e5c9be1633ccab6faffdbb13ac0b..c40f5ff4183854a4258408782f3f6f106001b860 100644
+--- a/packages/dispatch/web/src/components/DisplayMenu.tsx
++++ b/packages/dispatch/web/src/components/DisplayMenu.tsx
+@@ -33,6 +33,7 @@ export interface DisplayMenuProps {
+   readonly open: boolean;
+   readonly openOnArrow?: boolean;
+   readonly optionClassName?: string;
++  readonly panelId?: string;
+   readonly returnFocusRef?: PanelTriggerProps["returnFocusRef"];
+   readonly role?: "menuitem";
+   readonly sections: readonly DisplayMenuSection[];
+@@ -120,6 +121,7 @@ export function DisplayMenu({
+   open,
+   openOnArrow,
+   optionClassName = "min-h-11",
++  panelId,
+   returnFocusRef,
+   role,
+   sections,
+@@ -141,6 +143,7 @@ export function DisplayMenu({
+       onOpenChange={onOpenChange}
+       open={open}
+       openOnArrow={openOnArrow}
++      panelId={panelId}
+       panelLabel={label}
+       pressClosesToTrigger={closeOnChoice}
+       returnFocusRef={returnFocusRef}
+diff --git a/packages/dispatch/web/src/components/MultiSelect.tsx b/packages/dispatch/web/src/components/MultiSelect.tsx
+index 8f44a7ba2751fb49a5ac82247495889ae8a41492..d1036d1f95dc279352538c0794f7519d372e01cc 100644
+--- a/packages/dispatch/web/src/components/MultiSelect.tsx
++++ b/packages/dispatch/web/src/components/MultiSelect.tsx
+@@ -9,6 +9,7 @@ import {
+   useState,
+ } from "react";
+ 
++import { appKeymap } from "../features/shell/keymap";
+ import { inputMethodKey } from "../hooks/inputMethodKey";
+ import {
+   cardHoverBorder,
+@@ -134,8 +135,42 @@ interface MultipleProps extends SharedProps {
+   readonly selected: readonly string[];
+ }
+ 
++export interface ListMenu {
++  readonly keys: Readonly<Partial<Record<string, string>>>;
++  readonly opensOn: "first" | "current";
++}
++
++const menuOrigins = new WeakMap<HTMLElement, RefObject<HTMLElement | null>>();
++
++export function openListMenu(trigger: HTMLElement, origin: RefObject<HTMLElement | null>): void {
++  menuOrigins.set(trigger, origin);
++  try {
++    trigger.click();
++  } finally {
++    menuOrigins.delete(trigger);
++  }
++}
++
++export function choiceStep(key: string, active: number, length: number): number | undefined {
++  if (length === 0) return undefined;
++  switch (key) {
++    case "Home":
++      return 0;
++    case "End":
++      return length - 1;
++    case "PageDown":
++      return Math.min(active + 10, length - 1);
++    case "PageUp":
++      return Math.max(active - 10, 0);
++    default:
++      return undefined;
++  }
++}
++
+ interface SingleProps extends SharedProps {
+   readonly mode: "single";
++  readonly choiceKeys?: boolean;
++  readonly menu?: ListMenu;
+   readonly onCreate?: (value: string) => boolean;
+   readonly onPick: (value: string) => void;
+   readonly value?: string;
+@@ -198,6 +233,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+   const [activeValue, setActiveValue] = useState<string | null | undefined>(undefined);
+   const triggerRef = useRef<HTMLButtonElement>(null);
+   const inputRef = useRef<HTMLInputElement>(null);
++  const openOrigin = useRef<RefObject<HTMLElement | null> | undefined>(undefined);
++  const pointerOpened = useRef(false);
++  const startsWith = useRef<string | undefined>(undefined);
++  const menu = props.mode === "single" ? props.menu : undefined;
++  const choiceKeys = props.mode === "single" && props.choiceKeys === true;
++  const returnFocus = props.returnFocusRef ?? openOrigin.current;
+   const wasOpen = useRef(false);
+   const opensOn = useRef<string | undefined>(undefined);
+   const opensWith = useRef("");
+@@ -235,13 +276,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+ 
+   const isPicked = (value: string) => selected.some((current) => fold(current) === fold(value));
+   opensOn.current =
+-    open && props.mode === "single" ? (options.find(isPicked) ?? props.value) : undefined;
++    open && props.mode === "single" && menu?.opensOn !== "first"
++      ? (options.find(isPicked) ?? props.value)
++      : undefined;
+   const choose = (value: string, pointer: boolean) => {
+     setActiveValue(value);
+     if (props.mode === "single") {
++      if (menu !== undefined) returnPanelFocus(returnFocus, triggerRef);
+       onOpenChange(false, "pick");
+       const trigger = triggerRef.current;
+-      trigger?.focus();
++      if (menu === undefined) trigger?.focus();
+       if (trigger !== null) armPickFrom(trigger);
+       props.onPick(value);
+       return;
+@@ -272,7 +316,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+       awaiting.current = null;
+       return;
+     }
+-    const value = opensOn.current;
++    const initial = opensOn.current;
++    const step = startsWith.current;
++    const index = initial === undefined ? -1 : options.indexOf(initial);
++    const value =
++      step === undefined ? initial : options[choiceStep(step, index, options.length) ?? -1];
++    startsWith.current = undefined;
+     setQuery(opensWith.current);
+     setActiveValue(value);
+     opening.current =
+@@ -280,6 +329,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+     opensWith.current = "";
+   }, [open]);
+   useEffect(() => {
++    if (!open) openOrigin.current = undefined;
+     if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus();
+     wasOpen.current = open;
+   }, [open]);
+@@ -288,8 +338,20 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+     if (open || disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
+     const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
+     const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
+-    if (!arrow && !typed) return;
++    const step =
++      choiceKeys &&
++      !event.altKey &&
++      !event.shiftKey &&
++      choiceStep(event.key, -1, options.length) !== undefined;
++    if (!arrow && !typed && !step) return;
++    if (
++      typed &&
++      (menu !== undefined || event.shiftKey) &&
++      appKeymap.effectOf(event.nativeEvent) !== undefined
++    ) return;
+     event.preventDefault();
++    if (step) startsWith.current = event.key;
++    pointerOpened.current = false;
+     if (typed) {
+       opensWith.current = event.key;
+       onQueryChange?.(event.key);
+@@ -414,6 +476,26 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+ 
+   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+     if (inputMethodKey(event)) return;
++    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
++    if (menu !== undefined && plain && /^[0-9]$/.test(event.key)) {
++      event.preventDefault();
++      if (event.repeat || ariaDisabled || disabled) return;
++      const option = menu.keys[event.key];
++      if (option !== undefined && options.includes(option)) {
++        appKeymap.suppressRepeatsFor(event.nativeEvent);
++        choose(option, false);
++      }
++      return;
++    }
++    if (plain && (choiceKeys || menu !== undefined)) {
++      const active = activeRow === undefined ? -1 : rows.indexOf(activeRow);
++      const index = choiceStep(event.key, active, rows.length);
++      if (index !== undefined) {
++        event.preventDefault();
++        markActive(rows[index]);
++        return;
++      }
++    }
+     if (event.key === "ArrowDown" && rows.length > 0) {
+       event.preventDefault();
+       const index = activeRow === undefined ? -1 : rows.indexOf(activeRow);
+@@ -437,7 +519,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+     }
+     if (event.key === "Tab") {
+       event.preventDefault();
+-      returnPanelFocus(props.returnFocusRef);
++      returnPanelFocus(returnFocus);
+       onOpenChange(false, "tab");
+     }
+   };
+@@ -503,9 +585,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+         {...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {})}
+         {...marks?.trigger}
+         disabled={disabled}
+-        onClick={() => {
+-          if (open) onOpenChange(false, "trigger");
+-          else onOpenChange(true);
++        onClick={(event) => {
++          if (open) {
++            if (menu !== undefined) returnPanelFocus(returnFocus, triggerRef);
++            onOpenChange(false, "trigger");
++          } else if (!ariaDisabled) {
++            openOrigin.current = menuOrigins.get(event.currentTarget);
++            pointerOpened.current = event.detail > 0;
++            onOpenChange(true);
++          }
+         }}
+         onFocus={(event) => {
+           if (!wasOpen.current) onTriggerFocus?.(event.relatedTarget);
+@@ -540,12 +628,18 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+         <AnchoredPanel
+           anchorRef={triggerRef}
+           className={`max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
+-          focusOnOpen={focusOnOpen}
++          focusOnOpen={
++            focusOnOpen &&
++            !(menu !== undefined && pointerOpened.current && window.matchMedia("(pointer: coarse)").matches)
++          }
+           id={panelId}
+-          onDismiss={(how) => onOpenChange(false, how)}
++          onDismiss={(how) => {
++            if (how === "press" && menu !== undefined) returnPanelFocus(returnFocus, triggerRef);
++            onOpenChange(false, how);
++          }}
+           onScrollEnd={props.onScrollEnd}
+           overflowAnchor={single ? undefined : "none"}
+-          returnFocusRef={props.returnFocusRef}
++          returnFocusRef={returnFocus}
+         >
+           <div
+             className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
+@@ -615,6 +709,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+                   type="button"
+                 >
+                   {rowWords(isSelected, label)}
++                  {menu === undefined
++                    ? null
++                    : Object.entries(menu.keys).map(([digit, value]) =>
++                        value === option ? (
++                          <kbd aria-hidden="true" key={digit}>
++                            {digit}
++                          </kbd>
++                        ) : null
++                      )}
+                   {detail === undefined ? null : (
+                     <span
+                       className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}
+@@ -649,6 +752,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+               </button>
+             )}
+           </div>
++          {menu === undefined ? null : (
++            <div className={`sticky bottom-0 border-t p-2 text-xs ${tooltips ? card : ON_PAGE.panel}`}>
++              <kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd> <kbd>Enter</kbd>{" "}
++              <kbd>Esc</kbd> <kbd>Tab</kbd>
++            </div>
++          )}
+           {props.afterOptions}
+           {error === null ? null : (
+             <p
+diff --git a/packages/dispatch/web/src/components/PanelTrigger.tsx b/packages/dispatch/web/src/components/PanelTrigger.tsx
+index 3c8c859b094a1cc1880dceeba7e45105265bdfef..0354fbc31d2bd4fde0b05aa22d20db33ea8f7dd9 100644
+--- a/packages/dispatch/web/src/components/PanelTrigger.tsx
++++ b/packages/dispatch/web/src/components/PanelTrigger.tsx
+@@ -31,6 +31,7 @@ export interface PanelTriggerProps {
+   readonly open: boolean;
+   readonly openOnArrow?: boolean;
+   readonly panelClassName?: string;
++  readonly panelId?: string;
+   readonly panelLabel?: string;
+   readonly pressClosesToTrigger?: boolean;
+   readonly returnFocusRef?: RefObject<HTMLElement | null>;
+@@ -57,6 +58,7 @@ export function PanelTrigger({
+   open,
+   openOnArrow = false,
+   panelClassName,
++  panelId,
+   panelLabel,
+   pressClosesToTrigger = false,
+   returnFocusRef,
+@@ -122,6 +124,7 @@ export function PanelTrigger({
+   return (
+     <>
+       <button
++        aria-controls={open ? panelId : undefined}
+         aria-describedby={describedBy}
+         aria-disabled={press["aria-disabled"]}
+         aria-expanded={open}
+@@ -159,6 +162,7 @@ export function PanelTrigger({
+             `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`
+           }
+           focusOnOpen={focusOnOpen}
++          id={panelId}
+           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
+           onDismiss={() => onOpenChange(false)}
+           returnFocusRef={returnFocusRef}
+diff --git a/packages/dispatch/web/src/components/PeoplePicker.tsx b/packages/dispatch/web/src/components/PeoplePicker.tsx
+index 6574ac0080af53e336b103b65211aa94c061b006..50f87789165fc64cb0b2091f9319d53a5bc8a8e7 100644
+--- a/packages/dispatch/web/src/components/PeoplePicker.tsx
++++ b/packages/dispatch/web/src/components/PeoplePicker.tsx
+@@ -1,14 +1,17 @@
+ import { useQuery } from "@tanstack/react-query";
+-import { type ReactNode, type RefObject, useRef, useState } from "react";
++import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
+ 
+ import { usersQuery } from "../api/queries";
++import { inputMethodKey } from "../hooks/inputMethodKey";
+ import {
+   focusBorder,
+   menuItemActiveBg,
+   pageFailedText,
+   pageHairBorder,
++  pageMarkBg,
+   pagePaperBg,
+   pageRowHoverBg,
++  selectedCardBg,
+ } from "../theme/classes";
+ import {
+   borderDefault,
+@@ -24,6 +27,7 @@ import {
+ } from "../theme/shell-classes";
+ import { AnchoredPanel } from "./AnchoredPanel";
+ import { CONTROL } from "./control-names";
++import { choiceStep } from "./MultiSelect";
+ import { armHeldControl, pressIsArmedOwn } from "./focus-place";
+ import { useTooltips } from "./tooltips";
+ 
+@@ -55,6 +59,9 @@ export function PeoplePicker({
+   const tooltips = useTooltips();
+   const people = useQuery(usersQuery());
+   const [filter, setFilter] = useState("");
++  const [highlighted, setHighlighted] = useState<string>();
++  const listId = useId();
++  const optionId = (login: string) => `${listId}-${encodeURIComponent(login)}`;
+   const logins = (people.data ?? []).map((user) => user.login);
+   const ordered = [
+     ...(assignee === null ? [] : [assignee]),
+@@ -62,6 +69,13 @@ export function PeoplePicker({
+   ];
+   const needle = filter.trim().toLowerCase();
+   const shown = needle === "" ? ordered : ordered.filter((login) => login.includes(needle));
++  const current = shown.includes(highlighted ?? "") ? highlighted : shown[0];
++  useLayoutEffect(() => {
++    if (current === undefined) return;
++    document.getElementById(`${listId}-${encodeURIComponent(current)}`)?.scrollIntoView({
++      block: "nearest",
++    });
++  }, [current, listId]);
+   const opener = useRef(
+     document.activeElement instanceof HTMLElement ? document.activeElement : null
+   );
+@@ -86,17 +100,39 @@ export function PeoplePicker({
+       role="dialog"
+     >
+       <input
++        aria-activedescendant={current === undefined ? undefined : optionId(current)}
++        aria-controls={listId}
++        aria-expanded="true"
+         aria-label={label}
+         data-control={CONTROL.peoplePicker}
+         className={`mb-1 block min-h-9 w-full rounded-md border px-2.5 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.field}`}
+-        onChange={(event) => setFilter(event.target.value)}
++        onChange={(event) => {
++          setFilter(event.target.value);
++          setHighlighted(undefined);
++        }}
+         onKeyDown={(event) => {
+-          const first = shown[0];
+-          if (event.key !== "Enter" || first === undefined) return;
+-          event.preventDefault();
+-          pick(first, event.currentTarget);
++          if (inputMethodKey(event) || event.altKey || event.ctrlKey || event.metaKey) return;
++          const index = current === undefined ? -1 : shown.indexOf(current);
++          const next =
++            event.key === "ArrowDown" && shown.length > 0
++              ? (index + 1) % shown.length
++              : event.key === "ArrowUp" && shown.length > 0
++                ? (Math.max(0, index) - 1 + shown.length) % shown.length
++                : choiceStep(event.key, index, shown.length);
++          if (next !== undefined) {
++            event.preventDefault();
++            setHighlighted(shown[next]);
++          } else if (event.key === "Enter" && current !== undefined) {
++            event.preventDefault();
++            if (!event.repeat) pick(current, event.currentTarget);
++          } else if (event.key === "Tab") {
++            event.preventDefault();
++            opener.current?.focus();
++            onClose();
++          }
+         }}
+         placeholder={`${label}…`}
++        role="combobox"
+         value={filter}
+       />
+       {people.isPending ? (
+@@ -111,13 +147,17 @@ export function PeoplePicker({
+           Could not load the people list.
+         </p>
+       ) : (
+-        <ul className="max-h-64 overflow-auto">
++        <ul aria-label={`${label} options`} className="max-h-64 overflow-auto" id={listId} role="listbox">
+           {shown.map((login) => (
+-            <li key={login}>
++            <li key={login} role="presentation">
+               <button
+-                className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person}`}
++                aria-selected={login === waitingOn}
++                className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person} ${login === current ? (tooltips ? selectedCardBg : pageMarkBg) : ""}`}
+                 data-ask-hand-on-person={login}
++                id={optionId(login)}
+                 onClick={(event) => pick(login, event.currentTarget)}
++                role="option"
++                tabIndex={-1}
+                 type="button"
+               >
+                 <span
+diff --git a/packages/dispatch/web/src/components/list/priority.tsx b/packages/dispatch/web/src/components/list/priority.tsx
+index 87c22db5d86ffe9d71c3c3d1ff23de9c650061e0..165e11756c9eae0387224f020c5c1335e4674bec 100644
+--- a/packages/dispatch/web/src/components/list/priority.tsx
++++ b/packages/dispatch/web/src/components/list/priority.tsx
+@@ -19,13 +19,17 @@ import { ReferenceLink } from "../../features/refs/ReferenceLink";
+ import { buildDispatchReference } from "../../features/refs/routes";
+ import { badgeLow, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
+ import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+-import { type ListMarks, MultiSelect } from "../MultiSelect";
++import { type ListMarks, type ListMenu, MultiSelect } from "../MultiSelect";
+ import { QueryError } from "../QueryError";
+ import { type PageWords, usePageWords } from "../tooltips";
+ 
+ const UNSET = "";
+ 
+ const PRIORITY_OPTIONS: readonly string[] = [UNSET, "0", "1", "2", "3"];
++const PRIORITY_MENU: ListMenu = {
++  keys: { 0: "0", 1: "1", 2: "2", 3: "3" },
++  opensOn: "current",
++};
+ 
+ const PRIORITY_TRIGGER_ATTRIBUTE = "data-issue-priority";
+ const PRIORITY_MARKS: ListMarks = { trigger: { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } };
+@@ -89,6 +93,7 @@ export function PriorityEditor({
+           emptyMessage="No priority matches that."
+           label={`Priority of ${issueKey}`}
+           marks={PRIORITY_MARKS}
++          menu={PRIORITY_MENU}
+           mode="single"
+           onOpenChange={(next) => setOpen(next && !disabled)}
+           onPick={(picked) => {
+diff --git a/packages/dispatch/web/src/features/ask-body/AskBody.tsx b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+index ef28bb8fbb53f7139740611302fcfdb02b62e729..ec1173b8cb4b82708fb7b957416bcfc8dfca50a2 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskBody.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+@@ -51,10 +51,12 @@ import { MentionField } from "../conversation/MentionField";
+ import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
+ import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
+ import { clarificationFailure } from "../inbox/answer-failure";
++import { focusAnswerField } from "../inbox/answer-place";
+ import type { OwnedAsk } from "../inbox/ask-name";
+ import { originalOption } from "../inbox/ask-rewrite";
+ import { askTurnHolder } from "../inbox/ask-turn";
+ import { useBlockQuestion } from "../inbox/block-question";
++import { OPTION_DIGITS, OptionDigitsContext } from "../inbox/option-digits";
+ import { RewriteBadge } from "../inbox/RewriteBadge";
+ import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
+ import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
+@@ -164,6 +166,8 @@ export function AskBody({
+   rewrite,
+   thread,
+ }: AskBodyProps): ReactNode {
++  const optionDigits = useContext(OptionDigitsContext);
++  const showDigits = optionDigits === "focused-row" || optionDigits?.selected === ask.id;
+   const {
+     answerFailure,
+     answerFieldRef,
+@@ -214,6 +218,12 @@ export function AskBody({
+     upload,
+     words,
+   } = form;
++  const focusOtherOnPick = useRef(false);
++  useLayoutEffect(() => {
++    if (!focusOtherOnPick.current) return;
++    focusOtherOnPick.current = false;
++    if (otherSelected) focusAnswerField(answerFieldRef.current?.textarea());
++  });
+   const inBlock = frame === "block";
+   const retriedNote = useRef<typeof mutation.kept>(undefined);
+   useLayoutEffect(() => {
+@@ -615,7 +625,7 @@ export function AskBody({
+           <legend className="sr-only" {...marks?.pageChrome}>
+             {ASK_FORM_WORDS.options}
+           </legend>
+-          {(displayedAsk.options ?? []).map((option) => (
++          {(displayedAsk.options ?? []).map((option, index) => (
+             <AskChoiceRow
+               approvalAction={
+                 isApproval
+@@ -627,6 +637,8 @@ export function AskBody({
+                   : undefined
+               }
+               checked={selected.includes(option.label)}
++              digit={showDigits ? OPTION_DIGITS[index] : undefined}
++              digitOnFocus={optionDigits === "focused-row"}
+               held={refusing}
+               hotkey
+               key={option.label}
+@@ -645,10 +657,17 @@ export function AskBody({
+           {isApproval ? null : (
+             <AskChoiceRow
+               checked={otherSelected}
++              digit={showDigits ? OPTION_DIGITS[displayedAsk.options?.length ?? 0] : undefined}
++              digitOnFocus={optionDigits === "focused-row"}
+               held={refusing}
++              hotkey
+               multiple={displayedAsk.multiple}
+               name={`ask-${displayedAsk.id}`}
+-              onChange={toggleOther}
++              onChange={() => {
++                focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
++                toggleOther();
++              }}
++              onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
+               option={{ label: ASK_FORM_WORDS.other }}
+               palette={palette}
+               renderText={renderText}
+diff --git a/packages/dispatch/web/src/features/ask-body/AskHandOn.tsx b/packages/dispatch/web/src/features/ask-body/AskHandOn.tsx
+index 2cf9ce433a03ff2fb715d3426e054f6f8d44b453..32371528edefdc19144a8b5dd7f71e347324d47e 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskHandOn.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskHandOn.tsx
+@@ -144,6 +144,7 @@ function HandOnControl({
+         <MultiSelect
+           ariaDisabled={held}
+           chevron={false}
++          choiceKeys
+           disabledOption={NOBODY}
+           emptyMessage={people.isPending ? "Loading people…" : "Nobody matches that."}
+           error={people.isError ? "Could not load the people list." : null}
+diff --git a/packages/dispatch/web/src/features/ask-body/AskOptionRow.tsx b/packages/dispatch/web/src/features/ask-body/AskOptionRow.tsx
+index dff4ff693406afe2027b4491a97881aea8abe8b4..b950fa5ca1fe46e4512a56770a63b8c579cd5729 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskOptionRow.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskOptionRow.tsx
+@@ -82,11 +82,14 @@ export function AskChoiceRow({
+   approvalAction,
+   checked,
+   className = "",
++  digit,
++  digitOnFocus,
+   held = false,
+   hotkey = false,
+   multiple,
+   name,
+   onChange,
++  onReselect,
+   option,
+   palette = "main",
+   renderText,
+@@ -95,11 +98,14 @@ export function AskChoiceRow({
+   approvalAction?: "approve" | "request-changes";
+   checked: boolean;
+   className?: string;
++  digit?: string | undefined;
++  digitOnFocus?: boolean;
+   held?: boolean;
+   hotkey?: boolean;
+   multiple: boolean;
+   name: string;
+   onChange: () => void;
++  onReselect?: () => void;
+   option: AskOptionWithTrees;
+   palette?: AskPalette;
+   renderText: AskTextRenderer;
+@@ -115,9 +121,18 @@ export function AskChoiceRow({
+         data-ask-approval={approvalAction}
+         data-ask-option={hotkey ? "" : undefined}
+         name={name}
++        onClick={!held && checked && !multiple ? onReselect : undefined}
+         type={multiple ? "checkbox" : "radio"}
+       />
+       <OptionText option={option} palette={palette} renderText={renderText} source={source} />
++      {digit === undefined ? null : (
++        <kbd
++          aria-hidden="true"
++          className={`ml-auto tabular-nums ${digitOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option]:focus)_&]:visible" : ""}`}
++        >
++          {digit}
++        </kbd>
++      )}
+     </label>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/doc/ApprovalChip.tsx b/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
+index 3ea58b7772a2b7539ce0610c6f9398e6518125c0..fd9d4c39b8877de3f15fa239852511f404d945ba 100644
+--- a/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
++++ b/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
+@@ -58,7 +58,9 @@ import { AgentName } from "../refs/AgentName";
+ import { MarkdownBody } from "../refs/MarkdownBody";
+ import { WHOLE_TEXT } from "../refs/task-comments";
+ import { documentSourceOf } from "../refs/text-references";
++import { ariaKeyshortcuts } from "../shell/keymap";
+ import { focusIsLoose } from "../shell/roving";
++import { KeyHints } from "../shell/ShortcutHelp";
+ import { useDialog } from "../shell/useDialog";
+ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+@@ -386,6 +388,7 @@ export interface ApprovalChipProps {
+   showActions?: boolean;
+   layout?: "contents" | "inline";
+   keepActionsTogether?: boolean;
++  requestChangesKeys?: readonly string[];
+   reviewRequest?: Pick<Ask, "edited_at" | "id">;
+   size?: "compact" | "default";
+   onReviewed?(): void;
+@@ -410,6 +413,7 @@ export function ApprovalChip({
+   onReviewFailed,
+   onReviewSent,
+   onReviewed,
++  requestChangesKeys = [],
+   reviewRequest,
+   size = "default",
+   variant = "list",
+@@ -706,6 +710,7 @@ export function ApprovalChip({
+           )}
+           <button
+             aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
++            aria-keyshortcuts={ariaKeyshortcuts(requestChangesKeys) || undefined}
+             className={
+               size === "compact"
+                 ? pageHeaderControl
+@@ -721,6 +726,11 @@ export function ApprovalChip({
+             type="button"
+           >
+             {requestChangesLabel}
++            {requestChangesKeys.length === 0 ? null : (
++              <span aria-hidden="true" className="ms-1 inline-flex">
++                <KeyHints keys={requestChangesKeys} />
++              </span>
++            )}
+           </button>
+         </ActionsGroup>
+       ) : null}
+diff --git a/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx b/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
+index b497934882c10c5f0193004b85148ed0aaca5325..37e568dd72180075f6c688d4852bda7911986dc5 100644
+--- a/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
++++ b/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
+@@ -27,6 +27,8 @@ import {
+   useRefusalSurface,
+ } from "../doc/form-refusals";
+ import { reviewReadKeys } from "../doc/review-reads";
++import { ariaKeyshortcuts, useActionKeys } from "../shell/keymap";
++import { KeyHints } from "../shell/ShortcutHelp";
+ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+ import { LateStatus } from "../writes/LateStatus";
+ import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
+@@ -177,6 +179,7 @@ export function ApprovalRequestReview({
+   documents: readonly RequestDocument[];
+   onAnswered: (askId: string) => void;
+ }): ReactNode {
++  const approveKeys = useActionKeys("inbox.approve");
+   const queryClient = useQueryClient();
+   const submitGuard = useSubmitGuard();
+   const refusalSurface = useRefusalSurface();
+@@ -270,6 +273,7 @@ export function ApprovalRequestReview({
+       </ul>
+       {awaitsReview(documents) ? (
+         <button
++          aria-keyshortcuts={ariaKeyshortcuts(approveKeys) || undefined}
+           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+           data-approval-request-approve=""
+           ref={approveButton}
+@@ -288,6 +292,11 @@ export function ApprovalRequestReview({
+           type="button"
+         >
+           {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
++          {approveKeys.length === 0 ? null : (
++            <span aria-hidden="true" className="ms-1 inline-flex">
++              <KeyHints keys={approveKeys} />
++            </span>
++          )}
+         </button>
+       ) : null}
+       {approve.late === undefined ? null : (
+diff --git a/packages/dispatch/web/src/features/inbox/AskOwnerLink.tsx b/packages/dispatch/web/src/features/inbox/AskOwnerLink.tsx
+index 42e39091d456d59a1a0212a22dcd3fddd8f427fc..8653fb150702b5834b043e9c03ec7efed960422d 100644
+--- a/packages/dispatch/web/src/features/inbox/AskOwnerLink.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskOwnerLink.tsx
+@@ -51,6 +51,7 @@ export function AskOwnerLink({
+   inboxOwner = false,
+   owner,
+   sizedByKey = false,
++  wrap = false,
+ }: {
+   askId?: string;
+   className?: string;
+@@ -59,6 +60,7 @@ export function AskOwnerLink({
+   inboxOwner?: boolean;
+   owner: OpenAskOwner;
+   sizedByKey?: boolean;
++  wrap?: boolean | undefined;
+ }): ReactNode {
+   const marker = inboxOwner ? "" : undefined;
+   const minWidth = fitStrip ? stripTitleWidth : "min-w-0";
+@@ -88,7 +90,11 @@ export function AskOwnerLink({
+             <span className="shrink-0 font-semibold" {...timing}>
+               {key}
+             </span>
+-            <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
++            {wrap ? (
++              <span className="[overflow-wrap:anywhere]">{title}</span>
++            ) : (
++              <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
++            )}
+           </>
+         )}
+       </Link>
+@@ -102,7 +108,7 @@ export function AskOwnerLink({
+   const label = `${project} · ${name}`;
+   const link = (
+     <Link
+-      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
++      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} ${wrap ? "[overflow-wrap:anywhere]" : "truncate"} text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
+       data-inbox-owner={marker}
+       title={fitStrip ? label : undefined}
+       to={buildProjectPath({
+@@ -114,7 +120,7 @@ export function AskOwnerLink({
+       {...referenceTriggerProps({ kind: "document", project, slug })}
+       {...timing}
+     >
+-      <TruncatedText elementTiming={elementTiming}>{label}</TruncatedText>
++      {wrap ? <span>{label}</span> : <TruncatedText elementTiming={elementTiming}>{label}</TruncatedText>}
+     </Link>
+   );
+   return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
+@@ -126,12 +132,14 @@ export function InboxOwnerLink({
+   fitStrip,
+   rowOwner,
+   sizedByKey = false,
++  wrap,
+ }: {
+   ask: InboxRow;
+   elementTiming?: string | undefined;
+   fitStrip?: boolean;
+   rowOwner: boolean;
+   sizedByKey?: boolean;
++  wrap?: boolean | undefined;
+ }): ReactNode {
+   const key = askIssueKey(ask);
+   const owner: OpenAskOwner | null =
+@@ -167,6 +175,7 @@ export function InboxOwnerLink({
+       inboxOwner={rowOwner}
+       owner={owner}
+       sizedByKey={sizedByKey}
++      wrap={wrap}
+     />
+   );
+ }
+@@ -176,11 +185,13 @@ export function ThreadOwnerLine({
+   elementTiming,
+   sizedByKey = false,
+   thread,
++  wrap,
+ }: {
+   className: string;
+   elementTiming?: string | undefined;
+   sizedByKey?: boolean;
+   thread: MyReplyRow;
++  wrap?: boolean | undefined;
+ }): ReactNode {
+   const row = inboxThreadRow(thread);
+   if (row.kind === "agent") {
+@@ -197,6 +208,7 @@ export function ThreadOwnerLine({
+       elementTiming={elementTiming}
+       owner={owner}
+       sizedByKey={sizedByKey}
++      wrap={wrap}
+     />
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index 3af500807ffd8b2f88a137452de27c7dd58b8fc2..081f45046ffe49126ae219dd29146f08665cf8ec 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -8,6 +8,7 @@ import {
+   type RefObject,
+   useCallback,
+   useEffect,
++  useId,
+   useLayoutEffect,
+   useMemo,
+   useRef,
+@@ -51,7 +52,7 @@ import { ListFrame } from "../../components/list/ListFrame";
+ import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../../components/list/priority";
+ import { UrgencyBadge } from "../../components/list/urgency";
+ import { askUrgency } from "../../components/list/urgency-words";
+-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
++import { type ListMarks, MultiSelect, openListMenu } from "../../components/MultiSelect";
+ import { pillClassName } from "../../components/Pill";
+ import { QueryError } from "../../components/QueryError";
+ import { SearchBox } from "../../components/SearchBox";
+@@ -240,14 +241,16 @@ import {
+   placeAmongRows,
+   useInboxOwnSend,
+ } from "./own-send-landing";
++import { OPTION_DIGITS, OptionDigitsContext } from "./option-digits";
+ import { PaneDivider, usePaneWidth } from "./PaneDivider";
+ import { PhoneInboxBar } from "./PhoneInboxBar";
+ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
++import { PANE_READER_MOVE } from "./pane-placement";
+ import { usePaneSelection } from "./pane-selection";
+ import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
+ import { useFoldedGroups } from "./preferences";
+ import { readInboxApprovalVersion, ReadingPane } from "./ReadingPane";
+-import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
++import { type HeadReviews, HeadReviewsContext, PANE_HEAD_ACTIONS } from "./ReadingPaneHead";
+ import {
+   approvalButtonSelector,
+   type ApprovalKeyAction,
+@@ -1590,9 +1593,20 @@ function InboxBody({
+   const filterPanel = useNestedPanels<InboxFilterPanel>(filterOpen);
+   /** Whether the display menu stands open. */
+   const [viewOpen, setViewOpen] = useState(false);
++  const filterPanelId = useId();
++  const viewPanelId = useId();
+   const filterReturn = useRef<HTMLElement | null>(null);
+   const viewReturn = useRef<HTMLElement | null>(null);
+-  const openToolbarPanel = (origin: RefObject<HTMLElement | null>, open: (next: boolean) => void) => {
++  const openToolbarPanel = (
++    id: string,
++    origin: RefObject<HTMLElement | null>,
++    open: (next: boolean) => void
++  ) => {
++    const panel = document.getElementById(id);
++    if (panel !== null) {
++      firstFocusableIn(panel, () => true)?.focus();
++      return;
++    }
+     const active = document.activeElement;
+     origin.current = active instanceof HTMLElement && active !== document.body ? active : null;
+     open(true);
+@@ -2423,7 +2437,7 @@ function InboxBody({
+    *  draws a Snooze for: one the reader has not snoozed already. */
+   const focusedAskToSnooze = (): boolean => {
+     const row = handRow();
+-    return row?.kind === "ask" && !isSnoozed(row.ask);
++    return row?.kind === "ask";
+   };
+   const focusedAskWithOptions = (): string | undefined => {
+     const row = handRow();
+@@ -2516,6 +2530,23 @@ function InboxBody({
+     return panel !== null && pane.querySelector(`[aria-controls="${CSS.escape(panel.id)}"]`) !== null;
+   }, []);
+   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
++  const scrollsFromList = () =>
++    keysOnShownRow &&
++    paneScroller() !== null &&
++    (focusInList() ||
++      listScroller.current === document.activeElement ||
++      document.activeElement === document.body);
++  const pagesFromList = () =>
++    scrollsFromList() &&
++    document.activeElement?.matches(
++      'button, a[href], summary, input, select, textarea, [role="button"], [role="checkbox"], [role="radio"]'
++    ) !== true;
++  const scrollColumn = (top: (column: HTMLElement) => number) => {
++    const column = paneScroller();
++    if (column === null) return;
++    column.dispatchEvent(new Event(PANE_READER_MOVE));
++    column.scrollTop = top(column);
++  };
+   const listedRow = (id: string | null): HTMLElement | null =>
+     id === null
+       ? null
+@@ -2923,6 +2954,13 @@ function InboxBody({
+   /** The control `selector` names in whichever of the two that is, or null for none: every
+    *  `when` below tests this against `null`, so the accessor never answers `undefined`. */
+   const inHand = (selector: string) => hand()?.querySelector<HTMLElement>(selector) ?? null;
++  const menuKeysApply = () => {
++    const active = document.activeElement;
++    return !isEditableTarget(active) ||
++      active?.matches(`${PRIORITY_TRIGGER_SELECTOR}, ${ROW_SNOOZE_SELECTOR}, ${BULK_PICKER_SELECTOR}`) === true;
++  };
++  const paneHeadAction = (id: (typeof PANE_HEAD_ACTIONS)[number]) =>
++    inHand(`[data-inbox-pane-action="${id}"]`);
+   /** Where a hand-off puts a focus that went with what held it. `undefined` when all four hold:
+    *  the commit draws no column focus stop (`paneScroller` answers null), the focus is lost
+    *  (`focusLost`), the layout is `columns`, and the list holds a row (`presented`); the caller
+@@ -3245,11 +3283,11 @@ function InboxBody({
+     {
+       effect: "moves nothing",
+       id: "option",
+-      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
++      keys: OPTION_DIGITS,
+       label: "Pick an option",
+       run: (event) => {
+         const options = cardHand()?.querySelectorAll<HTMLElement>("[data-ask-option]");
+-        options?.[Number(event.key) - 1]?.click();
++        options?.[OPTION_DIGITS.findIndex((digit) => digit === event.key)]?.click();
+       },
+       when: () => mode !== "list" && cardHand()?.querySelector("[data-ask-option]") != null,
+     },
+@@ -3357,18 +3395,20 @@ function InboxBody({
+     {
+       effect: "moves the reader",
+       id: "filter",
++      inEditable: true,
+       keys: "Shift+F",
+       label: "Open the filter panel",
+-      run: () => openToolbarPanel(filterReturn, setFilterOpen),
+-      when: () => mode !== "reading" && !filterOpen,
++      run: () => openToolbarPanel(filterPanelId, filterReturn, setFilterOpen),
++      when: () => mode !== "reading" && (filterOpen || !isEditableTarget(document.activeElement)),
+     },
+     {
+       effect: "moves the reader",
+       id: "display",
++      inEditable: true,
+       keys: "Shift+V",
+       label: "Open the display menu",
+-      run: () => openToolbarPanel(viewReturn, setViewOpen),
+-      when: () => mode !== "reading" && !viewOpen,
++      run: () => openToolbarPanel(viewPanelId, viewReturn, setViewOpen),
++      when: () => mode !== "reading" && (viewOpen || !isEditableTarget(document.activeElement)),
+     },
+     {
+       actionId: "global.help",
+@@ -3383,21 +3423,26 @@ function InboxBody({
+     {
+       effect: "moves the reader",
+       id: "priority",
++      inEditable: true,
+       keys: "p",
+       label: "Open the priority menu",
+       run: (event) => {
++        const origin = snoozeOrigin();
+         if (mode === "list") {
+-          openFocused({ kind: "priority" }, event);
++          openFocused({ kind: "priority", origin }, event);
+           return;
+         }
+         const picker = inHand(PRIORITY_TRIGGER_SELECTOR);
+-        if (picker !== null) reach(picker, (control) => control.click());
++        if (picker !== null) reach(picker, (control) => openListMenu(control, origin));
+       },
+       when: () => {
+-        if (!outsideAskCard()) return false;
+-        if (mode !== "list") return inHand(PRIORITY_TRIGGER_SELECTOR) !== null;
++        if (!menuKeysApply() || !outsideAskCard()) return false;
+         const row = handRow();
+-        return row?.kind === "ask" && askIssueKey(row.ask) !== null;
++        return (
++          row?.kind === "ask" &&
++          askIssueKey(row.ask) !== null &&
++          (mode === "list" || inHand(PRIORITY_TRIGGER_SELECTOR) !== null)
++        );
+       },
+     },
+     ...(["approve", "request-changes"] as const).map(
+@@ -3442,6 +3487,38 @@ function InboxBody({
+       run: (event) => move(event.key === "ArrowDown" ? 1 : -1, event),
+       when: arrowsMove,
+     },
++    {
++      effect: "moves nothing",
++      id: "scroll-down",
++      keys: "Space",
++      label: "Scroll the open document down",
++      run: () => scrollColumn((column) => column.scrollTop + column.clientHeight * 0.875),
++      when: pagesFromList,
++    },
++    {
++      effect: "moves nothing",
++      id: "scroll-up",
++      keys: "Shift+Space",
++      label: "Scroll the open document up",
++      run: () => scrollColumn((column) => column.scrollTop - column.clientHeight * 0.875),
++      when: pagesFromList,
++    },
++    {
++      effect: "moves nothing",
++      id: "scroll-top",
++      keys: "g g",
++      label: "Scroll the open document to its top",
++      run: () => scrollColumn(() => 0),
++      when: scrollsFromList,
++    },
++    {
++      effect: "moves nothing",
++      id: "scroll-end",
++      keys: "Shift+G",
++      label: "Scroll the open document to its end",
++      run: () => scrollColumn((column) => column.scrollHeight),
++      when: scrollsFromList,
++    },
+     {
+       // Below 1280 px with no row open, the focused row holds no answer box: Enter opens its
+       // reading view, the keyboard's way to the pick a click makes, and the box is there.
+@@ -3449,7 +3526,10 @@ function InboxBody({
+       id: "open-row",
+       keys: "Enter",
+       label: "Open the focused row",
+-      run: (event) => openFocused(undefined, event),
++      run: (event) => {
++        const row = handRow();
++        openFocused(row?.kind === "ask" && row.ask.kind !== "approval" ? { kind: "answer" } : undefined, event);
++      },
+       when: () => mode === "list" && focusedRow() !== null,
+     },
+     {
+@@ -3458,11 +3538,12 @@ function InboxBody({
+       // reader.
+       effect: "moves the reader",
+       id: "open-option",
+-      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+-      label: `Select option 1–9 of the ${acted} ask`,
++      keys: OPTION_DIGITS,
++      label: `Pick an option of the ${acted} ask`,
+       run: (event) => {
+         if (focusedAskWithOptions() !== undefined) {
+-          openFocused({ index: Number(event.key) - 1, kind: "option" }, event);
++          const index = OPTION_DIGITS.findIndex((digit) => digit === event.key);
++          if (index !== -1) openFocused({ index, kind: "option" }, event);
+         }
+       },
+       when: () => mode === "list" && focusedAskWithOptions() !== undefined,
+@@ -3500,11 +3581,18 @@ function InboxBody({
+       label: "Open in a new tab",
+       run: () => {
+         const owner = inHand("[data-inbox-owner]");
++        const row = handRow();
++        if (owner === null && row?.kind === "answered") {
++          window.open(row.answered.entries[0].ref, "_blank", "noopener");
++          return;
++        }
+         if (owner instanceof HTMLAnchorElement) {
+           window.open(owner.href, "_blank", "noopener");
+         }
+       },
+-      when: () => inHand("[data-inbox-owner]") instanceof HTMLAnchorElement,
++      when: () =>
++        inHand("[data-inbox-owner]") instanceof HTMLAnchorElement ||
++        handRow()?.kind === "answered",
+     },
+     {
+       effect: "moves the reader",
+@@ -3547,6 +3635,30 @@ function InboxBody({
+       when: () =>
+         inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
+     },
++    {
++      effect: "moves the reader",
++      id: "skip-to-answer",
++      keys: [],
++      label: "Skip to the answer",
++      run: () => paneHeadAction("skip-to-answer")?.click(),
++      when: () => paneHeadAction("skip-to-answer") !== null,
++    },
++    {
++      effect: "moves the reader",
++      id: "next-change",
++      keys: [],
++      label: "Next change",
++      run: () => paneHeadAction("next-change")?.click(),
++      when: () => paneHeadAction("next-change") !== null,
++    },
++    {
++      effect: "moves the reader",
++      id: "open-at-section",
++      keys: [],
++      label: "Open page at the section",
++      run: () => paneHeadAction("open-at-section")?.click(),
++      when: () => paneHeadAction("open-at-section") !== null,
++    },
+     {
+       // A message to one or more agents, from the page and from the drawer alike. In a text field
+       // the key types the letter, as every single-key binding does. The card in hand keeps its
+@@ -3747,6 +3859,7 @@ function InboxBody({
+     {
+       effect: "moves the reader",
+       id: "snooze",
++      inEditable: true,
+       keys: ["b", "h"],
+       // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
+       label: "Snooze the focused ask, or every selected ask",
+@@ -3788,9 +3901,10 @@ function InboxBody({
+       // Inside the column that rule covers the lone Snooze too, the card there being the
+       // column's own.
+       when: () =>
+-        (selectedAsks.length > 0 && outsideAskCard()) ||
+-        (mode === "list" && focusedAskToSnooze()) ||
+-        (inHand(ROW_SNOOZE_SELECTOR) !== null && (!keysOnShownRow || outsideAskCard())),
++        menuKeysApply() &&
++        ((selectedAsks.length > 0 && outsideAskCard()) ||
++          (mode === "list" && focusedAskToSnooze()) ||
++          (inHand(ROW_SNOOZE_SELECTOR) !== null && (!keysOnShownRow || outsideAskCard()))),
+     },
+     {
+       // Plain keys otherwise belong to the open panel, not the Inbox behind it.
+@@ -4595,6 +4709,7 @@ function InboxBody({
+       setViewOpen(open);
+     },
+     open: viewOpen,
++    panelId: viewPanelId,
+     returnFocusRef: viewReturn,
+     sections: [
+       {
+@@ -4856,6 +4971,7 @@ function InboxBody({
+           setFilterOpen(open);
+         },
+         open: filterOpen,
++        panelId: filterPanelId,
+         returnFocusRef: filterReturn,
+         stacked: true,
+       }}
+@@ -5104,7 +5220,11 @@ function InboxBody({
+     );
+     return (
+       <InboxOwnSendContext value={ownSend.contextFor(subject)}>
+-        <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
++        <InboxItemFocusContext value={true}>
++          <OptionDigitsContext value={mode === "cards" ? "focused-row" : { selected: paneSelection.id }}>
++            {content}
++          </OptionDigitsContext>
++        </InboxItemFocusContext>
+       </InboxOwnSendContext>
+     );
+   };
+diff --git a/packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx b/packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx
+index 973baa3484806ffde86b00838d01018358ee16bb..18e0b002fdc7ce5e2c1c1e5f03a27b64c80bd39a 100644
+--- a/packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx
++++ b/packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx
+@@ -22,6 +22,8 @@ import { CopyRefButton } from "../refs/CopyRefButton";
+ import { buildIssuePath } from "../refs/page-routes";
+ import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+ import { WorkspaceLink } from "../refs/WorkspaceLink";
++import { ariaKeyshortcuts, useActionKeys } from "../shell/keymap";
++import { KeyHints } from "../shell/ShortcutHelp";
+ import {
+   ApprovalRequestReview,
+   requestDocumentsApproved,
+@@ -39,6 +41,19 @@ import { isUnassigned } from "./sections";
+ import { isSnoozed } from "./snooze";
+ import { useControlName } from "./useControlName";
+ 
++const END_PLACE =
++  "ml-auto flex min-h-11 w-full max-w-[28rem] shrink-0 flex-wrap items-start justify-end gap-x-2 gap-y-1";
++
++export const PANE_HEAD_ACTIONS = ["skip-to-answer", "next-change", "open-at-section"] as const;
++
++function HeadKeyHint({ keys }: { keys: readonly string[] }): ReactNode {
++  return keys.length === 0 ? null : (
++    <span aria-hidden="true" className="inline-flex">
++      <KeyHints keys={keys} />
++    </span>
++  );
++}
++
+ function ApprovalLines({
+   gate,
+   review,
+@@ -174,6 +189,13 @@ export function ReadingPaneHead({
+   const assign = useAskAssign(ask.id);
+   const { name, reads } = useControlName(ask, undefined);
+   const slots = useContext(ReadingViewSlotsContext);
++  const openKeys = useActionKeys("inbox.open-at-section");
++  const priorityKeys = useActionKeys("inbox.priority");
++  const snoozeKeys = useActionKeys("inbox.snooze");
++  const copyKeys = useActionKeys("inbox.copy-ref");
++  const skipKeys = useActionKeys("inbox.skip-to-answer");
++  const changeKeys = useActionKeys("inbox.next-change");
++  const requestChangesKeys = useActionKeys("inbox.request-changes");
+   const page = openPagePath(ask, sectionBlockId);
+   const reference = itemRoute("ask", ask, ask.document);
+   const approval = ask.kind === "approval" ? ask.approval : undefined;
+@@ -190,6 +212,7 @@ export function ReadingPaneHead({
+         onReviewFailed={() => reviews?.failed(ask.id)}
+         onReviewSent={() => reviews?.sent(ask.id)}
+         onReviewed={() => onAnswered(ask.id)}
++        requestChangesKeys={requestChangesKeys}
+         reviewRequest={ask}
+         variant="header"
+       />
+@@ -201,17 +224,44 @@ export function ReadingPaneHead({
+       ? lead.id
+       : undefined;
+ 
++  const title = <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner wrap />;
++  const end = approval === undefined ? (
++    <ApprovalLines gate={gate} />
++  ) : (
++    <div className={slots === null ? END_PLACE : "contents"} data-inbox-head-place="">
++      {lead === undefined ? null : (
++        <ApprovalRequestReview
++          artifact={lead}
++          ask={ask}
++          documents={requestDocuments}
++          onAnswered={onAnswered}
++        />
++      )}
++      {reviewDocument === undefined ? leadChip : null}
++      <ApprovalLines gate={gate} review={leadChip} reviewDocument={reviewDocument} />
++      {lead === undefined || !allApproved ? null : <EarlierApproval approval={approval} />}
++    </div>
++  );
++
+   return (
+-    <PaneHead>
+-      {}
+-      <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
++    <PaneHead end={end} title={slots === null ? title : undefined}>
++      {slots === null ? null : title}
+       {page === undefined ? null : (
+-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
++        <Link
++          aria-keyshortcuts={ariaKeyshortcuts(openKeys) || undefined}
++          className={`inline-flex items-center gap-1 text-sm ${linkText} ${linkHoverText}`}
++          data-inbox-pane-action={PANE_HEAD_ACTIONS[2]}
++          to={page}
++        >
+           Open page
++          <HeadKeyHint keys={openKeys} />
+         </Link>
+       )}
+       {ask.issue_key === null ? null : (
+-        <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
++        <span className="inline-flex items-center gap-1">
++          <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
++          <HeadKeyHint keys={priorityKeys} />
++        </span>
+       )}
+       {ask.issue_key !== null &&
+       viewer !== undefined &&
+@@ -220,15 +270,25 @@ export function ReadingPaneHead({
+       ) : null}
+       {}
+       {reads}
+-      <SnoozeControl
+-        askId={ask.id}
+-        label={name}
+-        snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+-      />
+-      {reference === undefined ? null : <CopyRefButton route={reference} />}
++      <span className="inline-flex items-center gap-1">
++        <SnoozeControl
++          askId={ask.id}
++          label={name}
++          snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
++        />
++        <HeadKeyHint keys={snoozeKeys} />
++      </span>
++      {reference === undefined ? null : (
++        <span className="inline-flex items-center gap-1">
++          <CopyRefButton route={reference} />
++          <HeadKeyHint keys={copyKeys} />
++        </span>
++      )}
+       {onSkipToAnswer === undefined ? null : (
+         <button
++          aria-keyshortcuts={ariaKeyshortcuts(skipKeys) || undefined}
+           className={secondaryButtonCompact}
++          data-inbox-pane-action={PANE_HEAD_ACTIONS[0]}
+           onClick={() => {
+             onSkipToAnswer();
+             slots?.closeMenu();
+@@ -236,11 +296,14 @@ export function ReadingPaneHead({
+           type="button"
+         >
+           Skip to the answer
++          <HeadKeyHint keys={skipKeys} />
+         </button>
+       )}
+       {onNextChange === undefined ? null : (
+         <button
++          aria-keyshortcuts={ariaKeyshortcuts(changeKeys) || undefined}
+           className={secondaryButtonCompact}
++          data-inbox-pane-action={PANE_HEAD_ACTIONS[1]}
+           onClick={() => {
+             onNextChange();
+             slots?.closeMenu();
+@@ -248,21 +311,9 @@ export function ReadingPaneHead({
+           type="button"
+         >
+           Next change
++          <HeadKeyHint keys={changeKeys} />
+         </button>
+       )}
+-      {lead === undefined ? null : (
+-        <ApprovalRequestReview
+-          artifact={lead}
+-          ask={ask}
+-          documents={requestDocuments}
+-          onAnswered={onAnswered}
+-        />
+-      )}
+-      {reviewDocument === undefined ? leadChip : null}
+-      <ApprovalLines gate={gate} review={leadChip} reviewDocument={reviewDocument} />
+-      {lead !== undefined && approval !== undefined && allApproved ? (
+-        <EarlierApproval approval={approval} />
+-      ) : null}
+     </PaneHead>
+   );
+ }
+@@ -277,6 +328,16 @@ export function ThreadPaneHead({
+   thread: MyReplyRow;
+ }): ReactNode {
+   const reference = threadReferenceRoute(thread);
++  const slots = useContext(ReadingViewSlotsContext);
++  const dismissKeys = useActionKeys("inbox.dismiss");
++  const title = (
++    <ThreadOwnerLine
++      className={`min-w-0 text-sm font-semibold [overflow-wrap:anywhere] ${textMutedOnCanvas}`}
++      elementTiming="inbox-content"
++      thread={thread}
++      wrap
++    />
++  );
+   const page =
+     questionDocument === undefined
+       ? atBlock(thread.ref, sectionBlockId)
+@@ -284,24 +345,25 @@ export function ThreadPaneHead({
+           issueDocumentPath(questionDocument.issueKey, questionDocument.document),
+           sectionBlockId ?? questionDocument.blockId
+         );
++  const end = (
++    <div className={slots === null ? END_PLACE : "contents"} data-inbox-head-place="">
++      <DismissControl shown thread={thread} />
++      <HeadKeyHint keys={dismissKeys} />
++      <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
++    </div>
++  );
+   return (
+-    <PaneHead key={thread.thread_id}>
+-      {}
+-      <ThreadOwnerLine
+-        className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+-        elementTiming="inbox-content"
+-        thread={thread}
+-      />
++    <PaneHead end={end} key={thread.thread_id} title={slots === null ? title : undefined}>
++      {slots === null ? null : title}
+       <WorkspaceLink
+         className={`text-sm ${linkText} ${linkHoverText}`}
+         data-inbox-owner=""
++        data-inbox-pane-action={PANE_HEAD_ACTIONS[2]}
+         to={page}
+       >
+         Open page
+       </WorkspaceLink>
+       {reference === undefined ? null : <CopyRefButton route={reference} />}
+-      <DismissControl shown thread={thread} />
+-      <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+     </PaneHead>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/inbox/ReadingView.tsx b/packages/dispatch/web/src/features/inbox/ReadingView.tsx
+index f8c0eb6036bd4fab2f17e10e249bd05eaa7dd4dc..095f94be4f9780c37de9a0d21bf1aae2865ba98c 100644
+--- a/packages/dispatch/web/src/features/inbox/ReadingView.tsx
++++ b/packages/dispatch/web/src/features/inbox/ReadingView.tsx
+@@ -6,9 +6,10 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+ import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
+ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
+ import { closestMatching } from "../shell/roving";
++import { openListMenu } from "../../components/MultiSelect";
+ import { ROW_SELECTOR } from "./inbox-row";
+ import { type InboxListRow, rowId } from "./list-row";
+-import { openSnooze, ROW_SNOOZE_SELECTOR, type SnoozeFocus } from "./SnoozeControl";
++import { ROW_SNOOZE_SELECTOR, type SnoozeFocus } from "./SnoozeControl";
+ 
+ export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
+ 
+@@ -39,9 +40,10 @@ export function approvalButtonSelector(action: ApprovalKeyAction): string {
+ }
+ 
+ export type ReadingViewTarget =
++  | { readonly kind: "answer" }
+   | { readonly kind: "copy-ref" }
+   | { readonly kind: "option"; readonly index: number }
+-  | { readonly kind: "priority" }
++  | { readonly kind: "priority"; readonly origin?: SnoozeFocus }
+   | { readonly kind: "reply" }
+   | {
+       readonly kind: ApprovalKeyAction;
+@@ -63,6 +65,10 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
+   switch (target.kind) {
+     case "scroller":
+       return scroller();
++    case "answer": {
++      const field = view.querySelector<HTMLElement>(`[data-ask-card="${CSS.escape(askId)}"] [data-ask-answer]`);
++      return field === null ? null : { focus: field };
++    }
+     case "snooze": {
+       const element = view.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR);
+       return element === null ? null : { press: element };
+@@ -139,8 +145,8 @@ export function useReadingViewLanding({
+       pending.take();
+       if ("press" in landing) {
+         reach(landing.press, (control) => {
+-          if (want.target.kind === "snooze" && want.target.origin !== undefined) {
+-            openSnooze(control, want.target.origin);
++          if ((want.target.kind === "snooze" || want.target.kind === "priority") && want.target.origin !== undefined) {
++            openListMenu(control, want.target.origin);
+           } else {
+             control.click();
+           }
+diff --git a/packages/dispatch/web/src/features/inbox/SnoozeControl.tsx b/packages/dispatch/web/src/features/inbox/SnoozeControl.tsx
+index 9411c9b77f926d3c6656bd5249fe1fe3d5c9f930..772d5e53e9c7c6bc90c85497734c65c980cf6256 100644
+--- a/packages/dispatch/web/src/features/inbox/SnoozeControl.tsx
++++ b/packages/dispatch/web/src/features/inbox/SnoozeControl.tsx
+@@ -1,7 +1,7 @@
+-import { createContext, type ReactNode, type RefObject, useContext, useRef, useState } from "react";
++import { createContext, type ReactNode, type RefObject, useContext, useState } from "react";
+ import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+ import { Timestamp } from "../../components/list/age";
+-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
++import { type ListMarks, type ListMenu, MultiSelect } from "../../components/MultiSelect";
+ import { QueryError } from "../../components/QueryError";
+ import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
+ import { secondaryButtonCompact } from "../../theme/shell-classes";
+@@ -14,18 +14,15 @@ import { useAskSnooze } from "./useAskSnooze";
+ export const BulkSnoozingContext = createContext<ReadonlySet<string>>(new Set());
+ 
+ export type SnoozeFocus = RefObject<HTMLElement | null>;
+-const snoozeOrigins = new WeakMap<HTMLElement, SnoozeFocus>();
+-
+-export function openSnooze(control: HTMLElement, origin: SnoozeFocus): void {
+-  snoozeOrigins.set(control, origin);
+-  try {
+-    control.click();
+-  } finally {
+-    snoozeOrigins.delete(control);
+-  }
+-}
++export { openListMenu as openSnooze } from "../../components/MultiSelect";
+ 
+ const PRESET_IDS: readonly string[] = SNOOZE_PRESETS.map((preset) => preset.id);
++const UNSNOOZE = "unsnooze";
++const SNOOZED_OPTIONS = [...PRESET_IDS, UNSNOOZE];
++const menu: ListMenu = {
++  keys: { ...Object.fromEntries(PRESET_IDS.map((id, index) => [index + 1, id])), 0: UNSNOOZE },
++  opensOn: "first",
++};
+ 
+ const ROW_SNOOZE_ATTRIBUTE = "data-inbox-snooze";
+ const ROW_SNOOZE_MARKS: ListMarks = { trigger: { [ROW_SNOOZE_ATTRIBUTE]: "" } };
+@@ -38,6 +35,7 @@ export function SnoozePick({
+   marks,
+   onPick,
+   onTriggerFocus,
++  onUnsnooze,
+ }: {
+   badge: string;
+   held: boolean;
+@@ -45,39 +43,35 @@ export function SnoozePick({
+   marks: ListMarks;
+   onPick: (until: string) => void;
+   onTriggerFocus?: (from: Element | null) => void;
++  onUnsnooze?: () => void;
+ }): ReactNode {
+   const [open, setOpen] = useState(false);
+-  const returnFocus = useRef<SnoozeFocus | undefined>(undefined);
+   return (
+-    <span
+-      className={badgeSelectWrapper}
+-      onClickCapture={(event) => {
+-        if (open) return;
+-        const trigger = event.target instanceof Element ? event.target.closest("button") : null;
+-        returnFocus.current = trigger === null ? undefined : snoozeOrigins.get(trigger);
+-      }}
+-    >
++    <span className={badgeSelectWrapper}>
+       <MultiSelect
+         ariaDisabled={held}
+         chevron={false}
+         emptyMessage="No snooze time matches that."
+         label={label}
+         marks={marks}
++        menu={menu}
+         mode="single"
+-        onOpenChange={(next) => {
+-          if (!next || held) returnFocus.current = undefined;
+-          setOpen(next && !held);
+-        }}
++        onOpenChange={(next) => setOpen(next && !held)}
+         onPick={(id) => {
+           if (held) return;
++          if (id === UNSNOOZE) {
++            onUnsnooze?.();
++            return;
++          }
+           const preset = SNOOZE_PRESETS.find((option) => option.id === id);
+           if (preset !== undefined) onPick(preset.until(new Date()));
+         }}
+         onTriggerFocus={onTriggerFocus}
+         open={open}
+-        optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
+-        options={PRESET_IDS}
+-        returnFocusRef={returnFocus.current}
++        optionLabel={(id) =>
++          id === UNSNOOZE ? "Un-snooze" : SNOOZE_PRESETS.find((preset) => preset.id === id)?.label
++        }
++        options={onUnsnooze === undefined ? PRESET_IDS : SNOOZED_OPTIONS}
+         searchLabel="Search snooze times"
+         triggerClassName={badgeSelectTrigger}
+       >
+@@ -151,6 +145,14 @@ export function SnoozeControl({
+         >
+           {pendingLabel ?? "Un-snooze"}
+         </button>
++        <SnoozePick
++          badge="Snooze"
++          held={held}
++          label={`Snooze ${label}`}
++          marks={ROW_SNOOZE_MARKS}
++          onPick={(until) => write.submit(until)}
++          onUnsnooze={() => write.submit(null)}
++        />
+         {failure}
+       </>
+     );
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index fcd7dbda30422437a643fab6b6b69880f44e3888..4fba397fc6ae9a05369e63d074d2476ba8467ea6 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -52,11 +52,13 @@ import { placeInView } from "../doc/readers-place";
+ import { useProjectArtifact } from "../document/useProjectArtifact";
+ import { AgentName } from "../refs/AgentName";
+ import { registeredAgent, useAgentStates } from "../refs/agent-registry";
++import { CopyRefButton } from "../refs/CopyRefButton";
+ import { PostBody } from "../refs/PostBody";
+ import { EditedMark } from "../refs/PostMarks";
+ import { buildAgentLivePath } from "../refs/page-routes";
+ import { type PostDeletion, postDeletion } from "../refs/post-marks";
+ import { ReadTogether } from "../refs/reference-reads-together";
++import { itemRoute, type PagedReferenceRoute } from "../refs/routes";
+ import { WHOLE_TEXT } from "../refs/task-comments";
+ import { textSourceOf } from "../refs/text-references";
+ import { WorkspaceLink } from "../refs/WorkspaceLink";
+@@ -116,6 +118,12 @@ const ThreadTurnView = memo(function ThreadTurnView({
+   turn: ThreadTurn;
+   unread: boolean;
+ }): ReactNode {
++  const reference: PagedReferenceRoute | undefined =
++    turn.kind === "comment"
++      ? itemRoute("comment", { id: turn.id, issue_key: turn.issue }, threadOn?.document)
++      : turn.issue === null
++        ? undefined
++        : { id: turn.id, key: turn.issue, kind: "message" };
+   return (
+     <div
+       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+@@ -136,6 +144,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
+             New
+           </span>
+         ) : null}
++        {reference === undefined ? null : <CopyRefButton route={reference} />}
+       </p>
+       <div className={textPrimaryOnSurfaceMuted}>
+         <PostBody
+diff --git a/packages/dispatch/web/src/features/inbox/answer-place.ts b/packages/dispatch/web/src/features/inbox/answer-place.ts
+index 7daab421e68c64fd08f0b8aff7682da1206057b2..ed62e4b2589639adcadec5fb0555e55ac1e9fee6 100644
+--- a/packages/dispatch/web/src/features/inbox/answer-place.ts
++++ b/packages/dispatch/web/src/features/inbox/answer-place.ts
+@@ -1,4 +1,4 @@
+-import { moveTheBox, scrollportHeight, scrollportTop } from "../doc/readers-place";
++import { moveTheBox, placeInView, scrollportHeight, scrollportTop } from "../doc/readers-place";
+ import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+ import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
+ 
+@@ -20,6 +20,17 @@ export function theAnswerKeeperMovedIt(scroller: HTMLElement): boolean {
+   return left === scroller.scrollTop;
+ }
+ 
++export function focusAnswerField(field: HTMLElement | null | undefined): void {
++  if (field == null) return;
++  const scroller = field.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
++  const before = scroller?.scrollTop;
++  field.focus({ preventScroll: true });
++  placeInView(field, { block: "nearest" });
++  if (scroller !== null && scroller.scrollTop !== before) {
++    keeperLeftAt.set(scroller, scroller.scrollTop);
++  }
++}
++
+ function heightOf(room: HTMLElement): number {
+   return Number.parseFloat(room.style.height) || 0;
+ }
+diff --git a/packages/dispatch/web/src/features/inbox/option-digits.ts b/packages/dispatch/web/src/features/inbox/option-digits.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..252cfc6c5fcf65fd7e50519d12ee3d49d7aed4e1
+--- /dev/null
++++ b/packages/dispatch/web/src/features/inbox/option-digits.ts
+@@ -0,0 +1,7 @@
++import { createContext } from "react";
++
++export const OPTION_DIGITS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] as const;
++
++export const OptionDigitsContext = createContext<
++  { readonly selected: string | undefined } | "focused-row" | undefined
++>(undefined);
+diff --git a/packages/dispatch/web/src/features/inbox/pane-placement.ts b/packages/dispatch/web/src/features/inbox/pane-placement.ts
+index 59a31b09c2c2c7309a3dbc7815803c05b10734cf..06237b28765020adb98e28619275c2c3161d53b3 100644
+--- a/packages/dispatch/web/src/features/inbox/pane-placement.ts
++++ b/packages/dispatch/web/src/features/inbox/pane-placement.ts
+@@ -1,7 +1,8 @@
+ import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
+ import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
+ 
+-const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
++export const PANE_READER_MOVE = "dispatch-pane-reader-move";
++const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown", PANE_READER_MOVE] as const;
+ 
+ export interface SectionHold {
+   readonly drawing: () => void;
+diff --git a/packages/dispatch/web/src/features/inbox/reading-view-slots.tsx b/packages/dispatch/web/src/features/inbox/reading-view-slots.tsx
+index 162d8e52fe0d832d9e90b52892aab2f90e79a335..a0a653cab4de837f0031d344e26db8e351a4036f 100644
+--- a/packages/dispatch/web/src/features/inbox/reading-view-slots.tsx
++++ b/packages/dispatch/web/src/features/inbox/reading-view-slots.tsx
+@@ -18,16 +18,37 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
+   return createPortal(children, slots.mark);
+ }
+ 
+-export function PaneHead({ children }: { children: ReactNode }): ReactNode {
++export function PaneHead({
++  children,
++  end,
++  title,
++}: {
++  children: ReactNode;
++  end?: ReactNode;
++  title?: ReactNode;
++}): ReactNode {
+   const slots = useContext(ReadingViewSlotsContext);
+   if (slots === null) {
+-    return <header className="flex flex-wrap items-center gap-x-2 gap-y-1">{children}</header>;
++    return (
++      <header className="flex flex-col gap-1" data-inbox-pane-head="">
++        <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
++          <div className="flex min-w-48 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
++            {children}
++          </div>
++          {end}
++        </div>
++        {title === undefined ? null : <h2 className="text-sm">{title}</h2>}
++      </header>
++    );
+   }
+   return slots.menu === null
+     ? null
+     : createPortal(
+         <EnclosingPanel.Provider value={slots.holdPanels}>
+-          <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>
++          <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
++            {children}
++            {end}
++          </header>
+         </EnclosingPanel.Provider>,
+         slots.menu
+       );
+diff --git a/packages/dispatch/web/src/features/issue/AssigneeControl.tsx b/packages/dispatch/web/src/features/issue/AssigneeControl.tsx
+index b08558de7835b42ade825b5709382c7cff84db34..1b1f7b0eb436d27947092cfe10b1f7a797451567 100644
+--- a/packages/dispatch/web/src/features/issue/AssigneeControl.tsx
++++ b/packages/dispatch/web/src/features/issue/AssigneeControl.tsx
+@@ -63,6 +63,7 @@ export function AssigneeControl({
+       >
+         <MultiSelect
+           chevron={false}
++          choiceKeys
+           disabled={disabled}
+           emptyMessage={users.isPending ? "Loading people…" : "Nobody matches that."}
+           error={users.isError ? "Could not load the people list." : null}
+diff --git a/packages/dispatch/web/src/features/issue/RepoControl.tsx b/packages/dispatch/web/src/features/issue/RepoControl.tsx
+index cc79cca485598c954f58242d3cc15d789f91e02f..d0a7353bbf0d029009bf978faead194fc592c233 100644
+--- a/packages/dispatch/web/src/features/issue/RepoControl.tsx
++++ b/packages/dispatch/web/src/features/issue/RepoControl.tsx
+@@ -206,6 +206,7 @@ function RepositoryList({
+         {...badgeReachHandlers(() => setWanted(true))}
+       >
+         <MultiSelect
++          choiceKeys
+           createLabel={(typed) => `Use "${typed}"`}
+           disabled={disabled}
+           emptyMessage={

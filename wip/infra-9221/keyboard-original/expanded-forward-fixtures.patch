@@ -1,0 +1,138 @@
+--- a/packages/dispatch/e2e/focus-after-landing.e2e.ts
++++ b/packages/dispatch/e2e/focus-after-landing.e2e.ts
+@@ -74,10 +74,12 @@
+   method: string,
+   path: RegExp,
+   {
++    bareEnterFocus,
+     beforeRelease,
+     key = "Enter",
+     whileHeld,
+   }: {
++    bareEnterFocus?: Locator;
+     beforeRelease?: () => Promise<unknown>;
+     key?: string;
+     whileHeld?: Locator;
+@@ -89,9 +91,18 @@
+   try {
+     await pressed.focus();
+     await expect(control).toBeFocused();
++    if (bareEnterFocus !== undefined) {
++      await page.keyboard.press("Enter");
++      await expect(bareEnterFocus).toBeFocused();
++      await afterPress(page);
++      expect(held.count(), "bare Enter in an option sends no write").toBe(0);
++      await pressed.focus();
++      await expect(control).toBeFocused();
++    }
+     await page.keyboard.press(key);
+     await expect.poll(held.count, { message: `${key} sends one write` }).toBe(1);
+     await afterPress(page);
++    if (bareEnterFocus !== undefined) expect(held.count()).toBe(1);
+     if (whileHeld === undefined) {
+       await expectRetainedFocus(pressed, "while the write is held");
+     } else {
+@@ -312,7 +323,7 @@
+ const inboxWrites = [
+   ["button", "Answer pressed from the keyboard"],
+   ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
+-  ["option", "Answer by Enter in an option"],
++  ["option", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in an option"],
+   ["decline", "Decline to answer through its confirmation"],
+   ["snooze", "Snooze selected from the keyboard with Later folded"],
+ ] as const;
+@@ -356,8 +367,9 @@
+     option: ship,
+   };
+   return {
++    bareEnterFocus: write === "option" ? field : undefined,
+     control: controls[write],
+-    key: write === "box" ? "ControlOrMeta+Enter" : "Enter",
++    key: write === "button" ? "Enter" : "ControlOrMeta+Enter",
+     method: "POST",
+     path: new RegExp(`/api/v1/asks/${askId}/answer$`),
+   };
+@@ -378,8 +390,12 @@
+           { label: "Hold" },
+         ]);
+         await page.goto("/");
+-        const { control, key, method, path, whileHeld } = await openWrite(page, ask.id, write);
+-        await pressAndRelease(control, method, path, { key, whileHeld });
++        const { bareEnterFocus, control, key, method, path, whileHeld } = await openWrite(
++          page,
++          ask.id,
++          write
++        );
++        await pressAndRelease(control, method, path, { bareEnterFocus, key, whileHeld });
+ 
+         await expectInboxLanding(page, ask.id, next?.ask.id, width);
+         if (write === "snooze") {
+@@ -412,7 +428,7 @@
+       await dialog.getByRole("textbox").fill("Name the rollback step.");
+       const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
+       const read =
+-        width === 1024 && !another
++        width === PHONE_LAYOUT_WIDTH && !another
+           ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
+           : undefined;
+       try {
+--- a/packages/dispatch/e2e/table-controls-interactions.e2e.ts
++++ b/packages/dispatch/e2e/table-controls-interactions.e2e.ts
+@@ -3506,9 +3506,13 @@
+       } else {
+         await change.click();
+       }
+-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
++      const form = turn.locator(`[data-ask-answer-form="${ask.id}"]`);
+       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
+-      const ship = form.getByRole("radio", { name: "Ship" });
++      const ship = turn.getByRole("radio", { exact: true, name: "Ship" });
++      await expect(ship, `${at}: Ship belongs to the opened answer form`).toHaveAttribute(
++        "form",
++        await form.evaluate((node) => node.id)
++      );
+       const whole = await expect
+         .poll(() =>
+           ship.evaluate((node) => {
+--- a/packages/dispatch/e2e/table-controls.e2e.ts
++++ b/packages/dispatch/e2e/table-controls.e2e.ts
+@@ -941,15 +941,11 @@
+   await ask.focus();
+   await page.keyboard.press("Enter");
+   await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
+-  await expect(
+-    paneScroller(page),
+-    "the Enter key, which leaves the focus on the view"
+-  ).toBeFocused();
++  const answerBox = view.locator("[data-ask-answer]");
++  await expect(answerBox, "Enter from the row focuses its answer box").toBeFocused();
++  await paneScroller(page).focus();
+   await page.keyboard.press("Enter");
+-  await expect(
+-    view.locator("[data-ask-answer]"),
+-    "the Enter key, into the answer box"
+-  ).toBeFocused();
++  await expect(answerBox, "Enter from the scroller focuses the answer box").toBeFocused();
+   await escapeToRow(ask, "the Escape key, back to the row");
+   await page.keyboard.press("h");
+   await expect(
+--- a/packages/dispatch/e2e/asked-of.e2e.ts
++++ b/packages/dispatch/e2e/asked-of.e2e.ts
+@@ -227,7 +227,16 @@
+     await aliceReplies.close();
+     await bobReplies.close();
+ 
+-    await handTo(aliceCard, "bob");
++    await expect(aliceCard.locator("[data-ask-handed-on]")).toContainText("handed on by bob");
++    const [handedBack] = await Promise.all([
++      aliceIssue.waitForResponse(
++        (response) =>
++          response.request().method() === "PUT" &&
++          new URL(response.url()).pathname === `/api/v1/asks/${moved.id}/asked-of`
++      ),
++      handTo(aliceCard, "bob"),
++    ]);
++    expect(handedBack.ok(), "Alice's Conversation card handed the ask to Bob").toBe(true);
+     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
+     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
+     await handTo(aliceCard, "alice");

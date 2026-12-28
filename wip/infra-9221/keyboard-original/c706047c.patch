@@ -1,0 +1,42 @@
+diff --git a/packages/dispatch/e2e/keyboard-inbox.e2e.ts b/packages/dispatch/e2e/keyboard-inbox.e2e.ts
+index b37dc497a791cdbff72abac994ee2d18d28b4ae5..cda63f2a4187bdfce4941a8a332fc57cd3d73ff4 100644
+--- a/packages/dispatch/e2e/keyboard-inbox.e2e.ts
++++ b/packages/dispatch/e2e/keyboard-inbox.e2e.ts
+@@ -466,8 +466,8 @@ test.describe("inbox selection", () => {
+       await markFromKeyboard(page, 2);
+       const bar = page.getByRole("toolbar", { name: "Selected rows" });
+       const picker = listTrigger(bar, "Snooze selected asks");
+-      await picker.focus();
+-      await expect(picker).toBeFocused();
++      const origin = inboxRow(page, await askIdOf(page, 1));
++      await expect(origin).toHaveAttribute("data-inbox-selected", "true");
+       await page.keyboard.press("h");
+       await expect(picker).toHaveAttribute("aria-expanded", "true");
+       await expect(page.getByRole("combobox", { name: "Search snooze times" })).toBeFocused();
+@@ -475,6 +475,9 @@ test.describe("inbox selection", () => {
+ 
+       await expect(bar).toContainText("Snoozing 2…");
+       await expect(picker).toBeDisabled();
++      await expect(origin).toBeFocused();
++      // The row owns focus after its shortcut. Check the disabled picker itself takes no key.
++      await picker.focus();
+       await expect(picker).toBeFocused();
+       await expect.poll(() => distinctKeys(writes).length).toBe(2);
+       await page.keyboard.press("ArrowDown");
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index 147795f62d86f47fbab31132eb3f46781d470286..d780ad2da7bcaf4d1b9c3df345431ab1292ff7d7 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -3254,7 +3254,11 @@ function InboxBody({
+   const snoozeOrigin = () => {
+     const active = document.activeElement;
+     const origin = active instanceof HTMLElement && active !== document.body ? active : null;
+-    const row = rowAround(active);
++    // `j` can move the selection beside the reader while focus stays on the page.
++    const row =
++      origin === null && columns
++        ? listedRow(paneSelection.selectedNow.current ?? null)
++        : rowAround(active);
+     return {
+       get current() {
+         for (const target of [origin, row]) {

@@ -1,0 +1,182 @@
+diff --git a/packages/dispatch/e2e/keyboard-complete.e2e.ts b/packages/dispatch/e2e/keyboard-complete.e2e.ts
+index cfd4b85a8649ed62d343d270d983b316f30b8250..35e2ac0c7225d5eaf5f46335dafb30fc4c990e85 100644
+--- a/packages/dispatch/e2e/keyboard-complete.e2e.ts
++++ b/packages/dispatch/e2e/keyboard-complete.e2e.ts
+@@ -550,6 +550,57 @@ test("k-remap: a saved Ask back key replaces b and the card menu hint", async ({
+   await expect(card.getByText(draft, { exact: true })).toBeVisible();
+ });
+ 
++// SLOW(>=2s): remap in Settings, then exercise the reader and the drawer in the same login.
++test("k-remap: Hand on and Decline use the saved keys and hints in the pane and drawer", async ({
++  page,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
++  const ask = await createAsk(
++    issue.key,
++    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the ledger rollout?" },
++    asSession()
++  );
++  const choices = [
++    { action: "Hand on", before: "a", key: "Alt+F7", name: "Hand this question to" },
++    { action: "Decline", before: "n", key: "Alt+F8", name: "Decline to answer" },
++  ];
++  await page.goto("/settings#keyboard-shortcuts");
++  const settings = page.getByRole("region", { name: "Keyboard shortcuts" });
++  const filter = settings.getByRole("searchbox", { name: "Filter actions" });
++  for (const { action, before, key } of choices) {
++    await filter.fill(action);
++    const row = settings.getByRole("listitem", { name: action, exact: true });
++    await row.getByRole("button", { name: `Change ${before}`, exact: true }).click();
++    await page.keyboard.press(key);
++    await filter.click();
++    await expect(row.getByRole("button", { name: `Change ${key}`, exact: true })).toBeVisible();
++  }
++  for (const drawer of [false, true]) {
++    await page.goto(drawer ? "/agents" : `/?item=${encodeURIComponent(ask.id)}`);
++    if (drawer) await pressOnceTheShellListens(page, "i");
++    const card = page.locator(`[data-ask-card="${ask.id}"]`);
++    const option = card.getByRole("radio", { name: "Ship" });
++    await card.getByRole("button", { name: "More actions" }).click();
++    const menu = page.getByRole("menu", { name: "More actions" });
++    for (const { key, name } of choices) {
++      await expect(menu.getByRole("menuitem", { name })).toHaveAttribute("aria-keyshortcuts", key);
++    }
++    await page.keyboard.press("Escape");
++    await expect(menu).toHaveCount(0);
++    for (const { key, name } of choices) {
++      const dialog = page.getByRole("dialog", { name, exact: true });
++      await option.focus();
++      await page.keyboard.press(key);
++      await expect(dialog).toBeVisible();
++      await page.keyboard.press("Escape");
++      await expect(dialog).toHaveCount(0);
++      if (drawer) await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
++    }
++  }
++});
++
+ test("k-link-copy: y copies the short Inbox reply, Shift+O opens it separately, and r focuses its reply", async ({
+   context,
+   page,
+diff --git a/packages/dispatch/e2e/keyboard-inbox.e2e.ts b/packages/dispatch/e2e/keyboard-inbox.e2e.ts
+index 7d0c0ae35151d96f28b78bf3d025f40c4c7a19d0..b37dc497a791cdbff72abac994ee2d18d28b4ae5 100644
+--- a/packages/dispatch/e2e/keyboard-inbox.e2e.ts
++++ b/packages/dispatch/e2e/keyboard-inbox.e2e.ts
+@@ -466,8 +466,11 @@ test.describe("inbox selection", () => {
+       await markFromKeyboard(page, 2);
+       const bar = page.getByRole("toolbar", { name: "Selected rows" });
+       const picker = listTrigger(bar, "Snooze selected asks");
++      await picker.focus();
++      await expect(picker).toBeFocused();
+       await page.keyboard.press("h");
+       await expect(picker).toHaveAttribute("aria-expanded", "true");
++      await expect(page.getByRole("combobox", { name: "Search snooze times" })).toBeFocused();
+       await pickFromList(picker, "Tomorrow");
+ 
+       await expect(bar).toContainText("Snoozing 2…");
+diff --git a/packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx b/packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx
+index 7949e6c09a37d914fc9d1f6cf01173eac99b8a37..c640dbf8f68698ec3f8d305fc4841c7676847881 100644
+--- a/packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx
++++ b/packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx
+@@ -71,6 +71,8 @@ export function useAskCardMenu({
+   } = form;
+   const actionsRef = useRef<HTMLDivElement>(null);
+   const askBackKeys = useActionKeys("inbox.ask-back");
++  const handOnKeys = useActionKeys("inbox.hand-on");
++  const declineKeys = useActionKeys("inbox.decline");
+   const [menuOpen, setMenuOpen] = useState(false);
+   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
+   const [handOnOpen, setHandOnOpen] = useState(false);
+@@ -210,20 +212,20 @@ export function useAskCardMenu({
+                 },
+               ]),
+           {
+-            hotkey: "a",
+             id: "hand-on",
+             label: ASK_MENU_WORDS.hand_on,
+             refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : undefined,
+             run: () => setHandOnOpen(true),
++            shortcuts: handOnKeys,
+           },
+         ],
+         declinable
+           ? [
+               {
+-                hotkey: "n",
+                 id: "decline",
+                 label: ASK_MENU_WORDS.decline,
+                 run: () => setDeclineOpen(true),
++                shortcuts: declineKeys,
+               },
+             ]
+           : [],
+diff --git a/packages/dispatch/web/src/features/inbox/ask-card-keys.ts b/packages/dispatch/web/src/features/inbox/ask-card-keys.ts
+index 7c57e9d1bfe37587616acd1d82307b14d9b97b71..9d2987698f631d9dcae4d1d05ceaacda24e8ecbb 100644
+--- a/packages/dispatch/web/src/features/inbox/ask-card-keys.ts
++++ b/packages/dispatch/web/src/features/inbox/ask-card-keys.ts
+@@ -1,5 +1,5 @@
+ import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
+-import { ASK_BACK_KEYS } from "../shell/keymap-catalogue-inbox";
++import { ASK_BACK_KEYS, INBOX_ACTIONS } from "../shell/keymap-catalogue-inbox";
+ import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
+ import { focusAnswerField } from "./answer-place";
+ import { ASK_OPTION_KEYS, askOptionForKey } from "./option-digits";
+@@ -126,8 +126,9 @@ export function useAskCardKeys(
+     },
+     {
+       effect: "moves the reader",
++      actionId: "inbox.hand-on",
+       id: "hand-on",
+-      keys: "a",
++      keys: INBOX_ACTIONS["hand-on"].keys,
+       label: "Hand this question to…",
+       run: () => actions()?.handOn?.(),
+       when: () => {
+@@ -137,8 +138,9 @@ export function useAskCardKeys(
+     },
+     {
+       effect: "moves the reader",
++      actionId: "inbox.decline",
+       id: "decline",
+-      keys: "n",
++      keys: INBOX_ACTIONS.decline.keys,
+       label: "Decline to answer",
+       run: () => actions()?.decline?.(),
+       when: () => actions()?.decline !== undefined,
+diff --git a/packages/dispatch/web/src/features/shell/keymap-catalogue-inbox.ts b/packages/dispatch/web/src/features/shell/keymap-catalogue-inbox.ts
+index 1a8b5c50684a564f9d4fb00101458c676dc938b7..85dc48e1251a59b92d8b753953b94b8f50b2c9bb 100644
+--- a/packages/dispatch/web/src/features/shell/keymap-catalogue-inbox.ts
++++ b/packages/dispatch/web/src/features/shell/keymap-catalogue-inbox.ts
+@@ -282,7 +282,7 @@ export const INBOX_ACTIONS = {
+   },
+   "hand-on": {
+     label: "Hand on",
+-    keys: [],
++    keys: ["a"],
+     palette: true,
+     surface: "inbox",
+   },
+@@ -324,7 +324,7 @@ export const INBOX_ACTIONS = {
+   },
+   decline: {
+     label: "Decline",
+-    keys: [],
++    keys: ["n"],
+     palette: true,
+     surface: "inbox",
+   },
+diff --git a/packages/dispatch/web/src/features/shell/keymap-refusal.ts b/packages/dispatch/web/src/features/shell/keymap-refusal.ts
+index 588aa80dd27789e04adb584857d4a4dfa4e930c7..e9326e316a2371b6301ab518088e0ac4a61e66ad 100644
+--- a/packages/dispatch/web/src/features/shell/keymap-refusal.ts
++++ b/packages/dispatch/web/src/features/shell/keymap-refusal.ts
+@@ -71,6 +71,8 @@ const DRAWN_TOGETHER: readonly (readonly [KeySurface, KeySurface])[] = [
+ const EXCLUSIVE_BY_FOCUS: readonly (readonly [KeymapActionId, KeymapActionId])[] = [
+   ["issue.approve", "issue.tree-answer"],
+   ["inbox.ask-back", "inbox.snooze"],
++  ["inbox.hand-on", "inbox.approve"],
++  ["inbox.decline", "inbox.compose"],
+ ];
+ 
+ /** Whether `one` and `two` are a pair of `EXCLUSIVE_BY_FOCUS`, in either order. */
