@@ -33,7 +33,7 @@ type seedRun struct {
 
 	tableRow string
 
-	searchItems, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
+	searchItems, fileText, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
 
 	subject subjects
 }
@@ -77,6 +77,9 @@ func (r *seedRun) do(ctx context.Context) error {
 	}
 	r.form = form
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
+		return err
+	}
+	if r.fileText, err = schemaCarriesTable(ctx, r.database, "file_text"); err != nil {
 		return err
 	}
 	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {

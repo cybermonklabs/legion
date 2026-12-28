@@ -22,9 +22,9 @@ func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 
 // DocumentItemsQueued answers whether search_items_queue still holds a document item of any of
 // ids: whether the search items worker has yet to write it. api's file text extractor reads it
-// before each batch of its backlog lane, for the file its last batch wrote, so the backlog keeps
-// at most one item of its own in the queue, whatever the people's writes beside it. The queue has
-// no index on item_id: the worker empties it within seconds, so this reads the few rows it holds.
+// before each batch of its backlog lane, for the text file its last batch wrote, so the lane of one
+// process waits for its own last item, whatever the other writes in the queue. The queue has no
+// index on item_id: the worker empties it within seconds, so this reads the few rows it holds.
 func (s *Store) DocumentItemsQueued(ctx context.Context, ids []string) (bool, error) {
 	var queued bool
 	if err := s.Pool.QueryRow(ctx,
@@ -55,7 +55,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	taken, err := DrainSearchItemsQueueIn(ctx, tx, form)
+	taken, err := DrainSearchItemsQueueIn(ctx, tx, form, true)
 	if err != nil {
 		return 0, err
 	}
@@ -67,8 +67,10 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 
 // DrainSearchItemsQueueIn runs one batch of the search items worker in tx, a transaction of the
 // caller's that the caller commits: the batch holds the search items lock until tx ends, and the
-// queue rows it takes go only with tx's commit. It answers how many queue rows it took.
-func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form) (int, error) {
+// queue rows it takes go only with tx's commit. It answers how many queue rows it took. fileText says
+// whether the schema holds file_text (migration 20261224024523), which a tool on an older schema
+// (dispatch-seed) reads from the catalogue: form came before it, so form cannot say.
+func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, fileText bool) (int, error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return 0, err
 	}
@@ -100,7 +102,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form)
 		return 0, nil
 	}
 	var items []searchItem
-	for _, source := range searchItemSourcesOf(form) {
+	for _, source := range searchItemSourcesOf(form, fileText) {
 		ids := claimed[source.kind]
 		if len(ids) == 0 {
 			continue

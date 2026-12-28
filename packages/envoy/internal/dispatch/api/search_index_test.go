@@ -1146,10 +1146,10 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // count's search_items index and meaning arms.
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
-// issues, comments, asks and messages and ten thousand document blocks beside them
-// (growWithTheData): a table of a few rows is cheapest read whole whatever the statement says,
-// whether as the side of a join or as the hash a subplan tests each row against, so a plan of
-// such a fixture says nothing of the statement.
+// issues, comments, asks, messages and files with their text and ten thousand document blocks
+// beside them (growWithTheData): a table of a few rows is cheapest read whole whatever the
+// statement says, whether as the side of a join or as the hash a subplan tests each row against, so
+// a plan of such a fixture says nothing of the statement.
 //
 // The keyword statement is read for a search of every project and of one; each meaning statement
 // for the project form meaningStatementFor picks it for. Its meaning arms are the arms of the
@@ -1431,6 +1431,22 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			select a.id, 'block-' || n, a.id || '#block-' || n, 'paragraph', '', 'Routine survey notes', 1, now()
 			from artifacts a cross join generate_series(1, 5) n
 			where a.project_key = $1 and a.slug like 'sheet-%'
+		`},
+		{"their files", `
+			insert into artifacts (project_key, slug, name, kind, created_by)
+			select $1, 'survey-log-' || n, 'survey-log-' || n || '.txt', 'file', '{"kind":"user","id":"alice"}'
+			from generate_series(1, 2000) n
+		`},
+		{"their files' versions", `
+			insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+			select a.id, 1, body.content, 'text/plain', octet_length(body.content), encode(sha256(body.content), 'hex'), '[]'
+			from artifacts a cross join lateral (select convert_to('Routine survey log ' || a.slug, 'UTF8') as content) body
+			where a.project_key = $1 and a.kind = 'file'
+		`},
+		{"their files' text", `
+			update file_text f set state = 'text', text = 'Routine survey log ' || a.slug
+			from artifacts a
+			where a.id = f.artifact_id and a.project_key = $1
 		`},
 	} {
 		if _, err := fixture.database.Pool.Exec(ctx, bulk.statement, fixture.project); err != nil {

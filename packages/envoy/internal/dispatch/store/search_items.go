@@ -90,7 +90,7 @@ type searchItemSource struct {
 	byIDsQuery, firstQuery, afterQuery string
 }
 
-func newSearchItemSources(form versions.Form) []searchItemSource {
+func newSearchItemSources(form versions.Form, fileText bool) []searchItemSource {
 	return withSearchItemStatements([]searchItemSource{
 		{
 			kind: "issue",
@@ -104,7 +104,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			key: "i.key", keyType: "text",
 			nameParts: SearchNameOfIssue,
 		},
-		searchDocumentSource(form),
+		searchDocumentSource(form, fileText),
 		{
 			kind: "comment",
 			selected: `
@@ -146,22 +146,9 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 	})
 }
 
-// searchDocumentSource reads the documents, and the uploaded text files as documents: an artifact
-// of kind file whose file_text row is in state text is a document item, its text the file's name,
-// its slug and its file text, and its vector the function and bound a document's markdown goes
-// through (artifact_versions_search). One source holds both, so the fill's cursor keeps one kind
-// (searchItemSourceOf). The kind = 'file' test stays though a file that becomes a document loses
-// its file_text row: the release before this one does not delete it during a roll.
-//
-// The file text goes through search_document_text once, in the lateral join ft, for the item's text
-// and its vector both: that function costs in proportion to the text, up to 1 MiB, and the worker's
-// batch runs it under the lock every search write waits for (lockSearchItemsQuery).
-//
-// The version form is older than file_text (migration 20261224024523), so the read of a database
-// without the form names no file_text: dispatch-seed fills a schema of an earlier release.
-func searchDocumentSource(form versions.Form) searchItemSource {
+func searchDocumentSource(form versions.Form, fileText bool) searchItemSource {
 	source := searchItemSource{kind: "document", key: "a.id", keyType: "uuid", nameParts: SearchNameOfDocument}
-	if !form.HasTextForm() {
+	if !fileText {
 		source.selected = `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
@@ -191,15 +178,19 @@ func searchDocumentSource(form versions.Form) searchItemSource {
 }
 
 var (
-	searchItemSources     = newSearchItemSources(versions.HeadForm)
-	baseSearchItemSources = newSearchItemSources(versions.BaseForm)
+	searchItemSources              = newSearchItemSources(versions.HeadForm, true)
+	searchItemSourcesNoFileText    = newSearchItemSources(versions.HeadForm, false)
+	searchItemSourcesNoVersionForm = newSearchItemSources(versions.BaseForm, false)
 )
 
-func searchItemSourcesOf(form versions.Form) []searchItemSource {
-	if form.HasTextForm() {
-		return searchItemSources
+func searchItemSourcesOf(form versions.Form, fileText bool) []searchItemSource {
+	switch {
+	case !form.HasTextForm():
+		return searchItemSourcesNoVersionForm
+	case !fileText:
+		return searchItemSourcesNoFileText
 	}
-	return baseSearchItemSources
+	return searchItemSources
 }
 
 func (source searchItemSource) where(predicate string) string {

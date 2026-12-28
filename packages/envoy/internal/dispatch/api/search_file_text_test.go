@@ -8,11 +8,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
-// searchFileHit runs a present keyword search for phrase as alice and answers the hit whose id is
-// artifactID, and whether there is one.
 func searchFileHit(t *testing.T, handler http.Handler, phrase, artifactID string) (displaymodel.SearchResult, bool) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?keywords_only=true&q="+url.QueryEscape(phrase), nil, "alice")
@@ -64,20 +64,10 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 		}
 	}
 
-	// Words of 4 to 7 bytes, most of them 7, cut at the first word past 900 KB, within the 1 MiB
-	// search reads of a file.
-	var words []string
-	size := 0
-	for _, word := range strings.Fields(distinctSearchWords(120000)) {
-		if size >= 900_000 {
-			break
-		}
-		words = append(words, word)
-		size += len(word) + 1
-	}
-	body := strings.Join(words, " ") + "\n"
-	if len(body) < 900_000 {
-		t.Fatalf("the words come to %d bytes, want 900 KB", len(body))
+	body := searchtest.DistinctWords(112_500, " ")
+	words := strings.Fields(body)
+	if len(body) < 900_000 || len(body) > filetext.TextLimit {
+		t.Fatalf("the words come to %d bytes, want 900 KB, within the text search reads of a file", len(body))
 	}
 	asFile, _ := uploadFileVersion(t, handler, issue, "words.txt", "text/plain", []byte(body))
 	asDocument := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
@@ -96,24 +86,4 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 			t.Errorf("a search for %s finds the file: %v, and the document of the same text: %v; want the same", word, fileFound, documentFound)
 		}
 	}
-}
-
-// distinctSearchWords is n words that no stemmer folds together: "zq", one to four letters and
-// "x", so 4 to 7 bytes each for n up to 26^4.
-func distinctSearchWords(n int) string {
-	var text strings.Builder
-	for i := range n {
-		if i > 0 {
-			text.WriteByte(' ')
-		}
-		text.WriteString("zq")
-		for v := i; ; v /= 26 {
-			text.WriteByte(byte('a' + v%26))
-			if v < 26 {
-				break
-			}
-		}
-		text.WriteString("x")
-	}
-	return text.String()
 }

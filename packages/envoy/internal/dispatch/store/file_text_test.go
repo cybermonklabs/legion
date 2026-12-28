@@ -22,11 +22,8 @@ import (
 // artifact_versions that owes each new file version its text and owes the latest version of each
 // file stored before it.
 const (
-	fileTextTableVersion   = 20261224024523
-	fileTextTriggerVersion = 20261224024627
-	// fileTextSearchQueueVersion is the migration that queues a file's search item when its file
-	// text changes, and owes the item of each file whose text was written before it in
-	// file_text_search_owed, which the backlog lane queues one at a time.
+	fileTextTableVersion       = 20261224024523
+	fileTextTriggerVersion     = 20261224024627
 	fileTextSearchQueueVersion = 20261227205657
 )
 
@@ -142,8 +139,6 @@ func storeFileVersion(t *testing.T, store *Store, objects *filestest.Memory, art
 	}
 }
 
-// extractFileTexts runs one batch of the extractor over every owed row (the zero FileTextLane)
-// and fails t if it fails.
 func extractFileTexts(t *testing.T, store *Store, objects files.Store) int {
 	t.Helper()
 	result, err := store.ExtractFileTexts(context.Background(), openerOf(objects), FileTextLane{})
@@ -200,8 +195,6 @@ func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 		t.Errorf("the zero lane claimed %v within a minute of the lanes' claims, want only the row neither claimed, %s", got, older)
 	}
 
-	// A process that started later: its backlog lane's Since is after the row became owed, and
-	// the first process's fresh lane takes the same row; the claim keeps the second off it.
 	both := file("owed-between.txt", 0)
 	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{both}) {
 		t.Fatalf("the first process's fresh lane claimed %v, want %s", got, both)
@@ -213,7 +206,6 @@ func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 		t.Errorf("the zero lane claimed %v within the minute of their claims, want none", got)
 	}
 
-	// A row owed at exactly Since is on the fresh side, so one lane takes it and none strands it.
 	exact := file("owed-at-since.txt", 0)
 	seedSearchItemsExec(t, store, "the row owed at exactly Since", `update file_text set owed_at = $2 where artifact_id = $1`, exact, since)
 	if got := claimed(FileTextLane{Since: since, Backlog: true}); len(got) != 0 {
@@ -222,6 +214,59 @@ func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{exact}) {
 		t.Errorf("the fresh lane claimed %v, want the row owed at exactly Since, %s", got, exact)
 	}
+}
+
+// TestALaneIsDueWhenItsNextRowIs: a lane that owes nothing is due never; one with an unclaimed row
+// is due now; one whose rows are all claimed is due when the first claim ends, a minute after it
+// was made, or later for a row whose read failed; and the backlog lane is due no sooner than its
+// turn, and now for a file owed its search item alone.
+func TestALaneIsDueWhenItsNextRowIs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	since, err := store.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	require := func(what string, backlog, want bool, atLeast, atMost time.Duration) {
+		t.Helper()
+		wait, owed, err := store.FileTextDue(ctx, FileTextLane{Since: since, Backlog: backlog})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owed != want || owed && (wait < atLeast || wait > atMost) {
+			t.Errorf("%s: due %v in %v, want %v in %v to %v", what, owed, wait, want, atLeast, atMost)
+		}
+	}
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		seedSearchItemsExec(t, store, what, statement, args...)
+	}
+	require("the fresh lane with nothing owed", false, false, 0, 0)
+	require("the backlog lane with nothing owed", true, false, 0, 0)
+
+	files := map[bool]string{}
+	for backlog, name := range map[bool]string{false: "fresh.log", true: "old.log"} {
+		files[backlog] = seedFileTextArtifact(t, store, "file", name)
+		storeFileVersion(t, store, nil, files[backlog], 1, []byte(name+"\n"), true)
+	}
+	exec("the old file's owing", `update file_text set owed_at = $2 where artifact_id = $1`, files[true], since.Add(-time.Hour))
+	for _, backlog := range []bool{false, true} {
+		what := map[bool]string{false: "the fresh lane", true: "the backlog lane"}[backlog]
+		require(what+" with an unclaimed row", backlog, true, -time.Second, 0)
+		exec("a claim", `update file_text set claimed_at = now() - interval '20 seconds' where artifact_id = $1`, files[backlog])
+		require(what+" beside a claim of 20 s ago", backlog, true, 30*time.Second, 40*time.Second)
+		exec("a failed read", fileTextFailedQuery, files[backlog], 1)
+		require(what+" after a failed read", backlog, true, 50*time.Second, time.Minute)
+	}
+	exec("a file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, files[false])
+	require("the backlog lane with a file owed its item", true, true, -time.Second, 0)
+	exec("a turn held", `update file_text_backlog_turn set next_at = now() + interval '30 seconds'`)
+	require("the backlog lane before its turn", true, true, 20*time.Second, 30*time.Second)
+	exec("the end of the backlog's work", `delete from file_text_search_owed`)
+	exec("the old file's text", WriteFileText, files[true], 1, "not_text", nil)
+	require("the backlog lane before its turn with nothing owed", true, false, 0, 0)
 }
 
 // TestTheTextFilesTheSearchTableLacksAreOwedTheirItems: OweFileSearchItemsMissing owes the item of
@@ -317,8 +362,6 @@ func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 	end(second, time.Hour)
 	take("a lane during the pause", false)
 
-	// A lane whose hold passed before it ended: another lane took the turn meanwhile, and the
-	// first's end must leave that hold as it is.
 	seedSearchItemsExec(t, store, "the pause's end", `update file_text_backlog_turn set next_at = now()`)
 	late := take("a lane after the pause", true)
 	seedSearchItemsExec(t, store, "the late lane's hold passing", `update file_text_backlog_turn set next_at = now()`)
@@ -385,9 +428,6 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 		}
 	}
 
-	// A running server's worker has drained what the files' stores queued long before, so nothing
-	// in the queue names them when the extractor of a release without the search queue's trigger
-	// writes their text.
 	drainSearchItems(t, store)
 	if claimed := extractFileTexts(t, store, objects); claimed != 3 {
 		t.Fatalf("the extractor's batch claimed %d rows, want the 3 the migration owed", claimed)
@@ -406,6 +446,9 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	}
 	if queued != 0 {
 		t.Errorf("the migration queued %d items of the files whose text was written before it, want none: the backlog lane queues them one at a time", queued)
+	}
+	if owed, err := store.OweFileSearchItemsMissing(ctx); err != nil || owed != 2 {
+		t.Fatalf("OweFileSearchItemsMissing owed %d files (%v), want the two text files", owed, err)
 	}
 	var owedItems []string
 	for range 3 {

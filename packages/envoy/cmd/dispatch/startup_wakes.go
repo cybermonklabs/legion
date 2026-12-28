@@ -85,6 +85,11 @@ func (state *startupState) configureWakes() {
 		pushReleased = listenerHub.Wake(duty.HoldReleasedChannel)
 	}
 	searchItemsEventsWake := listenerHub.Wake(api.EventsChannel)
+	fileTextWakes := api.FileTextWakes{
+		Fresh:      listenerHub.Wake(api.EventsChannel),
+		Backlog:    listenerHub.Wake(api.EventsChannel),
+		Membership: listenerHub.Wake(processes.MembershipChannel),
+	}
 	taskProgressOwedWake := listenerHub.Wake(docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := listenerHub.Wake(processes.MembershipChannel)
 	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
@@ -116,6 +121,7 @@ func (state *startupState) configureWakes() {
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
+		fileText:               fileTextWakes,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
