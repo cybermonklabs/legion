@@ -11,7 +11,7 @@ import {
   SIGNIN_COMMAND,
   SignInClientError,
 } from "@legion/cipher-client/signins";
-import { renewalAt, sleep } from "@legion/cipher-client/token-client";
+import { PATH_ASK_EVERY_MS, renewalAt, sleep } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
   BrokerTradeFailedError,
@@ -24,6 +24,7 @@ import {
   TradeRetryingError,
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
+import { PATH_TRY_AGAIN } from "@legion/cipher-client/wire";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { Auth, ErrorCode, Events, NatsConnection, Status } from "nats";
 import {
@@ -54,6 +55,7 @@ export interface BrokerNatsCredential {
   needsReconnect(): boolean;
   tokenGeneration(): number;
   tokenSession(): string | undefined;
+  asksAgain?(): boolean;
   refused(code: string): BrokerTokenRefusal | undefined;
   admitted(dialedAt?: number): void;
   admissions(): NatsAdmissions;
@@ -212,17 +214,19 @@ export function brokerNatsCredential(
   };
   const tokenGeneration = (): number => generation;
   const tokenSession = (): string | undefined => held?.session;
+  const asksAgain = (): boolean => held?.token.pathProblem === PATH_TRY_AGAIN;
   const refusals = brokerTokenRefusals({
     expiresAt,
     needsReconnect,
     drop,
     tokenGeneration,
     tokenSession,
+    asksAgain,
   });
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
   return {
     ready: async (options: ReadyOptions = {}) => {
-      if (live()) return;
+      if (live() && !asksAgain()) return;
       const { life } = options;
       const boundMs = Math.max(0, Math.min(tradeDeadlineMs, options.boundMs ?? tradeDeadlineMs));
       try {
@@ -265,6 +269,7 @@ export function brokerNatsCredential(
     needsReconnect,
     tokenGeneration,
     tokenSession,
+    asksAgain,
     refused: refusals.refused,
     admitted: (dialedAt?: number) => {
       admissions = { count: admissions.count + 1, dialedAt };
@@ -385,6 +390,7 @@ const RECONNECTED: `${Events.Reconnect}` = "reconnect";
 export interface BrokerTokenRefusal {
   readonly droppedBefore: boolean;
   readonly dropped: boolean;
+  readonly asksAgain?: true;
 }
 
 export interface RefusalCountedToken {
@@ -393,6 +399,7 @@ export interface RefusalCountedToken {
   drop(): void;
   tokenGeneration(): number;
   tokenSession(): string | undefined;
+  asksAgain?(): boolean;
 }
 
 export function brokerTokenRefusals(token: RefusalCountedToken): {
@@ -406,6 +413,9 @@ export function brokerTokenRefusals(token: RefusalCountedToken): {
     refused: (code) => {
       const live = token.expiresAt().getTime() > Date.now();
       if (code !== REFUSED_CODE || !live || token.needsReconnect()) return undefined;
+      if (token.asksAgain?.() === true) {
+        return { droppedBefore: false, dropped: false, asksAgain: true };
+      }
       const generation = token.tokenGeneration();
       if (generation !== counting) {
         counting = generation;
@@ -518,7 +528,9 @@ export function keepNatsCredential(
       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
       landed = Date.now();
       if (stopped) return;
-      if (credential.needsReconnect()) await connection.reconnect();
+      if (credential.needsReconnect() && credential.asksAgain?.() !== true) {
+        await connection.reconnect();
+      }
     } catch (error) {
       if (stopped) return;
       if (error instanceof SessionMovedError) {
@@ -576,6 +588,12 @@ export function keepNatsCredential(
       if (status.type !== ERRORED || typeof status.data !== "string") continue;
       const counted = credential.refused(status.data);
       if (counted === undefined) continue;
+      if (counted.asksAgain === true) {
+        refusal.warn(
+          `the NATS server refused the connection's broker token (${status.data}): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every ${PATH_ASK_EVERY_MS / 1_000} s until it can`
+        );
+        continue;
+      }
       refusal.warn(
         `the NATS server refused the connection's live broker token (${status.data}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
           counted.droppedBefore

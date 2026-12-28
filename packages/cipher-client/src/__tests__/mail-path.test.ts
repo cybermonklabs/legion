@@ -82,12 +82,9 @@ test("a trade without the path options is the whole request of before", async ()
         .map((header) => header.replace(/^(user-agent: openid-client\/v)[\d.]+$/, "$1<version>"))
         .sort();
       const { pathname, search } = new URL(request.url);
-      got = [
-        `${request.method} ${pathname}${search}`,
-        ...headers,
-        "",
-        await request.text(),
-      ].join("\n");
+      got = [`${request.method} ${pathname}${search}`, ...headers, "", await request.text()].join(
+        "\n"
+      );
       return Response.json(accepted("token-1", 900));
     },
   });
@@ -165,10 +162,10 @@ test("only the newest sixteen replaced sessions are named", async () => {
 });
 
 test("a placeholder trade names no path and no replaced session", async () => {
-  const { client, trades } = await rig(
-    () => ({ status: 400, body: { error: "invalid_grant" } }),
-    { paths: ["native"], replaces: ["ses_1"] }
-  );
+  const { client, trades } = await rig(() => ({ status: 400, body: { error: "invalid_grant" } }), {
+    paths: ["native"],
+    replaces: ["ses_1"],
+  });
   expect(await refusalOf(() => client.proxyPlaceholder())).not.toBeNull();
   expect(trades.length).toBe(1);
   expect([...(trades[0]?.form.keys() ?? [])].filter((name) => name.startsWith("envoy_"))).toEqual(
@@ -201,7 +198,7 @@ test("a token to try again is asked for each half minute until the problem is go
 });
 
 test("a trade that failed for a token to try again is made again a half minute later", async () => {
-  const { client, clock, waits, trades } = await rig(
+  const { client, clock, waits } = await rig(
     (count) => {
       if (count === 1) return granted(count, { envoy_path_problem: "try_again" });
       return count < 5 ? { status: 500, body: { error: "server_error" } } : granted(count);

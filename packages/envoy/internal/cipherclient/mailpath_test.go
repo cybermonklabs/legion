@@ -224,7 +224,7 @@ func TestTheRenewalLoopTakesATokenThatACallerAskedForInItsPlace(t *testing.T) {
 	var landed []string
 	require.NoError(t, client.Run(ctx, func(_ context.Context, token *Token) error {
 		landed = append(landed, token.AccessToken)
-		if token.Path == "native" {
+		if token.Path == "native" || len(landed) == 8 {
 			cancel()
 		}
 		return nil
