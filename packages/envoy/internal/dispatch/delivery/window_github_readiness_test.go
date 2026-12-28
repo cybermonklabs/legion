@@ -1048,6 +1048,31 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	}
 }
 
+func TestGitHubReadinessTargetPushClearsPendingMerge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("UNKNOWN", "base")
+	pull["baseRefName"] = "release"
+	pull["potentialMergeCommit"] = nil
+	fake.pulls = []map[string]any{pull}
+	primeReadiness(t, r)
+	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] != true || got["base_ref"] != "release" {
+		t.Fatalf("expected a pending observation targeting release before the push: %v", got)
+	}
+
+	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	body := windowPushBody("base", "base-2", "unrelated.txt")
+	body["ref"] = "refs/heads/release"
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "release-push", "push.branch.release", "push", body)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] == true || got["conflict"] != "UNKNOWN" || got["head"] != "head-7" {
+		t.Fatalf("target push did not clear the pending merge while preserving the observed head: %v", got)
+	}
+}
+
 // TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial keeps a review fence
 // until the observation accounts for the earlier change request.
 func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {

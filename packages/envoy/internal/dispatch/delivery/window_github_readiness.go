@@ -48,8 +48,11 @@ type windowReadinessMergeProjection struct {
 
 func (p *windowReadinessMergeProjection) UnmarshalJSON(raw []byte) error {
 	var commit *windowReadinessMerge
-	err := json.Unmarshal(raw, &commit)
-	*p = windowReadinessMergeProjection{present: true, commit: commit, err: err}
+	if err := json.Unmarshal(raw, &commit); err != nil {
+		*p = windowReadinessMergeProjection{present: true, err: err}
+		return nil
+	}
+	*p = windowReadinessMergeProjection{present: true, commit: commit}
 	return nil
 }
 
@@ -223,7 +226,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		NonCandidate: !repo.candidate(p)}
 	projection := p.ReadinessMerge
 	merge := projection.commit
-	mergeRead := projection.err == nil && merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
+	mergeRead := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
 	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
 	if mergeMatches {

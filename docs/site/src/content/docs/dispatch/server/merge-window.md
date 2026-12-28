@@ -480,8 +480,9 @@ It starts at most once per five-minute period and allows six minutes and 30 seco
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
 After a list spans more than one page, a second list checks the open pull request numbers, heads and target branches.
 A move of the tip of a target branch leaves earlier observations scoped to their recorded commits.
-The sweep reads missing or changed subjects at the confirmed head and base, and reads previously unread subjects by number if the second list omits them.
-Missing pages or a reread of a different confirmed head or base leave the coverage clock at its previous value.
+The sweep rereads missing or changed subjects by pull request number.
+Missing pages or a reread of a different confirmed head or target branch leave the coverage clock at its previous value.
+Each reread records the target commit it received from GitHub, so a tip advance between reads on the same branch can still complete coverage.
 A candidate whose mergeability is pending still needs readable review, rules and head checks to count toward coverage.
 Its conflict result stays `UNKNOWN`, including when GitHub returns a test merge for the current head against the older base that GitHub reports for the pull request.
 A push to the target branch marks the conflict result `UNKNOWN` and the test-merge checks unread.

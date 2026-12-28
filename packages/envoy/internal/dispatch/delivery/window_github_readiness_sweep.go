@@ -104,7 +104,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			if scope.candidate(p) {
 				cost.readinessCandidates++
 				candidates = append(candidates, p.Number)
-				listed[p.Number] = windowReadinessCensusHead{head: p.Head, baseRef: p.BaseRef}
+				listed[p.Number] = readinessCensusHead(p)
 				if len(candidates) == cap(candidates) {
 					if err := readBatch(candidates, listed); err != nil {
 						return err
@@ -130,14 +130,14 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		candidates = candidates[:0]
 	}
 	if census.multiplePages {
-		const identity = `number state headRefOid baseRefName baseRef{target{oid}}`
+		const identity = `number state headRefOid baseRefName`
 		confirmed, err := r.readReadinessCensus(ctx, repo, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
 			for _, p := range pulls {
 				head := readinessCensusHead(p)
-				if head.head == "" || head.baseRef == "" || head.base == "" {
-					return fmt.Errorf("the readiness census did not answer the head and base of #%d", p.Number)
+				if head.head == "" || head.baseRef == "" {
+					return fmt.Errorf("the readiness census did not answer the head and target branch of #%d", p.Number)
 				}
-				if !census.heads[p.Number].sameHeadAndBaseRef(head) || uncovered[p.Number] != nil {
+				if census.heads[p.Number] != head || uncovered[p.Number] != nil {
 					candidates = append(candidates, p.Number)
 				}
 			}
@@ -182,24 +182,15 @@ type windowReadinessCensus struct {
 }
 
 type windowReadinessCensusHead struct {
-	head, baseRef, base string
-}
-
-func (h windowReadinessCensusHead) sameHeadAndBaseRef(other windowReadinessCensusHead) bool {
-	return h.head == other.head && h.baseRef == other.baseRef
+	head, baseRef string
 }
 
 func (h windowReadinessCensusHead) matches(p windowGitHubPull) bool {
-	observed := readinessCensusHead(p)
-	return p.State == "OPEN" && h.sameHeadAndBaseRef(observed) && (h.base == "" || h.base == observed.base)
+	return p.State == "OPEN" && h == readinessCensusHead(p)
 }
 
 func readinessCensusHead(p windowGitHubPull) windowReadinessCensusHead {
-	h := windowReadinessCensusHead{head: p.Head, baseRef: p.BaseRef}
-	if p.ReadinessBase != nil {
-		h.base = p.ReadinessBase.Target.OID
-	}
-	return h
+	return windowReadinessCensusHead{head: p.Head, baseRef: p.BaseRef}
 }
 
 func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRepo, cost *windowPassCost, selection string,
@@ -336,7 +327,7 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 			continue
 		}
 		if head, ok := expected[number]; ok && !head.matches(*p) {
-			missing[number] = fmt.Errorf("the batch did not answer the listed head and base of #%d", number)
+			missing[number] = fmt.Errorf("the batch did not answer the listed head and target branch of #%d", number)
 			continue
 		}
 		observations = append(observations, windowReadinessSubject{pull: *p, started: started})
