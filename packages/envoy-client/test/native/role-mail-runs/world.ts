@@ -191,6 +191,8 @@ interface RoleState extends Present {
   wants: boolean;
   forcedAt: number;
   gaveUpAt: number;
+  /** When the host last released the role or handed it back. */
+  modeAt: number;
   saved: number;
   savedIn: string;
   begun: number;
@@ -219,8 +221,10 @@ interface Present {
   mayHear: bigint;
   goes: bigint;
   goesBy: RoleReleaseMode | undefined;
+  goesAt: number;
   handsBack: boolean;
-  gone: boolean;
+  /** The epoch whose release has an answer other than `unavailable`. */
+  gone: bigint;
   noLease: boolean;
   unsure: boolean;
   barred: boolean;
@@ -270,8 +274,9 @@ function newPresent(now: number): Present {
     mayHear: 0n,
     goes: 0n,
     goesBy: undefined,
+    goesAt: Number.NEGATIVE_INFINITY,
     handsBack: false,
-    gone: false,
+    gone: 0n,
     noLease: false,
     unsure: false,
     barred: false,
@@ -313,6 +318,7 @@ function newRoleState(): RoleState {
     wants: false,
     forcedAt: Number.NEGATIVE_INFINITY,
     gaveUpAt: Number.NEGATIVE_INFINITY,
+    modeAt: Number.NEGATIVE_INFINITY,
     saved: 0,
     savedIn: "",
     begun: 0,
@@ -1455,22 +1461,21 @@ class World {
   #givesUp(l: Letter, handsBack: boolean): void {
     this.#moves(l);
     const role = this.#roles[l];
-    const { wants } = role;
     if (handsBack) {
       role.asks += 1;
       role.barred = false;
     }
-    if (wants) {
+    if (role.wants) {
       role.wants = false;
       role.gaveUpAt = this.#now();
     }
     role.handsBack = handsBack;
-    role.gone = false;
+    role.modeAt = this.#now();
     role.told = undefined;
     role.asked = undefined;
     role.lost = false;
     role.askUnclear = false;
-    if (wants) this.#judgeGoes(l);
+    this.#judgeGoes(l);
   }
 
   #isGoneAfter(within: number): void {
@@ -1638,9 +1643,10 @@ class World {
   #judgeRelease({ l, epoch, releases }: Call, repeats: boolean): void {
     const role = this.#roles[l];
     const isPresent = epoch === role.heard && !role.barred;
+    const isAgain = role.goes === epoch && (repeats || role.gone !== epoch);
     const since = this.#now() - role.gaveUpAt;
     const left = this.#leftOpen(l);
-    if (left !== undefined && since < this.#bound && isPresent && !role.noLease) {
+    if (left !== undefined && since < this.#bound && isPresent && !isAgain && !role.noLease) {
       this.#fail(
         "the end",
         `role ${l} is released ${since} ms after the host gave it up, while ${left} is open`
@@ -1653,18 +1659,15 @@ class World {
         `role ${l} is released, and no receipt or refusal of ${unsent} went out for the epoch that goes`
       );
     }
-    const isSame = role.goes === epoch && role.goesBy === releases;
-    if (repeats && role.goes === epoch) {
-      const word: RoleReleaseMode = role.handsBack ? "hand_back" : "release";
-      const isOfNoWord = role.wants || !isPresent;
-      if (releases !== word && !(isOfNoWord && isSame)) {
+    const last: RoleReleaseMode = role.handsBack ? "hand_back" : "release";
+    const word = isAgain && role.modeAt < role.goesAt ? role.goesBy : last;
+    if (releases !== word) {
+      if (isAgain) {
         this.#fail(
           "the end",
-          `the release of ${l} goes again as ${releases}, and the host's last word is ${word}`
+          `the release of ${l} goes again as ${releases}, and it should as ${word}`
         );
-      }
-    } else if (isPresent && !role.wants && !(role.gone && role.goes === epoch) && !isSame) {
-      if (role.handsBack !== (releases === "hand_back")) {
+      } else if (!role.wants && !role.barred && role.gone !== epoch) {
         this.#fail(
           "the end",
           `role ${l} goes by ${releases}, and the host handed it back: ${role.handsBack}`
@@ -1676,6 +1679,7 @@ class World {
     }
     role.goes = epoch;
     role.goesBy = releases;
+    role.goesAt = this.#now();
   }
 
   #unsent(l: Letter, epoch: bigint): string | undefined {
@@ -1733,24 +1737,37 @@ class World {
     });
   }
 
+  /** Whether a receipt or refusal that went out on a connection newer than the host's last word can
+   * still be on its way. */
+  #endsFirst(l: Letter): boolean {
+    const role = this.#roles[l];
+    if (this.#upAt <= role.modeAt) return false;
+    return role.mail.some(({ copy }) =>
+      (["receipt", "refuse"] as const).some((verb) => {
+        const at = this.#lastSent.get(keyOf(verb, l, copy.copy)) ?? Number.NEGATIVE_INFINITY;
+        return at >= this.#upAt && this.#now() - at < FIRST_WAIT_MS + SOON_MS;
+      })
+    );
+  }
+
   /** Wants the release of a role that the host gave up once the library's bound is over, whatever is
    * open with the host. */
   #judgeGoes(l: Letter): void {
     const role = this.#roles[l];
-    const { gaveUpAt, heard } = role;
+    const { modeAt, heard } = role;
     const out = this.#out;
     const look = (): void => {
-      const isPast = out !== this.#out || gaveUpAt !== role.gaveUpAt || heard !== role.heard;
+      const isPast = out !== this.#out || modeAt !== role.modeAt || heard !== role.heard;
       if (isPast || role.wants || this.#stopping || role.goes === heard) return;
       if (!this.#holdsNow(l) || role.lease?.epoch !== heard) return;
       const isNew = this.#now() - this.#upAt < SOON_MS;
-      if (!this.#up || !this.#beaten || isNew || this.#asksStill(l)) {
+      if (!this.#up || !this.#beaten || isNew || this.#asksStill(l) || this.#endsFirst(l)) {
         this.#later(SOON_MS, look);
         return;
       }
       this.#fail(
         "the end",
-        `role ${l} is still held ${this.#now() - gaveUpAt} ms after the host gave it up, and no release has gone out`
+        `role ${l} is still held ${this.#now() - modeAt} ms after the host gave it up, and no release has gone out`
       );
     };
     this.#later(this.#bound + SOON_MS, look);
@@ -1887,6 +1904,7 @@ class World {
     const role = this.#roles[l];
     const due: string[] = [];
     if (this.#ended) return due;
+    if (this.#stopping && this.#now() - this.#stoppedAt > this.#bound) return due;
     for (const { name, copy, ended } of role.mail) {
       if (this.#owedEnds.get(name) !== 0n || ended || this.#waitsFor(l, copy.copy)) continue;
       due.push(`the end of ${name}`);
@@ -1971,7 +1989,7 @@ class World {
       role.mailOpen = undefined;
     }
     if (verb === "release" && !isUnavailable) {
-      role.gone ||= answer !== undefined;
+      if (answer !== undefined) role.gone = epoch;
       this.#settled(l);
     }
     const isPresent = under === this.#underRights();
@@ -2016,8 +2034,15 @@ class World {
     role.toldToClaim ||= newest && isToClaim && (isNoLease || epoch === role.heard);
     switch (answer?.result) {
       case "held":
-        if (newest) this.#hears(l, answer.holder_epoch);
-        else role.mayHear = answer.holder_epoch;
+        if (!newest) {
+          role.mayHear = answer.holder_epoch;
+          break;
+        }
+        if ((this.#lastSent.get(key) ?? 0) > role.goesAt) {
+          role.goes = 0n;
+          role.gone = 0n;
+        }
+        this.#hears(l, answer.holder_epoch);
         break;
       case "page":
         if (answer.gap_at !== null) role.gapsGiven.add(answer.gap_at);
@@ -2059,6 +2084,7 @@ class World {
     if (epoch === role.heard && role.supersededOf !== epoch) {
       role.supersededOf = epoch;
       role.supersededAt = this.#now();
+      this.#moves(l);
     }
     role.mayLose = true;
     const isGivenUpRead = verb === "catchup" && role.gaveUpAt > (this.#lastSent.get(key) ?? 0);

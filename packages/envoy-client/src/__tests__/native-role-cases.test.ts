@@ -2414,6 +2414,30 @@ describe("the end", () => {
     });
   }
 
+  test("K18: the host's last word on a release holds, also once the host wants the role again", async () => {
+    for (const lost of [{ request: "lost" }, { answer: "lost" }] as const) {
+      for (const [first, last] of [
+        ["release", "hand_back"],
+        ["hand_back", "release"],
+      ] as const) {
+        const bench = await held();
+        const epoch = epochOf(bench);
+        bench.service.plan("release", lost);
+        void bench.program.mail.release(REVIEWER, first);
+        await bench.run(1);
+        void bench.program.mail.release(REVIEWER, last);
+        await bench.run(1);
+        bench.program.mail.want(REVIEWER);
+        await bench.run(MINUTE);
+        expect(bench.asked("release")).toEqual([
+          `release reviewer ${first} ${epoch}`,
+          `release reviewer ${last} ${epoch}`,
+        ]);
+        expect(epochOf(bench)).toBeGreaterThan(epoch);
+      }
+    }
+  });
+
   test("E3: a release that the service named a wait for", async () => {
     const bench = await held();
     bench.service.plan("release", { answer: { raw: UNAVAILABLE } });

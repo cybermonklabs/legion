@@ -197,15 +197,28 @@ export async function playWords(play: Play): Promise<string[]> {
   const lastWord = words.at(-1);
   if (lastWord === undefined) throw new Error("the host says nothing");
   let asksAgain = false;
+  const lets = words.filter(({ is }) => is === "release" || is === "back");
+  const tries = new Map<string, { went: number; goesAs: Word }>();
   for (const { at, verb, text, context } of bench.service.asked.slice(from)) {
     const went = at - HOP_MS;
     const under = standing(rights, went).map((each) => tokenAnswerContextId(each, SESSION));
     if (!under.includes(context)) broken.push(`${text} goes out under replaced rights`);
     const asked = standing(words, went);
     const isGivenUp = asked.length > 0 && asked.every((is) => is === "release" || is === "back");
-    if (verb === "release" && isGivenUp) {
+    if (verb === "release") {
       const goesAs = text.includes(" hand_back") ? "back" : "release";
-      if (!asked.includes(goesAs)) broken.push(`the role goes by ${goesAs}, not by the last word`);
+      if (isGivenUp && !asked.includes(goesAs)) {
+        broken.push(`the role goes by ${goesAs}, not by the last word`);
+      }
+      const epoch = text.split(" ").at(-1) ?? "";
+      const tried = tries.get(epoch);
+      if (tried !== undefined) {
+        const since = lets.filter((word) => word.at >= tried.went);
+        const isOlder = !since.some((word) => word.at > tried.went && word.at < went);
+        const modes = [...standing(since, went), ...(isOlder ? [tried.goesAs] : [])];
+        if (!modes.includes(goesAs)) broken.push(`the release goes again by ${goesAs}`);
+      }
+      tries.set(epoch, { went, goesAs });
     }
     if (verb !== "claim") continue;
     asksAgain ||= went >= lastWord.at;

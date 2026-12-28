@@ -475,7 +475,7 @@ class Step {
   #keepUnreleased(): void {
     const { lease, leaseWait, releaseTries } = this.#role;
     if (!lease.wanted || lease.denied) return;
-    const epoch = lease.drop ?? (lease.leaving === undefined ? undefined : lease.epoch);
+    const epoch = lease.drop?.epoch ?? (lease.leaving === undefined ? undefined : lease.epoch);
     if (epoch === undefined) return;
     if (releaseTries?.epoch === epoch && releaseTries.unanswered > 0) return;
     if (leaseWait?.call === undefined) this.#set({ leaseWait: undefined });
