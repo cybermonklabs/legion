@@ -5,21 +5,28 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt: a session that a credential
@@ -50,8 +57,13 @@ import (
 // are charged as the credential at both calls: the shared token to its address, the token to
 // itself. A keyed write that a broker token's session sent, repeated by a personal token of the
 // same person, is charged to that session where the request names it, in its actor or in the
-// session parameter its route reads, and to the personal token where the request names none; and a
-// repeat answered KEY_COMMITTED is charged to the session the run stored as it committed.
+// session parameter its route reads, and to the personal token where the request names none. Every
+// answer of the key after the run committed is charged to the session the run stored as it
+// committed: KEY_IN_FLIGHT, KEY_COMMITTED, a replay that fails, and, on the status change, which a
+// repeat resumes, a key freed while the repeat's body arrives, a take-over that other repeats win
+// each time, one that fails, and the 404 of a repeat whose own run has ended. A repeat answered
+// KEY_IN_FLIGHT before the run committed is charged to its own token, and one that the token's
+// person sends signed in is charged to the person.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog).
 func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T) {
@@ -338,9 +350,7 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 
 	t.Run("the replay of a keyed upload whose run committed and never stored its answer", func(t *testing.T) {
 		rig := newRig(t)
-		rig.options.store = storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, databaseTimeFloor{}, settleNeverLands{})
-		})
+		rig.options.store = tracedStore(t, settleNeverLands{})
 		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
 		issue := createInteractionIssue(t, handler, "ACT", "A keyed upload whose answer was never stored", "A spec")
 		target := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -585,11 +595,9 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		})
 	}
 
-	t.Run("a repeat answered KEY_COMMITTED", func(t *testing.T) {
+	t.Run("a repeat answered KEY_IN_FLIGHT after its run committed, and KEY_COMMITTED once the lease lapsed", func(t *testing.T) {
 		rig := newRig(t)
-		rig.options.store = storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, databaseTimeFloor{}, settleNeverLands{})
-		})
+		rig.options.store = tracedStore(t, settleNeverLands{})
 		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
 		issue := createInteractionIssue(t, handler, "ACT", "A keyed review whose answer was never stored", "A spec")
 		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
@@ -601,6 +609,11 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			return req
 		}
 		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).send(t, write(), named)
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusConflict).send(t, write(), named)
+		byThePerson := write()
+		byThePerson.Header.Del("Authorization")
+		byThePerson.Header.Set("X-Dispatch-User", "alice")
+		measureCharges(handler, rig.logged, rig.charged, "person", http.StatusConflict).send(t, byThePerson, "alice")
 		lapsed, err := stored.Pool.Exec(context.Background(), `
 			update request_keys set leased_at = now() - interval '2 minutes'
 			where idempotency_key = $1 and status is null and committed_at is not null
@@ -610,6 +623,207 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		}
 		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusConflict).send(t, write(), named)
 	})
+
+	for _, unsettled := range []struct {
+		name  string
+		body  map[string]any
+		named bool
+	}{
+		{"names the session", map[string]any{"body": "The harbor opens at noon.", "actor": provenActor}, true},
+		{"control: names no session", map[string]any{"body": "The harbor opens at noon."}, false},
+	} {
+		t.Run("a personal token repeats a broker token's write that committed and is still in flight: "+unsettled.name, func(t *testing.T) {
+			rig := newRig(t)
+			rig.options.store = tracedStore(t, settleNeverLands{})
+			broker := newBrokerTokenRigOn(t, rig.options)
+			issue := createInteractionIssue(t, broker.handler, "ACT", "A run that has not stored its answer", "A spec")
+			caller := newBrokerCaller(t)
+			const token = "a-dev-box-token-whose-run-stores-no-answer"
+			broker.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+			personal := mintPersonalToken(t, broker.handler, brokerTestPerson, actingTokenName, nil)
+			const key = "a-keyed-comment-still-in-flight"
+			path := "/api/v1/issues/" + issue.Key + "/comments"
+			first := caller.presenting(t, http.MethodPost, path, token, unsettled.body)
+			first.Header.Set("Idempotency-Key", key)
+			measureCharges(broker.handler, rig.logged, rig.charged, "session", http.StatusCreated).send(t, first, brokerTestSession)
+			repeat := jsonRequest(t, http.MethodPost, path, personal.Token, unsettled.body)
+			repeat.Header.Set("Idempotency-Key", key)
+			kind, charged := "token", personal.ID
+			if unsettled.named {
+				kind, charged = "session", brokerTestSession
+			}
+			measureCharges(broker.handler, rig.logged, rig.charged, kind, http.StatusConflict).send(t, repeat, charged)
+		})
+	}
+
+	t.Run("control: a repeat answered KEY_IN_FLIGHT before its run committed", func(t *testing.T) {
+		rig := newRig(t)
+		held := &heldQuery{sql: "update request_keys set committed_at", reached: make(chan struct{}), release: make(chan struct{})}
+		rig.options.store = tracedStore(t, held)
+		handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A run that has not committed", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		write := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token.Token,
+				map[string]any{"body": "The harbor opens at noon.", "actor": namedActor})
+			req.Header.Set("Idempotency-Key", "a-keyed-comment-not-committed")
+			return req
+		}
+		held.armed.Store(true)
+		release := sync.OnceFunc(func() { close(held.release) })
+		testcleanup.Add(t, release)
+		first, answered := httptest.NewRecorder(), make(chan struct{})
+		go func() {
+			defer close(answered)
+			handler.ServeHTTP(first, write())
+		}()
+		testwait.Receive(t, "the first run to reach its commit", held.reached)
+		measureCharges(handler, rig.logged, rig.charged, "token", http.StatusConflict).send(t, write(), token.ID)
+		release()
+		testwait.Receive(t, "the first run's answer", answered)
+		if first.Code != http.StatusCreated {
+			t.Fatalf("the first run answered %d %s, want 201", first.Code, first.Body.String())
+		}
+	})
+
+	t.Run("a replay that cannot read whether a delete ended its answer", func(t *testing.T) {
+		rig := newRig(t)
+		ended := &failedQuery{sql: answerEndedQuery}
+		rig.options.store = tracedStore(t, ended)
+		handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A keyed upload whose replay fails", "A spec")
+		upload := func() *http.Request { return multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts") }
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).send(t, upload(), named)
+		ended.armed.Store(true)
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusInternalServerError).send(t, upload(), named)
+	})
+
+	t.Run("a repeat of a status change whose run committed a step and stopped", func(t *testing.T) {
+		rig := newRig(t)
+		takeOver := &failedQuery{sql: "update request_keys set attempt = attempt + 1"}
+		lost := &lostTakeOver{}
+		rig.options.store = tracedStore(t, settleNeverLands{}, takeOver, lost)
+		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
+		lost.pool = stored.Pool
+		issue := createInteractionIssue(t, handler, "ACT", "A status change that stopped", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		var run string
+		if err := stored.Pool.QueryRow(context.Background(), `
+			insert into going_requests (author, project, words, ends_at)
+			values ('{"owner":"alice"}'::jsonb, 'ACT', 'Start the issue.', now() + interval '1 hour') returning id::text
+		`).Scan(&run); err != nil {
+			t.Fatalf("record the run that the status change names: %v", err)
+		}
+		const key = "a-keyed-status-change-that-stopped"
+		change := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/status-change", token.Token,
+				map[string]any{"status": "todo", "actor": namedActor})
+			req.Header.Set("Idempotency-Key", key)
+			req.Header.Set(contracts.GoingRunHeader, run)
+			return req
+		}
+		write := func(what, query, row string) {
+			t.Helper()
+			if tag, err := stored.Pool.Exec(context.Background(), query, row); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("%s: %d rows, %v; want one", what, tag.RowsAffected(), err)
+			}
+		}
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK).send(t, change(), named)
+		write("leave the run's changes unfinished", `
+			update request_keys set recovery = jsonb_set(recovery, '{finished}', 'false')
+			where idempotency_key = $1 and status is null and committed_at is not null`, key)
+		refused := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusConflict)
+
+		drained := change()
+		drained.Body = &lapsingBody{ReadCloser: drained.Body, lapse: func() {
+			write("lapse the key while the repeat's body arrives", `
+				update request_keys set leased_at = now() - interval '2 minutes'
+				where idempotency_key = $1 and status is null`, key)
+		}}
+		refused.send(t, drained, named)
+
+		lost.armed.Store(true)
+		refused.send(t, change(), named)
+		if got := lost.taken.Load(); got != keyedClaimTries {
+			t.Errorf("the repeat lost %d take-overs, want all its %d tries", got, keyedClaimTries)
+		}
+		lost.armed.Store(false)
+
+		takeOver.armed.Store(true)
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusInternalServerError).send(t, change(), named)
+
+		write("end the run that the status change names", `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusNotFound).send(t, change(), named)
+	})
+}
+
+func tracedStore(t *testing.T, tracers ...pgx.QueryTracer) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(append([]pgx.QueryTracer{config.ConnConfig.Tracer, databaseTimeFloor{}}, tracers...)...)
+	})
+}
+
+type failedQuery struct {
+	sql   string
+	armed atomic.Bool
+}
+
+func (failed *failedQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !failed.armed.Load() || !strings.Contains(data.SQL, failed.sql) {
+		return ctx
+	}
+	ended, end := context.WithCancel(ctx)
+	end()
+	return ended
+}
+
+func (*failedQuery) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type heldQuery struct {
+	sql              string
+	armed            atomic.Bool
+	reached, release chan struct{}
+}
+
+func (held *heldQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, held.sql) && held.armed.CompareAndSwap(true, false) {
+		close(held.reached)
+		<-held.release
+	}
+	return ctx
+}
+
+func (*heldQuery) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type lostTakeOver struct {
+	pool  *store.Pool
+	armed atomic.Bool
+	taken atomic.Int64
+}
+
+func (lost *lostTakeOver) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if lost.armed.Load() && strings.Contains(data.SQL, "update request_keys set attempt = attempt + 1") {
+		if tag, err := lost.pool.Exec(context.Background(), `update request_keys set attempt = 1 + attempt where status is null`); err == nil {
+			lost.taken.Add(tag.RowsAffected())
+		}
+	}
+	return ctx
+}
+
+func (*lostTakeOver) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type lapsingBody struct {
+	io.ReadCloser
+	lapse func()
+}
+
+func (body *lapsingBody) Read(p []byte) (int, error) {
+	if body.lapse != nil {
+		body.lapse()
+		body.lapse = nil
+	}
+	return body.ReadCloser.Read(p)
 }
 
 type settleNeverLands struct{}

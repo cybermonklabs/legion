@@ -6,7 +6,8 @@
 -- with the run's answer (settleRequestKey). When a token that proves no session repeats the
 -- request, the key's answer is charged to it (accesslog.NoteActingSession), whatever route it took:
 -- a stored success or refusal, the success rebuilt where the run's process ended before it stored
--- its answer, or KEY_COMMITTED where that answer is lost. It is null where the request named no
+-- its answer, KEY_COMMITTED where that answer is lost, or KEY_IN_FLIGHT where the run committed and
+-- has not stored its answer. It is null before the run's first commit, where the request named no
 -- session that its run accepted, and on every key a release before this one stored; such a key's
 -- repeat is charged to its own caller: its credential or, on a definition's recovered replay, which
 -- resolves its caller again, the session that repeat's ?session= names.

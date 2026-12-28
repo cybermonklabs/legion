@@ -782,9 +782,9 @@ func NoteActingSession(ctx context.Context, session string) {
 // noted that the request names it as well. It is "" for a broker token's request that names no
 // session, and for any other caller. It is cut as the line and Shares cut it (Clip), since a
 // request may name an id as long as its body. The keyed layer stores it with a request's key when
-// the request commits a write and when its answer is stored, so a repeat of the request by a token
-// that proves no session is charged to the session that both name. Where the key holds none, the
-// repeat is charged as its own sender's request.
+// the request commits a write and when its answer is stored. From then on, each answer of the key
+// to a repeat of the same request, by a token that proves no session, is charged to that session.
+// Where the key holds none, the repeat is charged as its own sender's request.
 func ActingSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {

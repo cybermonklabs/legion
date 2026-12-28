@@ -855,9 +855,10 @@
 // for a token that names no person. A personal token's request that names its session on a route
 // that acts for the token's person is logged as that session with credential=token:<owner>
 // (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline. A
-// repeat of a keyed request that its key answers, with the first run's answer or with KEY_COMMITTED,
-// is logged, where its token proves no session, as the session that the request names and its first
-// run accepted, a run by a broker token that proved that session included. The key stores that
+// repeat of a keyed request that its key answers, with the first run's answer, with KEY_COMMITTED or,
+// once that run committed a write, with KEY_IN_FLIGHT, is logged, where its token proves no session,
+// as the session that the request names and its first run accepted, a run by a broker token that
+// proved that session included. The key stores that
 // session when the run commits a write and when it stores its answer
 // (request_keys.charged_session); where the key holds none, the repeat is logged as its own caller:
 // its credential or, on a definition's recovered replay, which resolves its caller again, the

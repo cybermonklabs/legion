@@ -83,9 +83,10 @@ The caller is the first of these that applies:
 
 A session that the server does not accept as the one that makes the request, or that the route does not read, changes nothing: the request is charged as if it did not name that session.
 
-Dispatch can answer a repeated keyed request with the result of its first run, or with `KEY_COMMITTED` if that run's write landed and its result was lost.
+Dispatch can answer a repeated keyed request without running it: with the result of its first run, with `KEY_COMMITTED` if that run's write was committed and its result was lost, or with `KEY_IN_FLIGHT` if that run has not stored its result.
 If the repeat's token proves no session, that repeat is charged to the session that the request names and that the first run accepted.
-Every other repeat, such as one that gets `KEY_IN_FLIGHT` or one that names no session, is charged as its own sender's request.
+This holds once the first run has committed a write or stored its result.
+Every other repeat, such as an earlier one or one that names no session, is charged as its own sender's request.
 
 The time shows in two places:
 
