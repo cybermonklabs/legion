@@ -9,6 +9,7 @@ import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
@@ -131,6 +132,11 @@ export function VersionView({
         ydoc: doc,
       });
       handle = editor;
+      if (markdown.includes("```go")) {
+        const answer = Promise.withResolvers<void>();
+        requestCodeHighlighting("func f() {}", "go", () => answer.resolve());
+        await answer.promise;
+      }
       if (!mounted) {
         editor.destroy();
         return;
