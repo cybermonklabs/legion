@@ -138,7 +138,10 @@ The three share one module, which pins their dependency versions, and one image;
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
-  A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
+  A push to such a pull request's head or base and a new subscription owe a read.
+  Each delivery lease holder refreshes subscribed records when its term starts.
+  Any pod that accepted a delivery before its merge-state store opened also refreshes those records once after opening, whether active or standby.
+  Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
   One Dispatch process reads at a time and paces each installation of the App, so no number of pushes or subscribed pull requests raises its GraphQL queries past a fixed limit; a second reader beside it would double that limit.
   Its hold runs on the shared connection pool, because a pool that stalls may lose the hold: one of the processes then takes it again.
 
@@ -348,7 +351,6 @@ The three share one module, which pins their dependency versions, and one image;
   Interest-row reads can use a replacement connection before its watch succeeds, but those reads never fill the watch's cache under its earlier epoch.
   After a pre-lease build leaves an unbound durable under its policy, the holder proves a new subscription before moving the durable to it.
   A reconnect is judged before policy correction, so the old build cannot regain delivery after that judgment through its automatically restored subscription.
-  The holder refreshes the merge-state records of subscribed pull requests when its term starts, and any pod that accepted a delivery before its merge-state store opened refreshes them once after opening, whether active or standby.
   A listener without a lease, including an edge listener, runs as its machine id's only pod.
 
 - A process started with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, changes and deletes no stream or bucket: the topology Job's table (`topology.Declared`), the hub's session listener at its start and `envoy-infra buckets create` make them, and such a process opens each store it needs and names the maker of one it finds missing.
