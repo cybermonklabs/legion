@@ -6,7 +6,7 @@ Agent sessions reach the first two through `@legion/envoy-client`; the daemon ca
 
 ## Parts
 
-The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
+The three share one module, which pins their dependency versions, and one image; the module is no component boundary.
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -62,8 +62,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
-  Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry, and the code rule `internal/lint/callerreads` holds that: it names each function that may resolve the caller, the gate, a layer before or around it, or the one read of what the admitted caller does not carry, and the functions that may call it.
-  An entry permits only the direct context-key and credential-verifier reads it lists; a call-only entry permits none.
+  Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry.
   A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
@@ -333,10 +332,7 @@ The three share one module, which pins their dependency versions, and one image;
   The public package defines its own input type and converts it by value at the parser boundary.
   The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 
-- Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
-  An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
-  It does not exempt other imports or members in the file.
-  Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
+- Module notes govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.

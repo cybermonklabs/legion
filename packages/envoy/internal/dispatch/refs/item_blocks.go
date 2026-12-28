@@ -1489,45 +1489,27 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // that row, whether or not that writer held the owner's lock, where an advisory lock excludes
 // exactly the writers that take it. So this lock rests on an invariant of the whole server -
 // every writer of a comment, a message, an ask or one of their block-state rows takes that
-// item's owner lock first - and api holds that invariant in two halves, names and locks.
+// item's owner lock first. TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites (api's
+// item_row_owner_lock_test.go) holds the serving writers its table lists to it: it takes an item's
+// owner lock in a transaction of its own and requires each to queue behind it with nothing
+// written yet. Nothing finds a writer the table leaves out. The writers that write inside a
+// transaction their caller opened - docs' helpers that a version write, a settlement or a route
+// calls, this package's block-index statements, the drain's settle and the stamp - take no lock of
+// their own: they rest on the lock that caller took, which that table does not drive.
 //
-// The half that holds a writer behind this lock is the lock table
-// (TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites,
-// item_row_owner_lock_test.go): it takes an item's owner lock in a transaction of its own and
-// requires each serving writer of these rows that opens its own transaction to queue behind it
-// with nothing written yet, so one of them that stops taking its lock reds there. The writers
-// that write inside a transaction their caller opened - docs' helpers that a version write, a
-// settlement or a route calls, this package's block-index statements, the drain's settle and the
-// stamp - take no lock of their own: they rest on the lock that caller took, which that table
-// does not drive, and its gap map (itemRowLockNoRow, item_writer_census_test.go) names each with
-// why it has no row. TestTheLockTablePlacesEveryWriterTheCensusNames holds every census name to
-// one of the two.
-//
-// The other half is a census of names (the code-rule analyzer itemwriters): it finds every write
-// of those rows in the module and reports it unless the function making it is on a list, so a
-// `delete from comments` added tomorrow (dispatch://INFRA-1523) is reported before it
-// ships. It reads names and no lock - the lock named beside an entry is prose, and nothing
-// compares it with the code - so a writer that stopped taking its lock is still named and the
-// census stays green for it, which is what the table above is for.
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one: every name on the
-// census is a row of that table, or is in that table's gap map with why it has none.
-//
-// Six of the census's names take no owner lock, in four exceptions, and cost this one nothing;
-// the lock table's gap map names the same six. cmd/dispatch-seed's three item loaders fill a
-// database before any server is started on it; api's writeBroadcast writes direct messages,
-// whose conversation is no owner (store.OwnerOf); docs' restoreWordings runs once at boot under
-// the copy locks alone (RestoreDecidedWordings) and refuses its restoration when the rows moved
-// under it; and RebuildAll raises the owed markers of every comment, message and ask so the index
-// re-derives them, and writes no item row and no other column of a state row.
-// Every other writer holds the owner this takes: those the lock table drives, the backfill among
-// them, by taking it themselves, and those its gap map names as running inside a caller's
-// transaction, through the lock that caller took.
+// Six writers take no owner lock, in four exceptions, and cost this one nothing:
+// cmd/dispatch-seed's three item loaders fill a database before any server is started on it;
+// api's writeBroadcast writes direct messages, whose conversation is no owner (store.OwnerOf);
+// docs' restoreWordings runs once at boot under the copy locks alone (RestoreDecidedWordings) and
+// refuses its restoration when the rows moved under it; and RebuildAll raises the owed markers of
+// every comment, message and ask so the index re-derives them, and writes no item row and no
+// other column of a state row. Every other writer holds the owner this takes, by taking it
+// itself or through the lock its caller took.
 //
 // A new writer of one of those rows takes this lock before it reads what it writes:
 // store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as this function,
 // api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take it, and then
-// reads in the statement after it. Then it goes on the census with the lock it took, and on the
-// lock table that holds it behind that lock - or in that table's gap map, with why it has no row.
+// reads in the statement after it. Where it opens its own transaction, it goes on the lock table.
 func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (bool, error) {
 	owner, found, err := sourceOwner(ctx, tx, string(kind), itemID)
 	if err != nil || !found {

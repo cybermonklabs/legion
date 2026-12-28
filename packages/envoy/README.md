@@ -92,11 +92,9 @@ go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
 go run ./cmd/dispatch-modules lint
-bash scripts/code-rules-vet.sh
 ```
 
-Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
-`go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
+`go run ./cmd/dispatch-modules lint` checks the order of imports between Dispatch's modules.
 It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
 Pass `--exact` after changing inputs that can affect the output of `write`.
 
@@ -104,22 +102,10 @@ Pass `--exact` after changing inputs that can affect the output of `write`.
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-Plain `go vet ./...` runs none of the code rules under `internal/lint`.
-`bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out, so a change to one of them runs the analyzers again.
-The script needs `jq`, `shasum` and Python 3.
-It does not accept `-overlay` in `GOFLAGS` because the checkout can differ from the files that Go reads through an overlay.
-Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
-Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
+Bazel runs `go vet`'s passes beside each compile of a package in this module (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
-`//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
-
-The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
-A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
-Each Bazel package that holds a Go file, in its own directory or in a subdirectory with no BUILD file, or a list, has a Bazel test `:go_sleep_test` that judges the package's files against its list, and `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and `seed.txt` by their form and against those at the change's base.
-A sleep that stays is a line with its reason.
-A change that removes sleeps runs `sleeplist prune -root <checkout>`, which lowers or deletes the lines of the files that lost them, and deletes a list left with no line, and commits the lists it rewrote; no change adds a line or raises a count.
-Run the lists' test with `--repo_env=LEGION_BASE_SHA=<commit>` to compare the lists with that commit's; without a base it judges them against `seed.txt` alone.
-`sleeplist check -root <checkout> [-base <commit>]` makes the same judgments over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census `seed.txt` is held to.
+`//packages/envoy:go_vet_linux` fails on findings with no build tag and under the Linux tag sets, and `//packages/envoy:go_vet_linux_tag_sets` checks those sets against the source build constraints.
+Bazel's Bun dependency install keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,

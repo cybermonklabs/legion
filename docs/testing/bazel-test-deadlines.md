@@ -25,7 +25,6 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
    `testwait.Run` shortens `-test.timeout` to what is left until `LEGION_DEADLINE_END`.
    `deadline.sh` also exports the budget as `LEGION_DEADLINE_BUDGET`, which nothing shortens: it is the target's deadline less 5 s, whatever the run has spent.
    Envoy's `testwait.Bubble` gives a `testing/synctest` bubble that much of its own clock (Bazel's `TEST_TIMEOUT` where the target has no deadline), so what a binary spent before the bubble decides none of its waits.
-   Bazel's `testmainrun` analyzer rejects other uses of `(*testing.M).Run` in each package it compiles, including race builds.
 
 4. `deadline.sh` sends the run's process group TERM at the deadline.
    A rules_go test binary ignores it, and rules_itest's service runner kills its test binary on it, so the TERM itself gives no stacks.

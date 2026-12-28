@@ -432,8 +432,7 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	}
 	testwait.Span(t, 5*time.Second, "No test state can show that this build sends no delivery twice: its "+
 		"relay runs in its own process, outside synctest, and a second send would show only at the "+
-		"listener. The span is the five seconds this row held for a second send before testsleep, more "+
-		"than two of the maintenance loop's passes (intentSweep).")
+		"listener. The span is five seconds, more than two of the maintenance loop's passes (intentSweep).")
 	if sends := listener.sends(); len(sends) != len(owed) {
 		t.Errorf("the listener took %d sends in all, want %d (one per delivery): %+v", len(sends), len(owed), sends)
 	}

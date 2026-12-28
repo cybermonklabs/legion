@@ -3396,9 +3396,7 @@ const (
 // planner from pulling it up into the filter on the earlier events, where it ran once for each of
 // them and read the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
-// TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer
-// keyedwrite, internal/lint/keyedwrite).
+// TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder.
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (

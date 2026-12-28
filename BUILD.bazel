@@ -874,11 +874,6 @@ all_files()
 
 workspace_sources(name = "tree")
 
-workspace_sources(
-    name = "go_sleeps_tree",
-    kind = "sleeps",
-)
-
 filegroup(
     name = "testing_guides",
     srcs = ["docs/testing.md"] + glob(["docs/testing/*.md"]),

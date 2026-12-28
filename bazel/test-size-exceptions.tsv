@@ -1030,7 +1030,6 @@
 //packages/envoy/internal/dispatch/writingcheck/plainwords:plainwords_test	medium	moderate	-
 //packages/envoy/internal/dockercanary:dockercanary_test	medium	moderate	-
 //packages/envoy/internal/id:id_test	medium	moderate	-
-//packages/envoy/internal/lint/sessiontopics:sessiontopics_test	medium	moderate	-
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	medium	moderate	300
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint	medium	moderate	300
 //packages/envoy/internal/mergestate:mergestate_test	medium	moderate	-
