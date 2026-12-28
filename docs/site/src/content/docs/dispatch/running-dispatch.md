@@ -779,6 +779,13 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
+For the cumulative count of charged calls by installation across processes, use
+`sum by (installation) (envoy_dispatch_github_requests_total{status_class!="error"})`.
+For a usage rate, apply `rate` to each process's counter before summing by installation, so
+process restarts are handled before aggregation.
+The [GitHub metric registration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/metrics_github.go)
+defines the labels and the exclusion of calls that cost nothing.
+
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
 each request and each socket upgrade spends resolving its credential and in the limited-token and
@@ -1247,9 +1254,9 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 | Role | HTTP routes | Jobs, by the names `dispatch: jobs` logs |
 | --- | --- | --- |
-| `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `BM25 counts fill`, `GitHub snippet evictions`, `comment list warm-up` and `GitHub rate reading`. |
+| `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `BM25 counts fill`, `GitHub snippet evictions`, `comment list warm-up`, `GitHub rate reading` and `event horizon observer`. |
 | `rooms` | `GET /ws/doc/{room}`. | `schema admission`, the admission of document sockets under the block schema. |
-| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search word counts walk`, `search index build`, `index retirement`, `merge window journal prune`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
+| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search word counts walk`, `search index build`, `index retirement`, `merge window journal prune`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `event horizon observer`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts`, `caller shares` and `GitHub rate publisher` jobs.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
