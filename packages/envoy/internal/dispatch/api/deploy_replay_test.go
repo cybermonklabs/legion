@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -51,8 +52,13 @@ func (rig deployReplayRig) hiddenWork(t *testing.T, what, method string) {
 
 func (rig deployReplayRig) ship(t *testing.T, deploy int64, number int) {
 	t.Helper()
-	seedExec(t, rig.database, "ship an item of the hidden work in a deploy",
-		`update delivery_pull_requests set deploy_id = $1 where repo = $2 and number = $3`, deploy, itemConsumerRepo, number)
+	runID := 900000 + deploy
+	seedPipelineRun(t, rig.database.Pool, delivery.DeliveryRun{
+		RunID: runID, Kind: delivery.DeliveryRunKindDeploy, PRNumber: new(number),
+		StartedAt: rig.at, CompletedAt: new(rig.at.Add(time.Minute)), HeadBranch: new("main"),
+	}, nil)
+	seedExec(t, rig.database, "attach a hidden delivery run to a deploy",
+		`update deploys set source = 'delivery_run', run_id = $1 where id = $2`, runID, deploy)
 }
 
 func (rig deployReplayRig) stored(t *testing.T) storedDeployState {
@@ -214,7 +220,7 @@ func TestAFreshDeployWriteNamesNoFieldOfAHiddenDeploy(t *testing.T) {
 		body["deployed_at"] = deployedAt
 		return body
 	}
-	cases := []freshDeployCase{{version: "v1", digit: "a", current: 7105, newest: 7103}, {version: "v2", digit: "b", current: 7102, newest: 7104}}
+	cases := []freshDeployCase{{version: "v1", digit: "a", current: 7105, newest: 7103}, {version: "v2", digit: "b", current: 7103, newest: 7105}}
 	for index := range cases {
 		served := &cases[index]
 		commit := func(last string) string { return strings.Repeat(served.digit, 39) + last }

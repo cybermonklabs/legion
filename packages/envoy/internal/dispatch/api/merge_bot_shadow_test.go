@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -454,6 +455,16 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 	seedRelationshipHead(t, database, shadowRepo, 21, "h21", "PRIV-7")
 	seedRelationshipHead(t, database, shadowRepo, 22, "h22", "PUB-3")
+	// Only a pull request whose words were read is shown to a reader who misses a project.
+	seedExec(t, database, "the commits of #22, read", `update pull_request_heads
+		set title = 'PUB-3: member', attribution_source = 'title', commit_keys_head = head_sha, commit_keys_base = base_ref,
+			commit_keys = '{}', commit_trailer_keys = '{}', commit_keys_version = $3
+		where repo = $1 and number = $2`, shadowRepo, 22, attributiontext.Version)
+	seedExec(t, database, "the delivery row of #22", `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+			attribution_head_repo, attribution_title_keys, attribution_title_only_keys, attribution_body_trailer_keys, attribution_commit_keys,
+			attribution_commit_trailer_keys, attribution_branch_keys, attribution_cited_issues)
+		values ($1::text, $2::integer, 'PUB-3: member', 'https://github.com/' || $1::text || '/pull/' || ($2::integer)::text, 'alice', 'PUB-3',
+			$1::text, '{PUB-3}', '{}', '{}', '{}', '{}', '{}', '{}')`, shadowRepo, 22)
 	seedRelationshipHead(t, database, shadowRepo, 23, "h23", "PRIV-7")
 	ranked := func(own deliveryrank.Base) *mergeBotRankedV2 {
 		base := mergeBotRankBaseV2{Issue: own.Issue, Project: own.Project, Board: own.Board, CreatedAt: own.CreatedAt}

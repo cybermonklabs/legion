@@ -608,14 +608,14 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 				t.Errorf("issue advances = %v, want retained inherited %s", got, priority.ID)
 			}
 			for _, filter := range []struct {
-				query string
-				want  bool
+				query  string
+				v1, v2 bool
 			}{
-				{"advances=" + priority.ID, true},
-				{"advances=any", true},
-				{"advances=none", false},
+				{"advances=" + priority.ID, true, false},
+				{"advances=any", true, false},
+				{"advances=none", false, true},
 			} {
-				for _, version := range []string{"v1", "v2"} {
+				for version, want := range map[string]bool{"v1": filter.v1, "v2": filter.v2} {
 					target := "/api/" + version + "/issues?project=" + brokerTestProject + "&" + filter.query
 					filtered := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, unlistedPerson)
 					requireTaken(t, "filter retained visible members", filtered, http.StatusOK)
@@ -625,8 +625,8 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 					} else {
 						filteredRows = decodeBody[struct{ Items []displaymodel.IssueSummary }](t, filtered).Items
 					}
-					if got := slices.ContainsFunc(filteredRows, func(row displaymodel.IssueSummary) bool { return row.Key == inherited }); got != filter.want {
-						t.Errorf("%s includes inherited child = %t, want %t: %s", target, got, filter.want, filtered.Body)
+					if got := slices.ContainsFunc(filteredRows, func(row displaymodel.IssueSummary) bool { return row.Key == inherited }); got != want {
+						t.Errorf("%s includes inherited child = %t, want %t: %s", target, got, want, filtered.Body)
 					}
 					for _, key := range []string{hidden, hiddenParked, hiddenUnplaced} {
 						if strings.Contains(filtered.Body.String(), key) {

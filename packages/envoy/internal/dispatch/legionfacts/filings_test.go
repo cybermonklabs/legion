@@ -170,6 +170,9 @@ func showFiling(filing Filing) string {
 		filing.FilerPhase, filing.Class, filing.Root)
 }
 
+// TestFilingReadersRequireTheFilingProjectAndEveryNamedIssueProject sends the session feed under a recorder of its own,
+// so the index check at the end of the process, which judges what the server sends for a request, does not judge it:
+// only the facts pass sends that feed, as the tables' owner. A route that starts to send it has to take it out of here.
 func TestFilingReadersRequireTheFilingProjectAndEveryNamedIssueProject(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -315,7 +318,8 @@ func TestFilingReadersRequireTheFilingProjectAndEveryNamedIssueProject(t *testin
 			if !reflect.DeepEqual(other, wantOther) {
 				t.Fatalf("other-build filings = %v, want %v", other, wantOther)
 			}
-			touched, filed, err := sessionIssues(ctx, tx, []string{"filing-reader-session"}, nil, nil)
+			feed, _ := storetest.WithOwnRequestStatements(ctx)
+			touched, filed, err := sessionIssues(feed, tx, []string{"filing-reader-session"}, nil, nil)
 			if err != nil || len(touched) != 0 || !reflect.DeepEqual(filed, row.filed) {
 				t.Fatalf("session filing feed = %+v, %+v (%v), want no touches and %+v", touched, filed, err, row.filed)
 			}

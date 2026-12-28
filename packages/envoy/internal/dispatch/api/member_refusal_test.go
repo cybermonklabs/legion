@@ -18,11 +18,12 @@ func TestTheMemberRouteTellsAnAdministratorNothingOfHiddenProjects(t *testing.T)
 		values ('HIDDEN', 'Hidden', 'bob', 'private'), ('SECRET', 'Secret', 'bob', 'private'), ('OPEN', 'Open', 'bob', 'public')`)
 	answer := func(projects ...string) string {
 		t.Helper()
+		alice := model.BrowserActor("alice")
 		request := httptest.NewRequest(http.MethodPut, "/api/v2/members/bob@example.com", nil)
-		request.Header.Set("X-Dispatch-User", "alice")
+		request = admitCaller(request.WithContext(served.requestContext(withRequestViewer(t.Context(), alice))),
+			resolvedCaller{actor: alice, human: true})
 		response := httptest.NewRecorder()
-		ctx := served.requestContext(withRequestViewer(t.Context(), model.BrowserActor("alice")))
-		served.writeMemberOwns(response, request.WithContext(ctx), &access.MemberOwns{Projects: projects})
+		served.writeMemberOwns(response, request, &access.MemberOwns{Projects: projects})
 		if response.Code != http.StatusConflict || responseCode(t, response) != "MEMBER_OWNS" {
 			t.Fatalf("the refusal of a member who owns %v: status=%d body=%s", projects, response.Code, response.Body)
 		}

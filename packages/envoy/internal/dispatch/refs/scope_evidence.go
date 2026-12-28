@@ -84,13 +84,13 @@ func sourceReaderBound(kind string) string {
 // CommentScopesReaderBound is an SQL expression of type boolean: whether the documents of the
 // comment whose id is the SQL expression id - its body's (ScopeColumn) and that of the block it
 // quotes, whose node the SQL expression quotes holds (ReplyBlockScopeColumn) - can answer one
-// reader otherwise than another (sourceReaderBound). Request-role reads can hide project-visible
-// nodes through source, party and copied-source protection, so they are reader-bound even where
-// no node is reserved for its author. Other roles walk nothing where the store holds no reserved
-// node of a kind a scope reads (anyScopeNodeReserved), which the statement reads once.
+// reader otherwise than another who sees the same projects (sourceReaderBound). The row policies
+// ask a limited member for its person and a full member for its projects alone, so every scope is
+// reader-bound for a limited member. For any other reader the statement walks nothing where the
+// store holds no reserved node of a kind a scope reads (anyScopeNodeReserved), which it reads once.
 func CommentScopesReaderBound(id, quotes string) string {
 	kind, item := replyBlockHolder(quotes)
-	return `(case when (select public.dispatch_request_role()) then true when ` + anyScopeNodeReserved() +
+	return `(case when (select public.dispatch_request_role() and not public.dispatch_viewer_open()) then true when ` + anyScopeNodeReserved() +
 		` then (select ` + sourceReaderBound("comment") + ` from (select ` + id +
 		` as id offset 0) scope_source) or coalesce(` + sourceByKind(kind, item, ``, sourceReaderBound) + `, false) else false end)`
 }

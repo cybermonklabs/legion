@@ -62,7 +62,7 @@ type contentSnapshotCall struct {
 	name, method, pattern, target string
 	body                          any
 	agent                         bool
-	plainAfterLoss                bool
+	plainControl, plainAfterLoss  bool
 	beforeSend                    func(t *testing.T)
 }
 
@@ -87,6 +87,10 @@ func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, 
 	add("/api/v2/me/threads", "/api/v2/me/threads?state=inbox")
 	add("/api/v1/issues/{key}/legion", "/api/v1/issues/"+visible.issue+"/legion")
 	add("/api/v2/issues/{key}", "/api/v2/issues/"+visible.issue+"?include=legion")
+	// A reader who sees every project needs no guard of the issue's pull request until one is private.
+	calls = append(calls, contentSnapshotCall{name: "GET /api/v1/issues/{key}", method: http.MethodGet, pattern: "/api/v1/issues/{key}", target: "/api/v1/issues/" + visible.issue, plainControl: true})
+	add("/api/v1/issues/{key}/results", "/api/v1/issues/"+visible.issue+"/results")
+	add("/api/v2/issues/{key}/checks", "/api/v2/issues/"+visible.issue+"/checks")
 	add("/api/v2/comments/{id}/body", "/api/v2/comments/"+visible.comment+"/body")
 	add("/api/v2/comments/{id}", "/api/v2/comments/"+visible.comment+"?include=blocks")
 	add("/api/v2/asks", "/api/v2/asks?project="+visible.key+"&include=thread")
@@ -339,8 +343,8 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 			if control.Code != http.StatusOK {
 				t.Fatalf("authorized mounted control: %d %s", control.Code, control.Body)
 			}
-			if count := boundaries.Load(); count == 0 || hook.reads.Load()-before != 1+count {
-				t.Fatalf("authorized mounted control resolves %d times across %d snapshots, want one ordinary + independent snapshots", hook.reads.Load()-before, count)
+			if count := boundaries.Load(); (count == 0) != call.plainControl || hook.reads.Load()-before != 1+count {
+				t.Fatalf("authorized mounted control resolves %d times across %d snapshots, want one ordinary + independent snapshots (none: %t)", hook.reads.Load()-before, count, call.plainControl)
 			}
 			if call.beforeSend != nil {
 				call.beforeSend(t)

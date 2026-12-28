@@ -29,12 +29,13 @@ type roleRouteListener struct {
 	principals map[string]string
 	silent     bool
 	pending    bool
+	intercepts []func(http.ResponseWriter, *http.Request) bool
 	server     *httptest.Server
 }
 
-func newRoleRouteListener(t *testing.T) *roleRouteListener {
+func newRoleRouteListener(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) *roleRouteListener {
 	t.Helper()
-	listener := &roleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}, successors: map[string][]string{}, principals: map[string]string{}}
+	listener := &roleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}, successors: map[string][]string{}, principals: map[string]string{}, intercepts: intercepts}
 	listener.server = httptest.NewServer(http.HandlerFunc(listener.serve))
 	testcleanup.Add(t, listener.server.Close)
 	return listener
@@ -77,6 +78,11 @@ func (l *roleRouteListener) release() {
 }
 
 func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
+	for _, intercept := range l.intercepts {
+		if intercept(w, r) {
+			return
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	record := func(session string) map[string]any {

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -460,6 +461,40 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	}
 }
 
+// writeCoveredBlocks gives each comment, ask and message the blocks that its windows cover. No event holds a block, so
+// the derived tables have none, and a request names no block that has no row.
+func writeCoveredBlocks(t *testing.T, database *store.Store) {
+	t.Helper()
+	const covered = `
+		(select distinct split_part(e.id, '#', 1) as owner, block_id
+		   from public.embeddings e cross join unnest(e.covers) block_id where e.kind = $1) covered`
+	for _, write := range []struct {
+		item      refs.ItemKind
+		statement string
+	}{
+		{refs.ItemComment, `
+			insert into public.comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt,
+				made_at, changed_revision, changed_at)
+			select item.id, covered.block_id, covered.owner || '#' || covered.block_id, 0, 'paragraph', '', '',
+				item.created_at, 1, item.created_at
+			from ` + covered + ` join public.comments item on item.id = split_part(covered.owner, '/', 2)::uuid`},
+		{refs.ItemAsk, `
+			insert into public.ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt,
+				made_at, changed_revision, changed_at)
+			select item.id, covered.block_id, covered.owner || '#' || covered.block_id, 0, 'paragraph', '', '',
+				item.created_at, 1, item.created_at
+			from ` + covered + ` join public.asks item on item.id = split_part(covered.owner, '/', 2)::uuid`},
+		{refs.ItemMessage, `
+			insert into public.message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt,
+				made_at, changed_at)
+			select item.id, covered.block_id, covered.owner || '#' || covered.block_id, 0, 'paragraph', '', '',
+				item.created_at, item.created_at
+			from ` + covered + ` join public.messages item on item.id = split_part(covered.owner, '/', 2)::uuid`},
+	} {
+		seedExec(t, database, "the blocks that the windows of kind "+write.item.WindowKind()+" cover", write.statement, write.item.WindowKind())
+	}
+}
+
 type cutReadsCorpus struct {
 	database *store.Store
 	cut      asof.Cut
@@ -519,6 +554,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
+	writeCoveredBlocks(t, database)
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector

@@ -43,7 +43,10 @@ func newHiddenReadsRig(t *testing.T, intercepts ...func(http.ResponseWriter, *ht
 	listener, _ := newBroadcastListener(t, `[
 		{"session_id":"`+readHidden+`","title":"Hidden","roles":["`+readHiddenRole+`"],"capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+readShown+`","title":"Shown","roles":["`+readShownRole+`"],"capabilities":["aside","btw","steer"],"last_seen":100}
-	]`, intercepts...)
+	]`, append(intercepts, receivingRegistrations(map[string]listenerwire.SessionCredential{
+		readHidden: {Person: brokerTestPerson, Projects: []string{privateTestProject}, Broker: true},
+		readShown:  {Person: brokerTestPerson, Projects: []string{brokerTestProject}, Broker: true},
+	}))...)
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
 	rig := newPrivateProjectRig(t, testServerOptions{store: database, envoyURL: listener.URL, relay: true, testHooks: true})
@@ -712,8 +715,8 @@ var sessionRoutesElsewhere = []struct{ route, holds string }{
 	{"GET /agents/{session_id}/artifacts/{slug}", "TestTheConversationFileIsReadByWhoSeesItsSession"},
 	{"GET /agents/{session_id}/artifacts/{slug}/versions/{number}", "TestEachVersionOfAConversationFileIsItsWritersOwn"},
 	{"POST /agents/{session_id}/messages", "a send is taken as for an unknown id, and TestAMessageStandsInTheListOfItsSendersSide reads both"},
-	{"POST /agents/{session_id}/interrupts", "closed to every caller while a project is private (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
-	{"GET /agents/{session_id}/stream/history", "closed to every caller while a project is private (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
+	{"POST /agents/{session_id}/interrupts", "TestTheStopRouteKeepsHiddenSessionReasonsPrivate, TestTheStopRouteRechecksAccessAfterTheProducerAnswers"},
+	{"GET /agents/{session_id}/stream/history", "TestSessionTransportHistoryRoutesRespectVisibility"},
 	{"POST /agents/{session_id}/stream/_test/publish", "a test hook, which no deployment serves"},
 	{"POST /_test/agents/{session_id}/stream/publish", "a test hook, which no deployment serves"},
 	{"PUT /me/agents/{session_id}/state", "TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker"},

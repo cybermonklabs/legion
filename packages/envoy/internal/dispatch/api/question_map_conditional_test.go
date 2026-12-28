@@ -1317,17 +1317,20 @@ func runTwoConnsInBothOrders(
 	}
 }
 
+// runTwoConnsOnOneRow has the second of two writes wait on a row that the first holds: a row of behindA where A goes
+// first, and of behindB where B does.
 func runTwoConnsOnOneRow(
 	t *testing.T,
 	db *store.Store,
-	table string,
+	behindA, behindB string,
 	setup func(t *testing.T) (txA, txB func(context.Context, pgx.Tx) error, between func() string, verify func(tag string)),
 ) {
 	t.Helper()
 	for _, order := range []struct {
 		name   string
 		aFirst bool
-	}{{"A then B", true}, {"B then A", false}} {
+		table  string
+	}{{"A then B", true, behindA}, {"B then A", false, behindB}} {
 		t.Run(order.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			writeFirst, writeSecond, between, verify := setup(t)
@@ -1345,7 +1348,7 @@ func runTwoConnsOnOneRow(
 					return writeSecond(ctx, tx)
 				})
 				if err, early := storetest.WaitForQueuedBehind(t, first, waiter, written); early {
-					t.Fatalf("the second write returned %v before the first transaction ended, want it to wait on a row of %s", err, table)
+					t.Fatalf("the second write returned %v before the first transaction ended, want it to wait on a row of %s", err, order.table)
 				}
 				return written
 			}
@@ -1364,8 +1367,8 @@ func runTwoConnsOnOneRow(
 			if errors.As(err, &postgres) {
 				where = postgres.Where
 			}
-			if !strings.Contains(where, `in relation "`+table+`"`) {
-				t.Fatalf("the second write waited at %q (%v), want a row of %s", where, err, table)
+			if !strings.Contains(where, `in relation "`+order.table+`"`) {
+				t.Fatalf("the second write waited at %q (%v), want a row of %s", where, err, order.table)
 			}
 			if err := savepoint.Rollback(ctx); err != nil {
 				t.Fatalf("roll the canceled write back: %v", err)
@@ -1440,7 +1443,8 @@ func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *t
 	db := srv.database
 	handler := srv.handler
 
-	runTwoConnsOnOneRow(t, db, "artifacts", func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
+	// The retraction locks its block's node, which the rename moves, before it reaches the document.
+	runTwoConnsOnOneRow(t, db, "graph_nodes", "artifacts", func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
 		issue := qmCreateIssue(t, handler, db, "RORDER", "Retract vs rename", "# Src")
 		srcAsk := uuid.NewString()
 		seedExec(t, db, "srcAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'sq1')`, srcAsk, issue.Key, issue.PrimaryArtifactID)

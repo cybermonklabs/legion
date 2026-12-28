@@ -158,9 +158,10 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	ctx := context.Background()
+	// Each window covers the comment's one block: a request sees no window over a block that has no row.
 	if written, err := database.Pool.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
-		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
+		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['b1']
 		from generate_series(1, $3::int) n
 	`, first, embedder.Identity(), searchOwnWindowCommentWindows-1); err != nil || written.RowsAffected() != searchOwnWindowCommentWindows-1 {
 		t.Fatalf("give the first comment %d more windows: %v", searchOwnWindowCommentWindows-1, err)
@@ -254,8 +255,9 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.9, 2+index))
 	}
 	processAllPending(t, database, embedder)
+	// Each window covers the comment's one block: a request sees no window over a block that has no row.
 	seedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
-		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['extra' || n]
+		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['b1']
 		from generate_series(1, 5000) n`, comments[0], embedder.Identity())
 	growOwnWindows(t, database, embedder.Identity())
 

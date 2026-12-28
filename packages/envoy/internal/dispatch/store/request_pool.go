@@ -207,7 +207,7 @@ func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, set
 	if err != nil {
 		return nil, err
 	}
-	takeItemClaimMarked(tx)
+	takeItemClaimWriter(tx.Conn())
 	return tx, nil
 }
 
@@ -220,7 +220,7 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = append(slices.Clone(settingsSQL[:]), switchToOwnerSQL, switchBackSQL, requestViewerStateSQL, requestItemClaimMarksSQL)
+var roleStatements = append(slices.Clone(settingsSQL[:]), switchToOwnerSQL, switchBackSQL, requestViewerStateSQL)
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	added := []*pgx.QueuedQuery{settings.statement()}
@@ -233,17 +233,7 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 			p.request.observe(ctx, query.SQL, query.Arguments)
 		}
 	}
-	batch := &pgx.Batch{QueuedQueries: append(added, queued...)}
-	commit := p.itemClaimCommit()
-	if commit != nil {
-		batch.Queue(requestItemClaimMarksSQL).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&commit.writer)
-		})
-	}
-	var results pgx.BatchResults = p.pool.SendBatch(ctx, batch)
-	if commit != nil {
-		results = &itemClaimBatchResults{BatchResults: results, ctx: ctx, commit: commit}
-	}
+	results := p.sendBatchThenSettle(ctx, &pgx.Batch{QueuedQueries: append(added, queued...)})
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
@@ -284,9 +274,7 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 			return endStatement(ctx, tx, failed)
 		}
 		if commit != nil {
-			if err := commit.capture(ctx, tx); err != nil {
-				return endStatement(ctx, tx, err)
-			}
+			commit.capture(tx.Conn())
 		}
 		if err := endStatement(ctx, tx, nil); err != nil {
 			return err

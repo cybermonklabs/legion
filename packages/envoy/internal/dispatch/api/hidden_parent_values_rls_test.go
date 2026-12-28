@@ -36,11 +36,12 @@ var relatedCheckPercentiles = []string{
 // hiddenRowsCounted names the numbers that count hidden rows where the server reads as the
 // owner. As the request role each may be lower by no more than hiddenAncestors.
 var hiddenRowsCounted = map[string][]string{
-	"GET /api/v1/priorities":          {".priorities[].work.by_status.triage"},
-	"GET /api/v2/priorities":          {".items[].work.by_status.triage"},
-	"GET /api/v2/projects":            {".total"},
-	"GET /api/v1/related-checks":      relatedCheckCounts,
-	"GET /api/v2/related-check-stats": relatedCheckCounts,
+	"GET /api/v1/priorities":           {".priorities[].work.by_status.triage"},
+	"GET /api/v2/priorities":           {".items[].work.by_status.triage"},
+	"GET /api/v2/priorities/{id}/acts": {".total"},
+	"GET /api/v2/projects":             {".total"},
+	"GET /api/v1/related-checks":       relatedCheckCounts,
+	"GET /api/v2/related-check-stats":  relatedCheckCounts,
 }
 
 var hiddenRowsMeasured = map[string][]string{

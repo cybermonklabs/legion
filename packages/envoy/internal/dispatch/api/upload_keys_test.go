@@ -41,6 +41,9 @@ func TestEveryRowOfAnUploadHoldsTheKeysThatItsSourcesGive(t *testing.T) {
 			embedder := &fakeEmbedder{}
 			rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder})
 			seedMember(t, rig.database, rig.deps, "bob", "full", "")
+			if err := rig.database.FillKeys(t.Context(), testServerLogger(t)); err != nil {
+				t.Fatalf("fill the keys of the rows that the migrations wrote: %v", err)
+			}
 			service, ok := documentServiceOf(rig.deps.Docs)
 			if !ok {
 				t.Fatalf("the document service is a %T, want *docs.Service", rig.deps.Docs)

@@ -501,6 +501,16 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create %s: status=%d body=%s", callerOtherProject, created.Code, cutBody(created.Body.String()))
 	}
+	// Only a recorded session answers a reader once a project is private.
+	for _, session := range []string{plannerSessionID, interruptTestSession} {
+		if settled, err := store.RecordSessionUse(t.Context(), w.database.Pool, store.SessionUse{Session: session, Person: "alice"}); err != nil || !settled {
+			t.Fatalf("record alice's use of %s: settled=%t error=%v", session, settled, err)
+		}
+	}
+	// A member can be limited only once the key fill has ended.
+	if err := w.database.FillKeys(context.Background(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("fill the stored keys: %v", err)
+	}
 	seedMember(t, w.database, w.deps, callerRestricted, "restricted", callerOtherProject)
 	seedMember(t, w.database, w.deps, callerOutsider, "full", "")
 	sessions := peoplestore.NewPgSessionStore(w.database.Pool)

@@ -141,8 +141,7 @@ func startIdleSweep(t *testing.T, project string, settle time.Duration) idleSwee
 
 func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleSweep {
 	t.Helper()
-	fake := clocktest.New(fakeClockEpoch)
-	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
+	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.New(fakeClockEpoch)})
 	createSuggestionProject(t, handler, project)
 	target := createOutcomeIssue(t, handler, project, "Target issue")
 	source := createOutcomeIssue(t, handler, project, "Source issue")
@@ -156,7 +155,8 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	counter := &sweepStatements{}
 	counted := storetest.Traced(t, database.Pool, counter, nil)
 	schedule := suggestionOutcomeSchedule
-	schedule.clock, schedule.settle = srv.clock(), settle
+	fake := clocktest.New(fakeClockEpoch)
+	schedule.clock, schedule.settle = fake, settle
 	waits := recordSweepWaits(&schedule, func() int { return int(counter.pages.Load()) })
 	sweep := idleSweep{
 		handler: handler, database: database, server: srv, target: target, source: source,

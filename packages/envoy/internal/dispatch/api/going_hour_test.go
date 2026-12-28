@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -266,6 +267,24 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	ctx := context.Background()
+	// In a table of a few rows the primary key costs as much as the index of the live nodes, and either plan can win.
+	if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`set local session_replication_role = replica`,
+			`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				select 'interaction', gen_random_uuid()::text, 'interaction', 'author', case when n <= 20 then 'live' else 'gone' end,
+					'{"source": "going_requests"}', now() - n * interval '30 seconds', '{"kind": "user", "id": "alice"}', 0
+				from generate_series(1, 5000) n`,
+			`analyze graph_nodes`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("fill graph_nodes with the runs of a while: %v", err)
+	}
 	const index = "graph_nodes_interaction_live"
 	connection, err := rig.database.Pool.Acquire(ctx)
 	if err != nil {

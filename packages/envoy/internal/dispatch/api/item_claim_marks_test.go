@@ -182,23 +182,20 @@ func TestItemClaimMarksUnsetPublicHeadRemainsReadableToAFullMember(t *testing.T)
 	}
 }
 
-func TestItemClaimMarksRequestHelperExposesNoOtherWritersOrMaintenance(t *testing.T) {
+func TestItemClaimMarksRequestsReachNoMarksOrMaintenance(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedExec(t, database, "another writer's pending item", `insert into pull_request_item_claim_marks (repo, number) values ('acme/closed', 1)`)
 	requests := storetest.Request(t, database)
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Open: true})
-	var writer *string
-	if err := requests.Pool.QueryRow(ctx, `select public.request_pull_request_item_claim_marks()`).Scan(&writer); err != nil || writer != nil {
-		t.Fatalf("request helper exposed another transaction: %v error=%v", writer, err)
-	}
 	for _, sql := range []string{
+		`select writer_xid from pull_request_item_claim_marks`,
 		`insert into pull_request_item_claim_marks (repo,number) values ('acme/closed',2)`,
 		`select public.settle_pull_request_item_claim_marks('acme/closed',1)`,
 		`select public.maintain_pull_request_item_claims('[{"repo":"acme/closed","number":1}]'::jsonb)`,
 	} {
 		if _, err := requests.Pool.Exec(ctx, sql); err == nil {
-			t.Errorf("request directly used private maintenance: %s", sql)
+			t.Errorf("a request reached the marks or their maintenance: %s", sql)
 		}
 	}
 }

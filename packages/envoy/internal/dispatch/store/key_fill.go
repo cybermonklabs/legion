@@ -27,6 +27,24 @@ type keyFill struct {
 	run       func(context.Context, pgx.Tx, string, string) (int64, error)
 	firstUses string
 	around    aroundBatch
+	// keepPlans is set where the triggers and functions of a row run many statements, which PostgreSQL then plans once and
+	// not again for each row, most of such a fill's time. keyFillSettings plans them for their values, so that a statement
+	// on a partitioned table leaves the other partitions alone. The functions that reach meaning_vectors ask for that
+	// themselves, so no fill with keepPlans needs it.
+	keepPlans bool
+}
+
+// settings are what each transaction of the fill sets after keyFillSettings.
+func (fill keyFill) settings() string {
+	var settings string
+	// A fill with a run of its own carries no keys on, so the triggers of the rows that it writes have to.
+	if fill.run == nil {
+		settings += "; " + keyFillTableSetting(fill.table)
+	}
+	if fill.keepPlans {
+		settings += "; set local plan_cache_mode = auto"
+	}
+	return settings
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
@@ -136,8 +154,11 @@ func ranOutOfTime(ctx context.Context, err error) bool {
 }
 
 // prepareBounded prepares statement and then bounds its run. On a new connection the server reads the catalog to parse a
-// long statement, so the run gets what that leaves.
+// long statement, which can take the whole limit on a slow server, so the preparation has a bound of its own.
 func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {
+	if err := boundStatement(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.Prepare(ctx, statement, statement); err != nil {
 		return err
 	}
@@ -314,11 +335,6 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return nil
 		}
 	}
-	// A fill with a run of its own carries no keys on, so the triggers of the rows that it writes have to.
-	var settings string
-	if fill.run == nil {
-		settings = "; " + keyFillTableSetting(fill.table)
-	}
 	return s.walkBlocks(ctx, blockWalk{
 		over:    fill.over,
 		peek:    peek,
@@ -365,7 +381,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			changed = nil
 			return s.fillFollowers(ctx, fill, progress, follow, reached, passed)
 		},
-		settings: settings,
+		settings: fill.settings(),
 	})
 }
 

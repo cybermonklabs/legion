@@ -281,10 +281,10 @@ const attributionSubjects = `subjects as (
 	select distinct key from candidates where key is not null
 )`
 
-var attributionCandidatesQuery = `with recursive ` + attributionCandidatesOf(attributionOneColumns)
+var attributionCandidatesQuery = attributionCandidatesQueryOf(attributionOneColumns)
 
-func attributionCandidatesOf(c attributionColumns) string {
-	return attributionCitedHeld(c) + `, ` + attributionKeysHeld(c) + `, candidates as (
+func attributionCandidatesQueryOf(c attributionColumns) string {
+	return `with recursive ` + attributionCitedHeld(c) + `, ` + attributionKeysHeld(c) + `, candidates as (
 	` + attributionCandidates(c) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
 select c.key, c.source, c.rank, c.n, ` + attributionHeld(c.Repo) + ` as held

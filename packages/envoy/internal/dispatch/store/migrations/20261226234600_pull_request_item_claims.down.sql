@@ -1700,7 +1700,6 @@ drop trigger if exists pull_request_heads_item_claims_update on public.pull_requ
 drop trigger if exists pull_request_heads_item_claims_delete on public.pull_request_heads;
 drop function if exists public.maintain_pull_request_item_claims(jsonb, boolean);
 drop function if exists public.settle_pull_request_item_claim_marks(text, integer, jsonb);
-drop function if exists public.request_pull_request_item_claim_marks();
 drop table if exists public.pull_request_item_claim_marks;
 drop function if exists public.pull_request_item_claim_marks_notify();
 

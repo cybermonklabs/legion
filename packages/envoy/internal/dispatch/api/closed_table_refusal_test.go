@@ -22,9 +22,16 @@ func requireClosedToRequest(t *testing.T, ctx context.Context, tx pgx.Tx, table 
 	}
 }
 
-func requireSettingsClosedToRequest(t *testing.T, ctx context.Context, q interface {
+type transactionBeginner interface {
 	Begin(context.Context) (pgx.Tx, error)
-}) {
+}
+
+func requireSettingsClosedToRequest(t *testing.T, ctx context.Context, q transactionBeginner) {
+	t.Helper()
+	requireTablesClosedToRequest(t, ctx, q, "delivery_settings")
+}
+
+func requireTablesClosedToRequest(t *testing.T, ctx context.Context, q transactionBeginner, tables ...string) {
 	t.Helper()
 	tx, err := q.Begin(ctx)
 	if err != nil {
@@ -33,7 +40,9 @@ func requireSettingsClosedToRequest(t *testing.T, ctx context.Context, q interfa
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	var role string
 	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
-		t.Fatalf("role beside the settings = %q (%v), want %s", role, err, store.RequestRole)
+		t.Fatalf("role beside %v = %q (%v), want %s", tables, role, err, store.RequestRole)
 	}
-	requireClosedToRequest(t, ctx, tx, "delivery_settings")
+	for _, table := range tables {
+		requireClosedToRequest(t, ctx, tx, table)
+	}
 }

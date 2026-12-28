@@ -82,11 +82,14 @@ func (s *server) withRawItemViewer(ctx context.Context, q store.Queryer, read fu
 	if hold == nil || !transaction {
 		return read(raw)
 	}
-	var role, sees, person, session, project, open string
-	if err := tx.QueryRow(ctx, `select current_user::text,
+	if store.RunsAsOwner(tx) {
+		return errors.New("item candidate transaction does not run as the request role")
+	}
+	var sees, person, session, project, open string
+	if err := tx.QueryRow(ctx, `select
 		current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_person'),
 		current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project'),
-		current_setting('dispatch.viewer_open')`).Scan(&role, &sees, &person, &session, &project, &open); err != nil {
+		current_setting('dispatch.viewer_open')`).Scan(&sees, &person, &session, &project, &open); err != nil {
 		return err
 	}
 	matches := func(viewer model.Viewer) bool {
@@ -96,9 +99,6 @@ func (s *server) withRawItemViewer(ctx context.Context, q store.Queryer, read fu
 		}
 		return sees == strings.Join(keys, ",") && person == viewer.Person &&
 			session == viewer.Session && project == viewer.HeldTo && open == strconv.FormatBool(viewer.Open)
-	}
-	if role != store.RequestRole {
-		return errors.New("item candidate transaction does not run as the request role")
 	}
 	if matches(lazy.viewer) {
 		return read(raw)

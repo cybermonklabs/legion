@@ -884,10 +884,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, catalogueIssues, cataloguePullRequestLink, cataloguePullRequestItem, catalogueItemClaimMark},
 		Calls: ownerCalls(`select admitted from public.pull_request_item_admission('cat/catalogue', 1)`),
 	},
-	"request_pull_request_item_claim_marks": {
-		Rows:  []string{catalogueItemClaimMark},
-		Calls: ownerCalls(`select public.request_pull_request_item_claim_marks()`),
-	},
 	"session_clause_visible": {
 		Rows: []string{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,

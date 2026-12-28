@@ -48,11 +48,9 @@ func issuesTourSteps() []tourStep {
 		issue := tour.issue(t)
 		tour.result(t, issue)
 		repo := "example-org/" + strings.ToLower(issue.Key)
-		storeHead(t, tour.database, repo, 70, formerB, "open", issue.Key, time.Now())
-		seedExec(t, tour.database, "the prior pull request head", `
-			insert into pull_request_former_heads (repo, number, head_sha, event_at)
-			values ($1, 70, $2, now())
-		`, repo, headCommit)
+		pushed := time.Now()
+		pushHead(t, tour.database, repo, 70, "", headCommit, issue.Key, pushed.Add(-time.Minute))
+		pushHead(t, tour.database, repo, 70, headCommit, formerB, issue.Key, pushed)
 		return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice, Body: map[string]any{
 			"check": "k1", "commit": formerB, "carried_from": headCommit, "reason": "The pass still holds.",
 		}}

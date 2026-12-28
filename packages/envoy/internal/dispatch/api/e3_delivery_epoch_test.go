@@ -11,10 +11,29 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// upsertReadPR stores pr with its words read and naming no issue, since a pull request whose words are unread is hidden
+// from a reader who does not see every project.
+func upsertReadPR(t *testing.T, database *store.Store, pr delivery.DeliveryPullRequest) {
+	t.Helper()
+	upsertPR(t, database, pr)
+	var updated time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = $1 and number = $2`, pr.Repo, pr.Number).Scan(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.StoreAttributionInputs(t.Context(), database.Pool, pr.Repo, pr.Number, updated, delivery.AttributionInputs{
+		TitleOnlyKeys: []string{}, TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: []string{},
+		CommitKeys: []string{}, BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}, HeadRepo: new(pr.Repo),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 	t.Parallel()
@@ -35,7 +54,7 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	seedHubSettings(t, database)
 	first := hubPR(1, now.Add(-3*time.Hour))
 	first.IssueKey = &issue
-	upsertPR(t, database, first)
+	upsertReadPR(t, database, first)
 	notices.run(t)
 
 	watchTimeline := func() <-chan model.Actor {
@@ -93,7 +112,7 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	updated := watchTimeline()
 	second := hubPR(2, now.Add(-2*time.Hour))
 	second.IssueKey = &issue
-	upsertPR(t, database, second)
+	upsertReadPR(t, database, second)
 	hub.passQuiet(t)
 	for {
 		frame := client.next(t, "the timeline delta after the access notice")
@@ -148,7 +167,7 @@ func TestADeliveryViewHidesTheTitleOfAHiddenIssue(t *testing.T) {
 	for n, issue := range []string{public, hidden} {
 		pr := hubPR(n+1, now.Add(-time.Duration(n+1)*time.Hour))
 		pr.IssueKey = &issue
-		upsertPR(t, database, pr)
+		upsertReadPR(t, database, pr)
 	}
 
 	for _, reader := range []struct {

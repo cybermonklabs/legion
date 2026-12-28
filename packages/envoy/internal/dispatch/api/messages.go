@@ -304,7 +304,8 @@ func (s *server) createStoredMessage(
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
 	target := input.Target
-	if target == nil && input.InReplyTo != nil && actor.Kind == "user" {
+	// loadMessageReplyParent refuses an id that is no UUID, after the issue's own refusals.
+	if target == nil && input.InReplyTo != nil && actor.Kind == "user" && uuid.Validate(*input.InReplyTo) == nil {
 		var err error
 		target, _, err = threadRootDelivery(ctx, s.deps.Store.Pool, *input.InReplyTo)
 		if err != nil {

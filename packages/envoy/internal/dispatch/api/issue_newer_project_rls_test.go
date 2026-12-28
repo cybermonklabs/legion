@@ -45,7 +45,7 @@ func TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown(t *testing.T) {
 		{"v1 list", http.MethodGet, "/api/v1/issues?project=PUB", nil, true},
 		{"v1 rank list", http.MethodGet, "/api/v1/issues?project=PUB&order=rank&limit=20", nil, false},
 		{"v2 list", http.MethodGet, "/api/v2/issues?project=PUB", nil, true},
-		{"v1 issue", http.MethodGet, "/api/v1/issues/PUB-1", nil, false},
+		{"v1 issue", http.MethodGet, "/api/v1/issues/PUB-1", nil, true},
 		{"v2 issue", http.MethodGet, "/api/v2/issues/PUB-1", nil, false},
 		{"v2 issue in a snapshot", http.MethodGet, "/api/v2/issues/PUB-1?include=design_gates,reach,legion", nil, true},
 		{"v1 write", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"title": "Retitled"}, false},

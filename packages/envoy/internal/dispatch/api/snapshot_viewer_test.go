@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func newSnapshotViewerRig(t *testing.T) (*privateProjectRig, *answersFixture, *afterTheViewerRead) {
@@ -18,7 +19,10 @@ func newSnapshotViewerRig(t *testing.T) (*privateProjectRig, *answersFixture, *a
 	listener, _ := newBroadcastListener(t, `[
 		{"session_id":"`+readHidden+`","title":"Hidden","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+readShown+`","title":"Shown","capabilities":["aside","btw","steer"],"last_seen":100}
-	]`)
+	]`, receivingRegistrations(map[string]listenerwire.SessionCredential{
+		readHidden: {Person: brokerTestPerson, Projects: []string{privateTestProject}, Broker: true},
+		readShown:  {Person: brokerTestPerson, Projects: []string{brokerTestProject}, Broker: true},
+	}))
 	hook := &afterTheViewerRead{}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: hook, envoyURL: listener.URL, relay: true})
 	seedSnapshotReader(t, rig.database)

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,6 +37,10 @@ type sharedCatalogueNode struct {
 
 func (n sharedCatalogueNode) address() string { return "dispatch://" + n.kind + "/" + n.id }
 
+type sharedCatalogueText struct {
+	words, reference string
+}
+
 type sharedCatalogueFixture struct {
 	tour          *routeTour
 	issue         string
@@ -55,6 +60,7 @@ type sharedCatalogueFixture struct {
 	denied        []sharedCatalogueNode
 	readable      []sharedCatalogueNode
 	protectedRows []int64
+	texts         map[string]sharedCatalogueText
 }
 
 func TestALimitedMemberUsesTheSharedCatalogueAlone(t *testing.T) {
@@ -122,6 +128,18 @@ func newSharedCatalogueFixture(t *testing.T, private bool) *sharedCatalogueFixtu
 	if err := database.Pool.QueryRow(t.Context(), sourceOf, "five-whys").Scan(&f.otherSource); err != nil {
 		t.Fatal(err)
 	}
+	f.texts = map[string]sharedCatalogueText{
+		sharedCatalogueEntry: {words: "BOTEC, the back-of-the-envelope calculation"},
+		sharedCatalogueOther: {words: "the five whys: ask why until the root cause shows"},
+		"dispatch://constraint/" + f.source: {
+			words:     `Jon Bentley, "Programming Pearls: The Back of the Envelope", Communications of the ACM, March 1984`,
+			reference: "Communications of the ACM 27(3), March 1984, pp. 180–184; doi:10.1145/357994.381168",
+		},
+		"dispatch://constraint/" + f.otherSource: {
+			words:     "Taiichi Ohno, Toyota Production System: Beyond Large-Scale Production, Productivity Press, 1988; first published in Japanese as Toyota seisan hoshiki, Diamond, 1978",
+			reference: `ch. 2 "Evolution of the Toyota Production System", first section "Repeating Why Five Times", p. 17; ISBN 0-915299-14-3`,
+		},
+	}
 	f.fullLens = f.lens(t, tourPerson("alice"), f.issue, "pre-mortem")
 	f.probeLens = f.lens(t, tourPerson("alice"), f.otherIssue, "botec")
 	f.unseenLens = f.lens(t, tourPerson("alice"), f.unseenIssue, "botec")
@@ -132,7 +150,6 @@ func newSharedCatalogueFixture(t *testing.T, private bool) *sharedCatalogueFixtu
 	return f
 }
 
-// signIn gives the member a browser session, three personal tokens and an agent's token.
 func (f *sharedCatalogueFixture) signIn(t *testing.T) {
 	t.Helper()
 	database, served := f.tour.database, f.tour.served
@@ -173,6 +190,9 @@ func (f *sharedCatalogueFixture) signIn(t *testing.T) {
 
 func (f *sharedCatalogueFixture) call(t *testing.T, as tourCaller, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
+	if as.Token != "" && as.Broker == nil && method == http.MethodPost {
+		body = personalTokenActorBody(body.(map[string]any))
+	}
 	return f.tour.send(t, apiRoute{routeRow: routeRow{Method: method, Pattern: path}}, tourRequest{As: as, Body: body}, "")
 }
 
@@ -207,6 +227,9 @@ func (f *sharedCatalogueFixture) edges(t *testing.T, as tourCaller, version, fro
 	}
 	ends := make([]string, len(edges))
 	for index, edge := range edges {
+		if want, known := f.texts[edge.Node.Ref]; known && (edge.Excerpt == nil || edge.Excerpt.Text != want.words) {
+			t.Fatalf("the %s of %s at %s on %s reads %+v, want the words %q", kind, from, edge.Node.Ref, version, edge.Excerpt, want.words)
+		}
 		ends[index] = edge.Node.Ref
 	}
 	return ends
@@ -225,13 +248,21 @@ func (f *sharedCatalogueFixture) requireNode(t *testing.T, as tourCaller, node s
 	t.Helper()
 	response := f.call(t, as, http.MethodGet, "/api/v1/references?"+url.Values{"from": {node.address()}, "view": {"node"}}.Encode(), nil)
 	requireSharedCatalogueStatus(t, "read "+node.address(), response, http.StatusOK)
-	if read := decodeBody[graphReferencesRead](t, response).Node; read.Ref != node.address() || read.Text == "" {
-		t.Fatalf("%s reads without its address or its words: %s", node.address(), response.Body.String())
+	if read := decodeBody[graphReferencesRead](t, response).Node; read.Ref != node.address() || read.Kind != node.kind || read.ID != node.id {
+		t.Fatalf("%s reads without its identity: %s", node.address(), response.Body.String())
+	}
+	want, known := f.texts[node.address()]
+	if !known {
+		t.Fatalf("the fixture holds no expected words for %s", node.address())
+	}
+	response = f.call(t, as, http.MethodGet, "/api/v1/reference-targets?"+url.Values{"ref": {node.address()}}.Encode(), nil)
+	requireSharedCatalogueStatus(t, "read the words of "+node.address(), response, http.StatusOK)
+	targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
+	if len(targets) != 1 || targets[0].Ref != node.address() || targets[0].Kind != node.kind || targets[0].Gone || targets[0].Name != want.words {
+		t.Fatalf("%s reads as %s, want its identity and the words %q", node.address(), response.Body.String(), want.words)
 	}
 }
 
-// under runs read in a transaction of the request role with viewer, or with no viewer set where it is nil, and keeps
-// nothing that read wrote.
 func (f *sharedCatalogueFixture) under(t *testing.T, viewer *store.Viewer, read func(pgx.Tx)) {
 	t.Helper()
 	tx, err := f.tour.database.Pool.Begin(t.Context())
@@ -303,16 +334,18 @@ func (f *sharedCatalogueFixture) requireState(t *testing.T, before map[string][]
 	}
 }
 
-// add writes an entry and its source through the writer that envoy-dispatch lens-kind-add calls.
 func (f *sharedCatalogueFixture) add(t *testing.T, id string) (source string) {
 	t.Helper()
+	kind := graphstore.LensKind{
+		ID: id, Words: "The words of " + id, Source: "The source of " + id, Reference: "The reference of " + id,
+	}
 	if err := pgx.BeginFunc(t.Context(), f.tour.database.Pool, func(tx pgx.Tx) (err error) {
-		source, err = graphstore.AddLensKind(t.Context(), tx, graphstore.LensKind{
-			ID: id, Words: "The words of " + id, Source: "The source of " + id, Reference: "The reference of " + id,
-		}, time.Now().UTC())
+		source, err = graphstore.AddLensKind(t.Context(), tx, kind, time.Now().UTC())
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+	f.texts["dispatch://lens_kind/"+id] = sharedCatalogueText{words: kind.Words}
+	f.texts["dispatch://constraint/"+source] = sharedCatalogueText{words: kind.Source, reference: kind.Reference}
 	return source
 }

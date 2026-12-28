@@ -117,8 +117,8 @@ func TestConstraintPointerAdmissionRequiresCompletePlacement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	for _, sql := range []string{
-		`insert into projects (key, name, default_assignee) values
-			('CORE', 'Visible', 'alice'), ('HIDDEN', 'Hidden', 'bob'), ('AHIDDEN', 'Hidden and first', 'bob')`,
+		`insert into projects (key, name, default_assignee, owner, visibility) values
+			('CORE', 'Visible', 'alice', 'alice', 'public'), ('HIDDEN', 'Hidden', 'bob', 'bob', 'private'), ('AHIDDEN', 'Hidden and first', 'bob', 'bob', 'private')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values
 			('CORE-1', 'CORE', 1, 'Requested', '{"kind":"user","id":"alice"}', 'a'),
 			('CORE-2', 'CORE', 2, 'Other', '{"kind":"user","id":"alice"}', 'b'),

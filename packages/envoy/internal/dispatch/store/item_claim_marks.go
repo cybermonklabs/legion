@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -97,17 +96,5 @@ func (s *Store) SettleItemClaimMarks(ctx context.Context, writer string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-	}
-}
-
-func settleCommittedItemClaimMarks(ctx context.Context, system *Pool, writer *string) {
-	if writer == nil || *writer == "" {
-		return
-	}
-	settle, cancel := context.WithTimeout(WithoutBeforeCommit(context.WithoutCancel(ctx)), itemClaimRequestSettleBound)
-	defer cancel()
-	if err := (&Store{Pool: system}).SettleItemClaimMarks(settle, *writer); err != nil &&
-		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		logItemClaimSettlement(err)
 	}
 }

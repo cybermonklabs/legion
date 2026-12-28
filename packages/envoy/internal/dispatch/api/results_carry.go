@@ -190,16 +190,15 @@ func (s *server) resultCarryRepository(ctx context.Context, q queryer, issue, fr
 		repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, issue, from, to)
 		return repo, nil, err
 	}
-	var head delivery.AttributedHead
-	var targets []string
+	var item delivery.SharedPullRequestItem
 	var found bool
 	err := s.withRawItemViewer(ctx, q, func(readCtx context.Context) error {
 		var err error
-		head, targets, found, err = s.deps.Attributor.SharedPullRequestItem(readCtx, q, issue, from, to)
+		item, found, err = s.deps.Attributor.SharedPullRequestItem(readCtx, q, issue, from, to)
 		return err
 	})
 	if err != nil || !found {
 		return "", nil, err
 	}
-	return head.Repo, targets, nil
+	return item.Head.Repo, item.TargetProjectKeys, nil
 }

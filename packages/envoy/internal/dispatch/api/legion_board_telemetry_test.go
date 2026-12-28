@@ -217,7 +217,9 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 		observe := hub.observe
 		hub.observe = func(note deliveryHubNote) {
 			observe(note)
-			if note.what == "recompute begin" && note.view == spec.key && armed.CompareAndSwap(true, false) {
+			// A view's key ends with what its reader sees once a project is private.
+			board, _, _ := strings.Cut(note.view, "\x00")
+			if note.what == "recompute begin" && board == spec.key && armed.CompareAndSwap(true, false) {
 				close(reached)
 				<-release
 			}
@@ -242,7 +244,7 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 		t.Fatalf("read the projects bob sees: %v", err)
 	}
 	if !slices.Equal(viewer.Sees, []string{"VAULT"}) {
-		t.Fatalf("bob sees %v, want VAULT alone, so his view is alice's", viewer.Sees)
+		t.Fatalf("bob sees %v, want VAULT alone", viewer.Sees)
 	}
 
 	held := newFakeLiveConn()

@@ -530,17 +530,17 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"TEST", "OTHER"}, Open: true})
 	var role string
 	var open int
-	var visible, pending bool
+	var visible, readsMarker bool
 	if err := f.served.deps.Store.Pool.QueryRow(ctx, `
 		select current_user::text,
 			(select count(*) from asks where issue_key = $1 and state = 'open'),
 			exists (select 1 from artifacts where id = $2),
-			exists (select 1 from doc_settlements_pending where artifact_id = $2)
-	`, swept.Key, swept.PrimaryArtifactID).Scan(&role, &open, &visible, &pending); err != nil {
+			has_table_privilege('public.doc_settlements_pending', 'select')
+	`, swept.Key, swept.PrimaryArtifactID).Scan(&role, &open, &visible, &readsMarker); err != nil {
 		t.Fatalf("read the request's repair inputs: %v", err)
 	}
-	if role != store.RequestRole || open != 0 || !visible || pending {
-		t.Fatalf("request role=%q open=%d visible=%t pending=%t, want %s, no open asks, a visible document and a hidden marker", role, open, visible, pending, store.RequestRole)
+	if role != store.RequestRole || open != 0 || !visible || readsMarker {
+		t.Fatalf("request role=%q open=%d visible=%t reads the marker=%t, want %s, no open asks, a visible document and no right to read the marker", role, open, visible, readsMarker, store.RequestRole)
 	}
 	requireLiveText(t, f.handler, swept.PrimaryArtifactID, `#other-room urgency="low" multiple="false"`)
 	repairs := store.WithOwnerRules(ctx, "ask repair", []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm,

@@ -15,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -66,7 +68,7 @@ func relationshipObservedRequest(request *http.Request, observation *relationshi
 }
 
 type relationshipOwnerReads struct {
-	role, settings, groups, issueKeys, items string
+	role, settings, groups, issueKeys, items, snippetAuthority string
 }
 
 type relationshipOwnerStatement struct {
@@ -137,12 +139,32 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 		_, err := (&server{}).readPullRequestItemUses(ctx, q, model.Viewer{Open: true}, []delivery.PullRequestKey{{Repo: "example/owner-capture", Number: 1}})
 		return err
 	})
-	distinct := []string{reads.settings, reads.groups, reads.issueKeys, reads.items}
+	reads.snippetAuthority = relationshipSnippetAuthorityRead(t, database, reads.role)
+	distinct := []string{reads.settings, reads.groups, reads.issueKeys, reads.items, reads.snippetAuthority}
 	slices.Sort(distinct)
-	if len(slices.Compact(distinct)) != 4 {
-		t.Fatal("settings, session-group listing, issue-key filtering and item metadata do not have distinct statements")
+	if len(slices.Compact(distinct)) != 5 {
+		t.Fatal("settings, session-group listing, issue-key filtering, item metadata and snippet authority do not have distinct statements")
 	}
 	return reads
+}
+
+// relationshipSnippetAuthorityRead is the statement that reads a snippet's authority, as a request pool sends it. The
+// store takes its own pool for that read and no Queryer, so the statement is observed and not captured.
+func relationshipSnippetAuthorityRead(t *testing.T, database *store.Store, owner string) string {
+	t.Helper()
+	var states []store.RequestViewerStateForTest
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "owner-capture", Open: true})
+	ctx = store.WithOwnerRules(ctx, "relationship snippet authority", []store.OwnerRule{store.OwnerReadsGitHubSnippetAuthority})
+	ctx = store.WithRequestViewerObserverForTest(ctx, func(_ context.Context, state store.RequestViewerStateForTest) {
+		states = append(states, state)
+	})
+	if _, err := (store.GitHubSnippets{Pool: storetest.Request(t, database).Pool}).Authority(ctx, "example/owner-capture", githubauthority.Reader{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 1 || states[0].Role != owner || states[0].SQL == "" {
+		t.Fatalf("the snippet authority read sent %+v, want one statement as %q", states, owner)
+	}
+	return states[0].SQL
 }
 
 func (o *relationshipSQLObservation) requireDeclared(t *testing.T, route apiRoute, reads relationshipOwnerReads, person string, hidden bool) {
@@ -162,7 +184,7 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 	if len(o.baselines) != len(o.states) {
 		return fmt.Errorf("%s has %d actual SQL states but %d authoritative viewer baselines", name, len(o.states), len(o.baselines))
 	}
-	if reads.role == "" || reads.role == store.RequestRole || reads.settings == "" || reads.groups == "" || reads.issueKeys == "" || reads.items == "" {
+	if reads.role == "" || reads.role == store.RequestRole || reads.settings == "" || reads.groups == "" || reads.issueKeys == "" || reads.items == "" || reads.snippetAuthority == "" {
 		return fmt.Errorf("%s has no bounded owner-read fixture", name)
 	}
 	effectiveRules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)
@@ -203,6 +225,9 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 			singleCall = false
 		case reads.items:
 			rule = store.OwnerReadsRepositoryReferences
+			singleCall = false
+		case reads.snippetAuthority:
+			rule = store.OwnerReadsGitHubSnippetAuthority
 			singleCall = false
 		}
 		wantRole := store.RequestRole
@@ -472,16 +497,18 @@ func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 	requireRaw := func(q store.Queryer) {
 		t.Helper()
 		var role string
-		var groups, hidden, members int
+		var groups, members bool
+		var hidden int
 		if err := q.QueryRow(ctx, `select current_user::text,
-			(select count(*) from delivery_session_groups),
-			(select count(*) from agent_sessions where id = 'owner-group-hidden-session'),
-			(select count(*) from delivery_session_group_members where group_id = $1::uuid)`, mixed.ID).
-			Scan(&role, &groups, &hidden, &members); err != nil {
+			has_table_privilege('public.delivery_session_groups', 'select'),
+			has_table_privilege('public.delivery_session_group_members', 'select'),
+			(select count(*) from agent_sessions where id = 'owner-group-hidden-session')`).
+			Scan(&role, &groups, &members, &hidden); err != nil {
 			t.Fatal(err)
 		}
-		if role != store.RequestRole || groups != 0 || hidden != 0 || members != 0 {
-			t.Fatalf("raw group boundary: role=%q groups=%d hidden_sessions=%d mixed_members=%d, want %s, 0, 0, 0", role, groups, hidden, members, store.RequestRole)
+		if role != store.RequestRole || groups || members || hidden != 0 {
+			t.Fatalf("raw group boundary: role=%q reads groups=%t and members=%t, hidden_sessions=%d, want %s, false, false, 0",
+				role, groups, members, hidden, store.RequestRole)
 		}
 	}
 	requireGroups := func(q store.Queryer, person string, wantMixed bool) {

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -280,6 +281,7 @@ func TestTheStopRouteKeepsHiddenSessionReasonsPrivate(t *testing.T) {
 				options.agentStream = stream
 			}
 			rig := newBrokerTokenRigOn(t, options)
+			storetest.CompleteSessionHistory(t, rig.database)
 			createPlainIssue(t, rig.handler, "OPEN")
 			createPlainIssue(t, rig.handler, "VAULT")
 			for _, use := range []store.SessionUse{

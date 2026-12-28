@@ -411,7 +411,7 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 		       coalesce(a.slug, ''),
 		       `+documentRevisionSQL(`a.id`)+`,
 		       `+askVisible+`,
-		       `+docVisible+`
+		       source.id is null or `+docVisible+`
 		from asks k
 		cross join lateral (select `+copySourceDocument+` as id offset 0) source
 		left join artifacts a on a.id = source.id
