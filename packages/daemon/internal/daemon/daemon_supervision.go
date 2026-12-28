@@ -457,14 +457,14 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		release := s.plan.release
 		release.publishMu.Lock()
 		if release.held() {
-			sent := sync.OnceFunc(func() { s.relaunchUnfinished(unfinished, deaths, reconciled) })
+			sent := sync.OnceFunc(func() { s.bootRelaunch(unfinished, deaths, reconciled) })
 			previous := release.unmarked
 			release.unmarked = func() {
 				previous()
 				sent()
 			}
 		} else {
-			s.relaunchUnfinished(unfinished, deaths, reconciled)
+			s.bootRelaunch(unfinished, deaths, reconciled)
 		}
 		release.publishMu.Unlock()
 	}
