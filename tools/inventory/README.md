@@ -4,6 +4,7 @@ The inventory gives the expected tests of each public Bazel test target, and com
 
 It makes the expected list without the test selector, without a changed runner and without a job's target selection, so a check of what ran is judged against a list that the thing under test did not write.
 The expected tests of a Go target are the names that `-test.list` gives for its unchanged test binary and the subtests that an unchanged, uncached run reports, mapped to the arguments, tags and shards of the public target.
+A formal model's target gives its test binary no argument of its own, since the model manifest selects the tests: the inventory expects the ones that the target's `MODELS_GO_TEST_BINARY` names as `run`, and every test of the binary where it names none, so a run that differs from that is incomplete.
 The expected tests of a Bun test file are those that an unchanged, uncached `bun test` reports, and each literal test name in the file.
 The mapping from a public target to its test binary and its variant is `bazel/casecap`, which the inventory reuses rather than writing a second one.
 

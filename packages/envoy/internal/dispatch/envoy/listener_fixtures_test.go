@@ -310,6 +310,10 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 			Issue: model.Issue{Key: key, Title: "The session's issue", Status: "todo", Parent: &parent},
 		}), own, "", "")
 	}
+	frames["issue.updated on PUB-1, blocked by PRIV-2 and PUB-3, under PRIV-9"] = routedFrame(t, frameIssueEvent("PUB", "issue.updated", model.IssueEventPayload{
+		Issue:     model.Issue{Key: "PUB-1", Title: "open", Status: "todo", BlockedBy: []string{"PRIV-2", "PUB-3"}},
+		Ancestors: []string{"PRIV-9"},
+	}), contracts.DispatchIssueSubject("PUB", "PUB-1", "issue.updated"), "", "")
 	statusActor := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 	for _, author := range []model.Actor{statusActor, framePerson} {
 		event := frameIssueEvent("ALPHA", "comment.created", model.CommentEventPayload{
