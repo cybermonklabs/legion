@@ -142,6 +142,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 	for member, why := range leftOutAnswerMembers {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of an answer", Why: why})
 	}
+	for member, why := range leftOutEnvelopeMembers {
+		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of a published envelope", Why: why})
+	}
 	for column, why := range leftOutColumns {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "column " + column, Why: why})
 	}

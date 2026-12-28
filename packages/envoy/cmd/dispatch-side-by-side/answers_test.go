@@ -236,6 +236,29 @@ func TestABodyThatIsNotJSONIsComparedAsText(t *testing.T) {
 	}
 }
 
+// The relay publishes an envelope on its own schedule after the write commits, so the moment it
+// stamps (issued_at) can fall at the end of one request on one side and at the start of the next on
+// the other; the envelope is still compared, member by member, in the read that returned it.
+func TestAnEnvelopesPublishMomentIsLeftOutAndItsOtherMembersCompared(t *testing.T) {
+	t.Parallel()
+	run := newComparer()
+	ms := func(n int64) time.Time { return runStart.Add(time.Duration(n) * time.Millisecond) }
+	run.window(base, 0, ms(0), ms(17))
+	run.window(head, 0, ms(20), ms(84))
+	run.window(base, 1, ms(90), ms(118))
+	run.window(head, 1, ms(120), ms(180))
+	envelope := func(issued int64, topic string) json.RawMessage {
+		return json.RawMessage(`{"issued_at":` + strconv.FormatInt(ms(issued).UnixMilli(), 10) + `,"topic":"` + topic + `"}`)
+	}
+	got := run.published(1,
+		sidebyside.Published{Outbox: []json.RawMessage{envelope(92, "notifications.dispatch.issue.ACME-1")}},
+		sidebyside.Published{Outbox: []json.RawMessage{envelope(100, "notifications.dispatch.issue.ACME-2")}})
+	want := []difference{{Request: 1, Where: "published outbox /0/topic", Base: `"notifications.dispatch.issue.ACME-1"`, Head: `"notifications.dispatch.issue.ACME-2"`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestAnEnvelopeOnlyOneSidePublishedIsNamedByItsLaneAndPlace(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()

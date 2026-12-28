@@ -340,7 +340,7 @@ func (c *comparer) answers(at int, left, right answer) []difference {
 		}
 		return found
 	}
-	c.values("body ", "", lv, rv, func(where, l, r string) { differ(where, l, r) })
+	c.values("body ", "", lv, rv, leftOutAnswerMembers, func(where, l, r string) { differ(where, l, r) })
 	return found
 }
 
@@ -361,7 +361,7 @@ func (c *comparer) published(at int, left, right sidebyside.Published) []differe
 			differ("published "+lane.name, fmt.Sprint(lerr), fmt.Sprint(rerr))
 			continue
 		}
-		c.values("published "+lane.name+" ", "", l, r, differ)
+		c.values("published "+lane.name+" ", "", l, r, leftOutEnvelopeMembers, differ)
 	}
 	return found
 }
@@ -411,8 +411,8 @@ func pointerStep(name string) string {
 }
 
 // values walks two decoded JSON values side by side and reports each place they differ, by its JSON
-// pointer after prefix.
-func (c *comparer) values(prefix, pointer string, left, right any, differ func(where, l, r string)) {
+// pointer after prefix, but for the members leftOut names by their pointer, each index written *.
+func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[string]string, differ func(where, l, r string)) {
 	where := strings.TrimSpace(prefix + pointer)
 	switch l := left.(type) {
 	case map[string]any:
@@ -432,7 +432,7 @@ func (c *comparer) values(prefix, pointer string, left, right any, differ func(w
 			lv, lok := l[key]
 			rv, rok := r[key]
 			step := pointer + pointerStep(key)
-			if _, out := leftOutAnswerMembers[anyIndex.ReplaceAllString(step, "/*$1")]; out {
+			if _, out := leftOut[anyIndex.ReplaceAllString(step, "/*$1")]; out {
 				continue
 			}
 			switch {
@@ -441,7 +441,7 @@ func (c *comparer) values(prefix, pointer string, left, right any, differ func(w
 			case !lok:
 				differ(prefix+step, absent, render(rv))
 			default:
-				c.values(prefix, step, lv, rv, differ)
+				c.values(prefix, step, lv, rv, leftOut, differ)
 			}
 		}
 	case []any:
@@ -458,7 +458,7 @@ func (c *comparer) values(prefix, pointer string, left, right any, differ func(w
 			case k >= len(l):
 				differ(prefix+step, absent, render(r[k]))
 			default:
-				c.values(prefix, step, l[k], r[k], differ)
+				c.values(prefix, step, l[k], r[k], leftOut, differ)
 			}
 		}
 	case string:
@@ -478,6 +478,14 @@ func (c *comparer) values(prefix, pointer string, left, right any, differ func(w
 var leftOutAnswerMembers = map[string]string{
 	"/calls/*/elapsed_ms": "a duration the server measured on its own clock",
 	"/calls/*/queued_ms":  "a duration the server measured on its own clock",
+}
+
+// leftOutEnvelopeMembers are the members of a published envelope the run compares nowhere, by their
+// JSON pointer in the lane (the envelope's place in it written *), each with its reason; the
+// envelope's other members are compared in the read that returned it.
+var leftOutEnvelopeMembers = map[string]string{
+	"/*/issued_at": "the moment the outbox relay published the envelope, which it does on its own schedule after the write commits, so it " +
+		"can fall at the end of one request on one side and at the start of the next on the other",
 }
 
 var anyIndex = regexp.MustCompile(`/[0-9]+(/|$)`)
