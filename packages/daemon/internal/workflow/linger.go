@@ -1385,14 +1385,15 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var closing []record.Issue
+	var closing, stays []record.Issue
 	var kept []string
 	running := map[string]bool{}
 	for _, member := range members {
-		if spared[member.Key] && member.StoppedBy == "" && record.InWorkflow(member) {
+		if leftRunning(spared, member) {
 			running[member.Key] = true
 			continue
 		}
+		stays = append(stays, member)
 		if slices.ContainsFunc(retros, func(retro record.RunRetro) bool { return retro.Issue == member.Key }) {
 			kept = append(kept, member.Key)
 			continue
@@ -1407,7 +1408,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		closed = append(closed, "retrosOpen", kept)
 	}
 	e.logOnCommit(ctx, "workflow: linger closed the tree", closed...)
-	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, members)
+	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, stays)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1426,6 +1427,10 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		}
 	}
 	return intake.Result{}, nil
+}
+
+func leftRunning(spared map[string]bool, member record.Issue) bool {
+	return spared[member.Key] && member.StoppedBy == "" && record.InWorkflow(member)
 }
 
 func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree string) ([]record.ProductionCheck, error) {
