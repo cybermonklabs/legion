@@ -101,7 +101,8 @@ function conversationRead(issueKey: string, read: (typeof READS)[number]): (url:
   if (read === "comments") {
     return (url) =>
       url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-      url.searchParams.get("order") === "activity";
+      url.searchParams.get("order") === "activity" &&
+      !url.searchParams.has("artifact");
   }
   return (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
 }

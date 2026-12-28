@@ -18,6 +18,10 @@ const (
 
 var Plans = []Plan{SequentialScan, IndexScan}
 
+func PlannedApplication(plan Plan) string {
+	return "storetest planned " + string(plan)
+}
+
 func Planned(t testing.TB, pool *store.Pool, plan Plan) *store.Pool {
 	t.Helper()
 	var settings map[string]string
@@ -33,11 +37,12 @@ func Planned(t testing.TB, pool *store.Pool, plan Plan) *store.Pool {
 	for name, value := range settings {
 		config.ConnConfig.RuntimeParams[name] = value
 	}
+	config.ConnConfig.RuntimeParams["application_name"] = PlannedApplication(plan)
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a pool reading with a %s: %v", plan, err)
 	}
-	planned := store.NewPool(opened)
+	planned := store.NewPool(opened, defaultDecorators...)
 	closeThroughTheSharedWait(t, "the pool reading with a "+string(plan), planned)
 	return planned
 }

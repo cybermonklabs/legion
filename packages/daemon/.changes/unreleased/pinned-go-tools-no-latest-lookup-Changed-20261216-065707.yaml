@@ -9,7 +9,7 @@ body: >-
   are built from a module of their own under `tools/pinned/<tool>`, whose `go.mod` and `go.sum`
   hold the release and every module it links; nats-server at `packages/envoy`'s pin is built in
   that module. shfmt, natscli, the NATS exporter, helm, bazelisk, bazel-remote, changie and the
-  pinned nats-server release are fetched with `.github/scripts/fetch-ci-tool.sh`, which reads the
+  pinned nats-server release are fetched with `scripts/fetch-ci-tool.sh`, which reads the
   tool's row of `.github/ci-tools.yaml`, holds the bytes to that row's sha256 and falls back to
   the row's second source.
 time: 2026-12-16T06:57:07Z
