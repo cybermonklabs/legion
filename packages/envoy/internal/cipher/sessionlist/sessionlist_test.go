@@ -114,23 +114,23 @@ func TestAnEmptyListIsAList(t *testing.T) {
 
 func TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver(t *testing.T) {
 	other := List{Access: held.Access, Projects: []string{"OTHER"}, Identity: held.Identity}
-	const login = 10 * time.Minute
+	const login, oneLoginHolds, shortLoginHolds = 10 * time.Minute, 12 * time.Minute, 5 * time.Minute
 	for _, row := range []struct {
 		name   string
 		logins func(t *testing.T, s Store)
 		left   time.Duration
 	}{
-		{"one-login", func(t *testing.T, s Store) { hold(t, s, held, login) }, login + reserve},
+		{"one-login", func(t *testing.T, s Store) { hold(t, s, held, login) }, oneLoginHolds},
 		{"a-second-login-five-minutes-later", func(t *testing.T, s Store) {
 			hold(t, s, held, login)
 			pass(t, s, 5*time.Minute)
 			hold(t, s, held, login)
-		}, login + reserve},
-		{"a-login-with-a-token-that-ends-sooner", func(t *testing.T, s Store) { hold(t, s, held, 3*time.Minute) }, 3*time.Minute + reserve},
+		}, oneLoginHolds},
+		{"a-login-with-a-token-that-ends-sooner", func(t *testing.T, s Store) { hold(t, s, held, 3*time.Minute) }, shortLoginHolds},
 		{"such-a-login-after-a-longer-one", func(t *testing.T, s Store) {
 			hold(t, s, held, login)
 			hold(t, s, held, 3*time.Minute)
-		}, login + reserve},
+		}, oneLoginHolds},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := fixture(t)

@@ -340,6 +340,9 @@ func tokenAsCorpus(token *Token) map[string]any {
 	if token.PathProblem != "" {
 		read["envoy_path_problem"] = token.PathProblem
 	}
+	if token.ListDiffers != "" {
+		read["envoy_list_differs"] = token.ListDiffers
+	}
 	if request := token.ApproveRequest; request != nil {
 		fields := map[string]any{"state": request.State}
 		if request.Code != "" {

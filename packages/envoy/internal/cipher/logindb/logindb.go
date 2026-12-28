@@ -1,7 +1,7 @@
 // Package logindb is the database of the login at the NATS hub: the writer hold of
-// internal/cipher/natshold, the mail paths of internal/cipher/sessionpath and the key of the
-// connections' labels. A stack names it with BROKER_NATS_LOGIN_DATABASE_URL, and without that its
-// tables stand in the broker's own database.
+// internal/cipher/natshold, the mail paths of internal/cipher/sessionpath, the lists of projects of
+// internal/cipher/sessionlist and the key of the connections' labels. A stack names it with
+// BROKER_NATS_LOGIN_DATABASE_URL, and without that its tables stand in the broker's own database.
 //
 // The login leaves the broker in a later release, so no statement reads a table of both: each table
 // here has to work where the broker's own tables are not.

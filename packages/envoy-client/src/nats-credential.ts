@@ -294,7 +294,7 @@ export function brokerNatsCredential(
     asksAgain,
     listDiffers,
     awaitsAdmission,
-    refused: refusals.refused,
+    refused: (error) => (presented === undefined ? undefined : refusals.refused(error)),
     admitted: (dialedAt?: number) => {
       admissions = { count: admissions.count + 1, dialedAt };
       presentedAdmitted = true;

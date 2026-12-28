@@ -299,10 +299,11 @@ func (s State) now() Changed {
 
 // Standing is a session's stored path, a Path's word, StoredNone or StoredUnknown, and why the hub
 // gives the session's program no mail with its token now: "" where it does, and where a new token alone
-// cures it.
+// cures it. Refused says that the hub refuses a login with that token whatever else the session holds.
 type Standing struct {
 	Path    string
 	Problem Problem
+	Refused bool
 }
 
 // The answers for a session's stored path besides a Path: none, and one that cannot be told.

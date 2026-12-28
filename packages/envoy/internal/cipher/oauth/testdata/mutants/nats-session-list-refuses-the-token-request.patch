@@ -3,12 +3,13 @@
 # must fail: TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds/another_list
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -71,7 +71,7 @@
- 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
+@@ -65,6 +65,9 @@
+ 		told.Problem, differs, err = p.listProblem(read, claims.Session, list)
  	}
- 	if differs != nil {
--		told.Problem = sessionpath.AnotherList
+ 	cancel()
++	if differs != nil {
 +		return oauth2.ErrInvalidGrant
- 	}
- 	if !answered {
- 		return nil
++	}
+ 	if err != nil {
+ 		if ctx.Err() == nil {
+ 			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "error", err)

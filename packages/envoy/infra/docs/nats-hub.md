@@ -535,8 +535,9 @@ in the broker's own database, and rows that are there stay.
   needs the right to create tables there. The startup message of each connection names
   `search_path`, `default_transaction_isolation` and `idle_in_transaction_session_timeout`, the last
   with a minute unless the URL sets another time. A pooler on the way has to pass all three.
-- **A dead connection** gives up its place in the broker within 2 seconds when a login on it gets no
-  answer, or within 15 behind a proxy to the database that runs beside the broker. One that nobody
+- **A dead connection** gives up its place in the broker when a login on it gets no answer: within 2
+  seconds where nobody answers at the database's address, and else within 15, as behind a proxy to
+  the database that runs beside the broker. One that nobody
   uses, one whose statement runs long and one whose statement never arrived, the broker's machine
   finds out within 25 seconds, since the other machine's kernel no longer answers it. Behind such a
   proxy, only the proxy can find that out.
@@ -711,7 +712,8 @@ under the change that it made before.
 
 **The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
 labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
-`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. A
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod`, `path` and
+`list`, the list of projects that the session's connections on the new path hold. A
 `registration` is one session's own, also where several sessions share a pod or a machine. The digits
 are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
 the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from

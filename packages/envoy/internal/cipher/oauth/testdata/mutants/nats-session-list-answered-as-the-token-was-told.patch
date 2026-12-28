@@ -3,12 +3,13 @@
 # must fail: TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow/after_it
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -167,7 +167,7 @@
- 		}
- 		return unknown, nil
+@@ -166,7 +166,8 @@
+ 		return stored, nil
  	}
--	if differs != nil {
-+	if answer.Path.Problem == string(sessionpath.AnotherList) {
- 		stored.Problem = sessionpath.AnotherList
+ 	list := sessionlist.List{Access: answer.ProjectScope, Projects: answer.Projects, Identity: login.Holder}
+-	stored.Problem, differs, err = p.listProblem(read, answer.Session, list)
++	_, differs, err = p.listProblem(read, answer.Session, list)
++	stored.Problem = sessionpath.Problem(answer.Path.Problem)
+ 	if err != nil && ctx.Err() == nil {
+ 		slog.Error("broker: an introspection could not read the list of projects that its session holds", "session", answer.Session, "error", err)
  	}
- 	return stored, differs

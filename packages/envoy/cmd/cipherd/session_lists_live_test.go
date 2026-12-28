@@ -436,6 +436,22 @@ func TestASessionHasOneListOfProjectsAtATime(t *testing.T) {
 		requireRunning(t, first, "the first program")
 	})
 
+	t.Run("a token from before a move, beside another list", func(t *testing.T) {
+		p := s.sessionOf(t, podAccount, "ses_moved_beside_another_list")
+		if status, answer := s.ask(t, p.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK || answer["path"] != "legacy" {
+			t.Fatalf("the operator's step = %d %v, want 200 with the path legacy", status, answer)
+		}
+		before, _, _ := p.token(t, s.brokers[0])
+		s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
+		p.admittedOn(t, s.brokers[1], "native")
+		for process, broker := range s.brokers {
+			if got, want := s.storedPathOf(t, broker, before), (storedPathAnswer{path: "native"}); got != want {
+				t.Errorf("process %d answers the listener %+v, want %+v: the hub refuses the token for its path, whichever list is held", process, got, want)
+			}
+		}
+		p.requireRefusedAs(t, before, "path_get_new_token", "with a token from before the move")
+	})
+
 	t.Run("the lists cannot be written or read", func(t *testing.T) {
 		p := s.session(t, "ses_without_a_table")
 		before, _, _ := p.token(t, s.brokers[0])
@@ -454,7 +470,7 @@ func TestASessionHasOneListOfProjectsAtATime(t *testing.T) {
 			if _, told, problem := p.token(t, broker); told != "" || problem != "try_again" {
 				t.Errorf("process %d tells the next token the path %q and the problem %q, want none and try_again", process, told, problem)
 			}
-			if got, want := s.storedPathOf(t, broker, before), (storedPathAnswer{path: "unknown", problem: "try_again"}); got != want {
+			if got, want := s.storedPathOf(t, broker, before), (storedPathAnswer{path: "native", problem: "try_again"}); got != want {
 				t.Errorf("process %d answers the listener %+v, want %+v", process, got, want)
 			}
 		}

@@ -3,7 +3,6 @@ package logindb_test
 import (
 	"context"
 	"fmt"
-	"log"
 	"log/slog"
 	"slices"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -283,14 +283,9 @@ func (l *logLines) naming(text string) []string {
 }
 
 func TestThePreparationOfAPoolEndsInTimeAndSaysWhatItLeft(t *testing.T) {
-	t.Parallel()
-	said, before, out, flags := &logLines{}, slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(said, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(before)
-		log.SetOutput(out)
-		log.SetFlags(flags)
-	})
+	// Not parallel: it captures the process's default logger (logtest.SetDefault).
+	said := &logLines{}
+	logtest.SetDefault(t, slog.NewTextHandler(said, nil))
 	login := open(t, storetest.URL(t))
 	var asked atomic.Int64
 	pool, err := login.OpenPool("the unanswered use", 2, func(ctx context.Context, _ *pgx.Conn) error {

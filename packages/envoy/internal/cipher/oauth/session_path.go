@@ -60,8 +60,9 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
 	told, err := p.paths.Tell(read, asked)
 	var differs []string
-	if err == nil && answered && told == (sessionpath.Told{Path: sessionpath.Native}) {
-		differs, err = p.listDiffers(read, claims.Session, claims.ProjectScope, claims.Projects, asked.Holder)
+	if err == nil && answered && told.Path == sessionpath.Native && told.Problem == "" {
+		list := sessionlist.List{Access: claims.ProjectScope, Projects: claims.Projects, Identity: asked.Holder}
+		told.Problem, differs, err = p.listProblem(read, claims.Session, list)
 	}
 	cancel()
 	if err != nil {
@@ -69,9 +70,6 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "error", err)
 		}
 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
-	}
-	if differs != nil {
-		told.Problem = sessionpath.AnotherList
 	}
 	if !answered {
 		return nil
@@ -158,26 +156,35 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 	defer cancel()
 	login := sessionpath.LoginOf(answer)
 	stored, err := p.paths.Stored(read, login)
-	if err == nil && stored == (sessionpath.Standing{Path: string(sessionpath.Native)}) {
-		differs, err = p.listDiffers(read, answer.Session, answer.ProjectScope, answer.Projects, login.Holder)
-	}
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
 		}
 		return unknown, nil
 	}
-	if differs != nil {
-		stored.Problem = sessionpath.AnotherList
+	if stored.Path != string(sessionpath.Native) || stored.Problem != "" || stored.Refused {
+		return stored, nil
+	}
+	list := sessionlist.List{Access: answer.ProjectScope, Projects: answer.Projects, Identity: login.Holder}
+	stored.Problem, differs, err = p.listProblem(read, answer.Session, list)
+	if err != nil && ctx.Err() == nil {
+		slog.Error("broker: an introspection could not read the list of projects that its session holds", "session", answer.Session, "error", err)
 	}
 	return stored, differs
 }
 
-func (p *Provider) listDiffers(ctx context.Context, session, access string, projects []string, identity string) ([]string, error) {
+func (p *Provider) listProblem(ctx context.Context, session string, list sessionlist.List) (sessionpath.Problem, []string, error) {
 	if p.paths.ListDiffers == nil {
-		return nil, nil
+		return "", nil, nil
 	}
-	return p.paths.ListDiffers(ctx, session, sessionlist.List{Access: access, Projects: projects, Identity: identity})
+	differs, err := p.paths.ListDiffers(ctx, session, list)
+	switch {
+	case err != nil:
+		return sessionpath.TryAgain, nil, err
+	case len(differs) > 0:
+		return sessionpath.AnotherList, differs, nil
+	}
+	return "", nil, nil
 }
 
 func registrationRecord(kind, holder, session string) string {

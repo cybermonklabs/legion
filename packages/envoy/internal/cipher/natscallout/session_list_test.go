@@ -38,7 +38,7 @@ func TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.by.request(t, "nonce")
-			now := time.Now().Truncate(time.Second)
+			now := time.Now().Add(5 * time.Minute).Truncate(time.Second)
 			row.by.answer.ExpiresAt = now.Add(row.life).Unix()
 			label := newLabel(t, labelKey(0))
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(row.by), Now: func() time.Time { return now },
@@ -53,6 +53,20 @@ func TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd(t *testing.T) {
 			require.Contains(t, decision.Labels, label("list", "The-Stored-Id"))
 		})
 	}
+}
+
+func TestALoginThatIsRefusedForItsLabelsStoresNoList(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, "ses_a", 15*time.Minute)
+	_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant,
+		Label: func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer },
+		Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
+			t.Error("a login that nobody gets held a list")
+			return "The-Stored-Id", nil, nil
+		}}, nil, s.request(t, "nonce"))
+	var refused *Refusal
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, labelLoginDatabase, refused.Label)
 }
 
 func TestAnotherListIsRefusedByTheWordsOfItsParts(t *testing.T) {

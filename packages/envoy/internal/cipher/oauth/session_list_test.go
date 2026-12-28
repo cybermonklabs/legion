@@ -175,7 +175,8 @@ func TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow(t *testing.T) {
 	}{
 		{"before_the_other_list_is_free", session, onNative, []string{"projects", "access"}, nil, true, answer{"native", "another_list", "projects access"}},
 		{"after_it", session, onNative, nil, nil, true, answer{path: "native"}},
-		{"a_list_that_cannot_be_read", session, onNative, nil, errListUnread, true, answer{"unknown", "try_again", ""}},
+		{"a_list_that_cannot_be_read", session, onNative, nil, errListUnread, true, answer{"native", "try_again", ""}},
+		{"a_token_from_before_a_move", session, sessionpath.Standing{Path: "native", Refused: true}, []string{"projects"}, nil, false, answer{path: "native"}},
 		{"a_session_that_went_back", session, sessionpath.Standing{Path: "legacy"}, []string{"projects"}, nil, false, answer{path: "legacy"}},
 		{"another_problem", session, sessionpath.Standing{Path: "native", Problem: "program_too_old"}, []string{"projects"}, nil, false, answer{"native", "program_too_old", ""}},
 		{"a_token_that_the_hub_takes_for_no_session", reads, onNative, []string{"projects"}, nil, true, answer{path: "native"}},

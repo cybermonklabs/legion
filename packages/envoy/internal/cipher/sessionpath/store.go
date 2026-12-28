@@ -150,7 +150,8 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 	if err != nil {
 		return Standing{}, err
 	}
-	return Standing{Path: word(path), Problem: rules.judge(l, path).problem}, nil
+	judged := rules.judge(l, path)
+	return Standing{Path: word(path), Problem: judged.problem, Refused: judged.refused != ""}, nil
 }
 
 // Tell answers the path that a token names. It stores what the request says of its program and its

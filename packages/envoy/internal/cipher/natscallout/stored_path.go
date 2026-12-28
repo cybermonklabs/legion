@@ -21,7 +21,6 @@ const (
 
 func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
 	var admission sessionpath.Admission
-	var list string
 	if deps.Paths != nil {
 		var err error
 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
@@ -30,18 +29,26 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Grant); err != nil {
 			return Decision{}, err
 		}
-		if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
-			if list, err = holdList(ctx, deps, valid.answer, decision.Expires); err != nil {
-				return Decision{}, err
-			}
+	}
+	labels, err := deps.sessionLabels(valid.answer, admission.Link)
+	if err != nil {
+		return Decision{}, err
+	}
+	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
+		held, err := holdList(ctx, deps, valid.answer, decision.Expires)
+		if err != nil {
+			return Decision{}, err
 		}
+		list, err := deps.labels(record{"list", held})
+		if err != nil {
+			return Decision{}, err
+		}
+		labels = append(labels, list...)
+	}
+	if deps.Paths != nil {
 		if refused := valid.refusal(deps.clock().Now()); refused != nil {
 			return Decision{}, refused
 		}
-	}
-	labels, err := deps.sessionLabels(valid.answer, admission.Link, list)
-	if err != nil {
-		return Decision{}, err
 	}
 	decision.Labels = labels
 	return decision, nil

@@ -712,6 +712,17 @@ describe("a broker token to try again", () => {
   }
 });
 
+test("a refusal of a CONNECT that presented no token counts for none, also where one has landed since", async () => {
+  const broker = stubBroker(600);
+  const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
+  const refused = () => credential.refused(ProtocolHandler.toError(VIOLATION));
+  await credential.ready();
+  expect(refused()).toBeUndefined();
+  credential.authenticator("nonce-1");
+  expect(refused()).toMatchObject({ dropped: false });
+  expect(refused()).toMatchObject({ dropped: true });
+});
+
 describe("a broker token of another list of projects", () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -873,9 +884,11 @@ describe("a broker credential's own count of refusals", () => {
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_count");
     await credential.ready();
     const refused = () => credential.refused(ProtocolHandler.toError(VIOLATION));
+    credential.authenticator("nonce-1");
     expect(refused()).toEqual({ droppedBefore: false, dropped: false });
     expect(refused()).toEqual({ droppedBefore: false, dropped: true });
     await credential.renew();
+    credential.authenticator("nonce-2");
     expect(refused()).toEqual({ droppedBefore: true, dropped: false });
     expect(refused()).toEqual({ droppedBefore: true, dropped: false });
     expect(broker.state.minted.length).toBe(2);

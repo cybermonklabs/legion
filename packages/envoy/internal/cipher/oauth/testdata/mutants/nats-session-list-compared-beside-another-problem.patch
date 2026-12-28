@@ -7,8 +7,8 @@
  	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
  	told, err := p.paths.Tell(read, asked)
  	var differs []string
--	if err == nil && answered && told == (sessionpath.Told{Path: sessionpath.Native}) {
+-	if err == nil && answered && told.Path == sessionpath.Native && told.Problem == "" {
 +	if err == nil && answered && told.Path == sessionpath.Native {
- 		differs, err = p.listDiffers(read, claims.Session, claims.ProjectScope, claims.Projects, asked.Holder)
+ 		list := sessionlist.List{Access: claims.ProjectScope, Projects: claims.Projects, Identity: asked.Holder}
+ 		told.Problem, differs, err = p.listProblem(read, claims.Session, list)
  	}
- 	cancel()
