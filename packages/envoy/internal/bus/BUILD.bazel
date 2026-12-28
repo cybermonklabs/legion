@@ -372,7 +372,10 @@ go_test(
         "testdata/consumer-list/*.json",
         "testdata/room-replies/*.json",
     ]) + [
+        "testdata/binding-consumer-info-v2.15.1.json",
+        "testdata/consumer-names-v2.15.1.json",
         "testdata/private-stream-subjects.json",
+        "testdata/stream-info-num-deleted-v2.15.1.json",
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",
     ],  # keep
     deadline = 60,  # keep
