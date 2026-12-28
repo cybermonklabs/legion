@@ -689,9 +689,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	dial := l.watchDial(conn, signIn)
 	cut, cuts := l.budgetCut()
 	opts = slices.Clip(opts)
-	if l.GiveWayTo != "" {
-		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKey))
-	}
+	opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKey))
 	opts = append(opts, l.watchOptions...)
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
 	err := fn(ctx)

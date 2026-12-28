@@ -135,9 +135,6 @@ func (m LockMode) statement() string {
 // lock, the caller gives way here and tries again within its budget. With no GiveWayTo it cancels
 // nobody.
 func (l Locking) GiveWayOn(ctx context.Context, q Querier, migration, table string, mode LockMode) error {
-	if l.GiveWayTo == "" {
-		return nil
-	}
 	var raw []byte
 	if err := q.QueryRow(ctx, giveWayOnQuery, table, l.GiveWayTo, l.GiveWayKey).Scan(&raw); err != nil {
 		return fmt.Errorf("cancel the sessions of %s that hold a lock on %s: %w", l.GiveWayTo, table, err)
