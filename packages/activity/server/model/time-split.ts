@@ -101,20 +101,18 @@ export type ToolTime = { class: string; workMs: number | null };
 
 /**
  * R6's classifier before Capture's F2, F4 and F5 change: for its sets the module derives F2 and F4.
- * Named here, not taken from the shared timeline, whose version may move on (N5).
+ * Named here, not taken from the shared timeline, whose version may move on.
  */
 export const r6Prior = "r6-2026-12-22.2";
 /**
- * The R6 version that gives F2, F4 and F5 itself, by the contract of INFRA-979's capture lead on
- * 28 December: a failed request's seconds are state `model` with the fact `model_request_failed`,
- * the gap after it keeps its state with the fact `after_failed_request`, which is not failed time,
- * a gap across an inbound message is `model` (fact `model_across_inbound`), and a build in a
- * literal wrapper is a `build` wait.
+ * The R6 version that gives F2, F4 and F5 itself: a failed request's seconds are state `model`
+ * with the fact `model_request_failed`, the gap after it keeps its state with the fact
+ * `after_failed_request`, which is not failed time, a gap across an inbound message is `model`
+ * (fact `model_across_inbound`), and a build in a literal wrapper is a `build` wait.
  */
 export const r6Next = "r6-2026-12-28.1";
 /** A fact of an `r6Next` set. `matched` is false when no `whole` interval of the set has its span. */
 export type SetFact = Span & { kind: string; class: string; matched: boolean };
-/** The part each fact kind decides, which reads unknown when a fact of that kind has no interval. */
 const factMember: Readonly<Record<string, Member>> = {
   model_request_failed: "failed_model_request",
   model_across_inbound: "model_work",
@@ -133,7 +131,7 @@ export type StateSet = {
 /**
  * One session's records. `span` is the transcript's span and `set` its R6 set: when either is not
  * read, or the session has no `ok` set, every part is unknown with the reason, never 0 or a
- * shrunken span (R8, N10). `messages` holds every assistant error row and every user turn the
+ * shrunken span (R8). `messages` holds every assistant error row and every user turn the
  * daemon sends on a relaunch, with their text; for a subagent, also its own answers and its
  * parent's messages. `legion` is null for a session that is not a Legion worker.
  */
@@ -164,8 +162,8 @@ export type Slice = { member: Member; group: Group; startMs: number; endMs: numb
 /**
  * `sums` and `groups` hold the milliseconds laid down per member and per group, so both identities
  * hold on them. A member in `unknownMembers` lacks an input; `values` gives it null, never 0. A
- * member in `mayInclude` is known but took seconds that an unread rule would have examined (the
- * architect's decision on N7, R8); each member is listed once, and never in both lists.
+ * member in `mayInclude` is known but took seconds that an unread rule would have examined (R8);
+ * each member is listed once, and never in both lists.
  */
 export type TimeSplit = {
   slices: Slice[];
@@ -184,7 +182,7 @@ export type TimeSplit = {
   cutCallMs: number;
   /** The known `agent_wait` milliseconds from a read subscription that a cut call's note covers. */
   cutAgentWaitMs: number;
-  /** Each call class with time in the window, sorted by class (plan decision 11). */
+  /** Each call class with time in the window, sorted by class. */
   tools: readonly ToolTime[];
   /** Null, or the reason the calls were not read: then `tools` is empty. */
   toolsUnknown: string | null;
@@ -192,9 +190,7 @@ export type TimeSplit = {
   toolsWorkUnknown: string | null;
 };
 
-/** An assistant error row that is not a failed request (README "Failed requests"). */
 type Excepted = "process_exit" | "abort" | "no_stop_reason" | "refusal" | "no_request";
-/** A failed request's class, by the capture's names (README "Failed requests"). */
 type FailedClass =
   | "loop_detected"
   | "quota"
@@ -215,22 +211,13 @@ const excepted: ReadonlySet<ErrorKind> = new Set<Excepted>([
   "no_request",
 ]);
 const processExitText = /Previous OMP process exited before completing the turn/;
-// The patterns below are the capture's (inputs.py:88-120 at 5b5bf0e3). ClickHouse's `match` lets
-// `.` cross a newline, so each has the `s` flag; `^` and `$` hold only at the text's ends there and
-// here.
-/** omp's prefix before the provider's text when it stops retrying. */
 const retryPrefix = /^Retry budget exhausted after [0-9]+ retries: /s;
-/** A provider's refusal: the texts that `events.session_lost_intervals` reads as one. */
 const refusalText =
   /refusal|cyber_policy|invalid_prompt|content was flagged|flagged as potentially violating/is;
-/** Providers' safety blocks, whole or by their code, which that view does not read as refusals. */
 const safetyBlock =
   /^(?:misalignment_policy_violation:|Provider finish_reason: content_filter$|invalid_request_error: Request blocked\.$)/s;
-/** omp's notices that it sent no request: a cooling route, an API key command that gave no key. */
 const noRequestText = /no request goes to|^The apiKey command .* produced no key/is;
-/** Claude Code's own notice, with stop reason `stop_sequence`: no provider failed a request. */
 const creditNotice = /^Claude stopped here because .* now requires usage credits/s;
-/** A failed request's class: the first that fits. */
 const errorClasses: readonly [FailedClass, RegExp][] = [
   ["loop_detected", /^Thinking loop detected/s],
   [
@@ -250,7 +237,6 @@ const errorClasses: readonly [FailedClass, RegExp][] = [
 /** The daemon's first turn to a relaunched worker. */
 export const relaunchPattern = /^Your previous process ended because/;
 
-/** The capture's exceptions: a row that is no failed request, by its stop reason and its text. */
 function exception(stop: string, detail: string): Excepted | undefined {
   if (stop === "") return "no_stop_reason";
   if (stop === "aborted") return "abort";
@@ -268,10 +254,9 @@ function exception(stop: string, detail: string): Excepted | undefined {
  * `inputs.py` `failure_note_sql`, on the row's whole text. The first line gives the stop reason;
  * the rest, with its edge spaces taken off as ClickHouse's `trimBoth` does (spaces only) and
  * without omp's retry prefix, is the provider's text. omp's exit text decides only where the
- * capture's rule gives no failed request (the capture lead's decision 2 and answer of 28
- * December): such a row, with stop reason `aborted` or one that starts with `refusal`, or with no
- * stop reason, is named a process exit; with a stop reason the rule does not except, it is a
- * failed request of its class.
+ * capture's rule gives no failed request: such a row, with stop reason `aborted` or one that
+ * starts with `refusal`, or with no stop reason, is named a process exit; with a stop reason the
+ * rule does not except, it is a failed request of its class.
  */
 export function errorKind(text: string): ErrorKind {
   const stop = /^stopReason: ([^\n]*)/.exec(text)?.[1] ?? "";
@@ -315,7 +300,6 @@ const kindMember: Readonly<Record<string, Member>> = {
   subagent: "agent_wait",
   reply: "agent_wait",
 };
-// Among causes that hold at once, the earlier one names the piece.
 const precedence: readonly Member[] = [
   "merge_queue_wait",
   "ci_wait",
@@ -326,16 +310,7 @@ const precedence: readonly Member[] = [
 ];
 
 type Cause = { member: Member; rule: string };
-/**
- * An input that a rule needed and could not read, on a piece that passed that rule: the member
- * that takes the piece may include what the rule gives (N7). `rank` is the rule's place;
- * `members`, when given, are the only members the note goes to.
- */
 type Note = { rank: number; text: string; members?: ReadonlySet<Member> };
-/**
- * The architect's option 3: an Envoy call that a cut call may hold could make the seconds after
- * it a wait on agents. The note goes to the idle and cause_unknown seconds that pass rule 7.
- */
 const cutMembers: ReadonlySet<Member> = new Set(["idle", "cause_unknown"]);
 const cutNote: Readonly<Record<CutCall["tool"], Note>> = {
   eval: {
@@ -363,9 +338,7 @@ const cutEndNote: Readonly<Record<CutCall["tool"], Note>> = {
   },
 };
 type Named = Cause & { notes: readonly Note[] };
-/** Where a second the time rules name lies: in a wait interval, or outside R6's classified span. */
 type Place = { interval: StateInterval } | { afterLast: boolean };
-/** A slice while the split is built, with the notes of the rules its seconds passed. */
 type Draft = Slice & { notes: readonly Note[] };
 type UnreadRule =
   | "lost"
@@ -388,7 +361,6 @@ function within(spans: readonly Span[], x: number) {
   return spans.some((s) => s.from <= x && x < s.to);
 }
 
-/** The value of the newest change at or before `x`. */
 function stateAt<T extends { at: number }>(changes: readonly T[], x: number): T | undefined {
   let found: T | undefined;
   for (const change of changes)
@@ -406,23 +378,15 @@ function strongest(causes: Cause[]): Cause | null {
 
 class Session {
   readonly unknown = new Map<Member, string>();
-  /** True for an `r6Next` set: R6 gives F2, F4 and F5, so the module derives none of them. */
   readonly next: boolean;
-  /**
-   * The facts of an `r6Next` set whose span no interval has, with the reason: those seconds are
-   * unknown, and so is each member that would hold them (decision 3).
-   */
   readonly orphans: { fact: SetFact; reason: string }[] = [];
   private readonly factsBySpan = new Map<string, SetFact[]>();
   readonly cuts: number[];
   private readonly byTime = new Map<number, SessionMessage[]>();
   private readonly topicPattern: RegExp;
   private readonly prTextPattern: RegExp;
-  /** The note of each rule whose input was not read. */
   private readonly unread: Readonly<Partial<Record<UnreadRule, Note>>>;
-  /** B10: the note of each pull request that a wait names and of which no fact was read. */
   private readonly noFacts = new Map<number, Note>();
-  /** The note of each call that a command wait names and of which the class read holds no class. */
   private readonly noClass = new Map<string, Note>();
   private readonly cutSpans: readonly (Span & { note: Note; endNote: Note })[];
 
@@ -446,13 +410,8 @@ class Session {
     this.next = set.classifier === r6Next;
     const { facts } = set;
     if (this.next) {
-      // Without its facts, a next set's failed attempts are inside `model`.
       lacks(facts ?? { missing: "no facts were given" }, ["failed_model_request", "model_work"]);
       if (facts !== null && !missing(facts)) {
-        // The reader matches a fact against every `whole` interval of its set and drops a fact on
-        // an uncounted interval with that interval (decision 3), so a matched fact comes with its
-        // counted interval. A failed request matches only a `model` interval (N14), so rule 1
-        // keeps every second it takes (B2).
         const states = new Map<string, string[]>();
         for (const i of set.intervals) {
           const key = `${i.from} ${i.to}`;
@@ -471,7 +430,6 @@ class Session {
               ? `a ${r6Next} fact ${f.kind} is matched, but the read gave no counted interval with its span`
               : `a ${r6Next} fact ${f.kind} is on a ${on.join(" and ")} interval, not on a model interval`;
           this.orphans.push({ fact: f, reason });
-          // The part the fact decides; the members its span takes are nulled where it is cut.
           const member = Object.hasOwn(factMember, f.kind) ? factMember[f.kind] : undefined;
           if (member !== undefined && !this.unknown.has(member)) this.unknown.set(member, reason);
         }
@@ -479,9 +437,6 @@ class Session {
     }
     lacks(input.lostIntervals, ["refused_model_call"]);
     lacks(input.asks, ["person_wait"]);
-    // Without the error rows, a prior set's failed attempts that R6 labels model hide in model work.
-    // In a next set they decide only a process exit's idle time: an interrupted interval is R3's
-    // interrupted_other whatever ends it.
     lacks(
       input.messages,
       this.next ? ["idle"] : ["failed_model_request", "model_work", "idle", "interrupted_other"]
@@ -504,8 +459,6 @@ class Session {
         ? { rank, text: `${what} (${read}: ${value.missing})` }
         : undefined;
     const subagent = input.kind === "subagent";
-    // Ranked by the rule's place in the method's list: 1 refusal, 2-4 the edges, 6 the target, 7
-    // subscriptions, 8 declared waits, 9-11 Legion, 12 a subagent's answer, 13 the ask.
     this.unread = {
       lost: note(input.lostIntervals, 1, "refused model calls", "lost intervals"),
       edge: note(
@@ -591,17 +544,12 @@ class Session {
     return m.role === "user" && relaunchPattern.test(text);
   }
 
-  // Only an assistant's error row is a failed request: a tool result or a user turn can quote a 429.
   failedAt(at: number) {
     return this.messagesAt(at).some(
       (m) => m.role === "assistant" && m.kind === "error" && !excepted.has(errorKind(m.text ?? ""))
     );
   }
 
-  /**
-   * The failed request that an `r6Next` fact names on the `model` interval with its span. Only
-   * `model_request_failed` is failed time: the gap after it goes by its own state and rules.
-   */
   factCause(interval: StateInterval): Cause | null {
     if (interval.state !== "model") return null;
     const facts = this.factsBySpan.get(`${interval.from} ${interval.to}`) ?? [];
@@ -614,15 +562,9 @@ class Session {
         };
   }
 
-  /** The rules that look only at the original interval's edges. */
   edgeCause(interval: StateInterval): Cause | null {
-    // An r6Next set gives the failed attempt itself (F4). The time after a failed request is not
-    // failed time in either version: it goes by its own state and the rules below.
     if (!this.next && this.failedAt(interval.to))
       return { member: "failed_model_request", rule: "R1 ends at a failed request" };
-    // The capture's state before an exit row it excepts (session_timeline.py:1959-1985 at
-    // 5b5bf0e3): with a call open, the call's state; after a tool result or a compaction,
-    // interrupted; otherwise message_wait or parked. The process was down only in the last.
     if (
       (interval.state === "message_wait" || interval.state === "parked") &&
       this.messagesAt(interval.to).some((m) => this.processExit(m))
@@ -633,7 +575,6 @@ class Session {
     return null;
   }
 
-  /** Notes on this piece that `rule`'s input was not read. */
   private passed(rule: UnreadRule, notes: Note[]) {
     const note = this.unread[rule];
     if (note !== undefined) notes.push(note);
@@ -648,18 +589,12 @@ class Session {
       : null;
   }
 
-  /**
-   * A pull request's cause at `x`; a closed one gives none. Unread facts give none either, so the
-   * later rules run (B6), with a note for the member that takes the piece.
-   */
   private pullRequest(n: number, x: number, rule: string, notes: Note[]): Cause | null {
     const { pullRequests } = this.input;
     this.passed("pullRequests", notes);
     if (missing(pullRequests)) return null;
     const facts = pullRequests.get(n);
     if (facts === undefined) {
-      // B10: the read gives no fact of this pull request, so it is not read for this wait; it is
-      // never "open" by default.
       const reason = `no fact of pull request ${n} was read`;
       for (const m of ["merge_queue_wait", "ci_wait", "agent_wait"] as const)
         if (!this.unknown.has(m)) this.unknown.set(m, reason);
@@ -703,7 +638,6 @@ class Session {
     return found;
   }
 
-  /** R4 for the targets of one kind. */
   target(
     kind: string,
     targets: readonly WaitTarget[],
@@ -725,7 +659,6 @@ class Session {
       return { member: "command_wait", rule: `R4 command (${r6Next} classes builds)` };
     if (kind === "command") {
       const { callClasses, jobs } = this.input;
-      // The target is a build or a command, so no later rule may take it; the class is unknown.
       this.passed("callClasses", notes);
       this.passed("jobs", notes);
       if (missing(callClasses) || missing(jobs))
@@ -739,7 +672,6 @@ class Session {
           const callId = launch?.callId ?? t.callId;
           const callClass = callClasses.get(callId);
           if (callClass === undefined) {
-            // An absent class reads as an unread class map does (B10's class), never a command.
             const reason = `the call class read holds no call ${callId}`;
             for (const m of ["build_wait", "command_wait"] as const)
               if (!this.unknown.has(m)) this.unknown.set(m, reason);
@@ -815,10 +747,6 @@ class Session {
     );
   }
 
-  /**
-   * R8 (method rule 10): a worker other than an architect whose claim is idle while the issue's
-   * phase is not its own; a role with no phase of its own finds every phase another role's (F8).
-   */
   phaseWorkerIdle(x: number) {
     const legion = this.legion;
     if (legion === undefined || legion.role === "architect") return false;
@@ -865,7 +793,6 @@ class Session {
       : null;
   }
 
-  /** The rules from rule 1 on, for one piece of one kind of an interval in a rule state. */
   ruleCause(
     interval: StateInterval,
     edge: Cause | null,
@@ -879,7 +806,6 @@ class Session {
     return { ...cause, notes: [...new Set(notes)] };
   }
 
-  /** The rules after the edge rules, for one piece of one kind. */
   private pieceCause(
     interval: StateInterval,
     kind: string | undefined,
@@ -887,7 +813,6 @@ class Session {
     x: number,
     notes: Note[]
   ): Cause {
-    // Unread error rows: a failed request or a process exit at the edge would have taken the piece.
     this.passed("edge", notes);
     const fromTarget = kind === undefined ? null : this.target(kind, targets, interval, x, notes);
     return (
@@ -899,11 +824,6 @@ class Session {
     );
   }
 
-  /**
-   * The rules on time, R5 to R10a, in the method's order: the one list for a piece of a wait
-   * interval and for outside seconds (reviewer round 2, item 7). Only R10 differs by place: a
-   * subagent after its answer until its parent writes, or after its own last answer outside.
-   */
   private timeCause(x: number, place: Place, notes: Note[]): Cause | null {
     return (
       this.subscription(x, notes) ??
@@ -916,7 +836,6 @@ class Session {
     );
   }
 
-  /** Design section 3: the session's own open Dispatch ask, when no earlier rule matched. */
   private openAsk(x: number, notes: Note[]): Cause | null {
     const { asks } = this.input;
     this.passed("asks", notes);
@@ -925,7 +844,6 @@ class Session {
       : null;
   }
 
-  /** A subagent after its last record, when that record is its own answer. */
   private answeredOutside(afterLast: boolean, notes: Note[]): Cause | null {
     const { kind, lastMessage } = this.input;
     if (!afterLast || kind !== "subagent") return null;
@@ -937,11 +855,6 @@ class Session {
       : null;
   }
 
-  /**
-   * Outside seconds enter the rule list (T1TimeLead's ruling 1). They have no R6 interval, so the
-   * rules on an interval's edges, targets and states (R1-R4, R10's message order) and the lost
-   * refusal (only seconds R6 labels) do not apply; the rules on time do, in the list's order.
-   */
   outsideCause(x: number, afterLast: boolean): Named {
     const notes: Note[] = [];
     const cause = this.timeCause(x, { afterLast }, notes) ?? {
@@ -951,7 +864,6 @@ class Session {
     return { ...cause, notes: [...new Set(notes)] };
   }
 
-  /** Cuts [from, to) at every change time and names each piece. */
   pieces(from: number, to: number, name: (x: number) => Named, group: Group, out: Draft[]) {
     let start = from;
     let i = 0;
@@ -999,7 +911,6 @@ function waitKinds(interval: StateInterval) {
   return kinds;
 }
 
-/** Names the seconds [from, to) of one interval, whose level-one group is `group`. */
 function place(
   session: Session,
   interval: StateInterval,
@@ -1009,13 +920,11 @@ function place(
   slices: Draft[]
 ) {
   if (to <= from) return;
-  // An r6Next fact names its interval: a failed request or the gap after it is never model work.
   const fact = session.next ? session.factCause(interval) : null;
   if (fact !== null && group !== "unknown") {
     push(slices, { ...fact, group, startMs: from, endMs: to, notes: [] });
     return;
   }
-  // A failed attempt that a prior set labels model stays a failed request, never model work.
   if (
     !session.next &&
     group === "work" &&
@@ -1068,14 +977,6 @@ function gcd(a: bigint, b: bigint): bigint {
   return b === 0n ? a : gcd(b, a % b);
 }
 
-/**
- * Plan decision 11. Each class's share of R6 `tool_work`: the `tool_work` slices are cut at every
- * call row's edge, and the classes with a call open in a piece share it equally. The shares are
- * kept exact and rounded by largest remainder, ties by class name, so they add up to `toolWork`.
- * `workUnknown`, when given, is why `toolWork` is not known: then every share is null with it. The
- * classes are those with a call open in the window. Their open time and starts are not computed
- * here: the API takes them from the Experiment page's read, `toolHoursSql` (R4, finding 5(b)).
- */
 function toolTime(
   calls: Read<readonly ToolCall[]>,
   slices: readonly Slice[],
@@ -1088,7 +989,6 @@ function toolTime(
   const present = new Set(
     calls.filter((c) => c.to > window.from && c.from < window.to).map((c) => c.class)
   );
-  // For each class, the milliseconds it shared, by the number of classes that shared them.
   const shared = new Map<string, Map<number, number>>();
   const work = slices.filter((s) => s.member === "tool_work").sort((a, b) => a.startMs - b.startMs);
   const edges = calls
@@ -1120,7 +1020,6 @@ function toolTime(
       shared.set(cls, byCount);
     }
   }
-  // Class names are distinct, so no two compare equal.
   const names = [...new Set([...present, ...shared.keys()])].sort((a, b) => (a < b ? -1 : 1));
   let unit = 1n;
   for (const byCount of shared.values())
@@ -1149,11 +1048,6 @@ function toolTime(
   };
 }
 
-/**
- * B5: the span of a fact that no interval has is unknown wherever it falls, in an interval, a
- * residual gap or outside seconds; each slice keeps its level-one group. `taken` gives each member
- * whose seconds such a span took, with the first fact's reason: that member is unknown too.
- */
 function cutUnmatched(
   slices: readonly Draft[],
   orphans: readonly { fact: SetFact; reason: string }[]
@@ -1194,11 +1088,6 @@ function sumsOf(slices: readonly Slice[]) {
   return { sums, groups, openMs: slices.reduce((total, s) => total + s.endMs - s.startMs, 0) };
 }
 
-/**
- * R8 and N10: a session whose transcript span or R6 set was not read, or that has no `ok` set,
- * has every member and group unknown with the reason, never 0 or a shrunken span. With the span
- * read, its seconds in the window are laid down as `unknown`, so `openMs` stays known.
- */
 function unreadSplit(input: SessionInput, window: Span, reason: string): TimeSplit {
   const slices: Slice[] = [];
   const { span } = input;
@@ -1224,7 +1113,14 @@ function unreadSplit(input: SessionInput, window: Span, reason: string): TimeSpl
   };
 }
 
-/** Splits one session's span inside `window` into level-two members. */
+/**
+ * Splits one session's span inside `window` into level-two members. Each piece goes to the first
+ * rule in the method's list that matches it. A member that takes a piece past a rule whose input
+ * was not read says what it may include, by that rule's place in the list: 1 refusal, 2-4 the
+ * edges, 6 the target, 7 subscriptions, 8 declared waits, 9-11 Legion, 12 a subagent's answer,
+ * 13 the ask. Idle time that a process exit decides carries no subscription note: the process
+ * was down.
+ */
 export function splitSession(input: SessionInput, window: Span): TimeSplit {
   const { span, set } = input;
   if (missing(span)) return unreadSplit(input, window, span.missing);
@@ -1233,7 +1129,6 @@ export function splitSession(input: SessionInput, window: Span): TimeSplit {
   const known = set.classifier === r6Prior || session.next;
   const slices: Draft[] = [];
   const intervals = [...set.intervals].sort((a, b) => a.from - b.from || a.to - b.to);
-  // N1: each interval is cut once, at the span and the window together, as the outside seconds are.
   const end = Math.min(window.to, span.to);
   let covered = Math.max(window.from, span.from);
   for (const interval of intervals) {
@@ -1274,11 +1169,8 @@ export function splitSession(input: SessionInput, window: Span): TimeSplit {
   }
   slices.sort((a, b) => a.startMs - b.startMs);
   const { split, taken } = cutUnmatched(slices, session.orphans);
-  // Decision 3: an unmatched fact's span is unknown, so is each member that would hold it. The
-  // seconds it takes from `unknown` were unknown already.
   for (const [member, reason] of taken)
     if (member !== "unknown" && !session.unknown.has(member)) session.unknown.set(member, reason);
-  // A classifier the module does not know: its states mean nothing here, so no part is known.
   const groupsUnknown = known ? null : `the module does not know R6 classifier ${set.classifier}`;
   if (groupsUnknown !== null)
     for (const m of levelTwoMembers)
@@ -1287,7 +1179,6 @@ export function splitSession(input: SessionInput, window: Span): TimeSplit {
   const values = Object.fromEntries(
     levelTwoMembers.map((m) => [m, session.unknown.has(m) ? null : sums[m]])
   ) as Record<Member, number | null>;
-  // N7: each known member that took seconds past an unread rule, once, naming each such input.
   const passed = new Map<Member, Map<string, number>>();
   const cutNotes = new Set(Object.values(cutNote));
   const cutEndNotes = new Set(Object.values(cutEndNote));
@@ -1348,11 +1239,6 @@ export const apiParts = [
 ] as const;
 export type ApiPart = (typeof apiParts)[number];
 
-/**
- * The parts and the reason of each null part, from one place so the two never disagree. `stalled`
- * and `residual_gap` name both a group and an activity: their one part is null, with the reason,
- * when the module calls the activity unknown (reviewer round 3, finding 1).
- */
 function apiAnswer(split: TimeSplit) {
   const failedInModel = split.slices
     .filter((s) => s.group === "work" && s.member === "failed_model_request")

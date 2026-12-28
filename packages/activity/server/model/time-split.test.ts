@@ -21,10 +21,8 @@ const H = 3_600_000;
 const T = Date.UTC(2026, 11, 26, 19);
 const window = { from: T, to: T + 6 * H };
 const at = (seconds: number) => T + Math.round(seconds * 1000);
-// The two R6 versions of the capture contract, written here, not taken from the module.
 const priorTag = "r6-2026-12-22.2";
 const nextTag = "r6-2026-12-28.1";
-// The API design's 20 parts (`total.parts`, `roles[].parts`, `sessions[].parts`), written here.
 const apiPartNames = [
   "work",
   "model_work",
@@ -47,7 +45,6 @@ const apiPartNames = [
   "interrupted_other",
   "cause_unknown",
 ];
-// The method's section 1 table: R6's seven groups, and the group of each R6 state.
 const groupNames = [
   "work",
   "waiting",
@@ -66,7 +63,6 @@ const stateGroup: Record<string, (typeof groupNames)[number]> = {
   stalled: "stalled",
   interrupted: "interrupted",
 };
-// The method's rules give these members to waiting, interrupted and outside seconds.
 const waitNames: readonly Member[] = [
   "refused_model_call",
   "failed_model_request",
@@ -80,7 +76,6 @@ const waitNames: readonly Member[] = [
   "interrupted_other",
   "cause_unknown",
 ];
-// R2's activities: the API parts below the groups, and tool_work, which the API gives by class.
 const activityNames: readonly Member[] = [
   "model_work",
   "tool_work",
@@ -94,7 +89,6 @@ const prTopic = (n: number, rest = ".>") => `github.acme.exp-a.pr.${n}${rest}`;
 const rateLimit = "stopReason: error\n429 Rate limit reached for gpt-6.2-sol in organization org-x";
 const quota = "stopReason: error\ninsufficient_quota: You have no credits remaining.";
 const abort = "stopReason: aborted\nRequest was aborted";
-// omp writes its process exit with stop reason aborted, which the capture's rule excepts.
 const processExit = "stopReason: aborted\nPrevious OMP process exited before completing the turn.";
 const relaunch =
   "Your previous process ended because its last turn ran while the pull request stood at a head other than the one it reads.";
@@ -118,7 +112,6 @@ function iv(
   return { state, from, to, waitKind, targets };
 }
 
-// The set's fields go beside the session's own, as the tests write them; `set` replaces them all.
 type InputOver = Partial<Omit<SessionInput, "set">> & {
   set?: SessionInput["set"];
   classifier?: string;
@@ -151,7 +144,6 @@ function input(intervals: StateInterval[], over: InputOver = {}): SessionInput {
   };
 }
 
-// The set of an input whose set was read; a test that reads it built it so.
 function setOf(session: SessionInput): StateSet {
   if ("missing" in session.set) throw new Error(session.set.missing);
   return session.set;
@@ -164,24 +156,18 @@ const error = (when: number, text: string): SessionMessage => ({
   text,
 });
 
-// Tool time by class (plan decision 11): `workMs` is each class's share of R6 tool_work, each
-// second shared equally by the classes with a call open in it. Open time and starts are the
-// Experiment page's read (`toolHoursSql`), not the module's (finding 5(b)).
 const call = (callId: string, cls: string, from: number, to: number): ToolCall => ({
   callId,
   class: cls,
   from,
   to,
 });
-// The window crosses this UTC midnight, where the pipeline starts a new row for a call.
 const midnight = Date.UTC(2026, 11, 27);
 
-// Each slice as [member, from, to].
 function spans(split: TimeSplit) {
   return split.slices.map((s) => [s.member, s.startMs, s.endMs] as const);
 }
 
-// Two slices that touch and that two different rules named.
 function expectApartByRule(split: TimeSplit, edge: number) {
   const before = split.slices.find((s) => s.endMs === edge);
   const after = split.slices.find((s) => s.startMs === edge);
@@ -194,15 +180,12 @@ function members(split: TimeSplit) {
 }
 
 function expectIdentities(split: TimeSplit) {
-  // An unread span leaves the open time unknown and lays no second down.
   if (split.openMs === null) expect(split.slices).toEqual([]);
   const open = split.openMs ?? 0;
   const sumMembers = activityNames.reduce((total, m) => total + split.sums[m], 0);
   expect(sumMembers).toBe(open);
   const sumGroups = groupNames.reduce((total, g) => total + split.groups[g], 0);
   expect(sumGroups).toBe(open);
-  // A failed attempt that R6 labels model keeps its group, work, and takes failed_model_request;
-  // the span of an unmatched fact keeps its group and takes unknown.
   const inGroups = (member: Member, groups: readonly string[]) =>
     split.slices
       .filter((s) => s.member === member && groups.includes(s.group))
@@ -223,7 +206,6 @@ function expectIdentities(split: TimeSplit) {
     expect(slice.endMs).toBeGreaterThan(slice.startMs);
     previous = slice.endMs;
   }
-  // Plan decision 11: the classes' work shares add up to tool_work whenever they are known.
   if (split.toolsWorkUnknown === null)
     expect(split.tools.reduce((total, t) => total + (t.workMs ?? Number.NaN), 0)).toBe(
       split.sums.tool_work
@@ -264,7 +246,6 @@ test("R1: a 429 or quota text in a row that is not an assistant error starts no 
 });
 
 test("R1: time that R6 labels model and that ends at a failed request stays a failed request", () => {
-  // A fix of R6 may label a failed attempt `model`; the retry's breakdown must not fold into model work.
   const attempt = iv("model", at(0), at(1.778));
   const retry = iv("model", at(1.778), at(30.568));
   const split = splitSession(
@@ -287,13 +268,10 @@ test("a state or classifier version the module does not know is unknown", () => 
   );
   expect(members(other)).toEqual({ unknown: at(2) - at(0) });
   expect(other.groups.unknown).toBe(at(2) - at(0));
-  // Finding 2(c): the states of a version the module does not know say nothing, so no part is a
-  // known 0; each is null with a reason that names the version.
   expect(Object.values(partsOf(other)).filter((v) => v !== null)).toEqual([]);
   expect(other.groupsUnknown).toContain("r6-2099-01-01.1");
 });
 
-// Finding 2(c), round 1's N10: an unread span or set, or no `ok` set, is unknown with its reason.
 test("an unread transcript span leaves every part and the open time unknown, not a shrunken span", () => {
   const split = splitSession(
     input([iv("model", at(0), at(5))], { span: { missing: "sessions_latest not read" } }),
@@ -321,7 +299,6 @@ test("an unread set, or a session with no ok set and no intervals, is unknown wi
       }),
       window
     );
-    // The span is read, so the open time is its 30 s in the window; nothing inside it is known.
     expect([reason, split.openMs]).toEqual([reason, 30_000]);
     const parts = partsOf(split);
     expect([reason, parts.work, parts.model_work, parts.cause_unknown]).toEqual([
@@ -401,9 +378,7 @@ test("R1 against an abort and a process exit: only the failed request is failed_
   expect(ends(abort, interrupted)).toEqual([["interrupted_other", at(0), at(2)]]);
   expect(ends(abort, wait)).toEqual([["cause_unknown", at(0), at(2)]]);
   expect(ends(processExit, wait)).toEqual([["idle", at(0), at(2)]]);
-  // After a tool result R6 gives interrupted, and the exit row is no agent event: R3, not idle.
   expect(ends(processExit, interrupted)).toEqual([["interrupted_other", at(0), at(2)]]);
-  // Any other error of a request is a failed request too.
   const otherError = "stopReason: error\n500 Internal Server Error: upstream reset";
   expect(ends(otherError, wait)).toEqual([["failed_model_request", at(0), at(2)]]);
 });
@@ -412,7 +387,6 @@ test("R1 excludes a provider's refusal and omp's notices that sent no request", 
   const wait = iv("message_wait", at(0), at(2));
   const ends = (text: string) =>
     spans(splitSession(input([wait], { messages: [error(wait.to, text)] }), window));
-  // The capture lead's exclusions (28 December), as omp writes them with stopReason error.
   for (const text of [
     "stopReason: refusal\nThe model refused",
     "stopReason: error\nRefusal (the model declined to continue)",
@@ -426,9 +400,6 @@ test("R1 excludes a provider's refusal and omp's notices that sent no request", 
     expect([text, ends(text)]).toEqual([text, [["cause_unknown", at(0), at(2)]]]);
 });
 
-// The capture contract of r6-2026-12-28.1: agent-infra pull request 23497 at 5b5bf0e3,
-// transcript-store/transcript_store/intervals/README.md, "Failed requests" (lines 49-69). Test
-// names cite that README's lines at 5b5bf0e3, as the module does.
 function endsAtRow(text: string) {
   const wait = iv("message_wait", at(0), at(2));
   return members(splitSession(input([wait], { messages: [error(wait.to, text)] }), window));
@@ -470,8 +441,6 @@ test("README line 59 at 5b5bf0e3: Claude Code's own stop_sequence notice that a 
   expect(endsAtRow(row)).toEqual(notFailed);
 });
 
-// inputs.py:163 at 5b5bf0e3 reads `startsWith(stop, 'refusal')`: every stop reason that starts
-// with refusal is excepted, not `refusal` alone (tester round 3, gap P2).
 test("README lines 54-55 at 5b5bf0e3: a stop reason that starts with refusal is not a failed request; with omp's exit text it is a process exit", () => {
   const declined = "The model declined to answer";
   const row = `stopReason: refusal_policy\n${declined}`;
@@ -480,18 +449,14 @@ test("README lines 54-55 at 5b5bf0e3: a stop reason that starts with refusal is 
   expect(
     errorKind("stopReason: refusal_policy\nPrevious OMP process exited before completing the turn.")
   ).toBe("process_exit");
-  // The control: the same text with stop reason error is a failed request.
   expect(endsAtRow(`stopReason: error\n${declined}`)).toEqual(failed);
 });
 
-// inputs.py:166 at 5b5bf0e3 excepts Claude Code's credit notice only with stop reason
-// stop_sequence; under another, its text is class quota (tester round 3, gap X2).
 test("README lines 59 and 64-68 at 5b5bf0e3: Claude Code's credit notice with a stop reason other than stop_sequence is a failed request of class quota", () => {
   const notice = "Claude stopped here because claude-opus-4-5 now requires usage credits.";
   const row = `stopReason: error\n${notice}`;
   expect(endsAtRow(row)).toEqual(failed);
   expect(errorKind(row)).toBe("quota");
-  // The control: with stop_sequence it is the notice, which sent no request.
   expect(errorKind(`stopReason: stop_sequence\n${notice}`)).toBe("no_request");
 });
 
@@ -599,7 +564,7 @@ test("R3: a failed request that R6 labels interrupted does not land in interrupt
   expect(split.sums.model_work).toBe(at(32.568) - at(3.778));
 });
 
-test("decision 9: the interval that ends at an assistant error row is failed; the wait after it goes by its own rules", () => {
+test("the interval that ends at an assistant error row is failed; the wait after it goes by its own rules", () => {
   const attempt = iv("interrupted", at(0), at(1.5));
   const wait = iv("message_wait", at(1.5), at(30));
   const split = splitSession(
@@ -617,8 +582,7 @@ test("decision 9: the interval that ends at an assistant error row is failed; th
   expectApartByRule(split, attempt.to);
 });
 
-test("decision 9, the method's F4: an error, a same-model retry, then model work: 3.778 s failed, 28.790 s model", () => {
-  // H+38:34.226 a tool result; H+38:36.004 and H+38:38.004 two 429 rows; H+39:06.794 a tool start.
+test("the method's F4: an error, a same-model retry, then model work: 3.778 s failed, 28.790 s model", () => {
   const m = (seconds: number) => at(38 * 60 + seconds);
   const row429 = "stopReason: error\n429 Rate limit reached for gpt-6.2-sol";
   const split = splitSession(
@@ -646,9 +610,6 @@ test("decision 9, the method's F4: an error, a same-model retry, then model work
 });
 
 test("R4: an R6 target beats a later rule's evidence: a standing subscription, a declared wait, an open ask", () => {
-  // Two sets of later evidence. In the first, a standing subscription to pull request 5, which is in
-  // the merge queue, and a declared wait would give merge_queue_wait; in the second, an open ask
-  // would give person_wait. Each target's member is the method's rule 6 table.
   const later = [
     {
       envoyCalls: [{ at: at(-60), op: "subscribe" as const, topics: [prTopic(5)] }],
@@ -702,7 +663,6 @@ test("R4: a command goes by the pipeline's class of its call, through the job's 
       )
     );
   const ms = at(436.021) - at(0);
-  // A literal `eval 'lake build X'`, a dynamic `eval "$cmd"` and an omp eval cell: the class alone decides.
   expect(waitOn("bg_1", "call-wait")).toEqual({ build_wait: ms });
   expect(waitOn("bg_2", "call-wait")).toEqual({ command_wait: ms });
   expect(waitOn("bg_3", "call-wait")).toEqual({ command_wait: ms });
@@ -720,7 +680,6 @@ test("R4: an unread call class makes a command's member unknown, not a command w
   expect(split.values.build_wait).toBeNull();
 });
 
-// Finding 2(b): an absent class entry reads as an unread class map does, never a command wait.
 test("R4: a command whose call the class read does not hold makes its members unknown, naming the call", () => {
   const split = splitSession(
     input([iv("message_wait", at(0), at(10), [["command", "bg_7", "call-absent"]])], {
@@ -732,7 +691,6 @@ test("R4: a command whose call the class read does not hold makes its members un
   expect(members(split)).toEqual({ cause_unknown: 10_000 });
   expect(split.values.build_wait).toBeNull();
   expect(split.values.command_wait).toBeNull();
-  // The job's launching call is the one looked up, and its id is in the reason.
   for (const m of ["build_wait", "command_wait"])
     expect(split.unknownMembers.find((u) => u.member === m)?.reason).toContain("call-launch");
 });
@@ -1055,7 +1013,6 @@ test("R10: a subagent after its own answer until its parent writes is idle", () 
 });
 
 test("R10a: the session's own open Dispatch ask is a person wait when no earlier rule matched, cut at its close", () => {
-  // The architect 0190000b opened its ask at 00:52:21.852 and Legion resolved it at 03:45:10.131.
   const ask = { from: at(-20.148), to: at(60) };
   const wait = iv("message_wait", at(0), at(100));
   const split = splitSession(input([wait], { asks: [ask] }), window);
@@ -1145,8 +1102,6 @@ test("outside: a worker after its last interval goes by R8", () => {
 });
 
 test("outside: the seconds after the last record go through the time rules; an open ask gives person_wait", () => {
-  // The architect 0190000b opened its ask at 00:52:21.852 (here at(100)); its last classified entry
-  // ended 36.497 s later and Legion resolved the ask 10,368.279 s after it opened.
   const ask = { from: at(100), to: at(100 + 10368.279) };
   const last = iv("model", at(90), at(100 + 36.497));
   const span = { from: at(90), to: at(100 + 10368.279 + 600) };
@@ -1175,8 +1130,6 @@ test("outside: a standing subscription before the first record gives its cause",
 });
 
 test("the time rules run in one order on a wait interval and on outside seconds: of two rules that give a second, the earlier takes it", () => {
-  // Reviewer round 2, item 7: each case gives two neighbouring time rules different members on the
-  // same seconds, so swapping the two, in either place, changes the answer.
   const first = iv("model", at(200), at(210));
   const span = { from: at(100), to: at(210) };
   const subscribed = {
@@ -1208,7 +1161,6 @@ test("the time rules run in one order on a wait interval and on outside seconds:
     const inWait = splitSession(input([wait, first], { span, ...over }), window);
     expect([name, spans(inWait)[0]]).toEqual([name, [member, span.from, first.from]]);
   }
-  // R10 before R10a: a subagent after its own answer, with its own ask open.
   const last = iv("model", at(100), at(110));
   const answer: SessionMessage = { at: last.to, role: "assistant", kind: "assistant" };
   const outside = splitSession(
@@ -1230,15 +1182,12 @@ test("the time rules run in one order on a wait interval and on outside seconds:
   expect(spans(inWait).at(-1)).toEqual(["idle", last.to, at(200)]);
 });
 
-// Tester round 3, gap P3: rule 8, a declared wait, comes before rule 12, a subagent's idle time
-// after its answer, on a wait interval and on outside seconds.
 test("a subagent's declared wait comes before its idle time after its answer, in a wait and outside", () => {
   const last = iv("model", at(100), at(110));
   const answer: SessionMessage = { at: last.to, role: "assistant", kind: "assistant" };
   const parent: SessionMessage = { at: at(200), role: "user:agent", kind: "user" };
   const wait = iv("parked", last.to, at(200));
   const declared = [{ at: at(105), wakeAt: at(300), text: "the reviewer's verdict" }];
-  // The control first: without the declared wait, both are idle.
   for (const [declaredWaits, member] of [
     [[], "idle"],
     [declared, "agent_wait"],
@@ -1295,7 +1244,6 @@ test("error rows are sorted into failed requests, aborts and process exits by th
   expect(errorKind(abort)).toBe("abort");
   expect(errorKind("stopReason: aborted\nInterrupted by user")).toBe("abort");
   expect(errorKind(processExit)).toBe("process_exit");
-  // The capture's rate-limit class takes any whole 429 (inputs.py:110); the row is failed either way.
   expect(errorKind("stopReason: error\nline 429: unexpected token")).toBe("rate_limit");
   expect(errorKind("stopReason: error\n500 Internal Server Error: upstream reset")).toBe("other");
   expect(errorKind("stopReason: refusal\nThe model refused")).toBe("refusal");
@@ -1305,29 +1253,20 @@ test("error rows are sorted into failed requests, aborts and process exits by th
   );
 });
 
-// Finding 4: the port gives the capture's answer on the same text. Each expected value is derived
-// by hand from `failure_note_sql` (agent-infra#23497 at 5b5bf0e3, inputs.py:88-120, 155-169), as
-// ClickHouse runs it: `trimBoth` takes off spaces only; `.` crosses a newline; `^` and `$` hold
-// only at the text's ends. The store test in time-split-reads.test.ts runs the capture's own
-// expression on these texts too.
 test("the port trims spaces only, and its patterns' `.` crosses a newline, as the capture's SQL does", () => {
   const cases: [string, string][] = [
-    // An edge newline or tab stays, so an anchored form does not fit: a failed request.
     ["stopReason: error\n\nThe apiKey command `pass x` produced no key", "other"],
     ["stopReason: error\nProvider finish_reason: content_filter\n", "other"],
     ["stopReason: error\n\t400 Bad Request", "other"],
     ["stopReason: error\n\nThinking loop detected", "other"],
-    // Spaces are taken off: the anchored forms fit.
     ["stopReason: error\n  Thinking loop detected  ", "loop_detected"],
     ["stopReason: error\n Provider finish_reason: content_filter ", "refusal"],
-    // A newline inside a form that `.` spans.
     ["stopReason: error\nrate\nlimit reached", "rate_limit"],
     ["stopReason: error\nThe apiKey command op\nread produced no key", "no_request"],
     [
       "stopReason: stop_sequence\nClaude stopped here because the\nmodel now requires usage credits",
       "no_request",
     ],
-    // A marker anywhere in the whole text: past character 300 too.
     [`stopReason: error\n${"x".repeat(400)} refusal`, "refusal"],
   ];
   for (const [text, kind] of cases) expect([text, errorKind(text)]).toEqual([text, kind]);
@@ -1373,7 +1312,6 @@ test("the identities hold exactly on a random mix of sessions", () => {
   for (let n = 0; n < 300; n++) {
     const intervals: StateInterval[] = [];
     const messages: SessionMessage[] = [];
-    // Each tool_work interval has a call open throughout; other calls run on into later waits.
     const calls: [string, number, number][] = [];
     let t = window.from + rnd(-2 * H, H);
     const count = rnd(1, 40);
@@ -1459,7 +1397,6 @@ test("the identities hold exactly on a random mix of sessions", () => {
           },
         ],
         asks: [{ from: window.from + rnd(0, 3 * H), to: window.from + rnd(3 * H, 6 * H) }],
-        // The pipeline keeps one row per call per UTC day.
         toolCalls: calls.flatMap(([cls, from, to], k) =>
           from < midnight && midnight < to
             ? [call(`c${k}`, cls, from, midnight), call(`c${k}`, cls, midnight, to)]
@@ -1474,8 +1411,6 @@ test("the identities hold exactly on a random mix of sessions", () => {
     expect(split.tools.reduce((total, x) => total + (x.workMs ?? Number.NaN), 0)).toBe(
       split.sums.tool_work
     );
-    // The level-one groups come from the records alone, by the method's section 1 table: each
-    // interval's state, the span's seconds between intervals, and its seconds before and after them.
     const expected = Object.fromEntries(groupNames.map((g) => [g, 0])) as TimeSplit["groups"];
     const clip = (from: number, to: number) =>
       Math.max(0, Math.min(to, window.to) - Math.max(from, window.from));
@@ -1488,12 +1423,10 @@ test("the identities hold exactly on a random mix of sessions", () => {
     }
     expected.outside_classifier += clip(span.from, first) + clip(t, span.to);
     expect(split.groups).toEqual(expected);
-    // Finding 6(a): the open time is the transcript span clipped to the window, from the records.
     expect(split.openMs).toBe(clip(span.from, span.to));
   }
 });
 
-// B6(d): the members an input moves are found by changing its records, not from a list.
 type Rnd = (lo: number, hi: number) => number;
 const pick = <T>(rnd: Rnd, values: readonly T[]): T => values[rnd(0, values.length - 1)] as T;
 const readKeys = [
@@ -1512,7 +1445,6 @@ const readKeys = [
 ] as const;
 type ReadKey = (typeof readKeys)[number];
 
-// One random record set for `key`, over the intervals [first, last) of a session.
 function recordsOf(key: ReadKey, rnd: Rnd, intervals: readonly StateInterval[]): unknown {
   const first = intervals[0]?.from ?? T;
   const last = intervals.at(-1)?.to ?? T;
@@ -1611,7 +1543,6 @@ function recordsOf(key: ReadKey, rnd: Rnd, intervals: readonly StateInterval[]):
         return rnd(0, 2) === 0 ? { from: s.from, to: Number.POSITIVE_INFINITY } : s;
       });
     case "facts":
-      // Facts as the contract writes them: each on the span of an interval of its set.
       return intervals.flatMap((i, k) => [
         ...(i.state === "model" && rnd(0, 2) === 0
           ? [fact("model_request_failed", "rate_limit", i.from, i.to)]
@@ -1684,17 +1615,14 @@ function randomSession(rnd: Rnd): SessionInput {
   });
 }
 
-// `base` with input `key` replaced; the facts are the set's.
 function withRead(base: SessionInput, key: ReadKey, value: unknown): SessionInput {
   if (key !== "facts") return { ...base, [key]: value };
   return { ...base, set: { ...setOf(base), facts: value as StateSet["facts"] } };
 }
 
-// Builds and splits about 12 inputs × many sessions; it runs for several seconds under load.
-test("B6(d): every member an input's records move is unknown or may include, when that input is not read", () => {
+test("every member an input's records move is unknown or may include, when that input is not read", () => {
   const rnd = random(14_597);
   const failures: string[] = [];
-  // So that a pass is not a run that moved nothing: the members each input moved at least once.
   const moved = new Map<ReadKey, Set<Member>>(readKeys.map((key) => [key, new Set()]));
   for (let n = 0; n < 150; n++) {
     const base = randomSession(rnd);
@@ -1706,7 +1634,6 @@ test("B6(d): every member an input's records move is unknown or may include, whe
       const blind = splitSession(withRead(base, key, { missing: `${key} not read` }), window);
       const unknown = blind.unknownMembers.map((u) => u.member);
       const included = blind.mayInclude.map((m) => m.member);
-      // A member is listed at most once, and never both unknown and in mayInclude.
       expect(new Set(included).size).toBe(included.length);
       expect(included.filter((m) => unknown.includes(m))).toEqual([]);
       const covered = new Set([...unknown, ...included]);
@@ -1730,7 +1657,6 @@ test("B6(d): every member an input's records move is unknown or may include, whe
     }
   }
   expect(failures.slice(0, 10)).toEqual([]);
-  // Tool calls never move a member; every other input moves at least one.
   expect([...(moved.get("toolCalls") ?? [])]).toEqual([]);
   for (const key of readKeys)
     if (key !== "toolCalls") expect([key, (moved.get(key)?.size ?? 0) > 0]).toEqual([key, true]);
@@ -1740,14 +1666,11 @@ test("the parts are the API design's 20 parts, and every activity has a sum and 
   const split = splitSession(input([iv("model", at(0), at(1))]), window);
   expect(Object.keys(partsOf(split)).sort()).toEqual([...apiPartNames].sort());
   expect(Object.keys(split.sums).sort()).toEqual([...activityNames].sort());
-  // Each activity but tool_work is an API part; the API gives tool_work by class (decision 11).
   const parts = Object.keys(partsOf(split));
   expect(activityNames.filter((m) => !parts.includes(m))).toEqual(["tool_work"]);
   for (const member of activityNames) expect(split.values[member]).toBe(split.sums[member]);
 });
 
-// R8 at the API (tester round 3, gap P1): `parts_unknown` names each null part with its input's
-// reason, and no part that has a value.
 test("parts_unknown gives each null part with its reason, and no part that has a value", () => {
   const parked = [iv("parked", at(0), at(10))];
   const split = splitSession(
@@ -1763,12 +1686,9 @@ test("parts_unknown gives each null part with its reason, and no part that has a
   ]);
   const nulls = Object.entries(partsOf(split)).filter(([, v]) => v === null);
   expect(nulls.map(([part]) => part).sort()).toEqual(["person_wait", "refused_model_call"]);
-  // The control: with every input read, no part is null and none is listed.
   expect(partsUnknownOf(splitSession(input(parked), window))).toEqual([]);
 });
 
-// Capture's contract for r6-2026-12-28.1 (INFRA-979 capture lead, 28 December): a fact's span
-// equals one interval's span in its set.
 const fact = (kind: string, cls: string, from: number, to: number, matched = true): SetFact => ({
   kind,
   class: cls,
@@ -1807,9 +1727,6 @@ test("R6 versions: a prior set derives F2 and F4; a next set reads them from its
     ["failed_model_request", at(12.5), at(14)],
     ["cause_unknown", at(14), at(15)],
   ]);
-  // The same session as a next set: model across the inbound message, the build wait R6 does
-  // not class `build` is a command, the failed attempt and the gap after it come from facts, and
-  // an error row alone derives nothing.
   const next = splitSession(
     input(
       [
@@ -1856,11 +1773,9 @@ test("R6 versions: a next set does not need the call classes that a prior set ne
 
 test("R6 versions: a next set's missing or unmatched fact reads its part unknown, with the reason", () => {
   const intervals = [iv("model", at(0), at(3)), iv("message_wait", at(3), at(5))];
-  // No facts: the empty array of a next set says there is no failed request.
   const none = splitSession(input(intervals, { classifier: nextTag, facts: [] }), window);
   expect(none.values.failed_model_request).toBe(0);
   expect(none.values.model_work).toBe(3_000);
-  // Facts the reader could not read: failed attempts may hide in model, so both parts are unknown.
   const unread = splitSession(
     input(intervals, { classifier: nextTag, facts: { missing: "no facts column" } }),
     window
@@ -1869,7 +1784,6 @@ test("R6 versions: a next set's missing or unmatched fact reads its part unknown
   expect(unread.values.failed_model_request).toBeNull();
   expect(unread.values.model_work).toBeNull();
   expect(unread.unknownMembers.map((u) => u.reason)).toContain("no facts column");
-  // A fact whose span no interval has: that span is unknown, and so is the fact's part.
   const unmatched = splitSession(
     input(intervals, {
       classifier: nextTag,
@@ -1939,14 +1853,9 @@ test("R6 versions: the gap after a failed request goes by its own state in both 
   }
 });
 
-// The capture lead's decision 2 (envoy fa8174fe, 28 December) and answer (10:37Z, through the
-// architect): omp's exit text decides only where the capture's rule gives no failed request. A
-// row whose stop reason the rule does not except is a failed request (agent-infra#23497 at
-// 5b5bf0e3, inputs.py:155-169 `failure_note_sql`): this text fits no class, so it is `other`.
 const exitAsFailure = "stopReason: error\nPrevious OMP process exited before completing the turn.";
 
-test("decision 2: omp's exit text on a row the capture's rule calls a failed request is failed time, never idle, in both R6 versions", () => {
-  // A next set: the classifier's fact decides; the failed request's seconds are `model`.
+test("omp's exit text on a row the capture's rule calls a failed request is failed time, never idle, in both R6 versions", () => {
   const next = splitSession(
     input([iv("model", at(0), at(2)), iv("interrupted", at(2), at(5))], {
       classifier: nextTag,
@@ -1964,8 +1873,6 @@ test("decision 2: omp's exit text on a row the capture's rule calls a failed req
   ]);
   expectIdentities(next);
   expect(errorKind(exitAsFailure)).toBe("other");
-  // A prior set: the port of failure_note_sql stands in for the classifier, whatever the state
-  // of the interval that ends at the row.
   for (const state of ["interrupted", "message_wait", "model"]) {
     const prior = splitSession(
       input([iv(state, at(0), at(2))], {
@@ -1976,7 +1883,6 @@ test("decision 2: omp's exit text on a row the capture's rule calls a failed req
     );
     expect([state, spans(prior)]).toEqual([state, [["failed_model_request", at(0), at(2)]]]);
   }
-  // With stop reason aborted the row gives no fact; before it, in a wait, the process was down.
   for (const [classifier, facts] of [
     [priorTag, null],
     [nextTag, []],
@@ -1993,16 +1899,6 @@ test("decision 2: omp's exit text on a row the capture's rule calls a failed req
   }
 });
 
-// The capture lead's answer (28 December, 10:37Z, through the architect), from agent-infra#23497
-// at 5b5bf0e3. Two shapes of omp's exit text are no failed request, so they give no fact and no
-// model time (README "Failed requests" lines 53-54; inputs.py:157,162-163, where `no_failure`
-// holds `stop IN ('', 'aborted')` and `startsWith(stop, 'refusal')`): shape A has stop reason
-// refusal, shape B no `stopReason:` first line. The state of the interval before such a row
-// (session_timeline.py:1959-1985, the gap's state; :211 `is_agent_event`; :487
-// `mark_model_spans`): (1) with a call open, the call's state: tool_work, stalled or poll_loop;
-// (2) otherwise after a tool result or a compaction, interrupted, never model, as the row is no
-// agent event; (3) otherwise message_wait, or parked past the long gap. The process was down only
-// in (3), where the exit text gives idle; (2) is R3's interrupted_other, and (1) the call's time.
 const exitText = "Previous OMP process exited before completing the turn.";
 
 test("an exit row the capture excepts (shapes A and B): idle before it only in a wait; interrupted_other after a tool result; the call's time with a call open; in both R6 versions", () => {
@@ -2022,8 +1918,6 @@ test("an exit row the capture excepts (shapes A and B): idle before it only in a
             window
           )
         );
-      // (1) A call open: R6 keeps the call's state. Tool work is the call's tool time; a wait
-      // tool's poll_loop goes by the target it waits on (the method's rule 6 table: build).
       expect([label, before(iv("tool_work", at(0), at(2)))]).toEqual([
         label,
         [["tool_work", at(0), at(2)]],
@@ -2032,12 +1926,10 @@ test("an exit row the capture excepts (shapes A and B): idle before it only in a
         label,
         [["build_wait", at(0), at(2)]],
       ]);
-      // (2) After a tool result: interrupted, R3's interrupted_other.
       expect([label, before(iv("interrupted", at(0), at(2)))]).toEqual([
         label,
         [["interrupted_other", at(0), at(2)]],
       ]);
-      // (3) A wait with no call open: the process was down until it ran again.
       expect([label, before(iv("message_wait", at(0), at(2)))]).toEqual([
         label,
         [["idle", at(0), at(2)]],
@@ -2047,8 +1939,6 @@ test("an exit row the capture excepts (shapes A and B): idle before it only in a
         [["idle", at(0), at(700)]],
       ]);
     }
-  // Omp's exit text with stop reason error is a failed request of class other (decision 2): a
-  // prior set's wait that ends at it is failed time, in any of the three positions.
   const failed = `stopReason: error\n${exitText}`;
   for (const state of ["poll_loop", "interrupted", "message_wait"]) {
     const split = splitSession(
@@ -2059,9 +1949,8 @@ test("an exit row the capture excepts (shapes A and B): idle before it only in a
   }
 });
 
-test("B2: the refusal rule keeps the seconds it takes in both versions; a failed-request fact counts only on a model interval", () => {
+test("the refusal rule keeps the seconds it takes in both versions; a failed-request fact counts only on a model interval", () => {
   const lost = { from: at(1), to: at(5), causes: ["refusal"] };
-  // The live version: R6 labels the failed attempt interrupted, and it ends at the error row.
   const prior = splitSession(
     input([iv("interrupted", at(0), at(2)), iv("message_wait", at(2), at(5))], {
       classifier: priorTag,
@@ -2075,7 +1964,6 @@ test("B2: the refusal rule keeps the seconds it takes in both versions; a failed
     ["refused_model_call", at(1), at(2)],
     ["refused_model_call", at(2), at(5)],
   ]);
-  // The next version labels the failed attempt model: rule 1 takes no model second.
   const after = fact("after_failed_request", "rate_limit", at(2), at(5));
   const next = splitSession(
     input([iv("model", at(0), at(2)), iv("message_wait", at(2), at(5))], {
@@ -2089,8 +1977,6 @@ test("B2: the refusal rule keeps the seconds it takes in both versions; a failed
     ["failed_model_request", at(0), at(2)],
     ["refused_model_call", at(2), at(5)],
   ]);
-  // A failed-request fact on an interval R6 does not label model is unmatched: its span is
-  // unknown, never a failed request that takes the refusal's seconds.
   const offModel = splitSession(
     input([iv("interrupted", at(0), at(2)), iv("message_wait", at(2), at(5))], {
       classifier: nextTag,
@@ -2110,9 +1996,6 @@ test("B2: the refusal rule keeps the seconds it takes in both versions; a failed
 });
 
 test("a fact the reader marks matched, whose interval the module did not receive, breaks the reader's contract: its span is unknown", () => {
-  // Decision 3 (the capture lead, envoy fa8174fe): the reader sends a matched fact only with its
-  // counted interval, and drops a fact on an uncounted interval with that interval. A matched fact
-  // with no interval here is a fault of the read, so its span and part are unknown, never placed.
   const split = splitSession(
     input([iv("model", at(0), at(3)), iv("message_wait", at(3), at(5))], {
       classifier: nextTag,
@@ -2132,7 +2015,7 @@ test("a fact the reader marks matched, whose interval the module did not receive
   expect(reason).toContain("matched");
 });
 
-test("B5: an unmatched fact's span is unknown wherever it falls: an interval, a residual gap or outside seconds", () => {
+test("an unmatched fact's span is unknown wherever it falls: an interval, a residual gap or outside seconds", () => {
   const orphan = (from: number, to: number) =>
     fact("model_request_failed", "connection", from, to, false);
   const split = splitSession(
@@ -2163,14 +2046,13 @@ test("B5: an unmatched fact's span is unknown wherever it falls: an interval, a 
     ["unknown", at(32), at(35)],
     ["cause_unknown", at(35), at(40)],
   ]);
-  // The level-one groups stay R6's.
   expect([split.groups.work, split.groups.residual_gap, split.groups.outside_classifier]).toEqual([
     20_000, 10_000, 10_000,
   ]);
   expectIdentities(split);
 });
 
-test("N14: a failed-request fact on tool work is unmatched, not a failed request", () => {
+test("a failed-request fact on tool work is unmatched, not a failed request", () => {
   const split = splitSession(
     input([iv("model", at(0), at(1)), iv("tool_work", at(1), at(4))], {
       classifier: nextTag,
@@ -2188,10 +2070,6 @@ test("N14: a failed-request fact on tool work is unmatched, not a failed request
   expect(reason).toContain("model_request_failed");
 });
 
-// The API design's sums, written from its text: a failed request inside R6 `model` is in `work`
-// and `failed_model_request` once each, and never in `model_work`. "When no part is null" the sums
-// hold; an answer that cannot hold one of them has a null part in it. With every part and the
-// work shares known, the classes' `work_ms` add up to `work - model_work - failed_request_in_model`.
 function expectApiSums(split: TimeSplit, intervals: readonly StateInterval[]) {
   const p = partsOf(split);
   const total = (keys: readonly ApiPart[]) =>
@@ -2229,7 +2107,6 @@ function expectApiSums(split: TimeSplit, intervals: readonly StateInterval[]) {
       "cause_unknown",
     ])
   );
-  // states.model: the R6 `model` seconds of the records, clipped to the window.
   const statesModel = intervals
     .filter((i) => i.state === "model")
     .reduce(
@@ -2284,10 +2161,7 @@ test("the API sums hold for a session with a failed request inside R6 model, in 
   expectApiSums(next, intervals);
 });
 
-// Decision 3 (the capture lead, envoy fa8174fe): a fact that matches no whole interval breaks the
-// contract, and makes its span unknown and its activity unknown, with a reason. So each member
-// that would hold those seconds is null with the fact's reason, at the API too.
-test("decision 3: an unmatched after_failed_request over a wait makes the wait's member unknown, and the API sums hold", () => {
+test("an unmatched after_failed_request over a wait makes the wait's member unknown, and the API sums hold", () => {
   const intervals = [iv("model", at(0), at(3)), iv("message_wait", at(3), at(6))];
   const split = splitSession(
     input(intervals, {
@@ -2311,7 +2185,7 @@ test("decision 3: an unmatched after_failed_request over a wait makes the wait's
   expectApiSums(split, intervals);
 });
 
-test("decision 3: an unmatched after_failed_request over model time makes model_work unknown, and the API sums hold", () => {
+test("an unmatched after_failed_request over model time makes model_work unknown, and the API sums hold", () => {
   const intervals = [iv("model", at(0), at(3)), iv("message_wait", at(3), at(5))];
   const split = splitSession(
     input(intervals, {
@@ -2324,13 +2198,12 @@ test("decision 3: an unmatched after_failed_request over model time makes model_
   expect(partsOf(split).model_work).toBeNull();
   const reason = split.unknownMembers.find((u) => u.member === "model_work")?.reason;
   expect(reason).toContain("after_failed_request");
-  // The wait it does not touch stays known.
   expect(split.values.cause_unknown).toBe(2_000);
   expectIdentities(split);
   expectApiSums(split, intervals);
 });
 
-test("decision 3: an unmatched model_request_failed inside model makes model_work and the failed request unknown", () => {
+test("an unmatched model_request_failed inside model makes model_work and the failed request unknown", () => {
   const intervals = [iv("model", at(0), at(10))];
   const split = splitSession(
     input(intervals, {
@@ -2339,7 +2212,6 @@ test("decision 3: an unmatched model_request_failed inside model makes model_wor
     }),
     window
   );
-  // The second could be model work or a failed request: neither part is known.
   expect(split.values.model_work).toBeNull();
   expect(split.values.failed_model_request).toBeNull();
   expect(partsOf(split).model_work).toBeNull();
@@ -2352,7 +2224,7 @@ test("decision 3: an unmatched model_request_failed inside model makes model_wor
   expectApiSums(split, intervals);
 });
 
-test("decision 3: an unmatched fact over tool work with a call open makes tool_work and every work share unknown", () => {
+test("an unmatched fact over tool work with a call open makes tool_work and every work share unknown", () => {
   const intervals = [iv("model", at(0), at(1)), iv("tool_work", at(1), at(11))];
   const split = splitSession(
     input(intervals, {
@@ -2370,18 +2242,13 @@ test("decision 3: an unmatched fact over tool work with a call open makes tool_w
   expectApiSums(split, intervals);
 });
 
-// Reviewer round 3, finding 1: `stalled` and `residual_gap` name both an R6 group and an activity,
-// and the API gives one part for each. When the module calls the activity unknown, that part is
-// null with the fact's reason, as every other part is, never the group's seconds with no reason.
-test("decision 3: a fact that takes stalled or residual-gap seconds makes that API part null, with the fact's reason", () => {
+test("a fact that takes stalled or residual-gap seconds makes that API part null, with the fact's reason", () => {
   const cases = [
-    // A failed request on a stalled interval, not on a model interval: it breaks the contract.
     [
       "stalled",
       [iv("model", at(0), at(10)), iv("stalled", at(10), at(20))],
       fact("model_request_failed", "connection", at(10), at(20)),
     ],
-    // A fact in the residual gap between two intervals, which no whole interval has.
     [
       "residual_gap",
       [iv("model", at(0), at(10)), iv("model", at(20), at(30))],
@@ -2389,7 +2256,6 @@ test("decision 3: a fact that takes stalled or residual-gap seconds makes that A
     ],
   ] as const;
   for (const [part, intervals, orphan] of cases) {
-    // The control: without the fact, the part holds its 10 seconds.
     const clean = splitSession(input([...intervals], { classifier: nextTag, facts: [] }), window);
     expect([part, partsOf(clean)[part]]).toEqual([part, 10_000]);
     const split = splitSession(
@@ -2405,7 +2271,7 @@ test("decision 3: a fact that takes stalled or residual-gap seconds makes that A
   }
 });
 
-test("B6(a): model work and the failed time inside model are unknown together when the error rows are not read", () => {
+test("model work and the failed time inside model are unknown together when the error rows are not read", () => {
   const split = splitSession(
     input([iv("model", at(0), at(5))], {
       classifier: priorTag,
@@ -2422,9 +2288,7 @@ test("B6(a): model work and the failed time inside model are unknown together wh
   expect(partsOf(split).failed_request_in_model).toBeNull();
 });
 
-test("B6(a) in an R6 next set: unread error rows make only idle unknown; failed time comes from the set's facts and an exit row moves only a wait", () => {
-  // The capture lead's answer of 28 December: omp's exit text gives idle only before a wait with
-  // no call open, so in a next set an error row can change no member but idle.
+test("in an R6 next set, unread error rows make only idle unknown; failed time comes from the set's facts and an exit row moves only a wait", () => {
   const reason = "messages not read";
   const split = splitSession(
     input(
@@ -2446,10 +2310,9 @@ test("B6(a) in an R6 next set: unread error rows make only idle unknown; failed 
   expect(split.values.failed_model_request).toBe(0);
 });
 
-test("B6(b): unread pull request facts do not end the rule chain: the later rules run, and the pull request waits are unknown", () => {
+test("unread pull request facts do not end the rule chain: the later rules run, and the pull request waits are unknown", () => {
   const reason = "github deliveries not read";
   const wait = iv("message_wait", at(0), at(10));
-  // A subscription, an R6 target and a declared wait name pull request 62; the session's own ask is open.
   const named = {
     envoyCalls: [{ at: at(-60), op: "subscribe" as const, topics: [prTopic(62)] }],
     declaredWaits: [{ at: at(-30), wakeAt: at(60), text: `${repository}#62 in the queue` }],
@@ -2469,9 +2332,8 @@ test("B6(b): unread pull request facts do not end the rule chain: the later rule
   }
 });
 
-test("B10: a pull request with no fact in the read is not read for the wait that names it, never open", () => {
+test("a pull request with no fact in the read is not read for the wait that names it, never open", () => {
   const wait = iv("message_wait", at(0), at(10));
-  // Facts were read, but none of pull request 62: only of pull request 70.
   const pullRequests = new Map([[70, { queue: [], ci: [], closed: [at(-600)] }]]);
   const ask = { asks: [{ from: at(-20), to: Number.POSITIVE_INFINITY }] };
   for (const over of [
@@ -2490,8 +2352,7 @@ test("B10: a pull request with no fact in the read is not read for the wait that
   }
 });
 
-test("N7: a known member that takes the seconds of an unread rule says what it may include", () => {
-  // The architect's example: lost intervals not read, so a wait that ends as idle may hold a refused call.
+test("a known member that takes the seconds of an unread rule says what it may include", () => {
   const legion = {
     issue: "EXA-1002",
     role: "architect",
@@ -2512,12 +2373,11 @@ test("N7: a known member that takes the seconds of an unread rule says what it m
     window
   );
   expect(members(split)).toEqual({ idle: 10_000 });
-  // Finding 6(b): the member, and the unread input's own reason in its text.
   expect(split.mayInclude.map((m) => m.member)).toEqual(["idle"]);
   expect(split.mayInclude[0]?.reason).toContain("stored 0 of the 1024 slices");
 });
 
-test("N7: each member is listed once, naming every unread input, and never both unknown and in mayInclude", () => {
+test("each member is listed once, naming every unread input, and never both unknown and in mayInclude", () => {
   const split = splitSession(
     input([iv("message_wait", at(0), at(10)), iv("parked", at(10), at(20))], {
       lostIntervals: { missing: "lost intervals not read" },
@@ -2526,7 +2386,6 @@ test("N7: each member is listed once, naming every unread input, and never both 
     }),
     window
   );
-  // agent_wait takes seconds after both unread rules, but it is unknown: the Envoy rule gives it.
   expect(members(split)).toEqual({ agent_wait: 5_000, cause_unknown: 15_000 });
   expect(split.values.agent_wait).toBeNull();
   expect(split.mayInclude.map((m) => m.member)).toEqual(["cause_unknown"]);
@@ -2536,9 +2395,6 @@ test("N7: each member is listed once, naming every unread input, and never both 
   for (const { member } of split.mayInclude) expect(unknown.has(member)).toBe(false);
 });
 
-// The architect's option 3 (brief-reviewfix2 A): an eval cell or a write that the pipeline cut at
-// 4,000 characters, and whose kept text names no Envoy call, may hold one past the cut. That call
-// could change the state only from the cut to the next Envoy call read.
 const endedArchitect = {
   issue: "EXA-1002",
   role: "architect",
@@ -2552,7 +2408,7 @@ const endedArchitect = {
 };
 const unsubscribeAll = { at: at(20), op: "unsubscribe" as const, topics: null };
 
-test("option 3: the idle and cause_unknown seconds from a cut call to a read unsubscribe of all topics may include waits on agents", () => {
+test("the idle and cause_unknown seconds from a cut call to a read unsubscribe of all topics may include waits on agents", () => {
   const wait = iv("parked", at(0), at(30));
   const over = {
     kind: "worker" as const,
@@ -2562,7 +2418,6 @@ test("option 3: the idle and cause_unknown seconds from a cut call to a read uns
   };
   const split = splitSession(input([wait], over), window);
   expectIdentities(split);
-  // cause_unknown until Legion's end, idle after it; the cut call and the call read cut the seconds.
   expect(spans(split)).toEqual([
     ["cause_unknown", at(0), at(5)],
     ["cause_unknown", at(5), at(10)],
@@ -2577,13 +2432,11 @@ test("option 3: the idle and cause_unknown seconds from a cut call to a read uns
     expect(reason).toContain("an eval cell cut at 4,000 characters may hold an Envoy call");
   }
   expect(split.unknownMembers).toEqual([]);
-  // With the Envoy calls not read, the note runs to the session's end.
   const blind = splitSession(
     input([wait], { ...over, envoyCalls: { missing: "Envoy calls not read" } }),
     window
   );
   expect(blind.cutCallMs).toBe(25_000);
-  // A cut write whose kept text gives no path says so.
   const write = splitSession(
     input([wait], { ...over, cutCalls: [{ at: at(5), tool: "write" as const }] }),
     window
@@ -2593,8 +2446,6 @@ test("option 3: the idle and cause_unknown seconds from a cut call to a read uns
   const evalReasons = split.mayInclude.map((m) => m.reason);
   for (const { member, reason } of write.mayInclude)
     expect([member, evalReasons.includes(reason)]).toEqual([member, false]);
-  // Seconds an earlier rule took never passed the subscription rule; the note is on idle and
-  // cause_unknown only (the architect's decision), so a declared wait after it carries none.
   const declared = splitSession(
     input([iv("message_wait", at(0), at(10))], {
       cutCalls: [{ at: at(0), tool: "eval" }],
@@ -2607,7 +2458,7 @@ test("option 3: the idle and cause_unknown seconds from a cut call to a read uns
   expect(declared.cutCallMs).toBe(6_000);
 });
 
-test("option 3: a cut call's note runs past a read subscribe or unsubscribe of named topics to the session's end, and ends at a read unsubscribe of all topics", () => {
+test("a cut call's note runs past a read subscribe or unsubscribe of named topics to the session's end, and ends at a read unsubscribe of all topics", () => {
   const wait = iv("parked", at(0), at(40));
   const cutAt12 = {
     kind: "worker" as const,
@@ -2647,7 +2498,7 @@ test("option 3: a cut call's note runs past a read subscribe or unsubscribe of n
   expect(resetFirst.cutCallMs).toBe(4_000);
 });
 
-test("option 3: the agent_wait seconds a subscription read before a cut call gives may include idle time, to a read unsubscribe of all topics; a subscription read after the cut call carries no such note", () => {
+test("the agent_wait seconds a subscription read before a cut call gives may include idle time, to a read unsubscribe of all topics; a subscription read after the cut call carries no such note", () => {
   const issue = "dispatch.issue.EXA.EXA-1.>";
   const wait = iv("parked", at(0), at(30));
   const cutAt5 = {
@@ -2693,7 +2544,7 @@ test("option 3: the agent_wait seconds a subscription read before a cut call giv
   expect(after.mayInclude.map((m) => m.member)).toEqual(["cause_unknown"]);
 });
 
-test("option 3: a session with no cut call carries neither note", () => {
+test("a session with no cut call carries neither note", () => {
   for (const envoyCalls of [
     [unsubscribeAll],
     [{ at: at(0), op: "subscribe" as const, topics: ["dispatch.issue.EXA.EXA-1.>"] }],
@@ -2708,7 +2559,7 @@ test("option 3: a session with no cut call carries neither note", () => {
   }
 });
 
-test("option 3: a read unsubscribe of all topics in the cut call's own millisecond does not end its note, since the hidden call may come after it", () => {
+test("a read unsubscribe of all topics in the cut call's own millisecond does not end its note, since the hidden call may come after it", () => {
   const wait = iv("parked", at(0), at(40));
   const cutAt = (reset: number) =>
     splitSession(
@@ -2724,7 +2575,7 @@ test("option 3: a read unsubscribe of all topics in the cut call's own milliseco
   expect(cutAt(12.001).cutCallMs).toBe(1);
 });
 
-test("option 3: idle that a process exit decides carries no cut note: no subscription changes time the process was down", () => {
+test("idle that a process exit decides carries no cut note: no subscription changes time the process was down", () => {
   const wait = iv("message_wait", at(0), at(10));
   const cutCalls = [{ at: at(2), tool: "eval" as const }];
   const exited = splitSession(
@@ -2761,7 +2612,6 @@ test("tools: two classes open through one second of tool work get 500 ms of work
   ]);
   expect(split.toolsUnknown).toBeNull();
   expect(split.toolsWorkUnknown).toBeNull();
-  // The module's part of the API's items: the API adds `ms` and `starts` from `toolHoursSql`.
   expect(toolsOf(split)).toEqual([
     { class: "lean build", work_ms: 500 },
     { class: "tool:read", work_ms: 500 },
@@ -2786,7 +2636,6 @@ test("tools: a second of tool work is shared per class, not per call", () => {
 });
 
 test("tools: the work shares add up to tool_work, by largest remainder, ties by class name", () => {
-  // Three classes through one second: 333.33 ms each; the one left over goes to the first name.
   const tie = splitSession(
     input([iv("tool_work", at(0), at(1))], {
       toolCalls: [
@@ -2802,8 +2651,6 @@ test("tools: the work shares add up to tool_work, by largest remainder, ties by 
     { class: "other shell", workMs: 333 },
     { class: "tool:read", workMs: 333 },
   ]);
-  // 3 ms shared by four classes (0.75 ms each) and 1 ms by four others (0.25 ms each): the four
-  // larger remainders take the 4 ms, whatever their names.
   const four = ["tool:edit", "tool:eval", "tool:grep", "tool:write"];
   const others = ["lean build", "other shell", "tool:bash", "tool:read"];
   const remainders = splitSession(
@@ -2884,7 +2731,7 @@ test("tools: unread calls make the list and its work shares unknown, with the re
   expect(split.toolsWorkUnknown).toBe(reason);
 });
 
-test("N1: an interval is cut at the transcript's span as well as at the window: no second outside the span is open", () => {
+test("an interval is cut at the transcript's span as well as at the window: no second outside the span is open", () => {
   const split = splitSession(
     input([iv("model", at(0), at(30))], { span: { from: at(5), to: at(20) } }),
     window
@@ -2893,7 +2740,7 @@ test("N1: an interval is cut at the transcript's span as well as at the window: 
   expect(split.openMs).toBe(15_000);
 });
 
-test("N2: a kind, a state or a fact kind named like an object's own property is not a known one", () => {
+test("a kind, a state or a fact kind named like an object's own property is not a known one", () => {
   const wait = iv("message_wait", at(0), at(10), [["constructor"]]);
   expect(members(splitSession(input([wait]), window))).toEqual({ cause_unknown: 10_000 });
   expect(members(splitSession(input([iv("toString", at(0), at(2))]), window))).toEqual({
@@ -2911,11 +2758,10 @@ test("N2: a kind, a state or a fact kind named like an object's own property is 
     ["unknown", at(1), at(2)],
     ["model_work", at(2), at(3)],
   ]);
-  // The member its span took is unknown with its reason; "constructor" names no part of its own.
   expect(orphan.unknownMembers.map((u) => u.member)).toEqual(["model_work"]);
 });
 
-test("N5: the module knows both R6 versions by their own names, whatever the shared timeline's version", () => {
+test("the module knows both R6 versions by their own names, whatever the shared timeline's version", () => {
   const prior = splitSession(input([iv("model", at(0), at(2))], { classifier: priorTag }), window);
   expect(members(prior)).toEqual({ model_work: 2_000 });
   const next = splitSession(
@@ -2937,10 +2783,8 @@ test("F8: every worker role but the architect is idle while its claim is idle in
   });
   const split = (role: string) =>
     members(splitSession(input([wait], { kind: "worker", legion: legion(role) }), window));
-  // A role with no phase of its own: every phase is another role's.
   for (const role of ["planner", "implementer", "reviewer", "merger", "investigator"])
     expect([role, split(role)]).toEqual([role, { idle: 100_000 }]);
-  // Its own phase, and the architect: rule 10 does not apply.
   for (const role of ["tester", "architect"])
     expect([role, split(role)]).toEqual([role, { cause_unknown: 100_000 }]);
 });

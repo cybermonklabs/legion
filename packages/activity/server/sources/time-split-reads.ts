@@ -43,26 +43,11 @@ function time(ms: number) {
   return `fromUnixTimestamp64Milli(toInt64(${Math.trunc(ms)}), 'UTC')`;
 }
 
-/**
- * The pipeline keeps a call's first 4,000 characters (agent-infra transcript_store/parsers.py:18,
- * MAX_ARGS_CHARS), so a stored command is never longer, and one that long may be cut.
- */
 const keptChars = 4000;
-/**
- * A write's arguments that start with its path: the pipeline writes them as compact JSON in the
- * call's own key order. The `calls` read keeps a cut write that does not start so, and
- * `callFromRow` reads a cut write's path wherever its partial JSON gives it whole.
- */
 const pathFirst = /^\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")/;
-/** An Envoy call's name, as the `calls` read finds it; a cut command that holds it is unparsed. */
 const envoyName = /envoy_(?:un)?subscribe/;
-/** The address a write subscribes or unsubscribes through. */
 const subscriptionAddress = /xd:\/\/envoy_(?:un)?subscribe\b/;
 
-/**
- * GitHub's limit on a workflow run's time, 35 days: an attempt that runs in the window began at
- * most this long before it (reviewer round 3, finding 3).
- */
 const ciRunLimit = 35 * 86_400_000;
 
 function day(ms: number) {
@@ -84,11 +69,10 @@ WHERE database = 'events' AND table = 'session_state_sets' AND name = 'facts'`;
 
   /**
    * The newest `ok` R6 result per session: its counted intervals that touch the window and, when the
-   * store has the column, its facts that touch the window. By the capture lead's decision 3 (envoy
-   * fa8174fe), each fact is matched against every `whole` interval of its set, counted or not, and
-   * an uncounted interval goes with its facts: the read gives the facts of the counted `whole`
-   * intervals, matched, and the facts that no `whole` interval has, unmatched. Only a broken
-   * contract gives an unmatched fact.
+   * store has the column, its facts that touch the window. Each fact is matched against every
+   * `whole` interval of its set, counted or not, and an uncounted interval goes with its facts: the
+   * read gives the facts of the counted `whole` intervals, matched, and the facts that no `whole`
+   * interval has, unmatched. Only a broken contract gives an unmatched fact.
    */
   intervals(keys: readonly SessionKey[], window: Span, withFacts = false) {
     const sameSpan = "x.started_at = f.started_at AND x.ended_at = f.ended_at";
@@ -127,9 +111,9 @@ WHERE (host, session_id) IN (${pairs(keys)})`;
   },
 
   /**
-   * Every assistant error row with its whole text, which the capture's rule reads whole (finding
-   * 4(a): a refusal marker can sit past any cut), and every relaunch turn with its first 300
-   * characters, enough for its opening words.
+   * Every assistant error row with its whole text, which the capture's rule reads whole (a refusal
+   * marker can sit past any cut), and every relaunch turn with its first 300 characters, enough
+   * for its opening words.
    */
   marks(keys: readonly SessionKey[]) {
     return `SELECT host, session_id, toUnixTimestamp64Milli(assumeNotNull(ts)) AS at_ms, toString(role) AS row_role,
@@ -160,15 +144,15 @@ GROUP BY host, session_id`;
   },
 
   /**
-   * Envoy subscription calls and Legion \`declare_wait\` calls. A call's revision is its row with the
-   * largest \`(batch, rev)\` among all of the call's rows; the tool, command and start filters apply
+   * Envoy subscription calls and Legion `declare_wait` calls. A call's revision is its row with the
+   * largest `(batch, rev)` among all of the call's rows; the tool, command and start filters apply
    * to that row only, since a filter applied first would bring back an older revision that matched.
-   * The inner read finds that row's \`(batch, rev)\` from the key columns alone, and a call is kept
+   * The inner read finds that row's `(batch, rev)` from the key columns alone, and a call is kept
    * only when the row that passes the filters is that one. The store holds a command's first 4,000
-   * characters, and the row says whether it is that long, so may be cut. The architect's option 3
-   * also needs each cut \`eval\` cell, and each cut \`write\` whose kept text does not start with its
-   * path, that names no Envoy call. \`transcripts.calls\` is a view that refuses PREWHERE, so this reads
-   * \`tool_calls\`.
+   * characters, and the row says whether it is that long, so may be cut. The cut-call note also
+   * needs each cut `eval` cell, and each cut `write` whose kept text does not start with its path,
+   * that names no Envoy call. `transcripts.calls` is a view that refuses PREWHERE, so this reads
+   * `tool_calls`.
    */
   calls(keys: readonly SessionKey[]) {
     const sessions = `(host, session_id) IN (${pairs(keys)})`;
@@ -291,7 +275,7 @@ GROUP BY pr`;
    * until) and names each one's pull request (`kind` pull_request covers events pull_request and
    * pull_request_target; a fork's run names pull request 0, which is no pull request's number).
    * `since` is 35 days before the window, GitHub's limit on a run, so every attempt that runs into
-   * the window is read (reviewer round 3, finding 3).
+   * the window is read.
    */
   ciRuns(repository: string, numbers: readonly number[], window: Span) {
     return `SELECT run_id, run_attempt, pull_request, toUnixTimestamp64Milli(attempt_at) AS from_ms,
@@ -339,8 +323,8 @@ export type IntervalRow = {
   set_version: number;
   classifier_version: string;
   /**
-   * The set's facts that touch the window, less those of an uncounted interval (decision 3); absent
-   * when the store has no `facts` column.
+   * The set's facts that touch the window, less those of an uncounted interval; absent when the
+   * store has no `facts` column.
    */
   set_facts?: readonly [string, string, number, number, number | boolean][];
   classified_from: number | null;
@@ -351,7 +335,7 @@ export type IntervalRow = {
 /**
  * The reason a session that has no row of the `intervals` read has no set: the read gives one row
  * for each session with an `ok` set, whether or not an interval touches the window. Such a session
- * reads unknown, never `work` 0 (R8, round 1's N10).
+ * reads unknown, never `work` 0 (R8).
  */
 export const noOkSet = "the store holds no ok R6 set for the session";
 
@@ -367,7 +351,6 @@ export function intervalsFromRow(row: IntervalRow): StateSet {
     row.classified_from === null || row.classified_to === null
       ? undefined
       : { from: row.classified_from, to: row.classified_to };
-  // Old sets read facts = [] from the column's default, which means nothing: key on the classifier.
   const facts: Read<readonly SetFact[]> | null =
     row.classifier_version !== r6Next
       ? null
@@ -421,11 +404,9 @@ const declareWaitArgs = z.object({
 });
 const writeArgs = z.object({ path: z.string(), content: z.unknown() });
 const evalCell = z.object({ code: z.string(), language: z.string().optional() });
-/** The only form Legion's `declare_wait` accepts: `time.Parse(time.RFC3339, …)`, so an offset. */
 const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const stringItem = String.raw`(?:'[^'\\\n]*'|"[^"\\\n]*")`;
 const stringList = new RegExp(String.raw`^\s*(?:${stringItem}(?:\s*,\s*${stringItem})*\s*,?)?\s*$`);
-/** A `topics` argument written as a list: `{'topics': [...]}`, `{topics: [...]}` or `dict(topics=[...])`. */
 const topicsArgument =
   /^\s*(?:\{\s*(?:'topics'|"topics"|topics)\s*:\s*\[([^\]]*)\]\s*,?\s*\}|dict\(\s*topics\s*=\s*\[([^\]]*)\]\s*,?\s*\))\s*$/;
 const noArgument = /^\s*(?:\{\s*\}|dict\(\s*\))?\s*$/;
@@ -439,13 +420,6 @@ function json(text: string): unknown {
   }
 }
 
-/**
- * The code of an eval cell whose JSON the pipeline cut: the `code` field's value to its close or to
- * the cut; empty when the kept text holds no code field (brief-reviewfix2 C). An unescaped `"code"`
- * cannot occur inside a JSON string, so the first one is the key. The value stays JSON-escaped: the
- * pipeline's JSON escapes only quotes, backslashes and control characters, none of which is in a
- * call name, so the escaped value names a call exactly when the code does.
- */
 function cutCode(command: string) {
   const key = /"code"\s*:\s*"/.exec(command);
   if (key === null) return "";
@@ -472,10 +446,6 @@ function cutPath(command: string): string | undefined {
   return undefined;
 }
 
-/**
- * Every Envoy call leaves through here, so subscribe and unsubscribe give topics in one form:
- * without the `notifications.` prefix, which Envoy accepts and drops.
- */
 function envoy(at: number, op: EnvoyCall["op"], topics: readonly string[] | null) {
   const short = topics?.map((t) =>
     t.startsWith(notifications) ? t.slice(notifications.length) : t
@@ -483,10 +453,6 @@ function envoy(at: number, op: EnvoyCall["op"], topics: readonly string[] | null
   return { envoy: { at, op, topics: short ?? null } };
 }
 
-/**
- * A native call's or a write's arguments. Topics left out name none, which for an unsubscribe
- * removes every topic, as the tool does; arguments that do not parse remove nothing.
- */
 function envoyArguments(source: string, at: number, op: EnvoyCall["op"], content: unknown) {
   const parsed = topicsArgs.safeParse(typeof content === "string" ? json(content) : content);
   if (!parsed.success) return { unparsed: `${source} arguments do not parse` };
@@ -624,11 +590,6 @@ function callArguments(code: string, bare: string, name: string): string[] | nul
   return found;
 }
 
-/**
- * The topics an `envoy_subscribe(...)` or `envoy_unsubscribe(...)` argument writes as a list of
- * string literals: null when it names none, undefined when it names them any other way (a
- * variable, a built string), which the records do not give.
- */
 function literalTopics(argument: string): string[] | null | undefined {
   if (noArgument.test(argument)) return null;
   const list = topicsArgument.exec(argument);
@@ -749,7 +710,7 @@ export function callFromRow(
 
 /**
  * One session's Envoy calls and declared waits, each unread when one of its calls is unparsed, and
- * its cut calls that may hold an Envoy call (option 3).
+ * its cut calls that may hold an Envoy call.
  */
 export type SessionCalls = {
   envoyCalls: Read<EnvoyCall[]>;
@@ -761,7 +722,7 @@ export type SessionCalls = {
  * One session's Envoy calls, declared waits and cut calls from its rows of the `calls` read, in
  * time order. An unparsed call makes its input (a `legion` call's declared waits, any other call's
  * Envoy calls) unread for the whole session, with a reason naming each such call: a later wait may
- * rest on it, and the records do not say which (B9, finding 3(a)).
+ * rest on it, and the records do not say which.
  */
 export function sessionCalls(rows: readonly CallRow[]): SessionCalls {
   const envoyCalls: EnvoyCall[] = [];
@@ -834,10 +795,10 @@ export type CiRunRow = {
 
 /**
  * The facts of each pull request that the state-span view holds. One that it does not hold has no
- * entry, even when a CI run names it, so the module reads it as not read, never as open (finding
- * 2(a)). Merge-queue stays come in order, rows that meet joined into one stay; on an open pull
- * request, a stay that runs to its last span's end runs on. A closed pull request closed at its
- * last span's end. A CI attempt runs over the pipeline's bounds, or on while it runs.
+ * entry, even when a CI run names it, so the module reads it as not read, never as open.
+ * Merge-queue stays come in order, rows that meet joined into one stay; on an open pull request,
+ * a stay that runs to its last span's end runs on. A closed pull request closed at its last
+ * span's end. A CI attempt runs over the pipeline's bounds, or on while it runs.
  */
 export function pullRequestFacts(
   spans: readonly PullRequestSpanRow[],
