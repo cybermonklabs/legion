@@ -1269,6 +1269,7 @@ after the handler committed, so the write may have landed (`uncommitted-401`).
 A refusal made
 before the key claim echoes no key (a 401, a 403, a 413, `400 REQUEST_BODY_UNREADABLE`), and
 neither does a build without the keyed layer, so each leaves the write unsettled.
+An echoed key alone does not prove that a write committed, because failures before the key claim can echo it too.
 The key decides
 only how a final answer reads; every retry goes regardless.
 Each clause holds only once every replica runs `b1c42d1d7d` (below).

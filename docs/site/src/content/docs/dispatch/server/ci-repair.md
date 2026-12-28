@@ -41,6 +41,8 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
   An empty scan is not proof that every sequence held a recoverable receipt.
 
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
+  After a request for a lost object may have reached GitHub, the repair does not ask again for that loss, whatever GitHub answered.
+  So after `dispatch ci loss recovery: receipt remains unread`, expect a new read only where the request was never sent.
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
   Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.

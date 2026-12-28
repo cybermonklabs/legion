@@ -765,6 +765,7 @@ only what that process received. To check one message:
   `kept_at`, or the line that drops it,
   `listener dropped a kept role message older than the keep window`.
 - The sender's session (for a Legion daemon on its own broker token, `notifications.legion.<project>.reports`) holds the dead letter that names that event id when no session took the message, where the publish named that session, that session has not taken the role itself and Dispatch does not answer for the copy.
+- For a missing dead letter, inspect `listener could not send a kept role message's dead letter`; an invalid letter or permanent refusal can leave none.
 
 ## Messages a session missed
 

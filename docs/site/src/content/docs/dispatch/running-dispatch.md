@@ -430,6 +430,7 @@ Sign in, then open **Settings**:
   Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
   Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
   Saving keeps the recorded merges and deploy runs.
+  It also clears the recorded last event, last reconcile and last error.
   The five-minute pass lists the separate pull-request checks workflow and, once after a save, fills gaps in its last 28 days.
   Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
