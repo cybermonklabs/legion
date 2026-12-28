@@ -5,7 +5,10 @@ import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
-import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import {
+  INBOUND_FIRST_OPEN_BOUND_MS,
+  type InboundUnavailable,
+} from "@legion/envoy-client/inbound-outage"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
@@ -21,6 +24,7 @@ import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter, takeWithdrawn } from "../src/user-turn-router"
+import { inboundUnavailableWithTopics } from "../src/withheld-topics-outage"
 import {
   FakeNats,
   FakeNotifier,
@@ -710,6 +714,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000))
     await waitFor(async () => notices().length === 1, "the notice")
     expect(notices()[0]?.content).toMatch(/not record/i)
+    expect(notices()[0]?.status).toBe(true)
     expect(written).toContain(
       `envoy-channel: this session's registration is not recorded for certain (${unrecorded}), and the session registers again at every heartbeat\n`,
     )
@@ -721,6 +726,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     }, "the notice that the listener recorded a registration")
     expect(notices()[1]?.content).toContain("Envoy inbound restored")
     expect(notices()[1]?.content).toContain("The listener recorded a registration of this session")
+    expect(notices()[1]?.status).toBe(true)
     expect(notices()[1]?.content).not.toMatch(RECEIVED_NOTHING)
     expect(written).toContain(
       "envoy-channel: the listener recorded a registration of this session\n",
@@ -770,6 +776,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
     await waitFor(async () => notices().length === 1, "the notice")
     expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
     expect(notices()[0]?.content).toContain(why)
+    expect(notices()[0]?.status).toBeUndefined()
     expect(notices()[0]?.content).toContain(
       "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it",
     )
@@ -787,6 +794,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
       return notices().length === 2
     }, "the notice that the listener follows the GitHub topics again")
     expect(notices()[1]?.content).toContain("Envoy GitHub topics followed again")
+    expect(notices()[1]?.status).toBeUndefined()
     expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
     expect(written).toContain(
       "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
@@ -1215,5 +1223,46 @@ test("a gap the registration reports is told once, through the notice path", asy
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
+  }
+})
+
+test("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
+  const refusal = (reason: string) =>
+    new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({ error: "refused", reason }),
+    })
+  const withhold = (outage: InboundUnavailable) => outage.refused(refusal("repositories_unknown"))
+  const refuse = (outage: InboundUnavailable) => outage.refused(refusal("no_grant"))
+  for (const [failures, unavailable, restored] of [
+    [
+      [withhold, refuse],
+      ["github_withheld", "refused"],
+      ["refused", "github_withheld"],
+    ],
+    [[refuse, withhold], ["refused"], ["refused", "github_withheld"]],
+    [[withhold], ["github_withheld"], ["github_withheld"]],
+    [[refuse], ["refused"], ["refused"]],
+  ] as const) {
+    const told: string[] = []
+    const outage = inboundUnavailableWithTopics(({ kind }) => told.push(kind), {
+      restored: ({ kind }) => told.push(`${kind} ended`),
+    })
+    const whole = [...unavailable, ...restored.map((kind) => `${kind} ended`)]
+    for (const failure of failures) failure(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(whole)
+    outage.accepted()
+    expect(told.splice(0)).toEqual([])
+
+    for (const failure of failures) failure(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(whole)
+
+    refuse(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(["refused", "refused ended"])
   }
 })

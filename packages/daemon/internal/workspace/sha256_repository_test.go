@@ -137,7 +137,7 @@ func TestATmuxCloneReachesAnOriginThroughTheUsersGitSettings(t *testing.T) {
 	run.tools["jj"] = sha1DefaultCloneJJ(t, run.tools["jj"], run.tools["git"])
 	run.remote = filepath.Join(t.TempDir(), "unreachable.git")
 	settings := filepath.Join(t.TempDir(), "gitconfig")
-	rewrite := "[url \"file://" + origin.remote + "\"]\n\tinsteadOf = file://" + run.remote + "\n\tinsteadOf = " + run.remote + "\n"
+	rewrite := "[url \"file://" + origin.remote + "\"]\n\tinsteadOf = https://github.com/acme/widgets\n\tinsteadOf = " + run.remote + "\n"
 	if err := os.WriteFile(settings, []byte(rewrite), 0o600); err != nil {
 		t.Fatal(err)
 	}

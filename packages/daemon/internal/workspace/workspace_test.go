@@ -160,11 +160,7 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 		actual.Argv[len(actual.Argv)-2] = r.remote
 	}
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
-		for i, arg := range actual.Argv {
-			if strings.HasPrefix(arg, "https://github.com/acme/") {
-				actual.Argv[i] = "file://" + r.remote
-			}
-		}
+		actual = withLocalRemote(actual, r.remote, []string{"https://github.com/acme/widgets", "https://github.com/acme/gadgets"})
 	}
 	environ := os.Environ()
 	if len(r.env) != 0 {
@@ -671,8 +667,9 @@ func TestTheFormatReadOfACloneDiscoversNoRepositoryAboveIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			runSetup(t, beside, "git", "init", "--quiet", beside)
-			runSetup(t, beside, "git", "config", "url.file:///nowhere/.insteadOf", "file://")
-			if out, err := (fixturegit.Runner{TB: t, Env: setupEnvironment()}).Try(beside, "git", "ls-remote", "--symref", "file://"+run.remote, "HEAD"); err == nil {
+			runSetup(t, beside, "git", "config", "url.file:///nowhere.insteadOf", "https://github.com/acme/widgets")
+			listing := withLocalRemote(Command{Env: setupEnvironment()}, run.remote, []string{"https://github.com/acme/widgets"})
+			if out, err := (fixturegit.Runner{TB: t, Env: listing.Env}).Try(beside, "git", "ls-remote", "--symref", "https://github.com/acme/widgets", "HEAD"); err == nil {
 				t.Fatalf("control: a listing run beside the clone read %q, want the planted repository's configuration to send it nowhere", out)
 			}
 			if _, err := Provision(context.Background(), run, req); err != nil {
