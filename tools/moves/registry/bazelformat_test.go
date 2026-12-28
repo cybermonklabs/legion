@@ -47,7 +47,7 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := io.WriteString(rc, "build --build_event_json_file="+events+"\ncommon --repo_env=GOCACHE= --repo_env=GOPATH=\n"); err != nil {
+		if _, err := io.WriteString(rc, "build --build_event_json_file="+events+"\n"+strings.ReplaceAll(os.Getenv("BENCH_RC"), ";", "\n")+"\nbuild --profile="+os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")+"/nested.profile.gz --noslim_profile\n"); err != nil {
 			rc.Close()
 			t.Fatal(err)
 		}
