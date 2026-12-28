@@ -373,6 +373,31 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual((record["termination"], record["event_file"], record["events_read"]), ("interrupted", "incomplete", True))
         self.assertEqual([(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]], [("test", "//:small", "FAILED")])
 
+    def test_reports_come_from_the_folder_of_the_test_in_any_configuration(self):
+        machine = self.machine("reports")
+        root = Path(machine["RUNNER_TEMP"]).resolve()
+        out = root / "bazel-out"
+        events = []
+        for name, folder in (
+            ("plain", out / "k8-fastbuild/testlogs/a/plain"),
+            ("own_options", out / "k8-fastbuild-ST-1/testlogs/a/own_options"),
+            ("other_test", out / "k8-fastbuild/testlogs/a/plain"),
+            ("not_logs", out / "k8-fastbuild/bin/a/not_logs"),
+            ("outside", root / "testlogs/a/outside"),
+        ):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "test.xml").write_text(f"<testsuites name='{folder.name}'/>")
+            output = {"name": "test.xml", "uri": (folder / "test.xml").as_uri()}
+            events.append({"id": {"testResult": {"label": f"//a:{name}"}}, "testResult": {"status": "PASSED", "testActionOutput": [output]}})
+        records = root / "bazel-bep"
+        records.mkdir(exist_ok=True)
+        (records / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+        (root / "testlogs-path").write_text(f"{out}/k8-fastbuild/testlogs\n")
+        step = self.step("main-cache", "Collect test reports", machine)
+        self.assertEqual(step.returncode, 0, step.stderr)
+        self.assertEqual({file.parent.name: file.read_text() for file in (records / "test-reports").rglob("test.xml")},
+                         {name: f"<testsuites name='{name}'/>" for name in ("plain", "own_options")})
+
     def test_a_part_refuses_the_selection_of_another_commit(self):
         selection, _ = self.select("//lint:x")
         record = selection / "run.env"

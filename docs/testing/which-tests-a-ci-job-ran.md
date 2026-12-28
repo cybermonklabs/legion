@@ -14,6 +14,14 @@ The artifact puts `test.log` and `test.xml` for failed attempts under `failed-te
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
+## Slow test cases
+
+After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
+It refuses a test case over 60 seconds that the tested tree's `bazel/slow-tests.tsv` does not allow, also when the result came from the cache.
+If a target passed and its report is missing, is unreadable or holds no case, the step judges the time of the whole attempt.
+If Bazel failed the target, the step names such a report and does not judge it.
+This step fails the job on its own, and does not change the result of `Build and test`.
+
 ## Failed targets and interruptions
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
