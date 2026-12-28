@@ -755,9 +755,12 @@ calls for `envoy_webhook_redelivery`; the info of ClickHouse's durable, `clickho
 publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix; the read of
-the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`; and, last, the control
-store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there.
+the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`; the control store's two
+reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
+under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
+the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
+allow entry reaches.
 The listener beside `envoy-dispatch`, which shares this user and owns the stream (`bus.ConnectOwningStream`), uses the consumer-names read when its start migrates a stream that still carries the role lanes.
 A `gcp:NatsHub` user with `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user the durables

@@ -93,6 +93,7 @@ test(
       "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing, because its relay subject could not be opened: Authorization Violation"
     expect(notices("Envoy inbound unavailable")).toHaveLength(1)
     expect(notices("Envoy inbound unavailable")[0]?.message.text).toContain(why)
+    expect(notices("Envoy inbound unavailable")[0]?.message.kind).toBe("status")
     expect(count(stderr(), `envoy-channel: this session receives nothing (${why})`)).toBe(1)
     expect(count(stderr(), "this session receives nothing")).toBe(1)
 
@@ -146,6 +147,7 @@ test(
       state,
     )
     expect(notices("Envoy inbound restored")).toHaveLength(1)
+    expect(notices("Envoy inbound restored")[0]?.message.kind).toBe("status")
     expect(
       count(stderr(), "envoy-channel: this session receives again: a registration was accepted"),
     ).toBe(1)
