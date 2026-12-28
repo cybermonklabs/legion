@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -217,7 +218,7 @@ func TestStopIfNeedsTheStoppedProcessesOwnRecordAlone(t *testing.T) {
 			outcome, err := stopSecond(t, tc.unreadable, tc.pages...)
 			var outage *presence.Outage
 			require.ErrorAs(t, err, &outage, "the stop answered %+v", outcome)
-			require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
+			require.ErrorIs(t, err, bus.ErrUnreadableSubject)
 		})
 	}
 }

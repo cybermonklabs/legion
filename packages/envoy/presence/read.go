@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -53,7 +54,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 		}
 		for _, subject := range unread {
 			if slices.Contains(subjects, subject) {
-				return entries, &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
+				return entries, &Outage{Op: op, Err: &bus.UnreadableSubjectError{Stream: presenceStream, Subject: subject}}
 			}
 		}
 		messages, err := leaderMessages(ctx, legacy, subjects)
