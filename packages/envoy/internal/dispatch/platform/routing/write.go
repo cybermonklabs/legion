@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // WriteJSON writes body as the JSON answer with the given status: the one JSON writer of the
@@ -23,12 +25,21 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // WriteError answers err as the server's error writer does (Request.ErrorWriter), for a handler
-// outside package api that writes its own answers. It panics for a request with no request value,
-// which only a handler called outside the server's chain gets.
+// outside package api that writes its own answers. A request that reached its handler outside the
+// server's chain has no such writer: its error is answered 500 INTERNAL, whatever it is, and logged
+// by its type alone, since its text can hold a document's.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
-	request, ok := RequestOf(r.Context())
-	if !ok {
-		panic(fmt.Sprintf("routing.WriteError: %s %s reached its handler with no request value, and its error is: %v", r.Method, r.URL.Path, err))
+	if request, ok := RequestOf(r.Context()); ok && request.ErrorWriter != nil {
+		request.ErrorWriter(w, r, err)
+		return
 	}
-	request.ErrorWriter(w, r, err)
+	slog.Error("dispatch: a handler's error reached no error writer of its server",
+		"method", r.Method, "route", r.Pattern, "error_type", fmt.Sprintf("%T", err), "site", refusalSite())
+	name, status := RenderCode(1, apicode.InternalError, 0)
+	WriteJSON(w, status, refusalBody{Code: name, Error: "internal server error"})
+}
+
+type refusalBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
 }

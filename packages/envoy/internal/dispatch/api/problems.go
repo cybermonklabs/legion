@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -110,14 +109,14 @@ func brokerLookupProblem(ctx context.Context, err error) (*routing.Problem, bool
 // ProblemFor is the refusal that answers err where a typed handler returned it, with the status,
 // headers and body its writer answers it with. Huma asks for it (app's error constructor) once the
 // handler has returned: operation, the operation's ID, stands in for the handler as the error line's
-// site, and ctx carries the server whose request it is, in its request value. It panics for a
-// context that carries none, which no typed operation runs with.
+// site, and ctx carries the server whose request it is, in its request value. An error on a context
+// that carries none answers 500 INTERNAL, whatever it is.
 func ProblemFor(ctx context.Context, operation string, err error) *routing.Problem {
-	request, ok := routing.RequestOf(ctx)
-	if !ok {
-		panic(fmt.Sprintf("api.ProblemFor: %s failed on a context with no request value, and its error is: %v", operation, err))
+	if request, ok := routing.RequestOf(ctx); ok && request.Problem != nil {
+		return request.Problem(ctx, operation, err)
 	}
-	return request.Problem(ctx, operation, err)
+	logProblem(ctx, problemFacts{log: slog.Default()}, operation, slog.LevelError, "dispatch: an operation's error reached no error mapping of its server", err)
+	return codeProblem(ctx, apicode.InternalError, 0, "internal server error", nil)
 }
 
 // problemFor maps err through each error-only writer's own part of the mapping, writeHandlerError's
