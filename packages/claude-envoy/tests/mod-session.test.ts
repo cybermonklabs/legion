@@ -86,6 +86,22 @@ test("a card with no Envoy event of its own is handed over without one", async (
   expect(mod.written[0]?.eventId).toBeUndefined()
 })
 
+test("show returns the row uuid when the mod appended the card as a row", async () => {
+  const mod = driven(() => ({ as: "row", uuid: "row-receipt-1" }))
+
+  const answer = await mod.session.show({ content: BLOCKS, eventId: EVENT, text: CARD })
+
+  expect(answer).toEqual({ as: "row", uuid: "row-receipt-1" })
+})
+
+test("show returns a prompt answer when the mod submitted the card as a prompt", async () => {
+  const mod = driven(() => ({ as: "prompt" }))
+
+  const answer = await mod.session.show({ content: BLOCKS, eventId: EVENT, text: CARD })
+
+  expect(answer).toEqual({ as: "prompt" })
+})
+
 // If this test fails because it is brittle, delete it.
 test("the rows the mod stamped are claimed by their uuids", () => {
   const mod = driven(() => ({ as: "row", uuid: "row-card" }))
