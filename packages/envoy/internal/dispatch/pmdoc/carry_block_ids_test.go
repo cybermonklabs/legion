@@ -1304,6 +1304,18 @@ var standInRows = []standInRow{
 		stands: map[string]string{"2": "2"},
 	},
 	{
+		name:   "a paragraph uploaded twice",
+		live:   "S\n",
+		upload: "S\n\nS\n",
+		stands: map[string]string{},
+	},
+	{
+		name:   "two equal paragraphs before a unique one, the unique one moved between them",
+		live:   "S\n\nS\n\nU\n",
+		upload: "S\n\nU\n\nS\n",
+		stands: map[string]string{"2": "1"},
+	},
+	{
 		name:   "a unique paragraph moved past two equal paragraphs and another unique one, an equal paragraph after them all",
 		live:   "U\n\nS\n\nS\n\nT\n\nS\n",
 		upload: "S\n\nS\n\nT\n\nU\n\nS\n",

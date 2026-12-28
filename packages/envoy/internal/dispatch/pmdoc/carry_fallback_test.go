@@ -1,18 +1,47 @@
 package pmdoc
 
-import "testing"
+import (
+	"maps"
+	"strconv"
+	"strings"
+	"testing"
+)
 
 func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 	t.Parallel()
+	same := strings.Repeat("Same.\n\n", 16)
+	copies := map[string]string{}
+	for index := range 16 {
+		copies[strconv.Itoa(index)] = strconv.Itoa(index + 1)
+	}
+	withCopies := func(more map[string]string) map[string]string {
+		merged := maps.Clone(copies)
+		maps.Copy(merged, more)
+		return merged
+	}
 	for _, row := range []struct {
 		name, live, upload string
 		kept, fresh        []string
 		ids, carried       map[string]string
+		stands             map[string]string
 	}{
 		{
-			name: "repeated paragraphs at both ends of the document, with the unique ones between them swapped",
+			name: "repeated paragraphs at both ends of the document, with the unique ones between them swapped: the certain ones stand in",
 			live: "TBD.\n\nTBD.\n\nA.\n\nB.\n\nTBD.\n\nTBD.\n", upload: "TBD.\n\nTBD.\n\nB.\n\nA.\n\nTBD.\n\nTBD.\n",
-			kept: []string{"0", "1", "4", "5"},
+			kept:   []string{"0", "1", "4", "5"},
+			stands: map[string]string{"0": "0", "1": "1", "4": "4", "5": "5"},
+		},
+		{
+			name: "a repeated paragraph around a changed one: each copy is certain and stands in",
+			live: "TBD\n\nx\n\nTBD\n", upload: "TBD\n\ny\n\nTBD\n",
+			kept:   []string{"0", "2"},
+			stands: map[string]string{"0": "0", "2": "2"},
+		},
+		{
+			name: "sixteen copies, other text and a list holding one more copy, a paragraph inserted before them: each copy is certain and stands in",
+			live: same + "Other text.\n\n- Same.\n", upload: "New text.\n\n" + same + "Other text.\n\n- Same.\n",
+			carried: withCopies(map[string]string{"16": "17", "17": "18", "17/0": "18/0", "17/0/0": "18/0/0"}),
+			stands:  withCopies(map[string]string{"17/0/0": "18/0/0"}),
 		},
 		{
 			name: "a list after a heading whose last item changes",
@@ -75,7 +104,7 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 				if uploaded.ID() != held.ID() {
 					t.Errorf("uploaded block %s holds %q, want live block %s's %q", path, uploaded.ID(), path, held.ID())
 				}
-				if stand := stands[held]; stand != nil {
+				if _, certain := row.stands[path]; !certain && stands[held] != nil {
 					t.Errorf("live block %s, which fell back, stands in as an uploaded block", path)
 				}
 			}
@@ -89,6 +118,11 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 			for livePath, uploadedPath := range row.carried {
 				if held, uploaded := liveAt[livePath], nextAt[uploadedPath]; uploaded.ID() != held.ID() {
 					t.Errorf("uploaded block %s holds %q, want live block %s's %q", uploadedPath, uploaded.ID(), livePath, held.ID())
+				}
+			}
+			for livePath, uploadedPath := range row.stands {
+				if stand := stands[liveAt[livePath]]; stand != nextAt[uploadedPath] {
+					t.Errorf("live block %s, whose place is certain, stands in as %s, want uploaded block %s", livePath, blockPaths(next)[stand], uploadedPath)
 				}
 			}
 		})

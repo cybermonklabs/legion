@@ -114,9 +114,10 @@ func partOrderAgrees(live, next *Node, written map[string]string, got *alignedUp
 const alignGenSeeds = 1_500
 
 const (
-	alignGenUploads      = "uploads at the code's budget"
-	alignGenWholeUploads = "uploads at the code's budget that the whole search reads"
-	alignGenWholeOneIn   = 3
+	alignGenUploads        = "uploads at the code's budget"
+	alignGenWholeUploads   = "uploads at the code's budget that the whole search reads"
+	alignGenCertainUploads = "uploads at the code's budget whose certain places the whole search judges"
+	alignGenWholeOneIn     = 3
 )
 
 type alignedUpload struct {
@@ -152,10 +153,10 @@ type alignedPart struct {
 }
 
 type alignOptions struct {
-	unrestricted, reversed, reversedPooled, owners, noShortcuts bool
-	preset                                                      func(pairs int)
-	edited                                                      func(r *readings, part *readingPart)
-	walks                                                       *readingWalks
+	unrestricted, reversed, reversedPooled, owners, noShortcuts, noCertainPairs bool
+	preset                                                                      func(pairs int)
+	edited                                                                      func(r *readings, part *readingPart)
+	walks                                                                       *readingWalks
 }
 
 type alignedWrites struct {
@@ -215,7 +216,7 @@ func alignForTest(live, next *Node, written map[string]string, budget int) *alig
 func alignProbedForTest(live, next *Node, written map[string]string, budget int, options alignOptions) *alignedUpload {
 	a := newAligner(live, next, written, budget)
 	r := a.newReadings(live, next)
-	r.unrestricted, r.reverseParts, r.reversePooled, r.walks, r.noShortcuts = options.unrestricted, options.reversed, options.reversedPooled, options.walks, options.noShortcuts
+	r.unrestricted, r.reverseParts, r.reversePooled, r.walks, r.noShortcuts, r.noCertainPairs = options.unrestricted, options.reversed, options.reversedPooled, options.walks, options.noShortcuts, options.noCertainPairs
 	got := &alignedUpload{live: live, next: next, undecided: map[*Node]bool{}}
 	phases := map[int][]alignedPhase{}
 	original := map[int]*alignedPart{}
@@ -1817,6 +1818,13 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 			}
 			if shortcut != "" {
 				fail("shortcuts", "%s", shortcut)
+			}
+			failure, judged := certainPlacesAgree(compared, next, written)
+			if judged {
+				c.tally[alignGenCertainUploads]++
+			}
+			if failure != "" {
+				fail("certain places", "%s", failure)
 			}
 			if failure := partOrderAgrees(compared, next, written, got); failure != "" {
 				fail("part order", "%s", failure)

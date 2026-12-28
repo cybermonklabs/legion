@@ -144,7 +144,7 @@ type readings struct {
 	live, next             *readingTree
 	keys, kinds            int
 	forced, forcedBy       []int
-	chosen                 []int
+	chosen, standsAlone    []int
 	standing               []bool
 	undecided              []bool
 	withheld               []bool
@@ -159,6 +159,7 @@ type readings struct {
 	linkIndex              readingLinkIndex
 	exhaustive             bool
 	noShortcuts            bool
+	noCertainPairs         bool
 	unrestricted           bool
 	reverseParts           bool
 	reversePooled          bool
@@ -172,9 +173,9 @@ func (a *aligner) newReadings(live, next *Node) *readings {
 	r.live, r.next = a.readReadingTree(live, true, names), a.readReadingTree(next, false, names)
 	r.keys, r.kinds = len(names.keys), len(names.kinds)
 	r.forced, r.forcedBy = make([]int, len(r.live.blocks)), make([]int, len(r.next.blocks))
-	r.chosen = make([]int, len(r.live.blocks))
+	r.chosen, r.standsAlone = make([]int, len(r.live.blocks)), make([]int, len(r.live.blocks))
 	for at := range r.forced {
-		r.forced[at], r.chosen[at] = -1, -1
+		r.forced[at], r.chosen[at], r.standsAlone[at] = -1, -1, -1
 	}
 	for at := range r.forcedBy {
 		r.forcedBy[at] = -1
@@ -226,6 +227,11 @@ func (r *readings) force() {
 			}
 		}
 	}
+	if !r.noShortcuts && !r.noCertainPairs {
+		for _, pair := range r.sharedEndPairs() {
+			keep(pair[0], pair[1])
+		}
+	}
 	for key := range r.keys {
 		if freeLive[key] == 1 && freeNext[key] == 1 {
 			queue = append(queue, key)
@@ -246,6 +252,38 @@ func (r *readings) force() {
 			keep(free(liveOf[key], r.forced), free(nextOf[key], r.forcedBy))
 		}
 	}
+}
+
+func (r *readings) sharedEndPairs() [][2]int {
+	live, next := r.live.roots, r.next.roots
+	shorter := min(len(live), len(next))
+	start, end := 0, 0
+	for start < shorter && r.same(live[start], next[start]) {
+		start++
+	}
+	for end < shorter-start && r.same(live[len(live)-1-end], next[len(next)-1-end]) {
+		end++
+	}
+	pairs := make([][2]int, 0, start+end)
+	for at := range start {
+		pairs = append(pairs, [2]int{live[at], next[at]})
+	}
+	for at := range end {
+		pairs = append(pairs, [2]int{live[len(live)-1-at], next[len(next)-1-at]})
+	}
+	inside := make([]int, r.keys)
+	for _, pair := range pairs {
+		for i := pair[0]; i < r.live.end[pair[0]]; i++ {
+			inside[r.live.key[i]]++
+		}
+		for j := pair[1]; j < r.next.end[pair[1]]; j++ {
+			inside[r.next.key[j]]++
+		}
+	}
+	return slices.DeleteFunc(pairs, func(pair [2]int) bool {
+		key := r.live.key[pair[0]]
+		return inside[key] < len(r.liveOf[key])+len(r.nextOf[key])
+	})
 }
 
 type readingScope struct {
@@ -374,6 +412,10 @@ func (r *readings) decide() {
 		share := r.a.left / (len(parts) - at)
 		left := share
 		r.emit(readingEvent{kind: readingEventStart, part: part, share: share})
+		var inEvery [][2]int
+		if !r.noShortcuts {
+			inEvery = r.everyLCS(part, &left)
+		}
 		var strict *readingSet
 		ok := false
 		if prepared {
@@ -391,6 +433,7 @@ func (r *readings) decide() {
 			}
 		}
 		r.releaseCut(ok)
+		r.standInEveryLCS(inEvery)
 		r.emit(readingEvent{kind: readingEventPart, part: part, strict: strict, degraded: degraded, share: share, spent: share - left})
 		r.a.charge(share - left)
 	}
@@ -674,8 +717,15 @@ func (r *readings) apply() {
 		pairs[held] = pair
 	}
 	r.carryFallback()
+	for i, j := range r.standsAlone {
+		if j >= 0 {
+			pair := pairs[live.blocks[i]]
+			pair.next, pair.standsIn = next.blocks[j], true
+			pairs[live.blocks[i]] = pair
+		}
+	}
 	for i, block := range live.blocks {
-		if r.undecided[i] || r.withheld[i] {
+		if r.undecided[i] && r.standsAlone[i] < 0 || r.withheld[i] {
 			r.a.unread[block] = true
 		}
 	}

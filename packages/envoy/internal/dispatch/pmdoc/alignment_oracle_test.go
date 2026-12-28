@@ -293,7 +293,11 @@ func oracleSearchReadings(live, next *oracleTree, liveTypes, nextTypes []int, co
 	for at := range next.nodes {
 		s.nextFree[next.keys[at]]++
 	}
-	s.visit(0, 0, 0, 0)
+	forced, _, _ := oracleCertain(live, next)
+	for _, pair := range forced {
+		s.take(pair[0], pair[1], false)
+	}
+	s.visit(0, len(forced), 0, 0)
 	if s.limit > 0 && s.visits > s.limit {
 		return nil, false
 	}
@@ -771,7 +775,10 @@ func oracleForced(live, next *oracleTree) [][2]int {
 	for j := range nextTo {
 		nextTo[j] = -1
 	}
-	var pairs [][2]int
+	pairs, _, _ := oracleCertain(live, next)
+	for _, pair := range pairs {
+		liveTo[pair[0]], nextTo[pair[1]] = pair[1], pair[0]
+	}
 	for forced := true; forced; {
 		forced = false
 		liveFree, nextFree := map[int][]int{}, map[int][]int{}
@@ -812,6 +819,47 @@ func oracleForced(live, next *oracleTree) [][2]int {
 		}
 	}
 	return pairs
+}
+
+func oracleCertain(live, next *oracleTree) (pairs [][2]int, certain []bool, containersCertain bool) {
+	shorter := min(len(live.roots), len(next.roots))
+	start, end := 0, 0
+	for start < shorter && live.keys[live.roots[start]] == next.keys[next.roots[start]] {
+		start++
+	}
+	for end < shorter-start && live.keys[live.roots[len(live.roots)-1-end]] == next.keys[next.roots[len(next.roots)-1-end]] {
+		end++
+	}
+	var shared [][2]int
+	for at := range start {
+		shared = append(shared, [2]int{live.roots[at], next.roots[at]})
+	}
+	for at := 1; at <= end; at++ {
+		shared = append(shared, [2]int{live.roots[len(live.roots)-at], next.roots[len(next.roots)-at]})
+	}
+	copies, inside := map[int]int{}, map[int]int{}
+	for _, key := range slices.Concat(live.keys, next.keys) {
+		copies[key]++
+	}
+	for _, pair := range shared {
+		for _, key := range slices.Concat(live.keys[pair[0]:live.ends[pair[0]]], next.keys[pair[1]:next.ends[pair[1]]]) {
+			inside[key]++
+		}
+	}
+	containersCertain = true
+	for _, pair := range shared {
+		size := live.ends[pair[0]] - pair[0]
+		if inside[live.keys[pair[0]]] != copies[live.keys[pair[0]]] {
+			containersCertain = containersCertain && size == 1
+			continue
+		}
+		for offset := range size {
+			i := pair[0] + offset
+			pairs = append(pairs, [2]int{i, pair[1] + offset})
+			certain = append(certain, inside[live.keys[i]] == copies[live.keys[i]])
+		}
+	}
+	return pairs, certain, containersCertain
 }
 
 func oracleReadTexts(liveText, uploadText string) (liveTree, nextTree *oracleTree, sets oracleSets, fits bool) {
@@ -1294,6 +1342,11 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 					if job.history.tokens != nil {
 						historyErr = oracleHistoryRanks(job.history, job.table, sets.edited, live, next)
 					}
+					if failure, err := certainPlacesAgreeOnTexts(job.live, job.upload); err != nil {
+						t.Errorf("live %q, upload %q: %v", job.live, job.upload, err)
+					} else if failure != "" {
+						findings = append(findings, oracleFinding{check: "judge", class: "judge certain places", live: job.live, upload: job.upload, detail: failure})
+					}
 					mu.Lock()
 					judged++
 					if judged%20000 == 0 {
@@ -1344,12 +1397,12 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 		}
 		failing := 0
 		for name, count := range counts {
-			if strings.HasPrefix(name, "R3 ") || strings.HasPrefix(name, "R5 fail ") || strings.HasPrefix(name, "budget ") {
+			if strings.HasPrefix(name, "R3 ") || strings.HasPrefix(name, "R5 fail ") || strings.HasPrefix(name, "budget ") || strings.HasPrefix(name, "judge ") {
 				failing += count
 			}
 		}
 		if failing > 0 {
-			t.Errorf("NET %s: %d stand-ins that a best reading refuses, blocks that keep their ids where every reading keeps them and do not stand in, or blocks left undecided at the alignment's budget", net, failing)
+			t.Errorf("NET %s: %d stand-ins that a best reading refuses, blocks that keep their ids where every reading keeps them and do not stand in, blocks left undecided at the alignment's budget, or certain places that the whole search puts elsewhere or refuses", net, failing)
 		}
 	}
 	siblings := func(table bool) func(jobs chan<- job) {

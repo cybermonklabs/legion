@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -506,6 +507,120 @@ func TestAnUploadThatLeavesNoStandInForAnAnchorOrphansIt(t *testing.T) {
 			if block, cleared := anchorBlockAndClear(t, service, placed[0].table, placed[0].id); block != "" || held == "" || cleared != held {
 				t.Errorf("the %s on %q names the block %q and records cleared_block_id %q after settlement, want none and the clear of %q",
 					test.kind, test.quote, block, cleared, held)
+			}
+		})
+	}
+}
+
+func TestAnUploadKeepsTheCommentsOfRepeatedParagraphsWhosePlacesAreCertainAndOrphansTheOthers(t *testing.T) {
+	t.Parallel()
+	const same = "Same paragraph."
+	copies := strings.Repeat(same+"\n\n", 16)
+	listed := "Other text.\n\n- " + same + "\n"
+	callout := func(id string) string {
+		return ":::callout{#" + id + " kind=\"note\" title=\"\"}\n" + same + "\n:::\n\n"
+	}
+	for _, test := range []struct {
+		name, seed, upload string
+		kept, oneID        bool
+		inserted           int
+	}{
+		{name: "a paragraph inserted before sixteen copies", seed: copies, upload: "Inserted.\n\n" + copies, kept: true, inserted: 1},
+		{
+			name: "a paragraph inserted before sixteen copies, other text and a list holding one more copy",
+			seed: copies + listed, upload: "Inserted.\n\n" + copies + listed, kept: true, inserted: 1,
+		},
+		{
+			name: "two unchanged callouts holding one id in the shared start, a paragraph added at the end",
+			seed: callout("c1") + callout("c2") + "Other text.\n", upload: callout("c1") + callout("c1") + "Other text.\n\nAdded text.\n",
+			kept: true, oneID: true,
+		},
+		{name: "a paragraph uploaded twice", seed: same + "\n", upload: same + "\n\n" + same + "\n"},
+		{
+			name: "two copies before other text, the other text moved between them",
+			seed: same + "\n\n" + same + "\n\nOther text.\n", upload: same + "\n\nOther text.\n\n" + same + "\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.seed)
+			threads := make([]uploadThread, strings.Count(test.seed, same))
+			for index := range threads {
+				occurrence := index
+				threads[index] = uploadThread{id: uploadCommentID(index), quote: same, occurrence: &occurrence}
+				anchorUploadThread(t, service, artifactID, threads[index])
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if test.oneID {
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					tree.Children[1].SetID(tree.Children[0].ID())
+					return tree
+				})
+			}
+			anchorRows := func() (map[string]string, int) {
+				t.Helper()
+				rows := map[string]string{}
+				for _, thread := range threads {
+					var anchor string
+					if err := service.store.Pool.QueryRow(context.Background(), `select anchor::text from comments where id = $1`, thread.id).Scan(&anchor); err != nil {
+						t.Fatalf("read the anchor of the comment %s: %v", thread.id, err)
+					}
+					rows[thread.id] = anchor
+				}
+				var refreshed int
+				if err := service.store.Pool.QueryRow(context.Background(), `select count(*) from events where type = 'comment.anchor_refreshed'`).Scan(&refreshed); err != nil {
+					t.Fatalf("count the anchor refresh events: %v", err)
+				}
+				return rows, refreshed
+			}
+			rowsBefore, refreshedBefore := anchorRows()
+			before := liveTree(t, service, artifactID)
+
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+
+			after := liveTree(t, service, artifactID)
+			rowsAfter, refreshedAfter := anchorRows()
+			if !test.kept {
+				for _, thread := range threads {
+					if _, quote, found := pmdoc.FindMark(after, string(MarkComment), thread.id); found {
+						t.Errorf("the comment %s is marked over %q after the upload, want no mark", thread.id, quote)
+					}
+					if stored := loadAnchor(t, service, "comments", thread.id); !stored.Orphaned {
+						t.Errorf("the comment %s after settlement is not orphaned, want it orphaned", thread.id)
+					}
+				}
+				return
+			}
+			if !maps.Equal(rowsAfter, rowsBefore) || refreshedAfter != refreshedBefore {
+				t.Errorf("the anchor rows after the upload are %v with %d anchor refresh events, want them unchanged as %v with %d",
+					rowsAfter, refreshedAfter, rowsBefore, refreshedBefore)
+			}
+			for index, held := range before.Children {
+				got, want := blockIDsOfTree(after.Children[index+test.inserted]), blockIDsOfTree(held)
+				if test.oneID && held.Type == "callout" {
+					got, want = got[1:], want[1:]
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("top-level block %d moved to %d holds the ids %v after the upload, want %v", index, index+test.inserted, got, want)
+				}
+			}
+			for _, thread := range threads {
+				at, quote, found := pmdoc.FindMark(after, string(MarkComment), thread.id)
+				if !found || quote != same {
+					t.Errorf("the comment %s after the upload covers %q found=%t, want %q", thread.id, quote, found, same)
+					continue
+				}
+				block, err := pmdoc.BlockIDForRange(after, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if named, _ := anchorBlockAndClear(t, service, "comments", thread.id); named != block {
+					t.Errorf("the comment %s is marked in the block %q, want the block %q its anchor names", thread.id, block, named)
+				}
 			}
 		})
 	}

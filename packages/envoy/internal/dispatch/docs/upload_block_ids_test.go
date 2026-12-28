@@ -15,13 +15,14 @@ import (
 
 type uploadThread struct {
 	id, quote, paragraph string
+	occurrence           *int
 }
 
 func anchorUploadThread(t *testing.T, service *Service, artifactID string, thread uploadThread) {
 	t.Helper()
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkComment, ID: thread.id, By: model.Actor{Kind: "user", ID: "alice"},
-	}, thread.quote, nil)
+	}, thread.quote, thread.occurrence)
 	if err != nil {
 		t.Fatalf("mark %q with the comment %s: %v", thread.quote, thread.id, err)
 	}

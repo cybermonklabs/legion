@@ -170,6 +170,10 @@ func (r *alignRef) sameWritten(a, b *Node) bool {
 	if keyedA || keyedB {
 		return keyedA && keyedB && idA == idB
 	}
+	return r.sameWrittenContent(a, b)
+}
+
+func (r *alignRef) sameWrittenContent(a, b *Node) bool {
 	return equalNode(r.writtenOf[a], r.writtenOf[b], func(x, y *Node) bool {
 		return r.term[r.original[x]] == r.term[r.original[y]] && unchangedAttrs(x, y, false)
 	})

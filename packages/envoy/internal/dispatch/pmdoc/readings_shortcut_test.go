@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -19,7 +20,7 @@ func shortcutsDiffer(trees func() (live, next *Node), budget int) (failure strin
 		return "", false, false
 	}
 	walks := &readingWalks{}
-	got := run(alignOptions{walks: walks})
+	got := run(alignOptions{walks: walks, noCertainPairs: true})
 	if !alignedComplete(got) {
 		return fmt.Sprintf("with headroom of %d units the shortened search did not complete, where the whole search completed in %d", budget, whole.charged), true, false
 	}
@@ -30,7 +31,61 @@ func shortcutsDiffer(trees func() (live, next *Node), budget int) (failure strin
 	if failure == "" {
 		failure = alignedReadingsDiffer(got, whole)
 	}
+	if failure == "" {
+		failure = certainPlacesDiffer(run(alignOptions{}), whole, writtenBlockIDs(whole.next))
+	}
 	return failure, true, got.charged != whole.charged
+}
+
+func certainPlacesAgree(live, next *Node, written map[string]string) (failure string, judged bool) {
+	whole := alignProbedForTest(live, next, written, 1<<40, alignOptions{noShortcuts: true})
+	if !alignedComplete(whole) {
+		return "", false
+	}
+	return certainPlacesDiffer(alignProbedForTest(live, next, written, alignBudget, alignOptions{}), whole, written), true
+}
+
+func certainPlacesAgreeOnTexts(liveText, uploadText string) (failure string, err error) {
+	live, err := Parse(liveText)
+	if err != nil {
+		return "", err
+	}
+	EnsureBlockIDs(live)
+	next, err := parseUnstamped(uploadText, NewWriteBudget())
+	if err != nil {
+		return "", err
+	}
+	failure, _ = certainPlacesAgree(StripAnchorMarks(live), next, writtenBlockIDs(next))
+	return failure, nil
+}
+
+func certainPlacesDiffer(engine, whole *alignedUpload, written map[string]string) string {
+	keys := &oracleKeys{contents: map[string]int{}, types: map[string]int{}, same: newAlignRef(whole.live, whole.next, written).sameWrittenContent}
+	var liveTypes, nextTypes []int
+	liveTree, nextTree := readOracleTree(whole.live, keys, &liveTypes), readOracleTree(whole.next, keys, &nextTypes)
+	forced, certain, containersCertain := oracleCertain(liveTree, nextTree)
+	engineLive, engineNext := map[string]*Node{}, blockPaths(engine.next)
+	for node, path := range blockPaths(engine.live) {
+		engineLive[path] = node
+	}
+	for at, pair := range forced {
+		livePath, place := liveTree.paths[pair[0]], nextTree.paths[pair[1]]
+		if have := engine.pairs[engineLive[livePath]]; !have.standsIn || engineNext[have.next] != place {
+			return fmt.Sprintf("live %s, forced by a certain container, does not stand in at its place %s", livePath, place)
+		}
+		if !certain[at] {
+			continue
+		}
+		want := whole.pairs[liveTree.nodes[pair[0]]]
+		switch {
+		case want.standsIn && nextTree.paths[nextTree.index[want.next]] != place:
+			return fmt.Sprintf("the whole search puts live %s, a certain place, at %s in every best reading, not at its place %s",
+				livePath, nextTree.paths[nextTree.index[want.next]], place)
+		case !want.standsIn && containersCertain:
+			return fmt.Sprintf("the whole search refuses live %s, a certain place at %s, where every container of the shared start and end is certain", livePath, place)
+		}
+	}
+	return ""
 }
 
 func shortcutLines(count int, text func(int) string) string {
@@ -202,6 +257,10 @@ func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadings
 			"rows, one with its status written twice",
 			shortcutRows(6, shortcutText("Status: open")), strings.Replace(shortcutRows(6, shortcutText("Status: done")), "Row 1\n\n", "Row 1\n\nStatus: done\n\n", 1),
 		},
+		{
+			"two equal paragraphs around a list at the start, the list's copy moved to the end and a longer list dropped",
+			"Same.\n\n- a\n- b\n\nSame.\n\n- a\n- b\n- x\n\nOne.\n\nTwo.\n", "Same.\n\n- a\n- b\n\nSame.\n\nOne.\n\nTwo.\n\n- a\n- b\n",
+		},
 	}
 	for _, count := range []int{2, 3, 8, 32} {
 		shapes = append(shapes, alignSample{fmt.Sprintf("%d equal lines, all replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutText("b"))})
@@ -216,6 +275,11 @@ func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadings
 	for _, count := range []int{2, 4, 8} {
 		shapes = append(shapes, alignSample{fmt.Sprintf("%d rows, each status changed", count), shortcutRows(count, shortcutText("Status: open")), shortcutRows(count, shortcutText("Status: done"))})
 	}
+	for _, count := range []int{2, 3, 5, 8} {
+		for _, edit := range everydayEdits(count) {
+			shapes = append(shapes, alignSample{edit.name, edit.live, edit.upload})
+		}
+	}
 	for _, s := range shapes {
 		t.Run(s.name, func(t *testing.T) {
 			t.Parallel()
@@ -225,6 +289,106 @@ func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadings
 			}
 			if failure != "" {
 				t.Error(failure)
+			}
+		})
+	}
+}
+
+const everydayCopy = "To be decided."
+
+type everydayEdit struct {
+	name, live, upload string
+	place              func(path string) string
+	keepsEvery         bool
+}
+
+func everydayEdits(count int) []everydayEdit {
+	join := func(blocks ...[]string) string { return strings.Join(slices.Concat(blocks...), "\n\n") + "\n" }
+	copies := slices.Repeat([]string{everydayCopy}, count)
+	headings := func(filled int) string {
+		var blocks []string
+		for index := range count {
+			text := everydayCopy
+			if index == filled {
+				text = "We chose the second option."
+			}
+			blocks = append(blocks, fmt.Sprintf("## Part %d", index), text)
+		}
+		return join(blocks)
+	}
+	listed := []string{"Other text.", "- " + everydayCopy}
+	items := strings.Repeat("- "+everydayCopy+"\n", count)
+	samePlace := func(path string) string { return path }
+	return []everydayEdit{
+		{
+			name: fmt.Sprintf("%d copies, other text and a list holding one more copy, a paragraph inserted first", count),
+			live: join(copies, listed), upload: join([]string{"Inserted."}, copies, listed), place: everydayShift(0), keepsEvery: true,
+		},
+		{
+			name: fmt.Sprintf("%d copies, the paragraphs before and after them edited", count),
+			live: join([]string{"First one."}, copies, []string{"Last one."}), upload: join([]string{"First one, edited."}, copies, []string{"Last one, edited."}),
+			place: samePlace, keepsEvery: true,
+		},
+		{
+			name: fmt.Sprintf("%d headings with a copy under each, one copy filled in", count),
+			live: headings(-1), upload: headings(count / 2), place: samePlace, keepsEvery: true,
+		},
+		{
+			name: fmt.Sprintf("%d list items of copies, an item inserted first", count),
+			live: items, upload: "- Inserted.\n" + items, place: everydayShift(1),
+		},
+	}
+}
+
+func everydayShift(depth int) func(path string) string {
+	return func(path string) string {
+		parts := strings.Split(path, "/")
+		if len(parts) > depth {
+			at, _ := strconv.Atoi(parts[depth])
+			parts[depth] = strconv.Itoa(at + 1)
+		}
+		return strings.Join(parts, "/")
+	}
+}
+
+func TestAnEverydayEditOfTwoHundredCopiesLeavesEachUnchangedCopyStandingInOnlyAtItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	for _, edit := range everydayEdits(200) {
+		t.Run(edit.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, live, _ := liveMarkdown(t, edit.live)
+			parsed, aligned, _, err := ParseWritten(edit.upload, live)
+			if err != nil {
+				t.Fatalf("ParseWritten: %v", err)
+			}
+			uploaded := asUploadedCopy(parsed)
+			stands, err := aligned.In(live, uploaded)
+			if err != nil {
+				t.Fatalf("the parse's stand-ins in the uploaded copy: %v", err)
+			}
+			got := alignStandPaths(live, uploaded, stands)
+			nextAt := map[string]*Node{}
+			for node, path := range blockPaths(uploaded) {
+				nextAt[path] = node
+			}
+			unchanged := 0
+			for held, path := range blockPaths(live) {
+				own := edit.place(path)
+				stand, standing := got[path]
+				if standing && stand != own {
+					t.Errorf("live %s stands in at %s, want no place but its own %s", path, stand, own)
+				}
+				next := nextAt[own]
+				if held.Type != "paragraph" || TextContent(held) != everydayCopy || next == nil || next.Type != "paragraph" || TextContent(next) != everydayCopy {
+					continue
+				}
+				unchanged++
+				if edit.keepsEvery && !standing {
+					t.Errorf("the unchanged copy %s does not stand in at its own place %s", path, own)
+				}
+			}
+			if unchanged < 199 {
+				t.Fatalf("the edit leaves %d copies unchanged at their own places, want at least 199", unchanged)
 			}
 		})
 	}

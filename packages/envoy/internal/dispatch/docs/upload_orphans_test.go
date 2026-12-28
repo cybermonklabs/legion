@@ -15,6 +15,7 @@ import (
 func TestAnUploadLogsOnlyTheOrphansOfBlocksItsBoundLeavesUnread(t *testing.T) {
 	t.Parallel()
 	equal := strings.Repeat("Same.\n\n", 3_000)
+	fewer := strings.Repeat("Same.\n\n", 2_999)
 	table := "| A | B |\n| --- | --- |\n| 0 | 0 |\n\n"
 	edited := "| A | B |\n| --- | --- |\n| 0 | 1 |\n\n"
 	const outside = ":::callout{#outside}\nOutside deleted.\n\nOutside retained.\n:::\n"
@@ -26,7 +27,7 @@ func TestAnUploadLogsOnlyTheOrphansOfBlocksItsBoundLeavesUnread(t *testing.T) {
 		{
 			name:   "fallen-back part",
 			live:   "Start unique.\n\n" + equal + "Middle unique.\n\n" + equal + "End unique.\n\n",
-			upload: "End unique.\n\n" + equal + "Middle unique.\n\n" + equal + "Start unique.\n\n",
+			upload: "End unique.\n\n" + fewer + "Middle unique.\n\n" + equal + "Start unique.\n\n",
 			inside: "Same.", orphans: 2,
 		},
 		{
