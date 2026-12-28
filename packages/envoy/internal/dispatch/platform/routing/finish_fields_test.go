@@ -59,6 +59,8 @@ type nullForms struct {
 	Union     *nullUnion     `json:"union"`
 	Anything  *nullAnything  `json:"anything"`
 	Unnamed   *nullOwner
+	Guest     string       `json:"guest"`
+	guest     *nullOwner   //nolint:unused // The pass has to skip it.
 	Lists     []*nullOwner `json:"lists"`
 	*NullHead
 }
@@ -66,8 +68,9 @@ type nullForms struct {
 // TestThePassReadsTheGoField holds what FinishSchemas reads of a field to each form of it. A pointer
 // and a map can be null where encoding/json writes them empty, and the tag nullable:"false" says that
 // the server never does. A pointer to a number has no format but the one that its tag gives. An
-// embedded pointer has no member of its own.
+// embedded pointer has no member of its own, and neither has a field that is not exported.
 func TestThePassReadsTheGoField(t *testing.T) {
+	t.Parallel()
 	for _, version := range []int{1, 2} {
 		registry := NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[nullForms](), true, "")
@@ -96,6 +99,7 @@ func TestThePassReadsTheGoField(t *testing.T) {
 			"union": {"anyOf": [{"oneOf": [{"type": "string"}, {"type": "boolean"}]}, {"type": "null"}]},
 			"anything": {},
 			"Unnamed": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
+			"guest": {"type": "string"},
 			"lists": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/NullOwner"}},
 			"lead": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}
 		}`)
@@ -115,6 +119,7 @@ func (enumForms) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
 }
 
 func TestAnEnumThatCanBeNullListsNull(t *testing.T) {
+	t.Parallel()
 	registry := NewRegistry(nil)
 	registry.Schema(reflect.TypeFor[enumForms](), true, "")
 	FinishSchemas(registry, 1, SchemaSets{})
