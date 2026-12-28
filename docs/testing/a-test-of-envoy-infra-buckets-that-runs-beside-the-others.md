@@ -7,10 +7,12 @@ A test that reads what the command's bus client logs passes `command` a logger o
 A test that replaces the default logger or counts the process's goroutines (`createGoroutines`) stays serial, since go test starts the parallel tests only once every serial test has ended.
 
 The clock a test gives `command` times the command's own waits (each read's `bus.RequestTimeout`, the refusal retry, a proof call's minute) and its dials; its bus client keeps the wall clock.
+`startCreateWith` keeps the wall clock for the dials too (`bus.WithDialClock`): a dial that takes more than 5 s is tried again after a wait on that clock, which no test advances.
 That client checks its connection every 10 s on its own clock, so a fake given to the client as well would hold a timer at the instant a read's `bus.RequestTimeout` ends, and `AwaitArmedAt` could find that check where the test waits for the read.
 A `STREAM.CREATE` the client sends waits `bus.RequestTimeout` on the wall clock whatever clock the client has, so a create whose answer is lost is sent again only after that real span or after a reconnect.
 A test that holds one of the command's requests until a racer is done gives the command `bustest.Answered(t)`: each request of its bus client then lasts until the test gives up.
-The command's own read of a bucket still ends after `bus.RequestTimeout`, and a bucket's whole create at the bus's 36 s guard.
+A test whose create runs on the wall clock gives it `clocktest.TimeoutsAtGiveUp`, so the command's own read of a bucket lasts as long.
+A bucket's whole create ends at the client's start guard: the test's give-up with `bustest.Answered(t)`, and 36 s without it.
 Under `-timeout 0` the test has no give-up, so the bus keeps its own limits.
 
 The package's servers keep their stores in memory: its `TestMain` points `TEST_TMPDIR`, where `testnats` makes each server's directory, at a directory that `internal/testmemory` makes under `/dev/shm`.

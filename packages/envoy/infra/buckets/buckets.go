@@ -258,7 +258,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	f.run, f.http, f.pid, f.clock = run, client, os.Getpid(), clk
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, append(options, bus.WithName(connectionName), bus.WithDialClock(clk))...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithDialClock(clk)}, options...)...)
 	if nc == nil {
 		return 1
 	}
@@ -338,7 +338,7 @@ func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 	if breakGlass {
 		name += "-break-glass"
 	}
-	nc := connect(stderr, natsURL, append(options, bus.WithName(name), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged())...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, options...)...)
 	if nc == nil {
 		return 1
 	}
