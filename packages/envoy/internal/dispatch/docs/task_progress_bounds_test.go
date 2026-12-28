@@ -2,7 +2,9 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -241,11 +243,16 @@ func (r *lifetimeRig) requireEndedByTheServer(t *testing.T, records []*taskProgr
 	if parked.transaction != taskProgressTransactionTimeout || parked.transaction >= taskTransactionBound || parked.idle != idle {
 		t.Errorf("parked publish bounds = transaction %s, idle %s; want transaction %s under %s and idle %s", parked.transaction, parked.idle, taskProgressTransactionTimeout, taskTransactionBound, idle)
 	}
+	requireParkedEndedBy(t, records, *parked, want)
+}
+
+func requireParkedEndedBy(t *testing.T, records []*taskProgressTransaction, parked parkedTaskProgressPublish, want string) {
+	t.Helper()
 	if state := store.ReadSQLState(parked.ended); !state.Is(want) {
-		t.Errorf("PostgreSQL ended the parked publish with %v, want SQLSTATE %s", parked.ended, want)
+		t.Errorf("PostgreSQL ended the publish parked on backend %d with %v, want SQLSTATE %s", parked.pid, parked.ended, want)
 	}
 	if parked.index >= len(records) || records[parked.index].pid != parked.pid || records[parked.index].phase != "publish" || records[parked.index].err == nil {
-		t.Fatalf("the worker recorded no failed publish for backend %d at record %d", parked.pid, parked.index)
+		t.Errorf("the worker recorded no failed publish for backend %d at record %d", parked.pid, parked.index)
 	}
 }
 
@@ -300,7 +307,7 @@ type lifetimeRig struct {
 	mu        sync.Mutex
 	records   []*taskProgressTransaction
 	parked    *parkedTaskProgressPublish
-	idleEnded []*idleEndedPublish
+	idleEnded []*parkedTaskProgressPublish
 	sampled   []*workerTransaction
 	stop      func() []*workerTransaction
 }
@@ -313,44 +320,23 @@ type parkedTaskProgressPublish struct {
 	setupErr, ended   error
 }
 
-type idleEndedPublish struct {
-	pid   uint32
-	index int
-	ended error
-}
-
 func (r *lifetimeRig) parkUntilIdleEnds(t *testing.T, publish *parkOnce) func(*pgconn.PgConn) {
 	return func(conn *pgconn.PgConn) {
 		if publish.taken.Load() {
 			return
 		}
-		parked := &idleEndedPublish{pid: conn.PID()}
-		r.mu.Lock()
-		parked.index = len(r.records)
-		r.idleEnded = append(r.idleEnded, parked)
-		r.mu.Unlock()
-		publish.park(parked.pid)
-		readCtx, cancel := context.WithTimeout(t.Context(), testwait.UntilGiveUp(t))
-		defer cancel()
-		var ended error
-		for ended == nil {
-			message, err := conn.ReceiveMessage(readCtx)
-			if response, ok := message.(*pgproto3.ErrorResponse); ok {
-				ended = pgconn.ErrorResponseToPgError(response)
-			} else if err != nil {
-				ended = err
-			}
-		}
-		r.mu.Lock()
-		parked.ended = ended
-		r.mu.Unlock()
+		parked := &parkedTaskProgressPublish{pid: conn.PID()}
+		parked.started, parked.setupErr = transactionStart(t.Context(), conn)
+		r.parkUntilServerEnds(t, publish, conn, parked, func(parked *parkedTaskProgressPublish) {
+			r.idleEnded = append(r.idleEnded, parked)
+		})
 	}
 }
 
 func (r *lifetimeRig) requireEndedByTheIdleBound(t *testing.T, records []*taskProgressTransaction, parks int) {
 	t.Helper()
 	r.mu.Lock()
-	parked := make([]idleEndedPublish, 0, len(r.idleEnded))
+	parked := make([]parkedTaskProgressPublish, 0, len(r.idleEnded))
 	for _, publish := range r.idleEnded {
 		parked = append(parked, *publish)
 	}
@@ -359,14 +345,26 @@ func (r *lifetimeRig) requireEndedByTheIdleBound(t *testing.T, records []*taskPr
 		t.Fatalf("the row parked %d publishes until the server ended them, want %d", len(parked), parks)
 	}
 	for _, publish := range parked {
-		if state := store.ReadSQLState(publish.ended); !state.Is(pgerrcode.IdleInTransactionSessionTimeout) {
-			t.Errorf("PostgreSQL ended the publish parked on backend %d with %v, want the idle bound's SQLSTATE %s",
-				publish.pid, publish.ended, pgerrcode.IdleInTransactionSessionTimeout)
+		if publish.setupErr != nil {
+			t.Errorf("read the start of the transaction parked on backend %d: %v", publish.pid, publish.setupErr)
 		}
-		if publish.index >= len(records) || records[publish.index].pid != publish.pid || records[publish.index].phase != "publish" || records[publish.index].err == nil {
-			t.Errorf("the worker recorded no failed publish for backend %d at record %d", publish.pid, publish.index)
-		}
+		requireParkedEndedBy(t, records, publish, pgerrcode.IdleInTransactionSessionTimeout)
 	}
+}
+
+func transactionStart(ctx context.Context, conn *pgconn.PgConn) (time.Time, error) {
+	results, err := conn.Exec(ctx, `select (extract(epoch from now()) * 1000000)::bigint`).ReadAll()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+		return time.Time{}, fmt.Errorf("now() answered %d results", len(results))
+	}
+	micros, err := strconv.ParseInt(string(results[0].Rows[0][0]), 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.UnixMicro(micros), nil
 }
 
 func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func(context.Context, pgx.Tx) {
@@ -384,24 +382,32 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 			Scan(&parked.started, &transaction, &idle)
 		parked.transaction = time.Duration(transaction) * time.Millisecond
 		parked.idle = time.Duration(idle) * time.Millisecond
-		r.mu.Lock()
-		parked.index = len(r.records)
-		r.mu.Unlock()
-		publish.park(parked.pid)
-		readCtx, cancel := context.WithTimeout(t.Context(), testwait.UntilGiveUp(t))
-		defer cancel()
-		for parked.ended == nil {
-			message, err := conn.ReceiveMessage(readCtx)
-			if response, ok := message.(*pgproto3.ErrorResponse); ok {
-				parked.ended = pgconn.ErrorResponseToPgError(response)
-			} else if err != nil {
-				parked.ended = err
-			}
-		}
-		r.mu.Lock()
-		r.parked = parked
-		r.mu.Unlock()
+		r.parkUntilServerEnds(t, publish, conn, parked, func(parked *parkedTaskProgressPublish) {
+			r.parked = parked
+		})
 	}
+}
+
+func (r *lifetimeRig) parkUntilServerEnds(t *testing.T, publish *parkOnce, conn *pgconn.PgConn, parked *parkedTaskProgressPublish, keep func(*parkedTaskProgressPublish)) {
+	r.mu.Lock()
+	parked.index = len(r.records)
+	keep(parked)
+	r.mu.Unlock()
+	publish.park(parked.pid)
+	readCtx, cancel := context.WithTimeout(t.Context(), testwait.UntilGiveUp(t))
+	defer cancel()
+	var ended error
+	for ended == nil {
+		message, err := conn.ReceiveMessage(readCtx)
+		if response, ok := message.(*pgproto3.ErrorResponse); ok {
+			ended = pgconn.ErrorResponseToPgError(response)
+		} else if err != nil {
+			ended = err
+		}
+	}
+	r.mu.Lock()
+	parked.ended = ended
+	r.mu.Unlock()
 }
 
 func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
@@ -436,10 +442,14 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 		index int
 		pid   uint32
 	}
-	idleEnded, idleEndedPids := map[parkedAt]bool{}, map[int64]bool{}
+	type startedAt struct {
+		pid    int64
+		micros int64
+	}
+	idleEnded, idleEndedStarts := map[parkedAt]bool{}, map[startedAt]bool{}
 	for _, publish := range r.idleEnded {
 		idleEnded[parkedAt{publish.index, publish.pid}] = true
-		idleEndedPids[int64(publish.pid)] = true
+		idleEndedStarts[startedAt{int64(publish.pid), publish.started.UnixMicro()}] = true
 	}
 	r.sampled = sampled
 	r.mu.Unlock()
@@ -467,7 +477,7 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 		if parked != nil && transaction.pid == int64(parked.pid) && transaction.xactStart.Equal(parked.started) && !transaction.ended.IsZero() {
 			continue
 		}
-		if idleEndedPids[transaction.pid] && transaction.endedWithSession {
+		if idleEndedStarts[startedAt{transaction.pid, transaction.xactStart.UnixMicro()}] && !transaction.ended.IsZero() {
 			continue
 		}
 		sampledCount++
@@ -488,11 +498,10 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 }
 
 type workerTransaction struct {
-	pid              int64
-	xactStart        time.Time
-	ended            time.Time
-	endedWithSession bool
-	waits            map[string]bool
+	pid       int64
+	xactStart time.Time
+	ended     time.Time
+	waits     map[string]bool
 }
 
 func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() []*workerTransaction) {
@@ -507,7 +516,7 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 		select clock_timestamp(), a.pid, a.xact_start, coalesce(a.wait_event_type, ''), coalesce(a.wait_event, '')
 		from (select 1) as one
 		left join pg_stat_activity a
-		  on a.datname = current_database() and a.application_name = $1`
+		  on a.datname = current_database() and a.application_name = $1 and a.xact_start is not null`
 	type key struct {
 		pid   int64
 		start time.Time
@@ -521,7 +530,6 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 	go func() {
 		defer close(done)
 		open := map[key]*workerTransaction{}
-		last := map[int64]*workerTransaction{}
 		ticker := time.NewTicker(time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -534,7 +542,6 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 			}
 			var at time.Time
 			now := map[key]bool{}
-			present := map[int64]bool{}
 			for rows.Next() {
 				var pid *int64
 				var start *time.Time
@@ -546,11 +553,7 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 					}
 					return
 				}
-				if pid == nil {
-					continue
-				}
-				present[*pid] = true
-				if start == nil {
+				if pid == nil || start == nil {
 					continue
 				}
 				k := key{pid: *pid, start: *start}
@@ -561,7 +564,6 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 					open[k] = transaction
 					seen = append(seen, transaction)
 				}
-				last[*pid] = transaction
 				if waitType != "" {
 					transaction.waits[waitType+"/"+waitEvent] = true
 				}
@@ -577,12 +579,6 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 				if !now[k] {
 					transaction.ended = at
 					delete(open, k)
-				}
-			}
-			for pid, transaction := range last {
-				if !present[pid] {
-					transaction.endedWithSession = true
-					delete(last, pid)
 				}
 			}
 			samples.Add(1)
