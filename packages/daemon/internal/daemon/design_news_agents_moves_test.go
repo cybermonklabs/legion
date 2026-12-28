@@ -51,8 +51,8 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 				token := agentClaimToken(r.t, reconcileRoot, step.agent)
 				tokens[step.agent] = token
 				if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-					serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-					values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+					serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+					values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1)`,
 					string(token), reconcileRoot, string(step.role), "ses-"+string(step.agent)); err != nil {
 					return err
 				}
@@ -371,7 +371,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 		role := map[claim.Agent]claim.Role{"p": "checker", "q": "critic"}[agent]
 		machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: role, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
-			GivenEntry: 1}, "")
+			GivenEntry: 1})
 		if err != nil {
 			t.Fatalf("create the claim of %s: %v", agent, err)
 		}
@@ -415,7 +415,7 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	r.enter(reconcileChild, reviewer, "ses-reviewer", "")
 	r.enter(reconcileChild, accepting, "", reviewer)
 	r.record(reconcilePair, "")
-	token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)
@@ -424,7 +424,7 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	if got := startsTo(starts); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
 		t.Fatalf("the news-only starts = %v, want the root architect's one", got)
 	}
-	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
+	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the root architect's news-only start: %v", err)
 	}

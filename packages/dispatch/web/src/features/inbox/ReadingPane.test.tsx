@@ -51,6 +51,7 @@ import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import {
   installInboxApiMocks,
+  installInboxIssueAskReads,
   issueAsk,
   mockAskReads,
   mockCommentThreadReads,
@@ -66,6 +67,7 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
+installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;

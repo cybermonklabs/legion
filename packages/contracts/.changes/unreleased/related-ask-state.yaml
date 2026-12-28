@@ -1,3 +1,0 @@
-kind: Changed
-body: |-
-  A related-item suggestion's `ask` field carries the ask state. Read the original ask for its answer.

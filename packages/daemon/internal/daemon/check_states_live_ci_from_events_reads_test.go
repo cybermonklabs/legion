@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cievidence"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -31,30 +32,38 @@ type statesLostRun struct {
 
 func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done statesRun) statesLostRun {
 	r.t.Helper()
+	copies := statesCopyIntake
+	r.ciApplied("pause-ci-intake", copies)
 	ctx, cancel := context.WithTimeout(r.t.Context(), statesWait)
 	defer cancel()
 	js, err := jetstream.New(r.bus.conn)
 	if err != nil {
 		r.fail("pause-ci-intake", "open JetStream: %v", err)
 	}
-	if _, err := js.PauseConsumer(ctx, statesNotificationStream, statesCIDurable, time.Now().Add(statesWait)); err != nil {
-		r.fail("pause-ci-intake", "pause %s: %v", statesCIDurable, err)
+	if _, err := js.PauseConsumer(ctx, copies.stream, copies.durable, time.Now().Add(statesWait)); err != nil {
+		r.fail("pause-ci-intake", "pause %s on %s: %v", copies.durable, copies.stream, err)
 	}
 	defer func() {
 		resume, cancel := context.WithTimeout(context.WithoutCancel(r.t.Context()), statesWait)
 		defer cancel()
-		if _, err := js.ResumeConsumer(resume, statesNotificationStream, statesCIDurable); err != nil {
-			r.fail("resume-ci-intake", "resume %s: %v", statesCIDurable, err)
+		if _, err := js.ResumeConsumer(resume, copies.stream, copies.durable); err != nil {
+			r.fail("resume-ci-intake", "resume %s on %s: %v", copies.durable, copies.stream, err)
 		}
 	}()
 
 	lost := statesLostRun{delivery: fmt.Sprintf("check-states-lost-run-%d", done.id), from: time.Now()}
 	r.listener.postAs("check_run", lost.delivery, checkRunHook("completed", pull, head, done))
-	receiptSubject := "notifications.github." + strings.ReplaceAll(liveRepo, "/", ".") + ".ci.receipt"
-	receipt, err := r.bus.js.GetLastMsg(statesNotificationStream, receiptSubject, nats.Context(ctx))
+	tail := strings.ReplaceAll(liveRepo, "/", ".") + ".check_run.completed"
+	receiptSubject, rawSubject := cievidence.ReceiptsSubjectPrefix+tail, cievidence.CopiesSubjectPrefix+tail
+	receipt, err := r.bus.js.GetLastMsg(cievidence.ReceiptsStream, receiptSubject, nats.Context(ctx))
 	if err != nil {
-		r.fail("lost-copy-receipt", "read the listener's receipt for %s: %v", lost.delivery, err)
+		r.fail("lost-copy-receipt", "read the listener's receipt for %s on %s: %v", lost.delivery, receiptSubject, err)
 	}
+	stream, err := r.bus.js.StreamInfo(copies.stream, nats.Context(ctx))
+	if err != nil {
+		r.fail("lost-copy-raw", "read %s: %v", copies.stream, err)
+	}
+	lost.epoch = stream.Created.UnixMicro()
 	var envelope struct {
 		Source        string `json:"source"`
 		SourceEventID string `json:"source_event_id"`
@@ -64,40 +73,58 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 		HeadSHA     string `json:"head_sha"`
 		Kind        string `json:"kind"`
 		ObjectID    int64  `json:"object_id"`
+		RawStream   string `json:"raw_stream"`
 		RawSequence uint64 `json:"raw_sequence"`
+		RawEpoch    int64  `json:"raw_epoch"`
 	}
 	if json.Unmarshal(receipt.Data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &proof) != nil ||
 		envelope.Source != "envoy" || envelope.SourceEventID != lost.delivery || proof.HeadSHA != head ||
-		proof.Kind != "check_run" || proof.ObjectID != done.id || proof.RawSequence == 0 || proof.RawSequence >= receipt.Sequence {
-		r.fail("lost-copy-receipt", "receipt #%d does not name %s, check run %d at %.12s: %+v", receipt.Sequence, lost.delivery, done.id, head, proof)
+		proof.Kind != "check_run" || proof.ObjectID != done.id || proof.RawStream != copies.stream ||
+		proof.RawSequence == 0 || proof.RawEpoch != lost.epoch {
+		r.fail("lost-copy-receipt", "receipt #%d does not name %s, check run %d at %.12s, copied to %s of epoch %d: %+v",
+			receipt.Sequence, lost.delivery, done.id, head, copies.stream, lost.epoch, proof)
 	}
 	lost.raw, lost.receipt = proof.RawSequence, receipt.Sequence
-	raw, err := r.bus.js.GetMsg(statesNotificationStream, lost.raw, nats.Context(ctx))
-	rawSubject := strings.TrimSuffix(receiptSubject, "receipt") + "check_run.completed"
+	raw, err := r.bus.js.GetMsg(copies.stream, lost.raw, nats.Context(ctx))
 	if err != nil || raw.Subject != rawSubject || !bytes.Contains(raw.Data, []byte(lost.delivery)) {
 		r.fail("lost-copy-raw", "receipt #%d points to %s raw #%d: found %v, error %v", lost.receipt, rawSubject, lost.raw, raw != nil, err)
 	}
-	info, err := r.bus.js.ConsumerInfo(statesNotificationStream, statesCIDurable, nats.Context(ctx))
-	if err != nil || info.Delivered.Stream >= lost.raw {
-		r.fail("pause-ci-intake", "%s could already have received the raw copy #%d: %+v, %v", statesCIDurable, lost.raw, info, err)
+	info, err := r.bus.js.ConsumerInfo(copies.stream, copies.durable, nats.Context(ctx))
+	if err != nil || info.Delivered.Stream >= lost.raw || info.NumAckPending != 0 || info.NumPending != 1 {
+		r.fail("pause-ci-intake", "%s on %s must hold raw #%d alone unread, so the purge loses nothing else: %+v, %v",
+			copies.durable, copies.stream, lost.raw, info, err)
 	}
-	stream, err := r.bus.js.StreamInfo(statesNotificationStream, nats.Context(ctx))
-	if err != nil || stream.State.FirstSeq >= lost.raw {
-		r.fail("lost-copy-raw", "raw #%d is not an interior copy in %s: %v", lost.raw, statesNotificationStream, err)
+	copyStream, err := js.Stream(ctx, copies.stream)
+	if err != nil {
+		r.fail("lost-copy-raw", "open %s: %v", copies.stream, err)
 	}
-	lost.epoch = stream.Created.UnixMicro()
-	if err := r.bus.js.DeleteMsg(statesNotificationStream, lost.raw, nats.Context(ctx)); err != nil {
-		r.fail("lost-copy-raw", "remove raw #%d: %v", lost.raw, err)
-	}
-	if _, err := r.bus.js.GetMsg(statesNotificationStream, lost.raw, nats.Context(ctx)); !errors.Is(err, nats.ErrMsgNotFound) {
+	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw)
+	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw+1)
+	if _, err := r.bus.js.GetMsg(copies.stream, lost.raw, nats.Context(ctx)); !errors.Is(err, nats.ErrMsgNotFound) {
 		r.fail("lost-copy-raw", "raw #%d did not read back as missing: %v", lost.raw, err)
 	}
-	kept, err := r.bus.js.GetMsg(statesNotificationStream, lost.receipt, nats.Context(ctx))
+	kept, err := r.bus.js.GetMsg(cievidence.ReceiptsStream, lost.receipt, nats.Context(ctx))
 	if err != nil || kept.Subject != receiptSubject || !bytes.Equal(kept.Data, receipt.Data) {
-		r.fail("lost-copy-receipt", "receipt #%d did not survive removal of copy #%d: %v", lost.receipt, lost.raw, err)
+		r.fail("lost-copy-receipt", "receipt #%d did not survive the loss of copy #%d: %v", lost.receipt, lost.raw, err)
 	}
-	r.note("with %s paused, removed check_run %d copy #%d at %.12s; receipt #%d survived (epoch %d)", statesCIDurable, done.id, lost.raw, head, lost.receipt, lost.epoch)
+	r.note("with %s paused, purged the acknowledged copies before #%d from %s, then check_run %d's copy #%d at %.12s alone; receipt #%d on %s survived (copy epoch %d)",
+		copies.durable, lost.raw, copies.stream, done.id, lost.raw, head, lost.receipt, cievidence.ReceiptsStream, lost.epoch)
 	return lost
+}
+
+func (r *statesProof) purgeCopiesBefore(ctx context.Context, copies jetstream.Stream, epoch int64, before uint64) {
+	r.t.Helper()
+	if err := copies.Purge(ctx, jetstream.WithPurgeSequence(before)); err != nil {
+		r.fail("lost-copy-raw", "purge %s before #%d: %v", cievidence.CopiesStream, before, err)
+	}
+	info, err := copies.Info(ctx)
+	if err != nil {
+		r.fail("lost-copy-raw", "read %s after its purge before #%d: %v", cievidence.CopiesStream, before, err)
+	}
+	if info.Created.UnixMicro() != epoch || info.State.FirstSeq != before {
+		r.fail("lost-copy-raw", "%s after its purge before #%d has epoch %d and first sequence %d, want %d and %d",
+			cievidence.CopiesStream, before, info.Created.UnixMicro(), info.State.FirstSeq, epoch, before)
+	}
 }
 
 func (r *statesProof) awaitReceiptRepair(head string, done statesRun, lost statesLostRun, assertion string) statesLoggedRequest {
@@ -111,8 +138,8 @@ func (r *statesProof) awaitReceiptRepair(head string, done statesRun, lost state
 		err := r.dispatchDB.QueryRow(ctx, `
 			select claimed_through, answered_through from ci_receipt_debts
 			where repo = $1 and head_sha = $2 and kind = 'check_run' and object_id = $3
-			and stream_epoch = $4 and delivery_guid = $5 and raw_seq = $6 and receipt_seq = $7`,
-			liveRepo, head, done.id, lost.epoch, lost.delivery, int64(lost.raw), int64(lost.receipt)).Scan(&claimed, &answered)
+			and stream_epoch = $4 and delivery_guid = $5 and raw_seq = $6 and receipt_seq = $7 and raw_stream = $8`,
+			liveRepo, head, done.id, lost.epoch, lost.delivery, int64(lost.raw), int64(lost.receipt), cievidence.CopiesStream).Scan(&claimed, &answered)
 		if err == nil && claimed >= int64(lost.raw) && answered >= int64(lost.raw) {
 			break
 		}
@@ -177,21 +204,31 @@ type statesCILane struct {
 func watchCILane(r *statesProof) *statesCILane {
 	r.t.Helper()
 	lane := &statesCILane{}
-	subscription, err := r.bus.conn.Subscribe("notifications.github.*.*.ci.>", lane.take)
-	if err != nil {
-		r.t.Fatalf("subscribe to GitHub's lane's CI kind: %v", err)
+	for _, subjects := range []string{cievidence.CopiesSubjects, cievidence.ReceiptsSubjects, "notifications.github.*.*.ci.>"} {
+		subscription, err := r.bus.conn.Subscribe(subjects, lane.take)
+		if err != nil {
+			r.t.Fatalf("subscribe to %s: %v", subjects, err)
+		}
+		r.t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
-	r.t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	if err := r.bus.conn.Flush(); err != nil {
-		r.t.Fatalf("flush the CI lane's subscription: %v", err)
+		r.t.Fatalf("flush the CI lane's subscriptions: %v", err)
 	}
 	return lane
 }
 
 func (l *statesCILane) take(message *nats.Msg) {
 	copied := statesCICopy{at: time.Now(), subject: message.Subject, data: slices.Clone(message.Data)}
-	if tokens := strings.Split(message.Subject, "."); len(tokens) > 5 && tokens[4] == "ci" {
+	tokens := strings.Split(message.Subject, ".")
+	switch {
+	case strings.HasPrefix(message.Subject, cievidence.CopiesSubjectPrefix) && len(tokens) > 5:
 		copied.kind = tokens[5]
+	case strings.HasPrefix(message.Subject, cievidence.ReceiptsSubjectPrefix):
+		copied.kind = "receipt"
+	case len(tokens) == 6 && tokens[5] == "repair":
+		copied.kind = "repair"
+	default:
+		copied.kind = "reference"
 	}
 	if copied.kind == "repair" {
 		var envelope struct {
@@ -223,6 +260,18 @@ func (l *statesCILane) of(kind, head string, from time.Time) []statesCICopy {
 	return out
 }
 
+func (l *statesCILane) naming(head string, from time.Time) []statesCICopy {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []statesCICopy
+	for _, copied := range l.copies {
+		if !copied.at.Before(from) && bytes.Contains(copied.data, []byte(head)) {
+			out = append(out, copied)
+		}
+	}
+	return out
+}
+
 func copyLines(copies []statesCICopy) string {
 	if len(copies) == 0 {
 		return "none"
@@ -240,11 +289,11 @@ func (g *ciEventsRows) requireCopies(head string, from time.Time, assertion stri
 	for _, kind := range kinds {
 		copies := g.lane.of(kind, head, from)
 		if len(copies) == 0 {
-			g.fail(assertion, "GitHub's lane carried no %s copy naming %.12s since %s", kind, head, from.UTC().Format("15:04:05.000"))
+			g.fail(assertion, "%s carried no %s copy naming %.12s since %s", cievidence.CopiesStream, kind, head, from.UTC().Format("15:04:05.000"))
 		}
 		seen = append(seen, copyLines(copies))
 	}
-	g.note("read back: GitHub's lane carried, naming %.12s: %s", head, strings.Join(seen, "; "))
+	g.note("read back: %s carried, naming %.12s: %s", cievidence.CopiesStream, head, strings.Join(seen, "; "))
 }
 
 type ciEventsCI struct {

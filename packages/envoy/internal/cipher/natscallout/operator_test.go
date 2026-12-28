@@ -154,7 +154,7 @@ func (l *decisionLog) after(t *testing.T, name string, n int) decided {
 
 func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPhase) {
 	t.Helper()
-	require.Equal(t, natsgrant.Operator(phase), d.Grant, "the operator was not answered with %s's grant", phase)
+	require.Equal(t, noTagOperatorGrant(t, phase), d.Grant, "the operator was not answered with %s's grant", phase)
 	require.False(t, d.Expires.After(d.done.Add(10*time.Minute)),
 		"the operator's user expires %s after its decision, past 10 minutes", d.Expires.Sub(d.done))
 }
@@ -364,11 +364,7 @@ func (o *operatorConn) reconnect(t *testing.T) {
 	t.Helper()
 	drain(o.reconnected)
 	require.NoError(t, o.ForceReconnect())
-	select {
-	case <-o.reconnected:
-	case <-time.After(15 * time.Second):
-		t.Fatal("the forced reconnect never reconnected")
-	}
+	testwait.Receive(t, "the forced reconnect to reconnect", o.reconnected)
 	drain(o.disconnected)
 }
 
