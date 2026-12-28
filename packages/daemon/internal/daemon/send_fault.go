@@ -53,7 +53,7 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 			return r.records.DropSendFaults(ctx, tx, r.dispatchProject)
 		}); err != nil {
 			if ctx.Err() == nil {
-				r.log.Error("outbox sweep could not drop what role messages waited for in the time with role_service; the next sweep tries again", "error", err)
+				r.log.Error("outbox sweep could not drop what role messages waited for in the time with the role service; the next sweep tries again", "error", err)
 			}
 			return
 		}

@@ -9,7 +9,8 @@
 -- higher.
 --
 -- An epoch is a time. A clock that ran ahead once can leave a row above the epochs of the role's
--- true holders, and an operator can delete that row: docs/rollbacks/20261228152818_role_epochs.md.
+-- true holders. An operator can delete that row while the daemon runs: the next answer that names an
+-- epoch for the role writes it again.
 --
 -- It carries no way back: a release before this one neither reads nor writes the table, and an
 -- epoch it leaves behind is at most too low, which refuses nothing that this release allows.
