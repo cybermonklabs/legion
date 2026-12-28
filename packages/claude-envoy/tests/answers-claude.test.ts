@@ -19,6 +19,7 @@ import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
 import { printToExit } from "./claude-print"
 import { runStops } from "./cleanup-sequence"
+import { collected } from "./collected"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { buildPlugin } from "./plugin-build"
 import {
@@ -40,7 +41,6 @@ import {
   referenceRoutes,
 } from "./real-answers-harness"
 import { recordedTakes } from "./recorded-takes"
-import { collected } from "./row-deadline"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]

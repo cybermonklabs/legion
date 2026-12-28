@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
+import { rejectAtDeadline } from "@legion/test-fixtures/fake-clock"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -133,7 +134,7 @@ test("reasserts a role claimed after channel startup on the next heartbeat", asy
     await session.rememberRole("reviewer")
     jest.advanceTimersByTime(25)
     jest.useRealTimers()
-    await reasserted.promise
+    await rejectAtDeadline("the heartbeat claiming the role again", reasserted)
     expect(setRoles).toEqual([
       { sessionID: "ses_current", role: "reviewer", soft: true, clientInstanceID: INSTANCE },
     ])

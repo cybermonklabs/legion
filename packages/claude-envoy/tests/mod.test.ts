@@ -10,10 +10,10 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn as loopTurn } from "@legion/test-fixtures/fake-clock"
+import { turn as loopTurn, rejectAtDeadline } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type {
   CommandRunInput,
   CommandRunResult,
@@ -472,14 +472,6 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   }
 }
 
-async function until(what: string, holds: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    if (holds()) return
-    await Bun.sleep(5)
-  }
-  throw new Error(`timed out waiting for ${what}`)
-}
-
 function promptLike(prompt: string | undefined): string {
   const text = prompt ?? ""
   const fence = /the mark \[([0-9a-z]+)\]/.exec(text)?.[1]
@@ -540,7 +532,7 @@ beforeAll(async () => {
   }
   const start = hooks.get("session.start") as SessionStartHook
   await start(engine, { cwd: directory, isInteractive: true }, async (e) => ({ cwd: e.cwd }))
-  await waitUntil("the mod's first poll of the link", () => server.connected())
+  await until("the mod's first poll of the link", () => server.connected())
 })
 
 afterAll(async () => {
@@ -1002,7 +994,9 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
         cancellation.abort(new Error("user-cancel"))
         if (boundary.eventFailure !== undefined) failure.abort(new Error("event socket closed"))
         boundary.releaseEvent.resolve()
-        expect(await boundary.eventSettled.promise).toBe(cause === "turn-context cancellation")
+        expect(await rejectAtDeadline("the held event request's end", boundary.eventSettled)).toBe(
+          cause === "turn-context cancellation",
+        )
         const uuid = `${turnId}-after-cancel`
         await appendResponse(uuid)
         const stored = appends.length
@@ -1095,10 +1089,10 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
       { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
       async (e) => ({ text: e.answer }),
     )
-    await waitUntil("the withdrawal note's append", () => holdNextAppend === undefined)
+    await until("the withdrawal note's append", () => holdNextAppend === undefined)
     heldCallResult = taken
     const cancel = server.request("session.withdraw-cancel", { token: turnId })
-    await waitUntil("the mod's take of the cancel", () => taken.id !== undefined)
+    await until("the mod's take of the cancel", () => taken.id !== undefined)
     note.resolve()
     const stop = { token: turnId, withdrawn: [MESSAGE] }
     expect(await cancel).toEqual({ cancelled: false, stop })
@@ -1621,15 +1615,12 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
       if (failure === "lost admission reply") {
         await settled("the lost admission's reply at the held boundary", held.reached.promise)
       }
-      await waitUntil(
-        "the unanswered admission's failed delivery",
-        () => delivery.posts.length === 1,
-      )
+      await until("the unanswered admission's failed delivery", () => delivery.posts.length === 1)
       expect(delivery.posts[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
       expect(delivery.posts[0]?.followUp).not.toBe(true)
       expect(delivery.calls.some(({ call }) => call === "composer.run")).toBe(false)
       expect(executed).toBe(0)
-      await waitUntil("the expired composer restoring the draft", () => draft === saved)
+      await until("the expired composer restoring the draft", () => draft === saved)
       expect((await server.request("session.state", undefined)).idle).toBe(true)
       const prepared = delivery.calls.find(({ call }) => call === "composer.prepare")?.args
       if (typeof prepared !== "object" || prepared === null || !("token" in prepared)) {
@@ -1736,7 +1727,7 @@ test.each(["ordinary", "recovered"] as const)(
       expect(delivery.session.runsCommandRow("native-late-echo")).toBe(true)
       expect(delivery.posts).toEqual([])
       held.release.resolve()
-      await waitUntil("the real event-owned stdout reply", () => delivery.posts.length === 1)
+      await until("the real event-owned stdout reply", () => delivery.posts.length === 1)
       expect(delivery.posts[0]?.body).toBe("real late stdout")
     } finally {
       nativeOutput.resolve({})
@@ -1778,7 +1769,7 @@ test.each(["newer input", "refused restoration"] as const)(
         })
         if (failure === "newer input") draft = newer
       })
-      await waitUntil("the refused admission's delivery error", () => delivery.posts.length === 1)
+      await until("the refused admission's delivery error", () => delivery.posts.length === 1)
       expect(delivery.posts[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
       expect(delivery.calls.some(({ call }) => call === "composer.run")).toBe(false)
       expect(executed).toBe(false)

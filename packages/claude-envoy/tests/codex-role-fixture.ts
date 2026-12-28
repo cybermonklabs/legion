@@ -42,8 +42,8 @@ import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markVersionedUpdateAnswered, readUpdateAnsweredMark } from "../src/update-answered-marker"
 import { FakeNats, sessionOptions } from "./channel-session-harness"
+import { collected } from "./collected"
 import { recordedTakes } from "./recorded-takes"
-import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 export const entry = resolve(import.meta.dir, "../src/legion/codex-role-server.ts")

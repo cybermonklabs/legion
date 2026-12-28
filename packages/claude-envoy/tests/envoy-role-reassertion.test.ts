@@ -3,7 +3,7 @@ import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
-import { turn } from "@legion/test-fixtures/fake-clock"
+import { rejectAtDeadline, turn } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
@@ -125,7 +125,7 @@ test("reasserts a restored role after a successful registration heartbeat loses 
   })
 
   try {
-    await reasserted.promise
+    await rejectAtDeadline("the heartbeat claiming the role again", reasserted)
     expect(setRoles).toEqual([
       {
         sessionID: "ses_current",

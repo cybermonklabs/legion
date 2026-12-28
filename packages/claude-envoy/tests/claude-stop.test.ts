@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import { rejectAtDeadline, settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
@@ -750,6 +750,7 @@ function terminalStop(
     logs,
     armed: armed.promise,
     keyed: keyed.promise,
+    keyedInStep: () => rejectAtDeadline("the guarded Esc reaching submission", keyed),
     arms,
     reportState(snapshot: Extract<ModStopEvent, { kind: "state" }>["state"]) {
       for (const report of watchers) report({ kind: "state", state: snapshot })
@@ -879,7 +880,7 @@ test("a tmux stop whose turn ends naturally or whose key fails restores its mark
   })
   const terminal = terminalStop({ mark })
   const stop = terminal.stop.stopTurn(TURN)
-  await terminal.keyed
+  await terminal.keyedInStep()
   terminal.complete({ stopReason: "answer" })
   expect(await stop).toEqual({ outcome: "nothing" })
   const failed = terminalStop({
@@ -907,7 +908,7 @@ test("a tmux stop without a completion answers cannot_stop within three seconds 
   try {
     const terminal = terminalStop()
     const stop = terminal.stop.stopTurn(TURN)
-    await terminal.keyed
+    await terminal.keyedInStep()
     jest.advanceTimersByTime(3_000)
     expect(await stop).toMatchObject({
       outcome: "cannot_stop",
@@ -991,7 +992,7 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
       },
     })
     const lateStop = late.stop.stopTurn(TURN)
-    await late.keyed
+    await late.keyedInStep()
     jest.advanceTimersByTime(3_000)
     await settledInRealTime("the late cancel", cancelled.promise)
     expect(await lateStop).toEqual({ outcome: "cannot_stop", reason })

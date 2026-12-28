@@ -20,7 +20,12 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import {
+  rejectAtDeadline,
+  settledInRealTime,
+  turn,
+  turnsUntil,
+} from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
@@ -836,20 +841,28 @@ test("a command a person typed at the terminal is not the answer to one still wa
     commandEchoMs: 100,
     commandOutputMs: 100,
   })
+  jest.useFakeTimers()
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    await waitFor(async () => mod.madeOf("command.run").length === 1, "the command to run")
+    await turnsUntil("the command to run", () => mod.madeOf("command.run").length === 1)
 
     session.observe(commandEcho("config", ""))
     session.observe(commandOutput("Config dialog dismissed"))
     await settled()
     expect(session.replies).toEqual([])
 
+    const armed = jest.getTimerCount()
     dialog.resolve({})
-    await waitFor(async () => session.replies.length === 1, "the command's reply")
+    await turnsUntil("the wait for the command's echo", () => jest.getTimerCount() > armed)
+    jest.advanceTimersByTime(99)
+    await turn()
+    expect(session.replies).toEqual([])
+    jest.advanceTimersByTime(1)
+    await turnsUntil("the command's reply", () => session.replies.length === 1)
 
     expect(session.replies.map((posted) => posted.body)).toEqual([commandPrintedNothing("/cost")])
   } finally {
+    jest.useRealTimers()
     await session.close()
   }
 })
@@ -867,15 +880,21 @@ test("a command that has not ended in time is answered that it is waiting, and i
     accept: () => accepted("/clear"),
     commandWaitingMs: 10,
   })
+  jest.useFakeTimers()
   try {
     await session.router.route(frame(personSends("/clear")))
-    await waitFor(async () => session.replies.length === 1, "the waiting reply")
+    await turnsUntil("the command to run", () => mod.madeOf("command.run").length === 1)
+    jest.advanceTimersByTime(9)
+    await turn()
+    expect(session.replies).toEqual([])
+    jest.advanceTimersByTime(1)
+    await turnsUntil("the waiting reply", () => session.replies.length === 1)
 
     expect(session.replies[0]?.body).toContain("/clear is still running")
     expect(session.replies[0]).not.toHaveProperty("command_outcome")
 
     held.resolve()
-    await waitFor(async () => session.replies.length === 2, "the command's output")
+    await turnsUntil("the command's output", () => session.replies.length === 2)
     expect(session.replies.map((posted) => posted.body)).toEqual([
       expect.stringContaining("/clear is still running"),
       "done at the terminal",
@@ -884,6 +903,7 @@ test("a command that has not ended in time is answered that it is waiting, and i
     expect(session.replies[1]?.command_outcome).toBe("ran")
   } finally {
     held.resolve()
+    jest.useRealTimers()
     await session.close()
   }
 })
@@ -1602,7 +1622,7 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     void delivery.then(() => {
       answered = true
     })
-    await entered.promise
+    await rejectAtDeadline("the guarded Enter being written", entered)
     const recovery = mod.madeOf("composer.prepare")[0]?.recovery
     expect(recovery).toMatchObject({ kind: "prompt", text, messageId: MESSAGE })
     expect(recovery?.kind === "prompt" && recovery.marker.startsWith(RECOVERY_MARKER_PREFIX)).toBe(
@@ -1971,7 +1991,7 @@ test("a failed guarded Enter cancels its collector before composer cleanup answe
     const printed = session.runCommand("cost", "", "/cost")
     const rejected = printed.catch((error: unknown) => error)
     try {
-      await cleaning.promise
+      await rejectAtDeadline("the composer's clean-up after the failed Enter", cleaning)
       session.observe(commandEcho("config", ""))
       session.observe(commandOutput("Config dialog dismissed"))
       expect(session.runsCommandRow("row-echo-config")).toBe(false)

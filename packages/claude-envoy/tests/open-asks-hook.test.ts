@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -26,9 +26,9 @@ import {
   OPEN_ASKS_TIMEOUT_VARIABLE,
 } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
+import { collected } from "./collected"
 import { hostKillsWaitingHook, readerDone } from "./device-login-hooks"
 import type { Census, TimedWait } from "./hook-timed-waits"
-import { collected, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 import { unresolvedNames } from "./unresolved-names"
 
@@ -38,8 +38,6 @@ function shellQuote(value: string): string {
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "session-hook.ts")
 const DISPATCH_TOKEN = fixtureSecret("dsp")
-
-beforeEach(rowStarted)
 
 const hangingJjPidDirectories: string[] = []
 

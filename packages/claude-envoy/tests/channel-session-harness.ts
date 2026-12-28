@@ -5,6 +5,7 @@ import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { EnvoyClient, SubscribeResult } from "@legion/envoy-client/transport"
+import { rejectAtDeadline } from "@legion/test-fixtures/fake-clock"
 import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
@@ -127,10 +128,7 @@ export class FakeNats implements ChannelConnection {
     if (ended !== undefined) return Promise.resolve(ended)
     const waiter = Promise.withResolvers<string>()
     this.settledWaiters.push({ subject, resolve: waiter.resolve })
-    waitSettled(`the relay frame on ${subject} to end in done or nak`, waiter.promise).catch(
-      waiter.reject,
-    )
-    return waiter.promise
+    return rejectAtDeadline(`the relay frame on ${subject} to end in done or nak`, waiter)
   }
 
   failSubscription(subject: string, error: Error): void {

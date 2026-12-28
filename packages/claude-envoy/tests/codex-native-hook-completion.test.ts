@@ -11,7 +11,7 @@ import { codexInboxDirectory, inboxContext, putInbox, takenBy } from "../src/cod
 import { readCodexPhaseNews } from "../src/legion/codex-phase-news"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { readTakenMessages } from "../src/taken-messages"
-import { collected } from "./row-deadline"
+import { collected } from "./collected"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const nativeBinary = process.env["LEGION_TEST_CODEX"]

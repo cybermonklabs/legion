@@ -1,5 +1,5 @@
 import { settled } from "@legion/test-fixtures/wait"
-import { collected } from "./row-deadline"
+import { collected } from "./collected"
 
 export async function printToExit(
   claude: readonly string[],

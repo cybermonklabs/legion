@@ -1,11 +1,12 @@
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { randomBytes } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { collected, exitBeforeTheGuard, ROW_GUARD_MS, rowStarted } from "./row-deadline"
+import { collected } from "./collected"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 import { unresolvedNames } from "./unresolved-names"
 
@@ -16,9 +17,6 @@ afterEach(() => {
 const tempDir = temporaryDirectories("envoy-send-url")
 const preloadDir = temporaryDirectories("envoy-send-url-preload", { root: bunModuleRoot() })
 const command = path.join(import.meta.dir, "..", "bin", "envoy-send.ts")
-
-beforeEach(rowStarted)
-setDefaultTimeout(ROW_GUARD_MS)
 
 async function send(
   url: string,
@@ -44,12 +42,12 @@ async function send(
   })
   const stdout = collected(child.stdout)
   const stderr = collected(child.stderr)
-  const exitCode = await exitBeforeTheGuard(
-    child,
-    "envoy-send",
+  const exitCode = await settledInRealTime(
+    "envoy-send's exit",
+    child.exited,
     () =>
       `it wrote ${JSON.stringify(stdout.text())} to stdout, ${JSON.stringify(stderr.text())} to stderr`,
-  )
+  ).finally(() => child.kill("SIGKILL"))
   const ended = child.signalCode === null ? `exit ${exitCode}` : `signal ${child.signalCode}`
   return { ended, exitCode, stderr: await stderr.ended, stdout: await stdout.ended }
 }

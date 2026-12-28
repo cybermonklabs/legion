@@ -23,7 +23,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
-import { collected } from "./row-deadline"
+import { collected } from "./collected"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")

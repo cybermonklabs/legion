@@ -5,7 +5,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { bootToken, codexRoleFixture, entry, registration, threadId } from "./codex-role-fixture"
-import { collected } from "./row-deadline"
+import { collected } from "./collected"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 export function codexOutcomeFixture() {

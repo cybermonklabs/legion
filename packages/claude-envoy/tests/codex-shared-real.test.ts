@@ -297,7 +297,7 @@ async function modelResponse(request: Request, number: number): Promise<Response
   if (plan?.holdMs !== undefined) await Bun.sleep(plan.holdMs)
   const answer = modelAnswer(input, tools, number)
   if (plan?.waitForRegistration === true && thread !== null && answer["type"] === "function_call") {
-    await listenerRegistration(thread, at + bound, "the standalone tool turn")
+    await listenerRegistration(thread, "the standalone tool turn")
   }
   if (
     answer["type"] === "message" &&
@@ -432,7 +432,7 @@ interface RpcMessage {
 class ControlClient {
   private nextID = 0
   private readonly replies = new Map<number, RpcMessage>()
-  readonly notifications: (RpcMessage & { readonly receivedAt: number })[] = []
+  readonly notifications: RpcMessage[] = []
   private readonly socket: WebSocket
   private failure: Error | undefined
 
@@ -448,7 +448,7 @@ class ControlClient {
     this.socket.addEventListener("message", ({ data }) => {
       try {
         const packet = JSON.parse(String(data)) as RpcMessage
-        if (packet.id === undefined) this.notifications.push({ ...packet, receivedAt: Date.now() })
+        if (packet.id === undefined) this.notifications.push(packet)
         else this.replies.set(packet.id, packet)
       } catch (cause) {
         this.failure = new Error("Codex sent an invalid RPC reply", { cause })
@@ -1061,23 +1061,19 @@ async function turn(thread: Thread, prompt: string) {
   return { at, id: turn.id }
 }
 
-function completed(thread: Thread, turnID: string, deadline: number) {
-  return thread.control.notifications.some(({ method, params, receivedAt }) => {
+function completed(thread: Thread, turnID: string) {
+  return thread.control.notifications.some(({ method, params }) => {
     if (method !== "turn/completed") return false
     const data = params as { threadId: string; turn: { id: string; status: string } }
     if (data.threadId !== thread.id || data.turn.id !== turnID) return false
     expect(data.turn.status).toBe("completed")
-    return receivedAt <= deadline
+    return true
   })
 }
 
 async function idle(thread: Thread, prompt = marker("ready")) {
   const started = await turn(thread, prompt)
-  await until(
-    `turn ${started.id} to complete`,
-    started.at + bound,
-    (_what, deadline) => completed(thread, started.id, deadline) || undefined,
-  )
+  await untilFound(`turn ${started.id} to complete`, () => completed(thread, started.id))
   if (ephemeralThreads.has(thread.id))
     await roster(`ephemeral thread ${thread.id} to stay off both rosters after turn ${started.id}`)
   return started
@@ -1128,18 +1124,19 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
   return row
 }
 
-async function listenerRegistration(id: string, deadline: number, what: string) {
+async function listenerRegistration(id: string, what: string) {
   if (envoy === undefined) throw new Error("Envoy verification stack has not started")
   const url = `${envoy.envoyUrl}/v1/sessions`
-  return until(`listener registration of ${id} for ${what}`, deadline, async (what, deadline) =>
-    (await jsonRows(url, what, deadline)).find((row) => row.session_id === id),
+  const fact = `listener registration of ${id} for ${what}`
+  const deadline = Date.now() + timeLeft()
+  return untilFound(fact, async () =>
+    (await jsonRows(url, fact, deadline)).find((row) => row.session_id === id),
   )
 }
 
-async function delivery(id: string, label: string, registrationDeadline?: number) {
+async function delivery(id: string, label: string, awaitRegistration = false) {
   const message = marker(label)
-  if (registrationDeadline !== undefined)
-    await listenerRegistration(id, registrationDeadline, message)
+  if (awaitRegistration) await listenerRegistration(id, message)
   const at = await send(id, message)
   return carrying(id, message, at)
 }
@@ -1444,15 +1441,11 @@ scenario("delivered", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
     const ready = await idle(a)
-    const first = await delivery(a.id, "idle", ready.at + bound)
+    const first = await delivery(a.id, "idle", true)
     expect(first.turn).not.toBe(ready.id)
     const idleTurn = first.turn
     if (idleTurn === null) throw new Error("idle delivery had no turn ID")
-    await until(
-      `delivery turn ${idleTurn} to finish`,
-      Date.now() + bound,
-      (_what, deadline) => completed(a, idleTurn, deadline) || undefined,
-    )
+    await untilFound(`delivery turn ${idleTurn} to finish`, () => completed(a, idleTurn))
 
     const shell = marker("sleep")
     const started = toolStarted(home, shell, 3)
@@ -1461,11 +1454,7 @@ scenario("delivered", () =>
     const duringTool = await delivery(a.id, "running-tool")
     expect(duringTool.turn).toBe(running.id)
     expect(JSON.stringify(toolOutput(duringTool, shell))).toContain(`finished-${shell}`)
-    await until(
-      `tool turn ${running.id} to finish`,
-      Date.now() + bound,
-      (_what, deadline) => completed(a, running.id, deadline) || undefined,
-    )
+    await untilFound(`tool turn ${running.id} to finish`, () => completed(a, running.id))
 
     const hold = marker("no-tool")
     plans.set(hold, { holdMs: 8_000 })
@@ -1497,15 +1486,9 @@ scenario("isolated", () =>
       expect(owner?.pid).toBe(aServer.pid)
       expect(owner?.pid).not.toBe(bServer.pid)
     }
-    const ready = await Promise.all([idle(a), idle(b)])
+    await Promise.all([idle(a), idle(b)])
     await Promise.all(
-      [a, b].map((thread, index) =>
-        listenerRegistration(
-          thread.id,
-          (ready[index]?.at ?? Date.now()) + bound,
-          "the isolation checks",
-        ),
-      ),
+      [a, b].map((thread) => listenerRegistration(thread.id, "the isolation checks")),
     )
 
     const sent: { id: string; message: string }[] = []
@@ -1522,11 +1505,7 @@ scenario("isolated", () =>
         const turnID = idleRows[index]?.turn
         if (turnID === undefined || turnID === null)
           throw new Error(`no idle delivery turn for ${thread.id}`)
-        return until(
-          `${thread.id} to finish delivery`,
-          Date.now() + bound,
-          (_what, deadline) => completed(thread, turnID, deadline) || undefined,
-        )
+        return untilFound(`${thread.id} to finish delivery`, () => completed(thread, turnID))
       }),
     )
 
@@ -1545,11 +1524,7 @@ scenario("isolated", () =>
       [a, b].map((thread, index) => {
         const turnID = tools[index]
         if (turnID === undefined) throw new Error(`missing tool turn of ${thread.id}`)
-        return until(
-          `${thread.id} to finish its tool turn`,
-          Date.now() + bound,
-          (_what, deadline) => completed(thread, turnID, deadline) || undefined,
-        )
+        return untilFound(`${thread.id} to finish its tool turn`, () => completed(thread, turnID))
       }),
     )
 
@@ -1557,7 +1532,7 @@ scenario("isolated", () =>
     const outbound = marker("from-standby")
     plans.set(call, { tool: "envoy_send", args: { session_id: peer, message: outbound } })
     await idle(b, call)
-    const envelope = await until(`the peer to receive ${outbound}`, Date.now() + bound, () =>
+    const envelope = await untilFound(`the peer to receive ${outbound}`, () =>
       received.find((row) => row.message.includes(outbound)),
     )
     expect(envelope.source).toBe(b.id)
@@ -1714,17 +1689,14 @@ scenario("single-mcp", () =>
       `live plugin MCP children of shared app server ${appServer} at request ${received.number}`,
     ).toEqual([])
     await absent(b.id, await ended(home, b))
-    await until(
-      "the standby process to exit",
-      Date.now() + bound,
-      () =>
-        launches(true).every(({ pid }) => {
-          try {
-            return !processCommand(pid).includes("--codex-standby")
-          } catch {
-            return true
-          }
-        }) || undefined,
+    await untilFound("the standby process to exit", () =>
+      launches(true).every(({ pid }) => {
+        try {
+          return !processCommand(pid).includes("--codex-standby")
+        } catch {
+          return true
+        }
+      }),
     )
   }),
 )
@@ -1818,12 +1790,11 @@ scenario("ephemeral-first", () =>
 
     control.close()
     const closedAt = Date.now()
-    await until(
+    await untilFound(
       `plugin server ${ephemeralServer.pid} of ephemeral thread ${thread.id} to exit`,
-      closedAt + 15_000,
       () => {
         try {
-          return processCommand(ephemeralServer.pid).trim() === "" || undefined
+          return processCommand(ephemeralServer.pid).trim() === ""
         } catch {
           return true
         }

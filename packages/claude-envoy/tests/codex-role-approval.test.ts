@@ -9,7 +9,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import pkg from "../package.json" with { type: "json" }
-import { collected } from "./row-deadline"
+import { collected } from "./collected"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "../src/legion/codex-role-server.ts")

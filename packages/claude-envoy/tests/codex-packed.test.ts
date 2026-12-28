@@ -8,8 +8,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
+import { collected } from "./collected"
 import { readerDone } from "./device-login-hooks"
-import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")

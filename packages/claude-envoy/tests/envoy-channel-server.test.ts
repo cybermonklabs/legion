@@ -76,10 +76,10 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { collected } from "./collected"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import { collected } from "./row-deadline"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 

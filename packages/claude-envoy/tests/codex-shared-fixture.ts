@@ -34,8 +34,8 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
+import { type Collected, collected } from "./collected"
 import { FakeNatsServer } from "./fake-nats-server"
-import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")

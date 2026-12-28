@@ -42,7 +42,7 @@
   Keep the assertion on the result, or rethrow the original error.
   Under real timers, `settled` observes both outcomes and returns fulfilled values even when they are falsy.
   `settled` and `settledInRealTime` turn the event loop between the promise and the test's next statement, so the code under test can go on first.
-  Where the test must act or read before it does, hold the stand-in there, or let the wait reject the stand-in's own promise (`FakeNats.settled`, `packages/claude-envoy/tests/channel-session-harness.ts`).
+  Where the test must act or read before it does, hold the stand-in there, or await the stand-in's own promise through `rejectAtDeadline(what, fact, state)` (`@legion/test-fixtures/fake-clock`), which adds no turn and rejects that promise by name at the row's deadline.
 
 - A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does.
   `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.

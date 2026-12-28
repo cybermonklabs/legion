@@ -1,18 +1,16 @@
-import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { collected } from "./collected"
 import { FakeNatsServer } from "./fake-nats-server"
-import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
-
-beforeEach(rowStarted)
-setDefaultTimeout(ROW_GUARD_MS)
 
 test("a hangup from the Claude process group deregisters the session before the server exits", async () => {
   const broker = new FakeNatsServer()
@@ -61,7 +59,8 @@ test("a hangup from the Claude process group deregisters the session before the 
   const state = () => `the listener was asked [${calls.join(", ")}]; stderr: ${stderr.text()}`
 
   try {
-    await beforeTheGuard(
+    await settledInRealTime(
+      "the channel server's registration",
       Promise.race([
         registered.promise,
         server.exited.then(async (code) => {
@@ -70,13 +69,12 @@ test("a hangup from the Claude process group deregisters the session before the 
           )
         }),
       ]),
-      "the channel server's registration",
       state,
     )
     server.kill("SIGHUP")
-    const exitCode = await beforeTheGuard(
-      server.exited,
+    const exitCode = await settledInRealTime(
       "the channel server's exit on SIGHUP",
+      server.exited,
       state,
     )
 

@@ -57,3 +57,12 @@ export async function settledInRealTime<T>(
     }),
   ]);
 }
+
+export function rejectAtDeadline<T>(
+  what: string,
+  fact: { readonly promise: Promise<T>; readonly reject: (reason: Error) => void },
+  state?: () => string
+): Promise<T> {
+  settledInRealTime(what, fact.promise, state).catch(fact.reject);
+  return fact.promise;
+}

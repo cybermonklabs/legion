@@ -15,9 +15,9 @@ import { FREEZE_HEARTBEAT_MS, runFreezeScenario } from "@legion/envoy-client/tes
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import type { ModCallArguments } from "../hooks/mod-protocol"
+import { collected } from "./collected"
 import { startFakeMod } from "./fake-mod"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
-import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
