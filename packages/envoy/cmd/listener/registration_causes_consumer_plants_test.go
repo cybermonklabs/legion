@@ -243,6 +243,7 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 	probe := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{probe}, missed)
 	answering.Store(true)
+	leavePullWaiting(t, c.a.harness.client.Conn, s.id)
 	standIn.reply(probe, bus.RelayReplyReceived)
 	testwait.Until(t, fmt.Sprintf("the session's answer to the probe to create the consumer of %s again at %d", s.id, unanswered), func() (string, bool) {
 		info, err := c.a.consumers.Info(ctx, s.id)
