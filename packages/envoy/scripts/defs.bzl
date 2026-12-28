@@ -268,6 +268,7 @@ def _dispatch_release_source_impl(ctx):
             ctx.file._downloader.path,
             ctx.file._install_tar.path,
             ctx.file._finalizer.path,
+            ctx.file._optional_check.path,
             ctx.attr.remote,
             ctx.attr.commit,
             ctx.attr.floor,

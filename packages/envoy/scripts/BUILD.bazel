@@ -835,10 +835,12 @@ tool_harness_test(
     data = [
         "release-install-tar.sh",
         "release-source.sh",
+        "//bazel/bun:check-optional-packages.mjs",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
     tools = [
+        "bun",
         "git",
         "tar",
     ],

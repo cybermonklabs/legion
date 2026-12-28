@@ -2424,6 +2424,8 @@ action of its own. The script fetches the commit, archives its tree, installs it
 dependencies without lifecycle scripts, adds the cyclic bin links, and downloads its Go modules. It
 tries each download at most three times. A try ends after eight minutes, because a transfer can stand
 still without an error, and no try starts after 20 minutes. Each failed try names its step and seconds.
+Bun exits 0 when an optional package fails to download, so a try of the install also fails when an
+installed package lacks an optional one that `bun.lock` gives for the machine.
 The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,

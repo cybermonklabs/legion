@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 022
 
-[ "$#" -eq 14 ] || {
-  echo "usage: release-source.sh <seconds> <seconds of one try> <bun> <go> <git> <pinned> <downloader> <install-tar> <finalizer> <remote> <commit> <floor> <include-pi-shared> <out>" >&2
+[ "$#" -eq 15 ] || {
+  echo "usage: release-source.sh <seconds> <seconds of one try> <bun> <go> <git> <pinned> <downloader> <install-tar> <finalizer> <optional-check> <remote> <commit> <floor> <include-pi-shared> <out>" >&2
   exit 2
 }
 limit=$1
@@ -15,11 +15,12 @@ pinned=$PWD/$6
 downloader=$PWD/$7
 install_tar=$PWD/$8
 finalizer=$PWD/$9
-remote=${10}
-commit=${11}
-floor=${12}
-include_pi_shared=${13}
-out=$PWD/${14}
+optional_check=$PWD/${10}
+remote=${11}
+commit=${12}
+floor=${13}
+include_pi_shared=${14}
+out=$PWD/${15}
 work=$out.work
 
 chmod -R u+w -- "$work" 2>/dev/null || true
@@ -67,7 +68,8 @@ fresh_tree() {
 
 install() {
   fresh_tree && (cd -- "$work/src" &&
-    BUN_INSTALL_CACHE_DIR="$work/bun-cache" "${limited[@]}" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2)
+    BUN_INSTALL_CACHE_DIR="$work/bun-cache" "${limited[@]}" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2) &&
+    bun "$optional_check" "$work/src"
 }
 
 modules() {

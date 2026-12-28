@@ -51,7 +51,7 @@ mkdir -p "$4" && echo module >"$4/module.zip"
 (($(wc -l <"$CALLS/modules") > ${MODULES_FAILS:-0}))
 SH
 touch tools/go tools/pinned.sh tools/finalizer.mjs
-cp "$scripts/release-install-tar.sh" "$scripts/release-source.sh" tools/
+cp "$root/bazel/bun/check-optional-packages.mjs" "$scripts/release-install-tar.sh" "$scripts/release-source.sh" tools/
 chmod +x bin/* tools/*
 export PATH="$work/bin:$PATH"
 
@@ -60,8 +60,8 @@ run() {
   export CALLS="$work/calls"
   rm -rf calls out sleeps && mkdir calls out
   status=0
-  bash tools/release-source.sh "$limit" 300 tools/bun tools/go tools/git tools/pinned.sh tools/module-proxy.sh \
-    tools/release-install-tar.sh tools/finalizer.mjs "file://$work/origin" "$sha" "$floor" "${3:-False}" out >log 2>&1 || status=$?
+  bash tools/release-source.sh "$limit" 300 "${BUN:-tools/bun}" tools/go tools/git tools/pinned.sh tools/module-proxy.sh \
+    tools/release-install-tar.sh tools/finalizer.mjs tools/check-optional-packages.mjs "file://$work/origin" "$sha" "$floor" "${3:-False}" out >log 2>&1 || status=$?
   log=$(<log)
 }
 
@@ -97,5 +97,46 @@ check "a commit outside main is refused" "$(is "$status $(contains "$log" 'is no
 run 1200 "$old"
 check "a commit older than the floor is refused" "$(is "$status $(contains "$log" 'is older than the floor')" "1 true")"
 check "a refused commit installs nothing" "$([ ! -e calls/install ] && echo true || echo false)"
+
+mkdir -p registry/{parent,optional}/package
+bun -e '
+const { platform, arch } = process;
+const write = (name, more) => Bun.write(`registry/${name}/package/package.json`, JSON.stringify({ name, version: "1.0.0", ...more }));
+await write("parent", { optionalDependencies: { optional: "1.0.0" } });
+await write("optional", { os: [platform], cpu: [arch] });'
+for name in parent optional; do tar -czf "registry/$name.tgz" -C "registry/$name" package; done
+cat >registry/serve.mjs <<'JS'
+import { existsSync, readFileSync } from "node:fs";
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request) {
+    const name = new URL(request.url).pathname.slice(1);
+    if (name === "optional.tgz" && existsSync("down")) return new Response("", { status: 503 });
+    if (name.endsWith(".tgz")) return new Response(Bun.file(name));
+    const manifest = JSON.parse(readFileSync(`${name}/package/package.json`, "utf8"));
+    const dist = { tarball: `${server.url}${name}.tgz` };
+    return Response.json({ name, "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { ...manifest, dist } } });
+  },
+});
+await Bun.write("url", String(server.url));
+JS
+(cd registry && exec bun serve.mjs) &
+server=$!
+trap 'kill "$server"; rm -rf -- "$work"' EXIT
+until [ -s registry/url ]; do kill -0 "$server" || exit 1; /bin/sleep 0.1; done
+echo '{ "name": "release", "workspaces": [], "dependencies": { "parent": "1.0.0" } }' >origin/package.json
+printf '[install]\nregistry = "%s"\nlinker = "isolated"\n' "$(<registry/url)" >origin/bunfig.toml
+(cd origin && bun install --lockfile-only >/dev/null 2>&1)
+git -C origin add package.json bunfig.toml bun.lock
+installed=$(commit installed)
+
+BUN=$(type -P bun) run 1200 "$installed"
+check "an install with its optional package passes" "$(is "$status $(tar -tf out/node_modules.tar | grep -c '/optional/package.json$')" "0 1")"
+touch registry/down
+BUN=$(type -P bun) run 1200 "$installed"
+check "an optional package that the registry answers with 503 fails the fetch" "$(is "$status $(says "$installed: try 3 of 3 ended after [0-9]+ s \(exit 1\): install the locked Bun packages")" "1 true")"
+check "the failure names the package" "$(says 'lacks optional, which bun.lock gives for this machine')"
+check "it stores no install" "$([ ! -e out/node_modules.tar ] && echo true || echo false)"
 
 summary "release-source.sh"
