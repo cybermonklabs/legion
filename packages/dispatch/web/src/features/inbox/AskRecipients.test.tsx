@@ -470,6 +470,11 @@ const LATE_READS = [
   { ending: "was taken", read: "fails", seconds: 120 },
   { ending: "was taken", read: "takes 45 seconds", seconds: 45 },
   { ending: "got no answer and whose repeat was refused", read: "fails", seconds: 120 },
+  {
+    ending: "got no answer and whose repeat was refused before its key",
+    read: "fails",
+    seconds: 120,
+  },
 ] as const;
 
 test.each(
@@ -495,7 +500,13 @@ test.each(
         ? []
         : [
             new NetworkError("/", new TypeError("Failed to fetch")),
-            new ApiError(403, { code: "SESSION_SCOPE", error: "refused" }),
+            new ApiError(
+              403,
+              { code: "SESSION_SCOPE", error: "refused" },
+              undefined,
+              undefined,
+              ending.endsWith("before its key")
+            ),
           ];
     const remove = async (id: string, sessionId: string, bounds: WriteBounds) => {
       const request = action === "Unfollow" ? askFollowerRequest : unsubscribeIssueRequest;
