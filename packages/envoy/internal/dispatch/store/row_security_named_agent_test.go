@@ -120,6 +120,79 @@ func TestTheLastEventOfASessionIsTheNewestThatNamesIt(t *testing.T) {
 	}
 }
 
+// TestAnAgentWithoutAProjectIsFoundByWhoSeesNoProject: the reader sees no project at all, and what the two agents wrote is
+// of no project, so its row is read. One agent has no project, and the other one's is private.
+func TestAnAgentWithoutAProjectIsFoundByWhoSeesNoProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
+	changeRow(t, database, `insert into agent_sessions (id, project_key) values ('unplaced', null), ('hidden', 'SEEDB')`)
+	const ofCarol = `owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'`
+	agents := []string{"unplaced", "hidden"}
+	events := eventKeyFamilyOf(t, "dispatch_session_write_event_keys").write(t, database, agents, "subject_project = null, "+ofCarol+`, actor = actor || '{"owner":"carol"}'`)
+	asks, comments := make([]string, len(agents)), make([]string, len(agents))
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "set local session_replication_role = replica"); err != nil {
+			return err
+		}
+		for index, agent := range agents {
+			const author = `jsonb_build_object('kind', 'session', 'id', $1::text, 'owner', 'carol')`
+			if err := tx.QueryRow(t.Context(), `insert into asks (issue_key, author, question) values ('KEYCASE-1', `+author+`, 'Who sees it?') returning id::text`, agent).Scan(&asks[index]); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(t.Context(), `insert into comments (issue_key, author, body) values ('KEYCASE-1', `+author+`, 'A word') returning id::text`, agent).Scan(&comments[index]); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), `insert into search_items (kind, id, author, written_at, node_kind, node_id, text, search)
+				values ('comment', $2::text, `+author+`, now(), 'comment', $2::text, 'A word', to_tsvector('english', 'A word'))`, agent, comments[index]); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), "update search_items set subject_project = null, "+ofCarol+" where id = $1", comments[index]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reads := map[string]func(index int) string{
+		"dispatch_session_write_event_keys": func(index int) string {
+			return `public.dispatch_session_write_event_keys('KEYCASE-1', '` + agents[index] + `', 0, '{}', 100) found where found.id = ` + strconv.FormatInt(events[index], 10)
+		},
+		"dispatch_session_last_event_keys": func(index int) string {
+			return `public.dispatch_session_last_event_keys(array['` + agents[index] + `']) found where found.id = ` + strconv.FormatInt(events[index], 10)
+		},
+		"dispatch_session_ask_keys": func(index int) string {
+			return `public.dispatch_session_ask_keys(array['` + agents[index] + `']) found where found.id = '` + asks[index] + `'`
+		},
+		"dispatch_search_items": func(index int) string {
+			return `public.dispatch_search_items('keyed', '', '', null, null, null, '` + agents[index] + `', null, null, '', 10, null, array['` + comments[index] + `'], null) found`
+		},
+	}
+	for function, read := range reads {
+		for name, viewer := range map[string]Viewer{
+			"a full member":                         {Person: "carol", Open: true},
+			"a limited member who owns both agents": {Person: "carol"},
+		} {
+			t.Run(function+"/"+name, func(t *testing.T) {
+				readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
+					for index, agent := range agents {
+						var found bool
+						if err := tx.QueryRow(t.Context(), "select exists (select from "+read(index)+")").Scan(&found); err != nil {
+							t.Fatal(err)
+						}
+						// Full members alone read a question of no project.
+						if want := agent == "unplaced" && (viewer.Open || function != "dispatch_session_ask_keys"); found != want {
+							t.Errorf("the entry of the agent %q is found: %t, want %t", agent, found, want)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
 // TestTheSearchByAuthorHoldsTheRuleOfANamedAgent: the function that finds what a search returns stands in a migration
 // written by hand, and its condition on the author has to be the one of the generated functions, for the owner too.
 func TestTheSearchByAuthorHoldsTheRuleOfANamedAgent(t *testing.T) {
