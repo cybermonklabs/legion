@@ -118,6 +118,20 @@ def native_refill_rule(**overrides):
     )
     record = json.loads(rule("//packages/envoy/scripts:e2e_refill_native", **(settings | overrides)))
     record["rule"]["attribute"].extend((
+        # The data from the historical harness_test after expanding deadline_test.
+        {"name": "data", "type": "LABEL_LIST", "stringListValue": [
+            "//bazel/sh:harness.sh",
+            "//packages/envoy/scripts:e2e-refill.sh",
+            "//packages/envoy/scripts:e2e-refill-live.sh",
+            "//packages/envoy/scripts:lib/listener-rig.sh",
+            "//packages/envoy/scripts:lib/nats-host.sh",
+            "//packages/envoy/scripts:e2e_refill_binaries",
+            "//bazel/tools:nats_server_2_14_10",
+            "//packages/envoy/cmd/listener:listener",
+            "//:bazel_pins",
+        ]},
+        *({"name": name, "type": "BOOLEAN", "booleanValue": False, "explicitlySpecified": False,
+           "intValue": 0, "stringValue": "false"} for name in ("local", "flaky")),
         {
             "name": "env", "type": "STRING_DICT", "explicitlySpecified": True,
             "stringDictValue": [{
@@ -459,9 +473,11 @@ class SizeRatchetTest(unittest.TestCase):
 
     def test_native_refill_requires_independent_literal_attributes_and_keeps_flat_data(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
-        owned = "//pkg:refill.test.sh"
         flat = json.loads(native_refill_rule())
-        flat["rule"]["attribute"].append({"name": "data", "type": "LABEL_LIST", "stringListValue": [owned]})
+        flat_data = next(attr["stringListValue"] for attr in flat["rule"]["attribute"] if attr["name"] == "data")
+        flat["rule"]["attribute"] = [
+            attr for attr in flat["rule"]["attribute"] if attr["name"] not in ("local", "flaky")
+        ]
         flat_answer = [*BASE_RULES, json.dumps(flat)]
         saved = self.work / "saved-native.rules"
         saved.write_text("\n".join(flat_answer) + "\n")
@@ -470,6 +486,7 @@ class SizeRatchetTest(unittest.TestCase):
         self.base_graph.return_value = RuleGraph(BASE_RULES)
         for shape, use_saved in (
             ("conditional", True), ("conditional", False), ("duplicate", False),
+            ("conditional data", True), ("conditional data", False),
             ("literal", True), ("literal", False), ("empty", True), ("changed args", True),
             ("changed kind", True),
             ("missing shard count", True), ("foreign exact rule", True),
@@ -477,17 +494,13 @@ class SizeRatchetTest(unittest.TestCase):
             with self.subTest(shape=shape, use_saved=use_saved):
                 raw = json.loads(native_refill_rule())
                 attrs = {attr["name"]: attr for attr in raw["rule"]["attribute"]}
-                select = {"type": "LABEL_LIST", "elements": [{"entries": [
-                    {"label": "//pkg:arm", "stringListValue": [owned]},
-                    {"label": "//conditions:default", "stringListValue": []},
-                ]}]}
-                raw["rule"]["attribute"].append({"name": "data", "type": "SELECTOR_LIST", "selectorList": select})
-                if shape == "conditional":
-                    platforms = attrs["target_compatible_with"].pop("stringListValue")
-                    attrs["target_compatible_with"].update({
+                if shape in ("conditional", "conditional data"):
+                    name = "data" if shape == "conditional data" else "target_compatible_with"
+                    labels = attrs[name].pop("stringListValue")
+                    attrs[name].update({
                         "type": "SELECTOR_LIST",
                         "selectorList": {"type": "LABEL_LIST", "elements": [{"entries": [
-                            {"label": "//pkg:arm", "stringListValue": platforms},
+                            {"label": "//pkg:arm", "stringListValue": labels},
                             {"label": "//conditions:default", "stringListValue": []},
                         ]}]},
                     })
@@ -512,7 +525,7 @@ class SizeRatchetTest(unittest.TestCase):
                 with patch("bazel_patterns.query_lines", side_effect=query):
                     graph = RuleGraph.load(saved if use_saved else None)
                     result = size_ratchet.check(graph, self.work)
-                self.assertEqual(graph.values(native, "data"), (owned,))
+                self.assertEqual(graph.values(native, "data"), tuple(flat_data))
                 if shape == "literal":
                     self.assertEqual(result.errors, [])
                 else:
@@ -522,6 +535,44 @@ class SizeRatchetTest(unittest.TestCase):
                         if shape in ("empty", "foreign exact rule") else "native refill budget requires"
                     )
                     self.assertIn(diagnostic, result.errors[0])
+
+    def test_native_refill_requires_observed_nonlocal_nonflaky_execution(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        entries = row() + row(SHORT, deadline=30) + row(native, size="small", timeout="eternal", deadline=3600)
+        flattened = json.loads(native_refill_rule())
+        flattened["rule"]["attribute"] = [
+            attr for attr in flattened["rule"]["attribute"] if attr["name"] not in ("local", "flaky")
+        ]
+        flat_line = json.dumps(flattened)
+        with patch("bazel_patterns.query_lines", return_value=[native_refill_rule()]):
+            self.check([*BASE_RULES, flat_line], entries)
+        for flag in ("local", "flaky"):
+            for shape in ("enabled", "absent", "unknown value"):
+                exact = json.loads(native_refill_rule())
+                attrs = exact["rule"]["attribute"]
+                attr = next(attr for attr in attrs if attr["name"] == flag)
+                if shape == "enabled":
+                    attr.update(booleanValue=True, intValue=1, stringValue="true", explicitlySpecified=True)
+                elif shape == "absent":
+                    attrs.remove(attr)
+                else:
+                    for field in ("booleanValue", "intValue", "stringValue"):
+                        del attr[field]
+                with self.subTest(flag=flag, shape=shape):
+                    with patch("bazel_patterns.query_lines", return_value=[json.dumps(exact)]):
+                        self.check([*BASE_RULES, flat_line], entries, errors=(f"{native}: native refill budget requires",))
+
+    def test_native_refill_cannot_hide_an_inner_test_it_holds(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        borrowed = "//packages/envoy/scripts:e2e_refill_binaries"
+        inner = rule(borrowed, size="small", timeout="eternal", tags=("manual", "ci-inner"))
+        approved = native_refill_rule()
+        entries = row() + row(SHORT, deadline=30)
+        with patch("bazel_patterns.query_lines", return_value=[approved]):
+            self.check([*BASE_RULES, inner], entries, errors=(f"{borrowed}: unlisted test budget",))
+            self.check([*BASE_RULES, approved, inner],
+                       entries + row(native, size="small", timeout="eternal", deadline=3600),
+                       errors=(f"{borrowed}: unlisted test budget",))
 
     def test_native_refill_rejects_a_foreign_flattened_record(self):
         record = json.loads(native_refill_rule())

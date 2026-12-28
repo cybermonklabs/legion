@@ -575,6 +575,19 @@ def native_rule(label=NATIVE_REFILL, tags=("deadline:3600", "manual")):
             "--listener-bin", "$(rootpath //packages/envoy/cmd/listener:listener)",
             "--original-fixtures", "--scenario", "all",
         ]},
+        {"name": "data", "type": "LABEL_LIST", "stringListValue": [
+            "//bazel/sh:harness.sh",
+            "//packages/envoy/scripts:e2e-refill.sh",
+            "//packages/envoy/scripts:e2e-refill-live.sh",
+            "//packages/envoy/scripts:lib/listener-rig.sh",
+            "//packages/envoy/scripts:lib/nats-host.sh",
+            "//packages/envoy/scripts:e2e_refill_binaries",
+            "//bazel/tools:nats_server_2_14_10",
+            "//packages/envoy/cmd/listener:listener",
+            "//:bazel_pins",
+        ]},
+        {"name": "flaky", "type": "BOOLEAN", "booleanValue": False},
+        {"name": "local", "type": "BOOLEAN", "booleanValue": False},
         {"name": "env", "type": "STRING_DICT", "stringDictValue": [
             {"key": "REFILL_LEGACY_NATS_RUNFILE", "value": "$(rlocationpath //bazel/tools:nats_server_2_14_10)"},
         ]},
@@ -804,6 +817,28 @@ class Limits(unittest.TestCase):
         problems = self.check_native([*base, json.dumps(native_rule())], base, exact=[exact])
         self.assertEqual(len(problems), 1, problems)
         self.assertTrue(problems[0].startswith(f"{NATIVE_REFILL}: native refill budget requires"), problems)
+
+    def test_native_refill_requires_its_live_script_in_both_records(self):
+        base = [rule("//pkg:keep_test", "small")]
+        exact = native_rule()
+        data = next(attr for attr in exact["rule"]["attribute"] if attr["name"] == "data")
+        data["stringListValue"].remove("//packages/envoy/scripts:e2e-refill-live.sh")
+        for flattened in (native_rule(), exact):
+            with self.subTest(flattened_is_missing_script=flattened is exact):
+                problems = self.check_native([*base, json.dumps(flattened)], base, exact=[exact])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(f"{NATIVE_REFILL}: native refill budget requires"), problems)
+
+    def test_native_refill_cannot_hide_a_manual_test_in_its_data(self):
+        base = [rule("//pkg:keep_test", "small")]
+        borrowed = "//packages/envoy/scripts:e2e_refill_binaries"
+        inner = rule(borrowed, "small", "eternal", tags=("manual", "ci-inner"))
+        approved = native_rule()
+        defaults = {".bazelrc": ""}
+        problems = self.check_native([*base, json.dumps(approved), inner], base, exact=[approved],
+                                     head_files=defaults, base_files=defaults)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{borrowed}: a new test above 60 s", problems[0])
 
     def test_native_refill_requires_one_exact_record_for_its_label(self):
         base = [rule("//pkg:keep_test", "small")]

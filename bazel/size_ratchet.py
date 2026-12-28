@@ -143,6 +143,17 @@ NATIVE_REFILL_ARGS = (
     "--scenario",
     "all",
 )
+NATIVE_REFILL_DATA = (
+    "//:bazel_pins",
+    "//bazel/sh:harness.sh",
+    "//bazel/tools:nats_server_2_14_10",
+    "//packages/envoy/cmd/listener:listener",
+    "//packages/envoy/scripts:e2e-refill-live.sh",
+    "//packages/envoy/scripts:e2e-refill.sh",
+    "//packages/envoy/scripts:e2e_refill_binaries",
+    "//packages/envoy/scripts:lib/listener-rig.sh",
+    "//packages/envoy/scripts:lib/nats-host.sh",
+)
 
 
 def scalar(rule, attr, default, allowed):
@@ -164,6 +175,8 @@ def public_tests(graph):
     inners = set()
     while stack:
         label = stack.pop()
+        if label == NATIVE_REFILL:
+            continue
         kind = graph.rules[label].kind
         links = []
         if not INTERNAL & tags[label]:
@@ -528,9 +541,19 @@ def native_refill_literal_attributes(rule, names):
     )
 
 
+def native_refill_false(attr):
+    return (
+        attr.get("type") == "BOOLEAN"
+        and attr.get("booleanValue") is False
+        and attr.get("intValue", 0) == 0
+        and attr.get("stringValue", "false") == "false"
+    )
+
+
 def native_refill_literals_match(rule):
     """Verify the exact declaration against the inventory and a query that preserves selectors."""
     budget = NATIVE_REFILL_ROW.budget
+    execution_flags = ("local", "flaky")
     platforms = tuple(platform.lstrip("@") for platform in values(rule.attrs.get("target_compatible_with")))
     if not (
         rule.kind == "sh_test"
@@ -541,10 +564,12 @@ def native_refill_literals_match(rule):
         and sorted(platforms) == ["platforms//cpu:aarch64", "platforms//os:linux"]
         and values(rule.attrs.get("srcs")) == (DEADLINE_RUNNER,)
         and values(rule.attrs.get("args")) == NATIVE_REFILL_ARGS
+        and rule.attrs.get("data", {}).get("type") == "LABEL_LIST"
+        and tuple(sorted(values(rule.attrs["data"]))) == NATIVE_REFILL_DATA
     ):
         return False
-    attributes = ("size", "timeout", "target_compatible_with", "tags", "srcs", "args")
-    names = (*attributes, "shard_count", "env", "env_inherit")
+    attributes = ("size", "timeout", "target_compatible_with", "tags", "srcs", "args", "data")
+    names = (*attributes, "shard_count", "env", "env_inherit", *execution_flags)
     flags = ("--noproto:locations", "--noproto:flatten_selects", "--proto:default_values",
              f"--proto:output_rule_attrs={','.join(names)}")
     lines = list(bazel_patterns.query_lines(NATIVE_REFILL, "streamed_jsonproto", flags))
@@ -558,6 +583,10 @@ def native_refill_literals_match(rule):
         and shard_count(native) == shard_count(rule)
         and native_refill_literal_attributes(native, names)
         and native_refill_literal_attributes(rule, names)
+        and native.attrs.get("data", {}).get("type") == "LABEL_LIST"
+        # Only the named query projects these flags. It must report their false values.
+        and all(native_refill_false(native.attrs.get(name, {})) for name in execution_flags)
+        and all(name not in rule.attrs or native_refill_false(rule.attrs[name]) for name in execution_flags)
         and all(values(native.attrs.get(name)) == values(rule.attrs.get(name)) for name in attributes)
     )
 
@@ -572,7 +601,7 @@ def native_refill_problem(rule):
         f"{NATIVE_REFILL}: native refill budget requires the unsharded manual Linux Arm64 "
         "e2e-refill.sh invocation under deadline.sh 3600 with --original-fixtures --scenario all, "
         "the NATS 2.14.10 runfile environment, and no declared inherited environment names. "
-        'Use exactly the tags "manual" and "deadline:3600".'
+        'Use exactly the approved data and the tags "manual" and "deadline:3600", with local and flaky disabled.'
     )
 
 
