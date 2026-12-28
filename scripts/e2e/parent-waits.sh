@@ -106,7 +106,9 @@ parent_case() {
   (
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
     # The task-form cases run Dispatch itself: testbuild builds it from this checkout, and the
-    # composed rig keeps its captures beside the case's evidence.
+    # composed rig keeps its captures beside the case's evidence. The rig prepares the daemon's
+    # template in its own process (testdb refuses a process that both borrows and prepares one).
+    unset LEGION_E2E_PARENT_WAITS_TEMPLATE
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_EVIDENCE="$parent_waits_evidence/$step"
     live_daemon_proof "parent waits $title" "$slug" "$test" \
       "$parent_waits_evidence/$step" "$timeout" "$parent_waits_driver"
