@@ -57,29 +57,8 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 		return framePasses()
 	}
 	private, readable := current()
-	if unread != "" {
-		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
-		switch {
-		case !readable:
-			return frameGivesBack()
-		case !unnamed:
-			return framePasses()
-		case !held.known:
-			return frameGivesBack()
-		}
-		return frameDrops(unread)
-	}
-	for _, project := range named {
-		switch {
-		case held.known && slices.Contains(held.projects, project):
-		case !readable:
-			return frameGivesBack()
-		case !slices.Contains(private, project):
-		case !held.known:
-			return frameGivesBack()
-		default:
-			return frameDrops(withheldPrivateProject)
-		}
+	if verdict := namedProjectsVerdict(held, private, readable, named, unread); unread != "" || verdict.action != framePass {
+		return verdict
 	}
 	if issue.event == nil || (readable && len(private) == 0) {
 		return framePasses()
@@ -105,6 +84,48 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 		return frameGivesBack()
 	}
 	return verdict
+}
+
+func namedProjectsVerdict(held sessionScope, private []string, readable bool, named []string, unread string) frameVerdict {
+	if unread != "" {
+		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
+		switch {
+		case !readable:
+			return frameGivesBack()
+		case !unnamed:
+			return framePasses()
+		case !held.known:
+			return frameGivesBack()
+		}
+		return frameDrops(unread)
+	}
+	for _, project := range named {
+		switch {
+		case held.known && slices.Contains(held.projects, project):
+		case !readable:
+			return frameGivesBack()
+		case !slices.Contains(private, project):
+		case !held.known:
+			return frameGivesBack()
+		default:
+			return frameDrops(withheldPrivateProject)
+		}
+	}
+	return framePasses()
+}
+
+// handOffVerdict judges a stored item for a Legion daemon, which holds no token and so no private
+// project: it drops an item of one, whose wake alone may reach the daemon.
+func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
+	if p == nil {
+		return framePasses()
+	}
+	named, unread, _ := privateFrameProjects(scope)
+	if len(named) == 0 && unread == "" {
+		return framePasses()
+	}
+	private, readable := p.current()
+	return namedProjectsVerdict(sessionScope{known: true}, private, readable, named, unread)
 }
 
 func privateFrameProjects(scope copyScope) (named []string, unread string, issue dispatchProjectableFrame) {
