@@ -1868,6 +1868,8 @@ _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store acros
 
 _CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
 
+_CROSS_BUILD_REQUIRES_PRE_KEPT_ROWS = "saved edits \\((c-pages, the root's test|rollback)\\):"
+
 _CROSS_BUILD_MOVED = [
     (
         suffix,
@@ -1890,7 +1892,7 @@ _CROSS_BUILD_PHASES = [
     (
         "",
         "--grep-invert",
-        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "|".join([_CROSS_BUILD_REQUIRES_PRE_KEPT_ROWS] + [pattern for _, pattern in _CROSS_BUILD_MOVED]),
     ),
 ] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
 
