@@ -355,8 +355,10 @@ jobs:
             bazel_bin=${BAZEL:-$(command -v bazel)}
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
@@ -412,6 +414,8 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    env:
+      BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
     steps:
       - name: Free disk space
         id: free-disk
@@ -419,12 +423,28 @@ jobs:
         working-directory: .
         run: |
           df -h /
+          # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
+          # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
           sudo rm -rf -- \
             /usr/share/dotnet \
             /usr/local/lib/android \
             /opt/ghc \
             /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /opt/hostedtoolcache/{PyPy,Python,Ruby,node} \
+            /opt/{az,google,microsoft,pipx} \
+            /usr/lib/google-cloud-sdk \
+            /usr/local/julia* \
+            /usr/local/share/chromium \
+            /usr/share/az_* \
+            /usr/share/miniconda \
+            /home/packer \
+            {/etc/skel,/home/runner}/.rustup
+          # The tests' own Docker keeps its images elsewhere.
+          sudo docker image prune --all --force || true
           if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
             rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
             echo '::warning::Could not reserve disk space for CI reports.'
@@ -533,6 +553,7 @@ jobs:
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            "--repository_cache=$BAZEL_REPOSITORY_CACHE"
             --jobs=64)
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
@@ -566,7 +587,9 @@ jobs:
       - name: Release report disk reserve
         if: always()
         working-directory: .
-        run: rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+        run: |
+          rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+          df -B1 /
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
