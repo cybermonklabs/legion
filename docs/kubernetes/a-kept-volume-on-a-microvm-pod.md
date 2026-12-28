@@ -252,6 +252,7 @@ Only if the daemon refuses to launch because the replacement Sandbox lacks its s
 The reset cannot restore a deleted Codex session home.
 
 If that home is gone or the older release ran the implementer's session on Oh My Pi, start a fresh session for that implementer.
-From the directory containing `legion.yaml`, set `OPERATOR_TOKEN_FILE` to the path of the daemon's operator token file.
+From the directory containing `legion.yaml`, set `OPERATOR_TOKEN_FILE` to the path of a private copy of the daemon's operator token file.
+Use mode `0600` so only the operator can read or write the copy.
 Run `legion claims list --operator-token-file "$OPERATOR_TOKEN_FILE"` and set `CLAIM` to the token of the issue's current implementer claim.
 Run `legion claims retry --fresh-session --claim "$CLAIM" --operator-token-file "$OPERATOR_TOKEN_FILE"`.
