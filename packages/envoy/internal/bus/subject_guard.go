@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -152,7 +151,6 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 		return false, err
 	}
 	page, err := decodeSubjectsPage(answer.Data)
-	eventline.APIError("subjectListed", "STREAM.INFO", err)
 	if err != nil {
 		return false, err
 	}
@@ -185,7 +183,6 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 		return SubjectRead{}, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if got.Error != nil {
-		eventline.APIErrorCode("lastOnSubject", "STREAM.MSG.GET", int(got.Error.ErrorCode))
 		return SubjectRead{}, got.Error
 	}
 	if got.Message == nil {
