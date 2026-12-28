@@ -415,13 +415,13 @@ func callerTourWrites() map[string]tourStep {
 func callerTourWrite(step tourStep, mount string) callerRequest {
 	method, pattern, _ := strings.Cut(mount, " ")
 	return func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		issues := map[string]tourIssue{}
+		fixtures := map[string]tourFixture{}
 		return w.writesBuild(m, func(t *testing.T) callerSend {
 			t.Helper()
-			request := w.tour.withStepIssues(issues, func() tourRequest { return step.Setup(t, w.tour) })
+			request := w.tour.withStepFixtures(fixtures, func() tourRequest { return step.Setup(t, w.tour) })
 			send := callerSend{method: method, target: callerFilled(t, pattern, request.Path, request.Query), header: request.Header.Clone()}
-			for _, issue := range issues {
-				send.project = legionProjectOf(issue.Key)
+			for _, fixture := range fixtures {
+				send.project = fixture.project
 			}
 			if request.Key != "" {
 				if send.header == nil {

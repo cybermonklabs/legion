@@ -301,7 +301,7 @@ func issuesTourSteps() []tourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusNoContent,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
+				issue := tour.stepIssue(t, "/issues/{key}/subscribers/{session_id}")
 				return tourRequest{Path: map[string]string{"key": issue.Key, "session_id": tour.subscribeToIssue(t, issue.Key)}, As: alice}
 			},
 			Missing: issueMissing,

@@ -1,16 +1,24 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+)
+
+const (
+	callerPartPrefix  = "TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOn"
+	callerSecondsPath = "testdata/caller_mount_seconds.tsv"
 )
 
 type callerPart struct {
@@ -1218,17 +1226,108 @@ func (part callerPart) name() string {
 	return name[strings.LastIndex(name, ".")+1:]
 }
 
-func (part callerPart) sends(mounts []callerMount) []callerMount {
-	var world, sent []callerMount
+func (part callerPart) world() string {
+	return strings.TrimRight(strings.TrimPrefix(part.name(), callerPartPrefix), "0123456789")
+}
+
+func (part callerPart) sends(mounts []callerMount, seconds callerSeconds) []callerMount {
+	var world []callerMount
 	for _, mount := range mounts {
 		if part.server.sends(mount) && (mount.method == http.MethodGet) == part.reads {
 			world = append(world, mount)
 		}
 	}
-	for at := part.lane - 1; at < len(world); at += part.lanes {
-		sent = append(sent, world[at])
+	capture := callerCaptureLanes(part.server, part.reads)
+	if part.lanes%capture != 0 {
+		capture = 1
 	}
-	return sent
+	return callerDeal(world, part.lanes, capture, seconds.of(part.world(), world))[part.lane-1]
+}
+
+func callerDeal(world []callerMount, lanes, capture int, weigh func(callerMount) float64) [][]callerMount {
+	order := make([]int, len(world))
+	for at := range order {
+		order[at] = at
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(weigh(world[b]), weigh(world[a])) })
+	load := make([]float64, lanes)
+	held := make([][]int, lanes)
+	for _, at := range order {
+		lightest := at % capture
+		for lane := lightest + capture; lane < lanes; lane += capture {
+			if load[lane] < load[lightest] {
+				lightest = lane
+			}
+		}
+		load[lightest] += weigh(world[at])
+		held[lightest] = append(held[lightest], at)
+	}
+	dealt := make([][]callerMount, lanes)
+	for lane, ats := range held {
+		slices.Sort(ats)
+		for _, at := range ats {
+			dealt[lane] = append(dealt[lane], world[at])
+		}
+	}
+	return dealt
+}
+
+func callerCaptureLanes(server callerServer, reads bool) int {
+	if !reads && (server == callerServer{} || server == callerServer{public: true}) {
+		return callerWriteLanes
+	}
+	return 1
+}
+
+type callerSeconds map[string]float64
+
+func readCallerSeconds(t *testing.T) callerSeconds {
+	t.Helper()
+	raw, err := os.ReadFile(callerSecondsPath)
+	if err != nil {
+		t.Fatalf("read the measured seconds of the parts' mounts: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if lines[0] != "world\tmount\tseconds" {
+		t.Fatalf("%s opens %q, want the header world, mount, seconds", callerSecondsPath, lines[0])
+	}
+	seconds := callerSeconds{}
+	for at, line := range lines[1:] {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			t.Fatalf("%s line %d has %d fields, want 3", callerSecondsPath, at+2, len(fields))
+		}
+		value, err := strconv.ParseFloat(fields[2], 64)
+		if err != nil || value <= 0 {
+			t.Fatalf("%s line %d gives %q seconds, want a positive number: %v", callerSecondsPath, at+2, fields[2], err)
+		}
+		key := fields[0] + " " + fields[1]
+		if _, twice := seconds[key]; twice {
+			t.Fatalf("%s lists %s twice", callerSecondsPath, key)
+		}
+		seconds[key] = value
+	}
+	return seconds
+}
+
+func (seconds callerSeconds) of(world string, mounts []callerMount) func(callerMount) float64 {
+	var known []float64
+	for _, mount := range mounts {
+		if value, ok := seconds[world+" "+mount.name()]; ok {
+			known = append(known, value)
+		}
+	}
+	unknown := 1.0
+	if len(known) > 0 {
+		slices.Sort(known)
+		unknown = known[len(known)/2]
+	}
+	return func(mount callerMount) float64 {
+		if value, ok := seconds[world+" "+mount.name()]; ok {
+			return value
+		}
+		return unknown
+	}
 }
 
 type callerMounted struct {
@@ -1270,10 +1369,10 @@ type callerDealt struct {
 	mounts []callerMount
 }
 
-func dealtCallerParts(mounts []callerMount) []callerDealt {
+func dealtCallerParts(mounts []callerMount, seconds callerSeconds) []callerDealt {
 	var dealt []callerDealt
 	for _, part := range callerParts() {
-		dealt = append(dealt, callerDealt{part, part.sends(mounts)})
+		dealt = append(dealt, callerDealt{part, part.sends(mounts, seconds)})
 	}
 	return dealt
 }
@@ -1294,7 +1393,7 @@ func holdCallerPartition(t *testing.T, mounts []callerMount) {
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
 	}
-	dealt := dealtCallerParts(mounts)
+	dealt := dealtCallerParts(mounts, readCallerSeconds(t))
 	for _, problem := range callerPartitionProblems(t.Name(), dealt, mounts, want, witnesses) {
 		t.Error(problem)
 	}
@@ -1310,6 +1409,18 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	listed := map[string]bool{}
 	senders := map[callerMounted][]string{}
+	index := map[callerMounted]int{}
+	for _, server := range callerServers {
+		for _, reads := range []bool{true, false} {
+			at := 0
+			for _, mount := range mounts {
+				if server.sends(mount) && (mount.method == http.MethodGet) == reads {
+					index[callerMounted{server, mount.name()}] = at
+					at++
+				}
+			}
+		}
+	}
 	for _, held := range dealt {
 		name := held.part.name()
 		if suffix, ok := strings.CutPrefix(name, root); !ok || suffix == "" {
@@ -1319,9 +1430,10 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			add("callerParts lists %s twice, and it runs the first alone", name)
 		}
 		listed[name] = true
-		if server := held.part.server; !held.part.reads && !server.hooks && !server.issueCreateScope && held.part.lanes%callerWriteLanes != 0 {
+		capture := callerCaptureLanes(held.part.server, held.part.reads)
+		if held.part.lanes%capture != 0 {
 			add("%s is one of %d lanes of writes, want a multiple of the capture's %d: two mounts would share a world that shared none when the table was captured",
-				name, held.part.lanes, callerWriteLanes)
+				name, held.part.lanes, capture)
 		}
 		if len(held.mounts) == 0 {
 			add("%s, lane %d of %d, sends no mount", name, held.part.lane, held.part.lanes)
@@ -1329,6 +1441,10 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 		for _, mount := range held.mounts {
 			at := callerMounted{held.part.server, mount.name()}
 			senders[at] = append(senders[at], name)
+			if order, ok := index[at]; ok && order%capture != (held.part.lane-1)%capture {
+				add("%s, lane %d of %d, sends %s, which the capture sent in its lane %d of %d: two mounts would share a world that shared none when the table was captured",
+					name, held.part.lane, held.part.lanes, at, order%capture+1, capture)
+			}
 		}
 	}
 	owed := map[callerRow]bool{}
@@ -1382,7 +1498,7 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 	t.Parallel()
 	mounts := callerMounts(t)
 	want := readCallerAnswers(t).byRow(t)
-	dealt := dealtCallerParts(mounts)
+	dealt := dealtCallerParts(mounts, readCallerSeconds(t))
 	first, second := dealt[0], dealt[1]
 	missed := "no part sends " + callerMounted{first.part.server, first.mounts[0].name()}.String()
 	writes := slices.IndexFunc(dealt, func(held callerDealt) bool { return !held.part.reads })
@@ -1409,6 +1525,12 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 			[]string{"callerParts lists " + first.part.name() + " twice"}},
 		{"writes in lanes that are no multiple of the capture's", func(dealt []callerDealt) { dealt[writes].part.lanes = callerWriteLanes + 1 },
 			[]string{fmt.Sprintf("%s is one of %d lanes of writes", dealt[writes].part.name(), callerWriteLanes+1)}},
+		{"a write lane that sends a mount of another lane of the capture", func(dealt []callerDealt) {
+			moved := dealt[writes+1].mounts[0]
+			dealt[writes].mounts = append(slices.Clone(dealt[writes].mounts), moved)
+			dealt[writes+1].mounts = dealt[writes+1].mounts[1:]
+		}, []string{fmt.Sprintf("%s, lane %d of %d, sends %s, which the capture sent in its lane", dealt[writes].part.name(), dealt[writes].part.lane,
+			dealt[writes].part.lanes, callerMounted{dealt[writes].part.server, dealt[writes+1].mounts[0].name()})}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			spoiled := slices.Clone(dealt)
@@ -1475,7 +1597,7 @@ func compareCallerPart(t *testing.T) {
 	}
 	world := open(t, part.server, newServiceTokenIssuer(t), newCallerIAP(t))
 	sent := map[callerMounted]bool{}
-	for _, mount := range part.sends(mounts) {
+	for _, mount := range part.sends(mounts, readCallerSeconds(t)) {
 		sent[callerMounted{part.server, mount.name()}] = true
 		t.Run(mount.name(), func(t *testing.T) {
 			run.answers(t, world, mount, requests[mount.name()](t, world, mount))

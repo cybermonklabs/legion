@@ -102,7 +102,12 @@ func logsTourSteps() []tourStep {
 
 func (tour *routeTour) document(t *testing.T) string {
 	t.Helper()
-	id := createProjectDocument(t, tour.handler, tour.project(t), "tour-notes.md", "# Notes\n\nA passage the tour reads.").ID
+	return tour.documentIn(t, tour.project(t))
+}
+
+func (tour *routeTour) documentIn(t *testing.T, project string) string {
+	t.Helper()
+	id := createProjectDocument(t, tour.handler, project, "tour-notes.md", "# Notes\n\nA passage the tour reads.").ID
 	awaitSettled(t, tour.database, id)
 	return id
 }

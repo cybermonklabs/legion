@@ -634,10 +634,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				if len(sent) == 0 {
 					continue
 				}
-				lanes := 1
-				if !reads && (server == callerServer{} || server == callerServer{public: true}) {
-					lanes = callerWriteLanes
-				}
+				lanes := callerCaptureLanes(server, reads)
 				for lane := range lanes {
 					name := fmt.Sprintf("writes, %s, lane %d of %d", server, lane+1, lanes)
 					if reads {
