@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// recoveredLine is the last line tools/vm/farm-runner.py writes into a Stage started comment it
-// posts after the launcher's own post failed.
 const recoveredLine = "Posted by tools/vm/farm-runner.py: the launcher started this stage and its own post of this comment failed."
 
 // A launch whose Stage started comment the farm runner posted late, after its own post failed,
@@ -114,5 +112,34 @@ func TestARecoveredLaunchStartsAtItsLaunch(t *testing.T) {
 			}
 		}
 		restore()
+	}
+}
+
+func TestADuplicateLaunchPostCannotBeAnotherSessionsNextStart(t *testing.T) {
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	holdTimelineRefreshes(t, store)
+	f := newTimelineFixture(t)
+	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
+	f.issue("TL-49", "issue.created", d("07:00"), d("07:00"), "todo", []string{"type:spec-change"}, []string{}, "")
+	f.comment("TL-49", d("08:30"), farm, "Stage ended: tl-49-architect, exit 0")
+	f.comment("TL-49", d("09:00"), farm, "Stage started: architect tl-49-architect\nSession: ses_b49\nModel: model-a")
+	f.comment("TL-49", d("09:30"), farm, "Stage ended: tl-49-architect, exit 0")
+	f.comment("TL-49", d("11:00"), farm, "Stage started: architect tl-49-architect\nSession: ses_a49\nModel: model-a")
+	laterEnd := f.comment("TL-49", d("12:00"), farm, "Stage ended: tl-49-architect, exit unknown")
+	f.comment("TL-49", d("12:30"), farm, "Stage started: planner tl-49-planner\nSession: ses_p49\nModel: model-a")
+	f.comment("TL-49", d("13:00"), farm, "Stage ended: tl-49-planner, exit 0")
+	f.comment("TL-49", d("13:10"), farm, "Return 1: B6\n\nRecord: dispatch://TL-49/comment/"+laterEnd)
+	f.comment("TL-49", d("20:00"), farm, "Stage started: architect tl-49-architect\nSession: ses_a49\nModel: model-a\nLaunched at: 2026-12-20T08:00:00Z\n"+recoveredLine)
+	f.send(store)
+
+	const query = "SELECT stage, visit, formatDateTime(started_at, '%H:%i'), formatDateTime(ended_at, '%H:%i'), session, return_row, return_number " +
+		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-49' ORDER BY stage, visit"
+	want := strings.Join([]string{
+		"architect\t1\t08:00\t08:30\tses_a49\t\t\\N",
+		"architect\t2\t09:00\t09:30\tses_b49\tB6\t1",
+		"planner\t1\t12:30\t13:00\tses_p49\t\t\\N",
+	}, "\n")
+	if got := timelineRows(t, store, query); got != want {
+		t.Errorf("a duplicate post changed another visit's records:\n got %s\nwant %s", got, want)
 	}
 }

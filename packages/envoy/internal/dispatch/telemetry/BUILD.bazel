@@ -61,6 +61,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_recovered_launch_test": [
         "TestARecoveredLaunchStartsAtItsLaunch",
     ],
+    "telemetry_containers_recovered_launch_duplicate_boundary_test": [
+        "TestADuplicateLaunchPostCannotBeAnotherSessionsNextStart",
+    ],
     "telemetry_containers_prerequisite_edges_test": [
         "TestPrerequisiteEdges",
     ],
@@ -373,6 +376,7 @@ _PART_BUDGETS = {
     "telemetry_containers_private_credit_refresh_test": ("small", 60),
     "telemetry_containers_project_deploys_test": ("medium", 120),
     "telemetry_containers_recovered_launch_test": ("small", 60),
+    "telemetry_containers_recovered_launch_duplicate_boundary_test": ("small", 60),
     "telemetry_containers_spec_lock_segments_test": ("small", 60),
     "telemetry_containers_timeline_refresh_batch_test": ("small", 60),
     "telemetry_containers_timeline_volume_test": ("large", 840),
@@ -449,6 +453,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_credit_refresh_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_recovered_launch_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_recovered_launch_duplicate_boundary_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
     "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_CLICKHOUSE,
