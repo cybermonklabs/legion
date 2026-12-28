@@ -4,8 +4,8 @@ title: Search
 ## Search
 
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
-Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR` so that a prose question does not become an operator query.
-A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator, unless the word directly follows a closing quote.
+Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR`, except on PostgreSQL 17 after a non-ASCII space, so that a prose question does not become an operator query.
+A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator, unless the word directly follows a closing quote or, for the colon, ends in `(` or `()`.
 PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes outside a phrase before one word, standing apart from it, is refused.
 A condition that no text meets can leave an operator query with no match, although pasted bullets and flags often write one by accident, so a search of the present that finds nothing visible retries its ranking words, where it has any, without the conditions.
 Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
@@ -30,7 +30,7 @@ A row that the reader may not read never counts toward a kind's cut-off (`Search
 It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
 On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
 In a search of the present that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
-The capped count does so too: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
+The capped count does so too, except for status comments where the reader may not read every project: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
 
 PostgreSQL holds at most 1,048,575 bytes of lexemes and positions in one vector.
 Text with distinct words can reach that bound before it reaches the document-size limit.
@@ -51,7 +51,7 @@ with an average length of 300 the two differ, for a word that the text holds onc
 Do not replace a missing search index with an unrestricted scan: reading a kind's newest rows can exceed the search bound at production scale.
 The search indexes of `search_items` build outside migrations because a production-sized build would hold readiness for many minutes.
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
-pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so a cancel or a terminate takes effect only when the scan ends.
+pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so a cancel or a terminate takes effect only after the scan and the segment writing and compaction that follow it.
 A pod stopped during that scan can leave its backend finishing the index build.
 The search-items fill starts a pass and each kind at one item because it has not measured those items' cost yet, and a worker batch waits behind its lock.
 

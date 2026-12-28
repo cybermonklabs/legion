@@ -155,7 +155,7 @@ During a roll the new build's required migrations run, in `envoy-dispatch migrat
 Spread a schema change over releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 Stop writing the old shape no earlier than the release after the one that stops reading it, and drop it no earlier than the release after that and once no running build uses it, because a migration runs while an earlier release still serves, and a run applies every migration that is pending.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
-`NOT VALID` skips only the stored rows, so a constraint or a unique index that a write of the release before can break comes in a later release.
+`NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
 
@@ -164,7 +164,7 @@ In the release of that code, do not drop or rename a table or column, change a c
   A later release can remove the default once every running build supplies the column.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
-  The previous build writes only the old column during the roll, so read that one until a second backfill; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
+  The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after any rollback; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
 
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.
@@ -244,7 +244,7 @@ Keep `pg_get_expr(relpartbound, 0)` in the partition catalog read: passing the p
 Keep the detach lock bound separate from its longer statement bound, so ordinary lock waits remain retryable as `55P03` rather than becoming non-retried `57014` statement timeouts.
 Keep that statement bound under the time in which a step-off boot or `migrate` tries its ensure again, because neither retries a statement timeout, and set both bounds for the session in statements of their own, since a pool's shorter lock bound would end a wait early: PostgreSQL refuses `DETACH … CONCURRENTLY` in a transaction block, and a string of several statements is one.
 A bound of 15 s once ended a `FINALIZE` that had waited 2 s for `text_trees` while it waited for an old transaction, and the boot gave up.
-Each wait of a detach or a `FINALIZE` is a lock wait, the one for older transactions too (`Lock/virtualxid`), so the lock bound ends each on its own.
+Each wait of a detach or a `FINALIZE` is a lock wait, the one for older transactions too (`Lock/virtualxid`), so the lock bound times each on its own; a chain of them can still reach the statement bound (`57014`).
 The standalone-drop lock bound must outlast `deadlock_timeout` to let PostgreSQL cancel routine TOAST autovacuum; anti-wraparound autovacuum is not cancelled this way.
 Allow time for unlinking a detached table's files at commit: a 136 GB partition took 20.9 seconds in the measured copy.
 
@@ -371,12 +371,12 @@ Start the earlier build, or drop a covering index, only after the catalog shows 
 
 pg_textsearch 1.5.1 can omit a term from a multi-word score after building over HOT-updated rows and later merging segments.
 Its build records a HOT row under the chain root, whose position can put documents out of the CTID order the merge assumes.
-An update of unindexed columns can create such a chain when the page has room; `REINDEX` reads the same heap and is not the repair.
+An update of unindexed columns can create such a chain when the page has room; below 1.7.0, `REINDEX` reads the same heap and is not the repair.
 Such an update can harm each later bm25 build over the same heap, not an index that exists, and a spill or a merge alone never brings the defect back.
-Version 1.7.0 of the library fixes the defect; `SHOW pg_textsearch.library_version` answers the version that the server has loaded, which can be newer than the catalog's `extversion`.
+Version 1.7.0 of the library stops new damage and repairs no index already damaged, so from it on the repair is a `REINDEX`; `SHOW pg_textsearch.library_version` answers the version that the server has loaded, which can be newer than the catalog's `extversion`.
 Single-word scores and the scores that a search computes from text stay right.
-Treat `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` as a request to repack, including when it is logged as the process leaves a build running.
-The repair is a repack: `pg_repack` copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+Treat `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` as a request to repack, unless `SHOW pg_textsearch.library_version` answers 1.7.0 or later, and including when it is logged as the process leaves a build running.
+Below 1.7.0 the repair is a repack: `pg_repack` copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
 It takes about as long as every search index build plus the copy.
 On a server that offers no `pg_repack`, [rewrite the table with `VACUUM FULL`](#a-server-without-pg_repack).
 After it, multi-word scores equal the scores from text until the next build over a heap that has such chains again.

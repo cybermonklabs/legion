@@ -53,15 +53,15 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
-  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run or the step-off boot with exit 1 and writes no new receipt: a failed migrate run stops the rollout (on Kubernetes, the migrate Job's failure stops the Deployment's update), and a failed step-off boot keeps that process from serving.
+  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run or the step-off boot with exit 1 and writes no new receipt: on Kubernetes the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run), and a failed step-off boot keeps that process from serving.
   Fix the failure and run it again.
   To restore serving with the rule disabled for the affected project, remove its key from `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and run it again.
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
 
 - Use `server_build_announcements` rather than a retained bus message to establish an announced build's event support, because the bus message can expire.
-  No step or plan record names the build that wrote it; a build's `announced_at`, and its latest start in `text_tree_builds`, which each restart moves, place its window.
+  No step or plan record names the build that wrote it; a build's `announced_at`, and its latest start in `text_tree_builds`, place its window.
   Neither time identifies every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
-  An announcement does not show that the roll finished, and a build that is never announced can have written too: look for it in `text_tree_builds`.
+  An announcement does not show that the roll finished, and a build that is never announced can have written too: look for it in `text_tree_builds`; a build from before that table can have no row.
   With `DISPATCH_MIGRATE_STEP=on`, start the announcer only after readiness opens, because its agreeing pass can change `project_rank_orders`.
 
 - If NATS confirms at the start's own read that `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.
@@ -90,7 +90,7 @@ Relay a client's removal at the last clock recorded for that client, because a p
 Settlement resumption can share one lease because each settlement reads the current document under its lock, whichever process runs it.
 Persist each settlement try so the next lease holder keeps the same order instead of starting again with the first documents.
 A leased fill with an end takes its lease with no period, because its progress row says when the job is complete, except the display-tree fill, which runs hourly.
-A standby of a fill with an end retries so a dead holder does not leave the job unfinished until another boot.
+A standby of a fill with an end retries so a dead holder does not leave the job unfinished until another boot; it stops until a restart if the progress row is missing.
 Keep display-tree fill concurrency within the work its pool can serve: the next batch waits for the preceding store, and at most two text readings run together.
 That fill picks its batches by primary key, because no time index covers the rows that it reads.
 A batch of findings can build the full set of findings again even when its cursor is past most of them, because the limit bounds the rows returned and not that work.
