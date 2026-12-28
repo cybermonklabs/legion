@@ -1,0 +1,183 @@
+# Private build-service manifest. Do not commit it to the public repository.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: reach-model-20261223t020142z-mergebase-
+  namespace: builds-ossv
+  labels: {owner: sjawhar, project: infra, theorem.dev/omp-session: 01a29252-238b-7351-8aba-dfa861b7b783}
+  annotations: {theorem.dev/omp-session-title: 'INFRA-9347 model reach replay'}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 9000
+  template:
+    metadata:
+      labels: {owner: sjawhar, project: infra, theorem.dev/kind: legion-reach-replay, theorem.dev/omp-session: 01a29252-238b-7351-8aba-dfa861b7b783, theorem.dev/cpu-qos: guaranteed}
+      annotations: {theorem.dev/omp-session-title: 'INFRA-9347 model reach replay', size.theorem.dev/source: placeholder, theorem.dev/cluster: dispatch}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      activeDeadlineSeconds: 9000
+      nodeSelector: {cloud.google.com/compute-class: build-nosandbox}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      volumes:
+        - name: scratch
+          emptyDir: {sizeLimit: 220Gi}
+      containers:
+        - name: test
+          image: ghcr.io/cybermonklabs/legion-worker@sha256:b1db184f54768d5d1839ba2789978312ef6fd7c0530c62038eef655fa6948d45
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+          env:
+            - {name: HOME, value: /scratch/home}
+            - {name: TMPDIR, value: /scratch/tmp}
+            - {name: COMMITS, value: 'model-mergebase=6ac1341446a047250606ddaf6729e42c0ccca2f7'}
+            - {name: TOOL, value: 516e38d2879f2550cf6f26a8b2ea3dde1827fb29}
+            - {name: OUTPUT, value: 'gs://theorem-build-io/out/infra9347/reach-measure-v3/'}
+            # The replay calls its nonce JOB_NAME. Use one value for all four Jobs.
+            - {name: JOB_NAME, value: reach-model-20261223t020142z-38f4b2d4}
+            - name: EDIT_LIST
+              value: |
+                packages/envoy/internal/dispatch/model/model.go
+          volumeMounts: [{name: scratch, mountPath: /scratch}]
+          command: ['/bin/bash', '-c']
+          args:
+            - |
+              set -euo pipefail
+              label=${COMMITS%%=*}
+              model=packages/envoy/internal/dispatch/model/model.go
+              blockwire=packages/envoy/internal/dispatch/blockwire/blockwire.go
+              record=packages/daemon/internal/record/close_wait_document.go
+              case "$label" in
+                model-mergebase) paths=("$model") ;;
+                model-b) paths=("$model" "$blockwire") ;;
+                model-c) paths=("$model" "$record") ;;
+                model-d) paths=("$model" "$blockwire" "$record") ;;
+                *) echo "Unknown replay base: $label" >&2; exit 2 ;;
+              esac
+              printf -v expected '%s\n' "${paths[@]}"
+              if [[ "$EDIT_LIST" != "$expected" ]]; then
+                echo "Invalid edit list for $label" >&2
+                exit 2
+              fi
+              export SCRATCH=${SCRATCH:-/scratch}
+              mkdir -p "$HOME" "$TMPDIR" "$SCRATCH/src" "$SCRATCH/out"
+              cd "$SCRATCH/src"
+              git init -q
+              git remote add origin https://github.com/cybermonklabs/legion
+              for file in reuse.sh count.py; do
+                if command -v curl > /dev/null; then
+                  curl -fsSL --retry 3 -o "$SCRATCH/$file" "https://raw.githubusercontent.com/cybermonklabs/legion/$TOOL/tools/reach-replay/$file"
+                else
+                  git fetch -q --depth=1 origin "$TOOL"
+                  git show "FETCH_HEAD:tools/reach-replay/$file" > "$SCRATCH/$file"
+                fi
+              done
+              (
+                cd "$SCRATCH"
+                sha256sum --check - <<'SUMS'
+              23659cc07163014b51ac73c7b5a989d18f8a57791bbf3d42b84bce8ac455f54e  reuse.sh
+              f1a75abdbb3553b61bd760c563b13b9644ea24739fe470ca996177a6609ec1a4  count.py
+              SUMS
+              )
+              printf '%s' "$EDIT_LIST" > "$SCRATCH/edits.txt"
+              # Keep a copy in Cloud Logging as the replay uploads its phase files.
+              EDITS="$SCRATCH/edits.txt" stdbuf -oL -eL bash "$SCRATCH/reuse.sh" 2>&1 | tee "$SCRATCH/out/job.log"
+              if [[ ${CHECK:-} == 1 ]]; then
+                n=${#paths[@]}
+                grep -Eq "^RESULT CHECK $label ${COMMITS#*=} checkout=ok bazel=bazel_[^ ]+ population-rule=ok edits=$n/$n$" "$SCRATCH/out/job.log"
+              fi
+          resources:
+            requests: {cpu: '48', memory: 96Gi, ephemeral-storage: 230Gi}
+            limits: {cpu: '48', memory: 96Gi, ephemeral-storage: 230Gi}
+---
+# Private build-service manifest. Do not commit it to the public repository.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: reach-model-20261223t020142z-mergebase-c-
+  namespace: builds-ossv
+  labels: {owner: sjawhar, project: infra, theorem.dev/omp-session: 01a29252-238b-7351-8aba-dfa861b7b783}
+  annotations: {theorem.dev/omp-session-title: 'INFRA-9347 model reach replay'}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 9000
+  template:
+    metadata:
+      labels: {owner: sjawhar, project: infra, theorem.dev/kind: legion-reach-replay, theorem.dev/omp-session: 01a29252-238b-7351-8aba-dfa861b7b783, theorem.dev/cpu-qos: guaranteed}
+      annotations: {theorem.dev/omp-session-title: 'INFRA-9347 model reach replay', size.theorem.dev/source: placeholder, theorem.dev/cluster: dispatch}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      activeDeadlineSeconds: 9000
+      nodeSelector: {cloud.google.com/compute-class: build-nosandbox}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      volumes:
+        - name: scratch
+          emptyDir: {sizeLimit: 220Gi}
+      containers:
+        - name: test
+          image: ghcr.io/cybermonklabs/legion-worker@sha256:b1db184f54768d5d1839ba2789978312ef6fd7c0530c62038eef655fa6948d45
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+          env:
+            - {name: HOME, value: /scratch/home}
+            - {name: TMPDIR, value: /scratch/tmp}
+            - {name: COMMITS, value: 'model-mergebase-c=410f53415b4891da5bf2889eb1c5c0f8f35a3017'}
+            - {name: TOOL, value: 516e38d2879f2550cf6f26a8b2ea3dde1827fb29}
+            - {name: OUTPUT, value: 'gs://theorem-build-io/out/infra9347/reach-measure-v3/'}
+            # The replay calls its nonce JOB_NAME. Use one value for all four Jobs.
+            - {name: JOB_NAME, value: reach-model-20261223t020142z-38f4b2d4}
+            - name: EDIT_LIST
+              value: |
+                packages/envoy/internal/dispatch/model/model.go
+          volumeMounts: [{name: scratch, mountPath: /scratch}]
+          command: ['/bin/bash', '-c']
+          args:
+            - |
+              set -euo pipefail
+              label=${COMMITS%%=*}
+              model=packages/envoy/internal/dispatch/model/model.go
+              blockwire=packages/envoy/internal/dispatch/blockwire/blockwire.go
+              record=packages/daemon/internal/record/close_wait_document.go
+              case "$label" in
+                model-mergebase-c) paths=("$model") ;;
+                model-b) paths=("$model" "$blockwire") ;;
+                model-c) paths=("$model" "$record") ;;
+                model-d) paths=("$model" "$blockwire" "$record") ;;
+                *) echo "Unknown replay base: $label" >&2; exit 2 ;;
+              esac
+              printf -v expected '%s\n' "${paths[@]}"
+              if [[ "$EDIT_LIST" != "$expected" ]]; then
+                echo "Invalid edit list for $label" >&2
+                exit 2
+              fi
+              export SCRATCH=${SCRATCH:-/scratch}
+              mkdir -p "$HOME" "$TMPDIR" "$SCRATCH/src" "$SCRATCH/out"
+              cd "$SCRATCH/src"
+              git init -q
+              git remote add origin https://github.com/cybermonklabs/legion
+              for file in reuse.sh count.py; do
+                if command -v curl > /dev/null; then
+                  curl -fsSL --retry 3 -o "$SCRATCH/$file" "https://raw.githubusercontent.com/cybermonklabs/legion/$TOOL/tools/reach-replay/$file"
+                else
+                  git fetch -q --depth=1 origin "$TOOL"
+                  git show "FETCH_HEAD:tools/reach-replay/$file" > "$SCRATCH/$file"
+                fi
+              done
+              (
+                cd "$SCRATCH"
+                sha256sum --check - <<'SUMS'
+              23659cc07163014b51ac73c7b5a989d18f8a57791bbf3d42b84bce8ac455f54e  reuse.sh
+              f1a75abdbb3553b61bd760c563b13b9644ea24739fe470ca996177a6609ec1a4  count.py
+              SUMS
+              )
+              printf '%s' "$EDIT_LIST" > "$SCRATCH/edits.txt"
+              # Keep a copy in Cloud Logging as the replay uploads its phase files.
+              EDITS="$SCRATCH/edits.txt" stdbuf -oL -eL bash "$SCRATCH/reuse.sh" 2>&1 | tee "$SCRATCH/out/job.log"
+              if [[ ${CHECK:-} == 1 ]]; then
+                n=${#paths[@]}
+                grep -Eq "^RESULT CHECK $label ${COMMITS#*=} checkout=ok bazel=bazel_[^ ]+ population-rule=ok edits=$n/$n$" "$SCRATCH/out/job.log"
+              fi
+          resources:
+            requests: {cpu: '48', memory: 96Gi, ephemeral-storage: 230Gi}
+            limits: {cpu: '48', memory: 96Gi, ephemeral-storage: 230Gi}

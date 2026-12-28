@@ -1,0 +1,80 @@
+kind	source	repo_path	blob	saved_as
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-pr-body.md		2984218063f0d93f6fd269ea516c86253c2f3f24	files/model-pr-body.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/exact-head-sources.json		70b05ecdf4a1c3ea24b8369217d1c038b0786eb3	files/exact-head-sources.json
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/api-structural-test.py		f7d477354415de334f48a6ed04ad230080851657	files/api-structural-test.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/head-file.txt		c9cc448d41b1da6990e5ff8b1057ed155a7c59e0	files/head-file.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/leaf-cut.py		42f68d08ff76dcfaeefb0e147e9eb65da89cef31	files/leaf-cut.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/parser-wire-probe.ts		22b037956b96518269faf79ad976a5a2d61df3bf	files/parser-wire-probe.ts
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/measured-model-pair.py		91f0cf01627bdc7efcdee001d1c6abe85dbfa8a4	files/measured-model-pair.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-merged-model-tree.diff		e74dc0ac0284a770273a04292e97c2b75a63ceaa	files/gazelle-merged-model-tree.diff
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-parity.py		3a3731ef7930a72d502040667e38206cd94a5544	files/gazelle-parity.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-pr-review-final.md		2f591692adea14fcba7a9bf1d5a0445558a7b58d	files/model-pr-review-final.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/verify-native-merge-payload.py		5628f470cf5d9e91f1a6b315d9eeef3925be1065	files/verify-native-merge-payload.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/overlap.py		3e7c2b9d56f9a57aa7a3c56e50eef3995e53adf8	files/overlap.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/check-cut.py		705bbacc8aead0175f167048b406a29502b924aa	files/check-cut.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-reach-final-merge.txt		d8e226089245c257120691d5ec1eb751a357b59a	files/model-reach-final-merge.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/check-review-reproduction.py		c7d322f9c267830a0a00397d10cedb6268e03236	files/check-review-reproduction.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/cohort.py		844f366365691938a26e4924f324cc9e374e6d4b	files/cohort.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-merged-gazelle.py		86aa7a5625d444fa2a3e402db22778e18e8ca026	files/model-merged-gazelle.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-measured-merge-notes.md		7291203f3f93024eef9a4e5f185d46889b9bd334	files/model-measured-merge-notes.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/dispatch-blocks-red-exact.overlay.json		229e887999063858a0f123a31a578184524841bd	files/dispatch-blocks-red-exact.overlay.json
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-main-merge-body.py		aa26125a20e5619a92a650add55743fc9bf8bf65	files/model-main-merge-body.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/head-library.txt		537ce341b821722ec395192e9a2edd3c99f0293f	files/head-library.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/render-pr.py		c5eaae23bf8a4c5678ae77b56d4e2fdfae2cb76f	files/render-pr.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-pr-with-measured-results.md		f3b3ba5acec676aa8d61ae941c46196f9d6d0c07	files/model-pr-with-measured-results.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/migration-plan.txt		eac3cee77dbdb65817ccbd68b5978382297f6f2d	files/migration-plan.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.py		c73f38021fb7a9dcc40d1e18716ee45d4acbcf66	files/gazelle-head.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/classify.py		f692c3d507b44c3585d5d845e155ae171544efb9	files/classify.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/attribution.tsv		157f8820d0819f7a449fb206558f0b7fa21b6742	files/attribution.tsv
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-pr-merged-main.md		bee15b0071716de8a66386afcba0e9463287e660	files/model-pr-merged-main.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-merged-model-main.diff		073e4df31b45dfe87bfbc0e8aae9ce2e73a23f23	files/gazelle-merged-model-main.diff
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/replay-library.txt		ddda426d515475ca8b14243495834c00792359c2	files/replay-library.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/reconcile-model-main.txt		facfad88f34d0796f7c70432c6e3e51010aed4a9	files/reconcile-model-main.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/publish-docs-review.py		87312c027606b0ad283606ad254ca2db3541b5da	files/publish-docs-review.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/update-docs-pr.py		dfe871c827d4f7685736022c40473203f1608d8c	files/update-docs-pr.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-pr-docs-current.md		508f0a340469586e9e6bc6e332f700a0393d40b1	files/model-pr-docs-current.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/replay-file.txt		0984301f9f7eee28d00215edbcc7a5fd9877aa1d	files/replay-file.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/dispatch-blocks-after.overlay.json		b2e566f84ef1cdd642106e3e0704a60cfb5b95aa	files/dispatch-blocks-after.overlay.json
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/dispatch-blocks-before.overlay.json		3f5d9afa3d1fb09869b67c1f36d9ef4c6fafaafa	files/dispatch-blocks-before.overlay.json
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/job-model-exact-mergebase.yaml		07b1128b684f03a6e287466fd5d4e13911260fb2	files/job-model-exact-mergebase.yaml
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/attribute-serializer-probe.py		0b841ddd1a81ce141831e0a8dc08d44739379825	files/attribute-serializer-probe.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/cuts.py		c9a8de10af6d3bb91c72c0440205ad1888971844	files/cuts.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/dispatch-blocks-head-exact.overlay.json		94cf47802604d6cd54903a38b0d141e4c4c1d451	files/dispatch-blocks-head-exact.overlay.json
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/publish-review.py		e07481f77ac3ecf4a32941bbd24e589309f179b2	files/publish-review.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/exact-replay-base.py		60a1e2e60602f53e494757fe2ff1f0f9ba4af866	files/exact-replay-base.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/publish-model.py		73607db741333ed427575fc5705e306bfc652943	files/publish-model.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-import-control.py		5ad5ad2c19c9f788cfa8466274d4ef3bf58a2588	files/model-import-control.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/exact-head-sources.py		0314ddfe344186e81a0e4d38830d7b53cc17e55a	files/exact-head-sources.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/probes.py		bc87d5e43c41c6a978aafaa55a69b4f0745b3193	files/probes.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/dispatch-blocks-red.overlay.json		b0b4fa8aa3130dbd7a68dd673dfda4d7a0e31e59	files/dispatch-blocks-red.overlay.json
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/graph-reproduction.md		d70dfed6d17988452e0800ccc2e8d622e1d09d02	files/graph-reproduction.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/commit-model.txt		49254794094f65469380f40377f232958517e024	files/commit-model.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/vet-api-production.py		d3df948593048e9565afcd66afd9a091ee2acb90	files/vet-api-production.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/reach.py		7a60a69ca46aafdfc210bd6bb716bc7b526159a4	files/reach.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/baseline-file.txt		091275428410edf5829db23b0841acd1162653b5	files/baseline-file.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-pr-final.md		d6abfcc920fd295a00524fc883858ee398da416d	files/model-pr-final.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/render-review.py		9d876c81ba099a52da085f1a33ebe7361586e58f	files/render-review.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/baseline-library.txt		4d8bfb89952358956018b63a2b72f79a0dc510f6	files/baseline-library.txt
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/hydrate-model-push.py		6e30348c8dfaa1b6f1403b7ee4d448bcc50bc421	files/hydrate-model-push.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/model-measured-runs.md		486be73b63530266adb253496b7fa5813debc0fd	files/model-measured-runs.md
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.raw.diff		496a06e7ccbdf0f1938a35bc55e72415581cbe14	files/gazelle-head.raw.diff
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/publish-measured-model-body.py		e9766c1d67bf1cdbfef8083d3cae9d21da764efe	files/publish-measured-model-body.py
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.47JqWO/go.work.sum		9758f9c627c7e5556617a7be823afe2d51ca132d	files/gazelle-head.47JqWO/go.work.sum
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.47JqWO/go.work		cdd204de0cdf6b97dc654941e2e794e3d032096f	files/gazelle-head.47JqWO/go.work
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.47JqWO/MODULE.bazel		ffd57ebc435f71ab4de646980bae4674895441e1	files/gazelle-head.47JqWO/MODULE.bazel
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.47JqWO/BUILD.bazel		5e02fe1dcc5b0a665b08732aa0b47095e1b94d11	files/gazelle-head.47JqWO/BUILD.bazel
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/parser-runtime/package.json		2cfb7b333b8e7de9cbf430671fab2a06473a7543	files/parser-runtime/package.json
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/parser-runtime/preload.ts		7de15d9271aac74525479bb266db3fef9ea2691f	files/parser-runtime/preload.ts
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/tmp57hfugv1/model.go		35e0c200f1ab6808d234ccc09fcf6c0ec330ec77	files/tmp57hfugv1/model.go
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/tmp57hfugv1/overlay.json		981988dfa66a0fbebe065cee810f793acb473169	files/tmp57hfugv1/overlay.json
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/review-edit.6kWsGU/go.work		cdd204de0cdf6b97dc654941e2e794e3d032096f	files/review-edit.6kWsGU/go.work
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/review-edit.6kWsGU/MODULE.bazel		ffd57ebc435f71ab4de646980bae4674895441e1	files/review-edit.6kWsGU/MODULE.bazel
+authored text file	/work/.tmp/tmp.0U6JGA3aWX/review-edit.6kWsGU/BUILD.bazel		d23384f299b471cb156d13cf3d204550d51c73c1	files/review-edit.6kWsGU/BUILD.bazel
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.47JqWO/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-platform.md	.dispatch/architecture/dispatch-platform.md	3c6c058dbc6f973f27e4812c2d3801136dffb285	legion-copies/gazelle-head.47JqWO/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-platform.md
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.47JqWO/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-server.md	.dispatch/architecture/dispatch-server.md	287fd57aa0770c86dbead569a102b3dbe13fdb7d	legion-copies/gazelle-head.47JqWO/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-server.md
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.47JqWO/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-api.md	.dispatch/architecture/dispatch-api.md	7a6ef5573f156c072ef1e6f3c34b4347e51aa82c	legion-copies/gazelle-head.47JqWO/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-api.md
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/tmp.0U6JGA3aWX/gazelle-head.47JqWO/packages/envoy/internal/dispatch/tables/testdata/lint-packages/packages/envoy/cmd/dispatch/main.go	packages/envoy/cmd/dispatch/main.go	06ab7d0f9a35a7d1070711496d6ca1cb892a258f	legion-copies/gazelle-head.47JqWO/packages/envoy/internal/dispatch/tables/testdata/lint-packages/packages/envoy/cmd/dispatch/main.go
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/tmp.0U6JGA3aWX/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-platform.md	.dispatch/architecture/dispatch-platform.md	3c6c058dbc6f973f27e4812c2d3801136dffb285	legion-copies/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-platform.md
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/tmp.0U6JGA3aWX/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-server.md	.dispatch/architecture/dispatch-server.md	287fd57aa0770c86dbead569a102b3dbe13fdb7d	legion-copies/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-server.md
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/tmp.0U6JGA3aWX/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-api.md	.dispatch/architecture/dispatch-api.md	7a6ef5573f156c072ef1e6f3c34b4347e51aa82c	legion-copies/packages/envoy/internal/dispatch/tables/testdata/lint-packages/.dispatch/architecture/dispatch-api.md
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/tmp.0U6JGA3aWX/packages/envoy/internal/dispatch/tables/testdata/lint-packages/packages/envoy/cmd/dispatch/main.go	packages/envoy/cmd/dispatch/main.go	06ab7d0f9a35a7d1070711496d6ca1cb892a258f	legion-copies/packages/envoy/internal/dispatch/tables/testdata/lint-packages/packages/envoy/cmd/dispatch/main.go

@@ -1,0 +1,10 @@
+Merge origin/main into INFRA-9347/model-reach
+
+Keep main's goingtools extraction in going_catalogue.go and its test,
+with the separate blockwire import used by the graph edge validation.
+Keep docs' reduced test dependencies and add only blockwire. Keep the
+new ArtifactBlock.BlockID field and the moved attribute type. Keep
+main's counted_go_srcs dependency on pmdoc_test, which now brings the
+wire sources without depending on the model package.
+The node enum test still imports model for main's new project-visibility
+assertion and uses blockwire for structural edge kinds.

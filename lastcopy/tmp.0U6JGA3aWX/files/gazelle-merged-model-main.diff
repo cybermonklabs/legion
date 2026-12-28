@@ -1,0 +1,72 @@
+--- packages/envoy/internal/dispatch/api/BUILD.bazel	1970-01-01 00:00:00.000000001 +0000
++++ packages/envoy/internal/dispatch/api/BUILD.bazel	1970-01-01 00:00:00.000000001 +0000
+@@ -125,7 +125,7 @@
+         "@com_github_google_go_github_v93//github",
+         "@com_github_google_uuid//:uuid",
+         "@com_github_gorilla_websocket//:websocket",
+-        "@com_github_jackc_pgerrcode//:pgerrcode",
++        "@com_github_jackc_pgerrcode//:go_default_library",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
+         "@com_github_jackc_pgx_v5//pgtype",
+@@ -513,7 +513,7 @@
+         "//packages/envoy/testnatsstream",
+         "@com_github_google_uuid//:uuid",
+         "@com_github_gorilla_websocket//:websocket",
+-        "@com_github_jackc_pgerrcode//:pgerrcode",
++        "@com_github_jackc_pgerrcode//:go_default_library",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
+         "@com_github_jackc_pgx_v5//pgxpool",
+@@ -587,6 +587,8 @@
+ # keep
+ go_test_part(
+     name = "api_board_telemetry_containers_test",
++    size = "medium",
++    timeout = "moderate",
+     of = "api_test",
+     args = [
+         "-test.run",
+@@ -601,11 +603,9 @@
+         "postgres",
+     ],
+     shared = True,
+-    size = "medium",
+     tags = [
+         "resources:memory:5500",
+     ],
+-    timeout = "moderate",
+ )
+ 
+ # CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
+--- packages/envoy/internal/dispatch/docs/BUILD.bazel	1970-01-01 00:00:00.000000001 +0000
++++ packages/envoy/internal/dispatch/docs/BUILD.bazel	1970-01-01 00:00:00.000000001 +0000
+@@ -148,7 +148,7 @@
+         "//packages/envoy/poolguard",
+         "@com_github_google_uuid//:uuid",
+         "@com_github_gorilla_websocket//:websocket",
+-        "@com_github_jackc_pgerrcode//:pgerrcode",
++        "@com_github_jackc_pgerrcode//:go_default_library",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
+         "@com_github_jackc_pgx_v5//pgxpool",
+@@ -590,7 +590,7 @@
+         "//packages/envoy/poolguard",
+         "@com_github_google_uuid//:uuid",
+         "@com_github_gorilla_websocket//:websocket",
+-        "@com_github_jackc_pgerrcode//:pgerrcode",
++        "@com_github_jackc_pgerrcode//:go_default_library",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
+         "@com_github_jackc_pgx_v5//pgxpool",
+--- packages/envoy/internal/dispatch/graphstore/BUILD.bazel	1970-01-01 00:00:00.000000001 +0000
++++ packages/envoy/internal/dispatch/graphstore/BUILD.bazel	1970-01-01 00:00:00.000000001 +0000
+@@ -86,7 +86,7 @@
+         "//packages/envoy/internal/pgmigrate",
+         "//packages/envoy/internal/testwait",
+         "@com_github_google_uuid//:uuid",
+-        "@com_github_jackc_pgerrcode//:pgerrcode",
++        "@com_github_jackc_pgerrcode//:go_default_library",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgxpool",
+     ],

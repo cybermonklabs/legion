@@ -1,0 +1,6 @@
+refactor(dispatch): keep the domain model out of document parsing (INFRA-9347)
+
+Move typed block attribute encoding and reserved graph edge kinds to
+blockwire. The parser, its measured child test, and their callers use
+that package instead of compiling the rest of the Dispatch model.
+Keep the wire shape and graph kind list unchanged.

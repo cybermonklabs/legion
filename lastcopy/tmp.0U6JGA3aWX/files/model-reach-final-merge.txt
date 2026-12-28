@@ -1,0 +1,7 @@
+Merge origin/main into INFRA-9347/model-reach
+
+Keep main's comment deletions in the API catalogue, pmdoc and the
+TypeScript parser schema. Keep its removed assertions in the catalogue
+and issue-relations tests and its deletion of node_state_enums_test.go.
+Keep blockwire types in pmdoc's typed attribute helpers and source test.
+Remove the PR's remaining handwritten comments without changing code.
