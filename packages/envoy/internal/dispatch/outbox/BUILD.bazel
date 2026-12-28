@@ -165,6 +165,7 @@ go_test(
         "targeted_message_role_test.go",
         "thread_audience_test.go",
         "throughput_test.go",
+        "unsubscribe_request_test.go",
         "window_test.go",
         "write_recipients_test.go",
     ],

@@ -6,10 +6,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
-import type { Definition } from "../../api/types";
+import type { ArtifactText, Definition } from "../../api/types";
 import * as rum from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { issue } from "../margin/margin-fixture";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
 
@@ -112,6 +113,34 @@ test("a document edit-view error names Ctrl+Alt+Y instead of d", async () => {
     )
   ).toBeTruthy();
   expect(dialog.textContent).not.toContain("Press d");
+});
+
+test("a meaning that cites a part of an issue's spec names the part, and its issue read asks for no count of what references the issue", async () => {
+  const definition = definitionOf("lease", "A timed claim on a shard.");
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue({
+      ...definition,
+      definitions: [
+        {
+          links: ["dispatch://CORE-2/spec#b-intro"],
+          meaning: "A timed claim on a shard.",
+          words: "lease",
+        },
+      ],
+    }),
+    spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+      blocks: [{ from: 0, id: "intro", to: 7, type: "heading" }],
+      markdown: "# Intro",
+    } as unknown as ArtifactText)
+  );
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  restores.push(getIssue);
+  renderPopover();
+  expect(await screen.findByRole("link", { name: /Intro/ })).toHaveAttribute(
+    "href",
+    "/issues/CORE-2/spec#b-intro"
+  );
+  expect(getIssue.mock.calls).toEqual([["CORE-2", { referenced_by_count: "none" }]]);
 });
 
 test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {
