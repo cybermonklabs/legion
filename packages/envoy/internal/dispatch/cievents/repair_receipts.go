@@ -291,7 +291,7 @@ func (s *RepairStep) endClaimLease(ctx context.Context, o lanerepair.Object, epo
 // from another boundary: the claim's read may have stored its answer before this pass timed it.
 const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestamp(), lease_through = claimed_through, answer_after = null
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
-		and (claimed_at is null or lease_through is distinct from claimed_through)`
+		and (claimed_at is null)`
 
 // settleMissedReceipts settles each receipt on raw stream $1 that an answer of its object missed:
 // an answer through a boundary settles every receipt of its object at or before it (finishReceipt),
