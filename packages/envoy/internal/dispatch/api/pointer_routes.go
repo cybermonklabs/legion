@@ -51,18 +51,11 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	decoded, id, ok := decodeNodeAddress(address)
 	constraint := kind == graphstore.TupleConstrainedBy && decoded == graphstore.KindConstraint
 	if ok && (kind == graphstore.TuplePreventedBy || constraint) {
-		unseen, err := farEndUnseen(ctx, q, decoded, id)
-		if err != nil {
-			return model.GraphNode{}, storedEnd{}, err
-		}
-		if unseen {
-			return model.GraphNode{}, storedEnd{}, nodeNotFound(key, address)
-		}
 		node, found, err := nodeOf(ctx, q, who, "", decoded, id)
 		if err != nil {
 			return model.GraphNode{}, storedEnd{}, err
 		}
-		if !found || !nodeSeenBy(ctx, node) || (constraint && node.IssueKey != nil && *node.IssueKey != key) {
+		if !found || (constraint && node.IssueKey != nil && *node.IssueKey != key) {
 			return model.GraphNode{}, storedEnd{}, nodeNotFound(key, address)
 		}
 		return node, farEndOf(node, address), nil
@@ -70,6 +63,7 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	return findEndUnderIssue(ctx, q, who, key, address)
 }
 
+// ARTIFACT_DELETED (refuseDeletedStandingDocument). A far end is no node the write writes on, so
 func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	var input pointerInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -103,7 +97,7 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.PointerInput, "from goes with a retarget alone: an "+input.Action+" names its far end in to")
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

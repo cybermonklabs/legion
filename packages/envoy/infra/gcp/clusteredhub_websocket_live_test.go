@@ -33,6 +33,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -127,12 +128,19 @@ func websocketArgs(t *testing.T, keys testnats.CalloutKeys, staticKey, fallbackK
 	service := authServiceUser()
 	service.NKey = keys.ServicePublic
 	args.Users = []gcp.NATSUserArgs{service, {Name: "example-static", NKey: staticKey, Permissions: &gcp.PermissionsArgs{
-		Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}},
+		Publish: nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()}, Subscribe: nats.RulesArgs{Allow: []string{">"}},
 	}}}
 	args.SessionUser = &gcp.SessionUserArgs{Name: "example-sessions", NKey: fallbackKey}
 	args.AuthCallout = &nats.AuthCalloutArgs{Issuer: keys.IssuerPublic, XKey: keys.XKeyPublic, ServiceUser: service.Name}
 	require.NoError(t, json.Unmarshal([]byte(`{"websocket":{"hostname":"nats.internal.example","tlsSecretName":"nats-websocket-tls"}}`), args))
 	return args
+}
+
+func websocketProtectedConsumers(t *testing.T, args *gcp.ClusteredNatsHubArgs) *natsgrant.ProtectedConsumers {
+	t.Helper()
+	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
+	require.NoError(t, err)
+	return pc
 }
 
 func websocketTLS(t *testing.T) (string, *tls.Config) {
@@ -258,6 +266,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	}}
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{server.ClientURL()},
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
+		Protected:    websocketProtectedConsumers(t, args),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
@@ -300,8 +309,12 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 
 	want, err := natsgrant.Session("ses_wss")
 	require.NoError(t, err)
-	for _, address := range []string{server.ClientURL(), server.WebsocketURL() + "/"} {
-		t.Run(address, func(t *testing.T) {
+	for _, row := range []struct{ name, address string }{
+		{"over TCP", server.ClientURL()},
+		{"over WSS", server.WebsocketURL() + "/"},
+	} {
+		address := row.address
+		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			var nonce, signed string
 			opts := []natsgo.Option{natsgo.UserJWT(func() (string, error) { return "-", nil }, func(challenge []byte) ([]byte, error) {
@@ -396,6 +409,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	noFallback := websocketServer(t, without.authConf, withoutWS, certDir)
 	noFallbackCallout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{noFallback.ClientURL()},
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
+		Protected:    websocketProtectedConsumers(t, args),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(noFallbackCallout.Close)
@@ -534,6 +548,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	}}
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{second.ClientURL()},
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
+		Protected:    websocketProtectedConsumers(t, args),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
@@ -552,7 +567,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 		natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
 			return []byte(p), err
-		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(100),
+		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(100), natsgo.IgnoreAuthErrorAbort(),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnected <- struct{}{} }))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)

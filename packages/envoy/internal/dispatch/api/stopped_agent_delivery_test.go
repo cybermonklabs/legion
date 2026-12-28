@@ -25,6 +25,7 @@ const (
 	unknownSession = "gone"
 )
 
+// hand-off subject it publishes it on (listenerwire.LegionHandoffSubject). While refuseSends is set
 type stoppedAgentListener struct {
 	*httptest.Server
 	refuseSends        atomic.Bool

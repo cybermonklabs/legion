@@ -46,6 +46,7 @@ func priorityIDRefusal(id string) string {
 	return ""
 }
 
+// refusePriorityTitle refuses a title longer than an issue title may be, counted as an issue
 func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) bool {
 	length := text.Units16(title)
 	if length <= contracts.IssueTitleMax {
@@ -111,10 +112,11 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 		return
 	}
 	var answers []displaymodel.ReferenceTarget
-	actor, _, err := s.optionalActor(r)
-	if err == nil {
+	actor, _, ok := admittedCallerOf(r)
+	err := errNoAdmittedCaller
+	if ok {
 		trees := s.readDisplayTrees(r.Context(), true)
-		if answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, trees); err == nil {
+		if answers, err = s.referenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
 			trees.resolve()
 		}
 	}
@@ -176,9 +178,6 @@ func (everyKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, 
 func (everyKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	projects := make([]string, 0, len(query["project"]))
 	for _, project := range query["project"] {
@@ -197,7 +196,8 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 }
 
 type createPriorityInput struct {
-	ID          string       `json:"id"`
+	ID string `json:"id"`
+	// contracts.IssueTitleMax UTF-16 units, as an issue title is (refusePriorityTitle).
 	Title       string       `json:"title" required:"true"`
 	Description string       `json:"description"`
 	Owner       string       `json:"owner"`
@@ -557,9 +557,6 @@ func priorityEvent(actor model.Actor, id, change string) model.Event {
 
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the
 func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {
@@ -619,6 +616,7 @@ func priorityActFrom(tuple prioritystore.Tuple, id string) displaymodel.Priority
 	return act
 }
 
+// refusePriorityWrite is the answer a store refusal gives a caller: an id no row carries and an
 func (s *server) refusePriorityWrite(w http.ResponseWriter, r *http.Request, id string, err error) {
 	switch {
 	case errors.Is(err, prioritystore.ErrNoPriority):
@@ -630,6 +628,7 @@ func (s *server) refusePriorityWrite(w http.ResponseWriter, r *http.Request, id 
 	}
 }
 
+// title refusePriorityTitle allows derives an id, and the title itself is written whole. The
 func priorityIDFromTitle(title string) string {
 	if !strings.ContainsFunc(title, func(character rune) bool {
 		return ('a' <= character && character <= 'z') ||

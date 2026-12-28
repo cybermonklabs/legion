@@ -439,8 +439,9 @@ async function startSharedAppServer(
     if ("error" in outcome) throw outcome.error
     return outcome.value
   }
-  const send = (thread: string, seq: number, text: string, reply: string): void => {
+  const send = (thread: string, seq: number, text: string, reply: string, delivered = 1): void => {
     hub.deliverRelay(thread, {
+      delivered,
       subject: legacyAgentSubject(thread),
       seq,
       payload: JSON.stringify({

@@ -78,30 +78,12 @@ type projectPlansQuery struct {
 	Limit          int    `query:"limit"`
 }
 
-type deliveryWindowQuery struct {
-	From        string   `query:"from"`
-	To          string   `query:"to"`
-	Q           string   `query:"q"`
-	Repo        []string `query:"repo"`
-	ParentAgent []string `query:"parent_agent"`
-	Issue       []string `query:"issue"`
-	Priority    []string `query:"priority"`
-	Component   []string `query:"component"`
-	Author      []string `query:"author"`
-	Rework      []string `query:"rework"`
-	Deployed    []string `query:"deployed"`
-}
-
 type issueResultsQuery struct {
 	At          string `query:"at"`
 	AsOf        string `query:"as_of"`
 	Results     string `query:"results" enum:"standing"`
 	Check       string `query:"check"`
 	Comparisons string `query:"comparisons" enum:"none"`
-}
-
-type deliveryPipelineQuery struct {
-	At string `query:"at"`
 }
 
 type issueListQuery struct {
@@ -280,7 +262,8 @@ type issueAsksQuery struct {
 	Author           string `query:"author"`
 	Document         string `query:"document" description:"Limit to asks anchored to this document ID and to the sources of its copied asks on the same issue. Cannot be combined with a request for a page."`
 	IncludeIssueOpen string `query:"include_issue_open" enum:"1" description:"With document and state=all, also return all open asks on the issue for the Needs you list."`
-	AsOf             string `query:"as_of"`
+	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
+	AsOf string `query:"as_of"`
 }
 
 type artifactAsksQuery struct {
@@ -329,7 +312,8 @@ type issueCommentsQuery struct {
 	Before   string `query:"before"`
 	Author   string `query:"author"`
 	Person   string `query:"person" enum:"in"`
-	AsOf     string `query:"as_of"`
+	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
+	AsOf string `query:"as_of"`
 }
 
 type issueMessagesQuery struct {
@@ -338,7 +322,8 @@ type issueMessagesQuery struct {
 	Before string `query:"before"`
 	Author string `query:"author"`
 	Person string `query:"person" enum:"in,none"`
-	AsOf   string `query:"as_of"`
+	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
+	AsOf string `query:"as_of"`
 }
 
 type credentialApproverQuery struct {

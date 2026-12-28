@@ -1,5 +1,7 @@
 package api
 
+// written (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of
+
 import (
 	"cmp"
 	"context"
@@ -104,7 +106,7 @@ func resultRefusal(target stateTarget, held, asked string) error {
 var goneNodeUnderIssueQuery = `
 	select true from graph_nodes held
 	where held.kind = $1 and held.id = $2
-	  and ` + refs.GoneStandingIssueSQL(`held.kind`, `held.id`) + ` = $3
+	  and ` + refs.GoneStandingIssueSQL(`held.kind`, `held.id`, `$5`) + ` = $3
 	  and ` + refs.VisibleGoneRow("held", "$4")
 
 func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
@@ -118,8 +120,12 @@ func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key,
 		return model.GraphNode{}, storedEnd{}, err
 	}
 	stored := storedEnd{kind: kind, id: address}.stored()
+	viewer, viewerErr := refs.ViewerArg(who)
+	if viewerErr != nil {
+		return model.GraphNode{}, storedEnd{}, viewerErr
+	}
 	var gone bool
-	readErr := q.QueryRow(ctx, goneNodeUnderIssueQuery, stored.kind, stored.id, key, refs.VisibilityArg(who)).Scan(&gone)
+	readErr := q.QueryRow(ctx, goneNodeUnderIssueQuery, stored.kind, stored.id, key, refs.VisibilityArg(who), viewer).Scan(&gone)
 	if errors.Is(readErr, pgx.ErrNoRows) {
 		return model.GraphNode{}, storedEnd{}, err
 	}
@@ -147,15 +153,15 @@ type nodeStateRule struct {
 }
 
 func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
-	proving, resolved, ok := s.resolveCaller(w, r)
+	proving, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
 	var writer model.Actor
 	if proving.Credential.Holds(model.ScopePerson) {
-		writer, ok = s.actingPerson(w, resolved)
+		writer, ok = s.actingPerson(w, r)
 	} else {
-		writer, ok = s.requireActor(w, resolved, supplied)
+		writer, ok = s.requireActor(w, r, supplied)
 	}
 	if !ok {
 		return
@@ -176,7 +182,12 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := proving.Recorded()
+	reader, err := s.graphReader(ctx, proving)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader = reader.Reader()
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -229,6 +240,7 @@ func stateRefusal(target stateTarget, held, asked string) error {
 	return nil
 }
 
+// nothing is written either (refuseDeletedStandingDocument). The node's kind
 func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 	var input nodeStateInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -276,6 +288,7 @@ func maySettle(proving, author model.Actor) bool {
 	return proving.Credential.Holds(model.ScopePerson) || graphstore.SameAuthor(author, proving)
 }
 
+// is 410 ARTIFACT_DELETED, proposed or not (refuseDeletedStandingDocument); the block node of an
 func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
@@ -317,7 +330,7 @@ var issueProposedQuery = `
 	select held.kind, held.id
 	from graph_nodes held
 	where held.state = '` + graphstore.StateProposed + `'
-	  and ` + refs.StandingIssueSQL(`held.kind`, `held.id`) + ` = $1
+	  and ` + refs.StandingIssueSQL(`held.kind`, `held.id`, `$3`) + ` = $1
 	  and ` + refs.VisibleRow("held", "$2") + `
 	order by held.kind, held.id`
 
@@ -332,7 +345,16 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(reader))
+	if reader, err = s.graphReader(ctx, reader); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, err := refs.ViewerArg(reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rows, err := pool.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(reader), viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
 		return

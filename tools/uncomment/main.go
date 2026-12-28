@@ -67,7 +67,6 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	keepPackageDoc := packageDocSelector(cwd, root)
 
 	type change struct {
 		data []byte
@@ -106,7 +105,7 @@ func run(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		result, err := rewrite(name, src, keepPackageDoc)
+		result, err := rewrite(name, src)
 		if err != nil {
 			if filepath.Ext(name) != ".go" && !starlarkPath(name) {
 				if _, syntaxErr := command(cwd, src, "env", "-u", "BASH_ENV", "bash", "-n"); syntaxErr == nil {

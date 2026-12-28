@@ -38,6 +38,18 @@ LOGIN = [
     "TestLoginWithApproveFollowsTheStateTable",
 ]
 
+# keep
+RENEWER = [
+    "TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn",
+    "TestAPendingRequestWaitsAcrossTheSignInsLease",
+    "TestAPersonApprovedGrantOutlivesTheSignInsLease",
+    "TestAPlainRenewRefusesASignInAndStillRenewsABox",
+    "TestARenewerFollowsTheEnrollmentTheRecordNames",
+    "TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds",
+    "TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment",
+    "TestCommandsAtOnceKeepOneRenewer",
+]
+
 _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"
 
 _STAMPED_TAG = "legion-envoy-v9.9.9"
@@ -392,6 +404,7 @@ go_test(
         "redact_core_test.go",
         "refusal_line_test.go",
         "register_draining_test.go",
+        "register_no_credential_test.go",
         "release_command_test.go",
         "relogin_linux_test.go",
         "relogin_refused_linux_test.go",
@@ -472,7 +485,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + [_POD_KEY_RETRY]),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [_POD_KEY_RETRY]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
@@ -480,6 +493,10 @@ go_test(
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
     shared_inner = True,  # keep
+    tools = [
+        "git",
+        "jq",
+    ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
@@ -522,6 +539,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/shellword",
+        "//packages/envoy/internal/testgrpc",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
@@ -728,6 +746,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_POD_KEY_RETRY]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipher_renewer_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(RENEWER),
+        "-test.parallel=14",
     ],
     deadline = 60,
     shared = True,

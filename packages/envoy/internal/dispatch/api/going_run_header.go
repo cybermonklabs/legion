@@ -19,12 +19,11 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+		ctx := r.Context()
 		refuse := func() {
 			if !keyed {
 				writeGoingRequestNotFound(w, r)
@@ -68,6 +67,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 	}
 }
 
+// withinGoingRun admits it and writeRequestFields digests it: the parsed uuid's own spelling, where
 func goingRunNamed(named []string) (string, bool) {
 	if len(named) != 1 {
 		return "", false
@@ -79,6 +79,8 @@ func goingRunNamed(named []string) (string, bool) {
 	return parsed.String(), true
 }
 
+// goingRunRefused is a request whose run withinGoingRun refused and left to its Idempotency-Key,
+// key, which login's key row held an answer for when withinGoingRun looked: the key layer answers
 type goingRunRefused struct{ login, key string }
 
 type goingRunRefusedKey struct{}

@@ -20,7 +20,9 @@ type asOfKind int
 const (
 	asOfUnset asOfKind = iota
 	asOfAnswers
+	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
 	asOfNoHistory
+	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
 	asOfCaller
 	asOfMemberReads
 )
@@ -168,7 +170,10 @@ func asOfPostHistoryAtACut(post string) string {
 const asOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +
 	"The answer goes out under an ETag over the cut and its own bytes. " + asOfDeletedCommentAtACut
 
+// present only, and refuseThreadPageAtCut refuses it at a cut before the list reads anything.
 const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400 " + contracts.DispatchAsOfNotServed + " whatever its value, because a page of threads is answered at the present only."
+
+// Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
 
 var readNoHistory = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
 
@@ -184,6 +189,7 @@ func declaredRead(name string) readEntry {
 	return v2AsOf(route.Read)
 }
 
+// (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on a route
 func v2AsOf(entry readEntry) readEntry {
 	if entry.AsOf != asOfCaller && entry.AsOf != asOfMemberReads {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""

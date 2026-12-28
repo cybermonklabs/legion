@@ -295,7 +295,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	into, err := refs.Edges(ctx, database.Pool, model.Actor{Kind: "user", ID: alice},
+	into, err := refs.Edges(ctx, database.Pool, recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: alice}),
 		refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: alice})
 	if err != nil {
 		t.Fatalf("read alice's ?to= of her person node: %v", err)
@@ -338,6 +338,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
+	// (withinGoingRun reads now() < ends_at, whatever frames the run holds). A document made again
 	earlier, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's earlier run: %v", err)
@@ -453,6 +454,9 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	}
 }
 
+// A request whose run withinGoingRun refused reaches the key layer only to be answered from its
+// the time the layer reads it: withinGoingRun's look at the key and the layer's are two
+// refusal put on each refused request's context as withinGoingRun puts it there.
 func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
@@ -528,6 +532,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	}
 }
 
+// admitted exactly as one naming that id is. withinGoingRun sends the parsed uuid's own spelling
 func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})

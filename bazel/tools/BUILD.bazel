@@ -62,7 +62,11 @@ filegroup(
     name = "go_cgo_stdlib_zig_cache",
     srcs = [":go_cgo_stdlib_cache"],
     output_group = "zig_cache",
-    visibility = ["//tools/models:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//tools/models:__subpackages__",
+    ],
 )
 
 filegroup(
@@ -125,6 +129,12 @@ linux_tool(
     macos = True,
     repository = "conftest",
     target = "conftest",
+)
+
+linux_tool(
+    name = "duckdb",
+    repository = "duckdb",
+    target = "duckdb",
 )
 
 linux_tool(

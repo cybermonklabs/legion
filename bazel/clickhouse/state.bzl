@@ -1,5 +1,5 @@
 def _resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 1500}
+    return {"cpu": 1, "memory": 1500}
 
 def _clickhouse_state_impl(ctx):
     if ctx.attr.before and not ctx.attr.before.isdigit():
@@ -33,7 +33,7 @@ def _clickhouse_state_impl(ctx):
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
         mnemonic = "ClickHouseState",
-        progress_message = "Migrating the event store for %{label}",
+        progress_message = "Backing up the migrated event store for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
 

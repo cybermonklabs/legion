@@ -16,16 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// withinSeenTarget holds a request for the ask, or for a comment's create the issue, that its path
+// names to what its caller sees, the rule withinSeenDocument holds a document to: one its caller
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	seen, hidden := s.seenTargetOf(route, handler)
 	if seen == nil {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		r = s.withResolvedCaller(r)
-		caller, _, err := s.optionalActor(r)
-		if err != nil {
-			handler(w, r)
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
 		r = requestWithViewer(r, caller)
@@ -34,7 +34,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			s.writeAuthenticationError(w, r, viewerReadRefusal(err))
 			return
 		}
-		if viewerSeesEveryRow(viewer) {
+		if access.SeesEveryRow(viewer) {
 			handler(w, r)
 			return
 		}
@@ -48,10 +48,6 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 		}
 	}
-}
-
-func viewerSeesEveryRow(viewer model.Viewer) bool {
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
 var (
@@ -93,6 +89,7 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
+// withinSeenTarget holds it to, and what the route answers a request for one its caller does not
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
 	switch {
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
@@ -105,11 +102,14 @@ func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenRes
 	return nil, nil
 }
 
+// heldByTheHiddenTargetCheck reports whether withinSeenTarget holds route (seenTargetOf), the one
 func (s *server) heldByTheHiddenTargetCheck(route apiRoute) bool {
 	seen, _ := s.seenTargetOf(route, nil)
 	return seen != nil
 }
 
+// for a route whose handler reads that object by its id: the hidden answer of withinSeenTarget and
+// withinSeenDocument. A path {id} the mark cannot read as a uuid, which no resolver finds an object
 func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if marked, ok := markPathIDHidden(r); ok {
@@ -168,9 +168,9 @@ func (s *server) markHiddenTargets(r *http.Request, documents, asks []string) (*
 	if len(documents) == 0 && len(asks) == 0 {
 		return r, nil
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return r, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return r, errNoAdmittedCaller
 	}
 	r = requestWithViewer(r, caller)
 	hiddenDocuments, err := s.hiddenFromCaller(r.Context(), documentProjectsByID, documents)
@@ -192,7 +192,7 @@ func (s *server) unseenAsks(ctx context.Context, asks []string) ([]string, error
 		return nil, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return nil, err
 	}
 	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenAsksStatement, asks, access.VisibilityArgument(viewer))

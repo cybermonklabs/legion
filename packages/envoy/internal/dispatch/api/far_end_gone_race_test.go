@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
+// lock, so it reads the far end again once the gone has committed (refuseGoneFarEnds) and answers
 func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

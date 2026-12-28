@@ -211,6 +211,7 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// a row the caller does not hold, by the rule withinSeenTarget states.
 	scope := inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
 	if named {
 		if r, err = s.markHiddenTargets(r, nil, rows.threads); err != nil {

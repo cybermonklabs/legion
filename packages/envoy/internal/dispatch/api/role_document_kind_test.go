@@ -48,6 +48,7 @@ func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 	}
 }
 
+// refuseFilesUnderRoleNames uploads a file or an image under names and slugs of an issue's role
 func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memory) {
 	t.Helper()
 	options := testServerOptions{}

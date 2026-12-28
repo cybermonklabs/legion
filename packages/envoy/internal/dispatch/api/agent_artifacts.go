@@ -59,9 +59,6 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 }
 
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
