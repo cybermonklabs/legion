@@ -52,7 +52,10 @@ go_test(
         "server_test.go",
         "validation_test.go",
     ],
-    data = [
+    data = glob(
+        ["fork_*.go"],
+        exclude = ["*_test.go"],
+    ) + [
         "//packages/atefake/internal/fork/apierror:srcs",
         "//packages/atefake/internal/fork/apivalidation:srcs",
         "//packages/atefake/internal/fork/ateinterceptors:srcs",
@@ -77,11 +80,12 @@ go_test(
         "@dev_ate_go_substrate//internal/preview:preview.go",
         "@dev_ate_go_substrate//internal/protoredact:protoredact.go",
         "@dev_ate_go_substrate//internal/resources:validate.go",
-    ],
+    ],  # keep
     embed = [":atefake"],
     env = {
         "ATEFAKE_FORK_ANCHOR": "$(rlocationpath @dev_ate_go_substrate//cmd/ateapi/internal/controlapi:pagination.go)",
     },
+    package_test_files = False,
     deps = [
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
         "@org_golang_google_grpc//:grpc",
