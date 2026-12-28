@@ -1164,7 +1164,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
-		QueueSystemComment:        s.queueSystemComment,
+		QueueUndelivered:          s.queueUndelivered,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -1217,13 +1217,16 @@ type Background struct {
 	// the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// QueueSystemComment locks the issue or the document of comment and queues comment there,
-	// written by actor, a system actor of Dispatch's own, in tx, a transaction that the caller
-	// opened (queueSystemComment). The caller commits tx through the model.CommitComment it
-	// answers. It takes a closed issue, and answers model.ErrCommentDocumentDeleted for a deleted
-	// document. Dispatch's outbox says with it that no session took an event's copy for a role
-	// (outbox.Deps.QueueSystemComment).
-	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
+	// QueueUndelivered queues the comment about end, a send to a role that ended undelivered in tx, a
+	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
+	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so
+	// the end and its comment are stored together or not at all. It answers nil where no comment
+	// tells of the end, and the caller then commits tx itself: where the post, its mention or its
+	// document is gone, or another attempt of it for the role is on its way or arrived, and, with one
+	// Error line, where the event's row or its document is gone or the event is of neither an issue
+	// nor a document. The relay calls it for the posts it ends, and Dispatch's outbox for the ends it
+	// writes (outbox.Deps.QueueUndelivered).
+	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before

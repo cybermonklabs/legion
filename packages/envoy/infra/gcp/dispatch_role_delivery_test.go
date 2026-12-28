@@ -40,4 +40,14 @@ func TestTheComponentRendersTheRoleDelivery(t *testing.T) {
 			}
 		})
 	}
+	t.Run("each role's Deployment and the migrate Job", func(t *testing.T) {
+		args := dispatchRoleArgs()
+		args.MigrateStep, args.RoleDelivery = true, "service"
+		m := renderDispatchRoles(t, args)
+		job := podContainer(t, renderedPodTemplate(m.One(t, dispatchMigrateJobType)), "envoy-dispatch")
+		require.Equal(t, "service", containerEnv(t, job)[variable], "the migrate Job")
+		for _, entry := range args.Roles {
+			require.Equal(t, "service", dispatchRoleEnv(t, m, entry.Name)[variable], entry.Name)
+		}
+	})
 }

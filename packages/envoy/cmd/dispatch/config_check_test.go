@@ -156,6 +156,8 @@ var configCheckCases = map[string]configCheckCase{
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
 	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
+	"DISPATCH_ROLE_DELIVERY":                     {"invalid-secret", nil},
+	"ENVOY_MACHINE_ID":                           {"invalid.secret", map[string]string{"DISPATCH_ROLE_DELIVERY": "service"}},
 	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_WORKER_URL":           {"https://user:secret@worker.example", nil},
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
@@ -394,6 +396,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
+	"ENVOY_MACHINE_ID": {[]string{"DISPATCH_ROLE_DELIVERY"}, map[string]string{"DISPATCH_ROLE_DELIVERY": "listener"},
+		"read at DISPATCH_ROLE_DELIVERY=service alone, which that setting's own case replaces in the run, and taken as any id at listener"},
 }
 
 var configCheckSignInGoverning = []string{

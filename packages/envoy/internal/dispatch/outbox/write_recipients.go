@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package outbox
 
 import (
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/roles"
 )
 
 func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEvent, error) {
@@ -95,7 +97,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				resolution.at = time.Now()
 				resolved[dest.role] = resolution
 			}
-			forward := eventRoleForward(item.event.Type, dest.role, item.item, resolution)
+			forward := eventRoleForward(deps, item.event, dest.role, item.item, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)
@@ -104,7 +106,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			case resolution.err != nil:
 				recipient.State = "unknown"
 				failures = append(failures, resolution.err)
-			case forward.keptFor != "":
+			case forward.keptFor != "", forward.service != nil && resolution.resolution.State != roles.Live:
 				recipient.State = "will_keep"
 			case forward.skip != "":
 				recipient.State = "skipped"

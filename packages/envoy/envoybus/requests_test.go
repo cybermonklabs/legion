@@ -480,6 +480,25 @@ func TestARoleClientKnowsThatItsRepliesWereConfirmedOnce(t *testing.T) {
 	}
 }
 
+func TestARoleClientTellsWhatItsConnectionTakesOnceItHasOne(t *testing.T) {
+	t.Parallel()
+	const takes = 512 << 10
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", takes), []string{"-js"}, true)
+	link := testnats.StartProxy(t, url)
+	link.Cut()
+	roles := connectRoles(t, link.URL(), "")
+	require.Zero(t, roles.MaxPayload(), "before the first connection")
+	link.Restore()
+	require.NoError(t, roles.AwaitReplies(testwait.Context(t)))
+	require.EqualValues(t, takes, roles.MaxPayload())
+	link.Cut()
+	bounded, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
+	defer cancel()
+	_, err := roles.Request(bounded, []byte("cut"))
+	require.Error(t, err, "the control: the connection is lost")
+	require.EqualValues(t, takes, roles.MaxPayload(), "while the connection is lost")
+}
+
 func TestAServerOutOfSubscriptionsReadsAsRefusedReplies(t *testing.T) {
 	t.Parallel()
 	roles := connectRoles(t, scriptedNATS(t, func(seen natsTraffic) (string, bool) {

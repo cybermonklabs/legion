@@ -2473,6 +2473,10 @@ builds that copy from the event's own row, as the first copy was built, under th
 the role topic of the copy that expired, so what the lane still holds of that copy decides nothing.
 A comment's copy carries the keys of the comment's mentions as they stand by then, and where a
 mention of the role itself was taken meanwhile, nothing is kept and the row is settled `skipped`.
+While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
+the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
+see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
+waits in the same way.
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
@@ -2499,10 +2503,40 @@ no lock, and locks it for share only as its last statement before the commit, ro
 the hold is no longer its own. So a takeover of the hold either lands before that lock and makes
 the record roll back, or waits for its commit, and the new holder reads every write it made. The
 API's comment writer queues the comment's statements and sends them only as it commits
-(`api.Background.QueueSystemComment`), and they can wait there for the issue's row. The lock of the
+(`api.Background.QueueUndelivered`), and they can wait there for the issue's row. The lock of the
 hold comes after them, so the hold's renewal never waits behind a record that is itself waiting on
 an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are single statements that
 check the hold themselves.
+
+A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
+that ends its attempt. Three ends count: the relay's limit with no final answer
+(`model.IntentMaxRetryAge`), an expiry notice of the copy that was kept for it, and a refusal of the
+role service. A refusal of the listener stays on the delivery line alone. The comment gives the time
+of the post's first try (`delivery_intents.first_tried_at`), or says that it was never tried or that
+the time is not known. Where one of its tries may have arrived (`contracts.PossiblyDeliveredCauses`),
+the comment says that Dispatch does not know, whatever the last answer was. No comment is written
+where the post, its mention or its document is gone, or where another attempt of it for the role is on
+its way or arrived. One function of the API writes the comment for the relay and for the outbox
+(`queueUndelivered`), and the words are in `model.UndeliveredSend`.
+
+Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), each comment,
+message and event's copy for a role goes to Envoy's role service, and never back to the listener's
+publish route or to the outbox's own forwards and keeps. `internal/dispatch/rolesend` holds the rules
+that both sides follow. Every try has the same key, so the stream drops a repeat: `publish.<dedupe id>`
+for a post, and the event's own dedupe key for an event's copy. A copy that is kept again has a
+publication id of its own (`bus.KeptAttemptMsgID`). The answer decides:
+
+| Answer | What Dispatch does |
+| --- | --- |
+| `delivered`, `stored` | The send is settled. |
+| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
+| `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
+| `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
+
+Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
+back. A copy that is too large goes once more with its payload left out, under the same id, and only a
+refusal of that copy ends it. An event of the controller feed goes to a running session alone
+(`connected_only`): while none holds the role it waits, with no attempt counted.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a

@@ -88,6 +88,7 @@ const (
 	jobBootRepairs
 	jobCIIntake
 	jobPrivateProjects
+	jobNATSAccess
 )
 
 const (
@@ -169,6 +170,7 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobPrivateProjects:                {"private projects", workerRole, nil, nil},
+	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

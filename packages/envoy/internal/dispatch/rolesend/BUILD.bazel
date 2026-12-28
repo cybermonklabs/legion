@@ -5,7 +5,10 @@ go_library(
     srcs = ["rolesend.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/rolesend",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+    ],
 )
 
 go_test(

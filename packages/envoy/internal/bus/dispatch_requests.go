@@ -49,10 +49,11 @@ const (
 )
 
 type roleReplies struct {
-	state   ReplyState
-	refusal error
-	probed  connWatch
-	changed chan struct{}
+	state      ReplyState
+	refusal    error
+	probed     connWatch
+	maxPayload int64
+	changed    chan struct{}
 }
 
 func (p roleReplies) settled() bool {
@@ -229,6 +230,10 @@ func (r *RoleServiceRequester) WasConfirmed() bool {
 	return r.wasConfirmed
 }
 
+// MaxPayload is the server's limit for one message as the last probed connection had it, or 0 before
+// the first probe. It takes no lock of nats.go's, which a handshake can hold for seconds.
+func (r *RoleServiceRequester) MaxPayload() int64 { return r.readReplies().maxPayload }
+
 // AwaitReplies returns nil once the state is RepliesConfirmed or RepliesRefused, ctx's error where
 // ctx ends first, and ErrRequestLostWithConnection where the requester is closed first.
 func (r *RoleServiceRequester) AwaitReplies(ctx context.Context) error {
@@ -304,7 +309,7 @@ func (r *RoleServiceRequester) probeEachConnection(ctx context.Context, conn *na
 		if refusal != nil {
 			state = RepliesRefused
 		}
-		r.setReplies(roleReplies{state: state, refusal: refusal, probed: watch})
+		r.setReplies(roleReplies{state: state, refusal: refusal, probed: watch, maxPayload: conn.MaxPayload()})
 		r.awaitNextConnection(ctx, watch, state)
 	}
 }

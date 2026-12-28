@@ -133,6 +133,10 @@ func (s *RoleService) ReplyState() (ReplyState, string) {
 // ReplyState answers the last state alone, so its caller can miss one that a refusal followed.
 func (s *RoleService) WasConfirmed() bool { return s.requester.WasConfirmed() }
 
+// MaxPayload is the server's limit in bytes for one message, its headers included, or 0 where no
+// connection has told it yet. Request refuses a body past it with ErrTooLarge.
+func (s *RoleService) MaxPayload() int64 { return s.requester.MaxPayload() }
+
 // AwaitReplies returns nil once ReplyState is RepliesConfirmed or RepliesRefused, ctx's error where
 // ctx ends first, and ErrLostWithConnection where Close comes first.
 func (s *RoleService) AwaitReplies(ctx context.Context) error { return s.requester.AwaitReplies(ctx) }

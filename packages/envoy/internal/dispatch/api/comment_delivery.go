@@ -95,6 +95,7 @@ type resolvedDelivery struct {
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
 	project        string
+	deadline       func() time.Time
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {

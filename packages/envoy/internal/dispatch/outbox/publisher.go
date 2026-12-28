@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -104,16 +105,18 @@ type Deps struct {
 	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
 	// of its calls at probeTimeout (boundedKeptLanes).
 	KeptLanes KeptLaneReader
-	// QueueSystemComment queues comment, written by actor, a system actor, in tx, once it has
-	// locked the comment's issue or document: the comment that says that no session took an event's
-	// copy for a role (commentUndelivered), written in the transaction that ends that copy. It
-	// answers model.ErrCommentDocumentDeleted for a deleted document, which leaves tx usable.
-	// cmd/dispatch passes the API server's own writer of a comment
-	// (api.Background.QueueSystemComment). It is set wherever KeptLanes is.
-	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
+	// RoleSender sends each event's copy for a role through Envoy's role service, a copy that is kept
+	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
+	// one way to the other. cmd/dispatch passes the API server's own (api.Deps.RoleSender).
+	RoleSender rolesend.Sender
+	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
+	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
+	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
+	// wherever KeptLanes or RoleSender is.
+	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before QueueSystemComment noted as
+	// stored: the message about the events that the build before QueueUndelivered noted as
 	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
 	// second message. cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
@@ -181,6 +184,10 @@ type Deps struct {
 	// takeover of the hold while a transaction holds that lock, which no test could time
 	// otherwise; it is unexported, and nil in cmd/dispatch.
 	holdLocked func()
+	// holdDeadline is the publisher hold's deadline, for a send that waits before it leaves
+	// (rolesend.Request.Deadline, model.Fence.Deadline). Whoever runs a batch, a lane or the expiry
+	// pass under a hold sets it in its own copy of Deps.
+	holdDeadline func() time.Time
 	// lanes is what the batches of one scan share: the owners they hold in flight, the outbox
 	// pool's one statement at a time, and the wake a released owner gives the scan (Outbox.scan).
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
@@ -231,11 +238,11 @@ func (d Deps) log() *slog.Logger {
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
 // reason: "denied" for a send the server refused under this connection's own publish permissions,
 // "refused" for one NATS refuses however often it is retried, "unanswered" for a forward NATS
-// took whose stored copy the stream did not acknowledge (roleForward.forward), and "failed" for
-// every other failure (sendChains). A batch's role forward held pending, and an expired copy's,
-// are counted by countRoleForwardHeld and under none of these. Every increment goes through here:
-// a Deps built without a counter - the package's own tests - then counts nothing instead of
-// dereferencing nil.
+// took whose stored copy the stream did not acknowledge (roleForward.forward), "role_service" for a
+// send that the role service did not take, and "failed" for every other failure (sendChains). A
+// batch's role forward held pending, and an expired copy's, are counted by countRoleForwardHeld and
+// under none of these. Every increment goes through here: a Deps built without a counter - the
+// package's own tests - then counts nothing instead of dereferencing nil.
 func (d Deps) countPublishFailure(reason string) {
 	if d.PublishFailures == nil {
 		return
@@ -424,6 +431,10 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// here, the hold covering the window it opened; whether those answers may still be
 	// scheduled is the record's own check, on the database's clock (recordBatch).
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
+		// Written even when ctx has ended: a process stopping mid-batch records what NATS already
+		// accepted and releases the rest.
+		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+		defer cancel()
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
@@ -433,6 +444,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 					id: event.event.ID, state: owedAgain, owed: owedKeys(event, nil, nil), owedKnown: true, owedSeq: event.ownerSeq,
 				})
 				continue
+			}
+			if !result.fenced {
+				endRefusedSends(record, deps, holder, event)
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
@@ -456,10 +470,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				"events", len(outcomes))
 			return done, nil
 		}
-		// Written even when ctx has ended: a process stopping mid-batch records what NATS already
-		// accepted and releases the rest.
-		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-		defer cancel()
 		inARole, err := sessionsInARole(record, deps, settled)
 		if err != nil {
 			return done, fmt.Errorf("record the batch's outcome: %w", err)
@@ -818,9 +828,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		failures = append(failures, event.resolveErr)
 	}
 	release := event.resolveLost
-	// waits is a copy of this event that waits for a mention of its comment still being sent
-	// (sendState waiting): it blocks the event and costs it no attempt.
-	waits := false
+	// awaitService counts the failures that are a wait for the role service.
+	awaitService := 0
+	// waits is a copy of this event that waits for a mention of its comment still being sent, or for a
+	// running controller (sendState waiting): it blocks the event and costs it no attempt.
+	waits, waitsOn := false, "a mention's delivery"
 	blockers := slices.Clone(event.held)
 	for _, send := range event.sends {
 		switch send.state {
@@ -835,6 +847,8 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			}
 			if hold := send.heldByHolder(); hold != nil {
 				holds = append(holds, hold)
+			} else if send.awaitsRoleService() {
+				awaitService++
 			}
 			failures = append(failures, fmt.Errorf("%s %q: %w", send.dest.label, send.dest.id, send.err))
 		case held:
@@ -855,6 +869,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			// is no failure of the bus and no destination reached, so the event is blocked on it
 			// and the subject stays owed (owedKeys).
 			waits = true
+			if errors.Is(send.err, errNoRunningController) {
+				waitsOn = "a running controller"
+			}
 		default:
 			release = true
 		}
@@ -865,15 +882,19 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		result.state = released
 		return result
 	case len(failures) > 0:
-		if len(holds) == len(failures) {
-			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
+		switch cause := errors.Join(failures...); {
+		case len(holds) == len(failures):
+			return d.waitForHolders(result, event.pendingEvent, holds, cause)
+		case len(holds)+awaitService == len(failures):
+			d.log().Info(eventAwaitsRoleService, "event_id", event.event.ID, "error", cause)
+			return d.backOffAttempt(result, event.pendingEvent, cause)
 		}
 		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
 	case len(blockers) > 0 || waits:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
-			d.log().Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
+			d.log().Debug("dispatch outbox: event waits on "+waitsOn, "event_id", event.event.ID)
 			result.state = blocked
 		}
 		if waits && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {

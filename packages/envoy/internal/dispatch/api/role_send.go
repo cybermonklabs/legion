@@ -12,13 +12,9 @@ import (
 
 func (s *server) sendToRole(ctx context.Context, d resolvedDelivery, role string) sendOutcome {
 	envelope := rolePostEnvelope(d, role)
-	var projects []string
-	if d.project != "" {
-		projects = []string{d.project}
-	}
 	answer := s.deps.RoleSender.Send(ctx, rolesend.Request{
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
-		Projects: projects, ConnectedOnly: d.connectedOnly,
+		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	})
 	outcome := sendOutcome{answer: &answer}
 	switch {
@@ -45,6 +41,10 @@ func (m ResolvedMention) lacksMode() bool {
 	return m.ResolveError == modeRefusalText(m.attemptSessionID, m.title, m.Delivery)
 }
 
+func (outcome sendOutcome) leftUnsent() bool {
+	return outcome.answer != nil && outcome.answer.Outcome == rolesend.NotSent
+}
+
 func (outcome sendOutcome) takenByRoleService() bool {
 	return outcome.answer != nil && outcome.failure == ""
 }
@@ -61,4 +61,18 @@ func (outcome sendOutcome) told(kept string) rolesend.Account {
 		return rolesend.Tell(kept, outcome.failure)
 	}
 	return rolesend.TellAnswer(kept, *outcome.answer)
+}
+
+func undeliveredOnAnswer(intent model.DeliveryIntent, outcome sendOutcome) *rolesend.Account {
+	if outcome.failure == "" || outcome.answer == nil && !waitsForItsLimit(outcome) {
+		return nil
+	}
+	return undeliveredToRole(intent, outcome.told(deref(intent.LastError)))
+}
+
+func undeliveredToRole(intent model.DeliveryIntent, known rolesend.Account) *rolesend.Account {
+	if routeRole(intent.Target) == "" {
+		return nil
+	}
+	return &known
 }

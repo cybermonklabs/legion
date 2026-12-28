@@ -45,6 +45,8 @@ type sendOutcome int
 const (
 	sendReached sendOutcome = iota
 	sendRefused
+	// sendEnded: the role service gave the copy up, and would give its stand-in up too.
+	sendEnded
 	sendReleased
 	sendFailed
 )
@@ -60,10 +62,21 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 		return sendVerdict{outcome: sendReached}
 	case errors.Is(err, bus.ErrWindowDeadline):
 		return sendVerdict{outcome: sendReleased}
+	case errors.Is(err, errKeepHeldBack):
+		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
+	case errors.Is(err, errNoRunningController):
+		return sendVerdict{outcome: sendReleased, delay: mentionPendingDelay}
+	case errors.As(err, new(roleServiceWait)):
+		deps.countPublishFailure("role_service")
+		slog.Info(eventAwaitsRoleService, append(attrs, "error", err)...)
+		return sendVerdict{outcome: sendFailed}
 	case errors.Is(err, bus.ErrPublishDenied):
 		deps.countPublishFailure("denied")
 	case errors.Is(err, bus.ErrRefused):
 		deps.countPublishFailure("refused")
+		if _, final := endedForGood(err); final {
+			return sendVerdict{outcome: sendEnded}
+		}
 		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", err)...)
 		return sendVerdict{outcome: sendRefused}
 	case forwardUnanswered(true, err):

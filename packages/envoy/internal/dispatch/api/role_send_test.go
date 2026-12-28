@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,12 +27,17 @@ import (
 const servedRole = "legion-test-planner"
 
 type toldRoleSender struct {
+	during func(rolesend.Request)
+
 	mu    sync.Mutex
 	next  []rolesend.Answer
 	asked []rolesend.Request
 }
 
 func (s *toldRoleSender) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	if s.during != nil {
+		s.during(request)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, request)
@@ -414,6 +420,25 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 						t.Errorf("the intent is %s with the error %q, want the error %q beside an attempt that is %s", intent.State, last, want.failure+row.waits, want.state)
 					}
 				})
+			}
+		}
+	})
+
+	t.Run("past the hold's deadline", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			post := rig.seed(t, kind)
+			rig.reads.set(held)
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
+			if _, err := rig.server.relayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) {
+				t.Errorf("the relay of the %s answered %v, want %v", kind, err, model.ErrFencePassed)
+			}
+			if got := attemptOfPost(t, rig.database, post, 1); got != (recordedAttempt{state: "pending"}) {
+				t.Errorf("the %s's attempt is %+v, want it as before the relay", kind, got)
+			}
+			if intent := intentOfPost(t, rig.database, post.ID); intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.LastError != nil {
+				t.Errorf("the %s's intent is %+v, want it pending with no try counted", kind, intent)
 			}
 		}
 	})

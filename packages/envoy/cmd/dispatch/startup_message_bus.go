@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -77,6 +78,21 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			clients = append(clients, natsExitClient{"agent-stream", streamConn.Close})
 			agentStream = agentstream.NewNATS(streamConn)
 		}
+	}
+
+	if boot.RoleDelivery == roleDeliveryService && natsClient != nil && runner.allows(jobOutboxPublisher) {
+		client, err := connectRoleService(boot.RoleCaller, envoyConfig.Envoy.NatsURLs, env.lookup)
+		if err != nil {
+			slog.Error("dispatch: connect the role service", "error", err)
+			state.exitBoot()
+		}
+		clients = append(clients, natsExitClient{"role-service", client.Close})
+		clk, logger := clock.Real(), slog.Default()
+		access := natsAccesses{{name: roleServiceReplies, right: client}}
+		access.awaitStart(state.ctx, clk)
+		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
+		state.natsAccess = access
+		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 	}
 
 	var agentPublisher api.AgentPublisher

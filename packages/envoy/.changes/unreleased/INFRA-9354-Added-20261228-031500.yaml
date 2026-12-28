@@ -1,0 +1,29 @@
+kind: Added
+body: |-
+  `DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role:
+  `listener`, the default, as before through the Envoy listener and the notification stream, or
+  `service`, through Envoy's role service. `service` needs a running role service, and
+  `ENVOY_MACHINE_ID`, Dispatch's id in the NATS auth service, one word with no dot. Without that id the
+  server, `config check` and `migrate` stop and name the setting. At `service`, a message that the role
+  service does not take waits and is sent again. It never goes to the listener instead. To go back, set
+  `listener`: the waiting messages then go out that way.
+
+  A process with the `worker` role sends the messages, on a NATS connection of its own, and it waits up
+  to five seconds at its start for NATS to admit the subscription for the answers. While NATS has never
+  admitted it, `/readyz` answers `503` and names `role_service_replies`. `/healthz` gains
+  `role_delivery`, the value of the setting, and `role_service_replies`: `not_connected`, `pending`,
+  `confirmed`, `refused`, or `null` in a process that asks the role service nothing. Neither changes the
+  status of `/healthz`.
+
+  Two new ERROR lines need somebody to act, each written once a minute at most. `dispatch: NATS access is
+  missing` says that NATS refuses the subscription for the answers. `dispatch outbox: role sends are not
+  taken` gives its reason: `right_refused`, `forbidden_caller`, `topic_not_in_project`, or `outage` once
+  a message has waited five minutes and the role service has taken nothing meanwhile. Give both an alert
+  before a stack sets `service`.
+
+  The `gcp:Dispatch` component's new input `roleDelivery` renders the setting where it is `service`. It
+  does not render `ENVOY_MACHINE_ID`. An image from before this release refuses the variable in `config
+  check` and in the migrate Job, so deploy the image first.
+time: 2026-12-28T03:15:00Z
+custom:
+  Issue: INFRA-9354

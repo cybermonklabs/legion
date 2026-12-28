@@ -7,8 +7,10 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
@@ -29,12 +31,23 @@ type Request struct {
 	// PublicationID is the id by which Envoy drops a repeat: the envelope's DedupeKey, or an id of
 	// its own for a copy that is kept again under the same key.
 	PublicationID string
-	// Projects is every project that the message names, the item's own and its child's, sorted and
-	// each once.
+	// Projects is every project that the message names, as the function Projects lists them.
 	Projects []string
 	// ConnectedOnly asks for a running session. Without one Envoy stores nothing and answers
 	// SessionStopped.
 	ConnectedOnly bool
+	// Deadline is when the caller's right to send ends, or nil where it has no end. A sender that
+	// waits before it sends reads it after the wait: another process may send by then.
+	Deadline func() time.Time
+}
+
+// Projects lists the project of an item and the project of the child issue that it is about, for
+// Request. Each may be empty.
+func Projects(own, childKey string) []string {
+	child, _ := contracts.IssueProject(childKey)
+	named := slices.DeleteFunc([]string{own, child}, func(project string) bool { return project == "" })
+	slices.Sort(named)
+	return slices.Compact(named)
 }
 
 // Answer is what Envoy says of one try.
@@ -83,6 +96,9 @@ const (
 	// EndedByEnvoy says that Envoy stored an earlier try under the same PublicationID and has stopped
 	// delivering it. It is final: Dispatch sends nothing of the message again, under any id.
 	EndedByEnvoy Outcome = "ended"
+	// NotSent is Dispatch's own word for a try whose Deadline passed before its request left. Nothing
+	// went out, so it counts as no try.
+	NotSent Outcome = "not_sent"
 )
 
 // The reasons that Dispatch acts on or gives itself. Words knows more.
@@ -207,6 +223,19 @@ type Account struct {
 	Why string
 }
 
+// End is a send that ended undelivered, for the comment that tells of it. It names an event's copy by
+// EventID, or the Attempts of Post that ended together.
+type End struct {
+	Role    string
+	Known   Account
+	EventID int64
+	// FirstKept is when the event's first copy was kept for the role. It is zero for a copy that ended
+	// in another way, and the comment then gives the time of the event, which is no time of a try.
+	FirstKept time.Time
+	Post      listenerwire.DispatchPost
+	Attempts  []int
+}
+
 // TellAnswer is Tell for a try that got an answer. An EndedByEnvoy answer says how the message ended,
 // so its own words take the place of what was kept. A reason under it that Dispatch does not know can
 // mean that nobody can say whether the message was read: its Failure is the cause that the page warns
@@ -229,10 +258,19 @@ func TellAnswer(kept string, answer Answer) Account {
 	}
 }
 
+// TellExpiry tells of a message that Envoy kept for the role until its time ran out. No session took
+// it, unless Envoy forwarded it and heard nothing of that forward (forwardUnconfirmed).
+func TellExpiry(forwardUnconfirmed bool) Account {
+	if forwardUnconfirmed {
+		return Tell("", contracts.KeptForwardUnconfirmedCause)
+	}
+	return Tell("", Words(expired))
+}
+
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
-// a failure of the listener, the Words of an expiry notice, or the kept Failure itself where a send
-// ends without a new try. A later text cannot take back that an earlier try may have arrived, so a
-// cause that says so stays the Failure.
+// a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
+// text cannot take back that an earlier try may have arrived, so a cause that says so stays the
+// Failure.
 func Tell(kept, last string) Account {
 	told := Account{Failure: last, Arrival: NotDelivered, Why: last}
 	if mayHaveArrived(kept) {

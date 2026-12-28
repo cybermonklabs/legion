@@ -917,6 +917,7 @@ An unset input renders `off` too, so the first update that renders the variable 
 `clusterOnly` refuses it, since that mode runs no Dispatch.
 
 `roleDelivery`, unset by default, is `listener` or `service`: how Dispatch delivers a message to a role ([Delivering role messages through the role service](gcp-dispatch-operations.md#delivering-role-messages-through-the-role-service)).
+Only `service` renders `DISPATCH_ROLE_DELIVERY`. An image that predates the setting refuses that variable in `envoy-dispatch config check` and in the migrate Job, so deploy an image that reads it first.
 
 ### Pod priority and disruption budgets
 
