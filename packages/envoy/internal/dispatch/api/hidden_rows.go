@@ -39,11 +39,15 @@ func (s *server) requireUUIDV2(w http.ResponseWriter, r *http.Request, id string
 }
 
 func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectPath) (bool, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return false, err
+	}
 	viewer, err := s.requestViewer(requestWithViewer(r, caller).Context())
 	if err != nil {
 		return false, err
 	}
-	found, sees, err := readCallerRow(r.Context(), s.deps.Store.Pool, of, r, viewer)
+	found, sees, err := readCallerRow(r.Context(), pool, of, r, viewer)
 	return found && sees, err
 }
 

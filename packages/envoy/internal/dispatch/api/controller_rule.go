@@ -44,8 +44,6 @@ type controllerAdmission struct {
 	project, session string
 }
 
-type controllerAdmissionKey struct{}
-
 func controllerRuleRefusal(scope, needer string) string {
 	return fmt.Sprintf("this request's credential does not hold the %s scope, which %s requires, "+
 		"and it proves no session of the registered Legion controller of the project this route writes, "+
@@ -124,7 +122,7 @@ func (s *server) withControllerAdmission(r *http.Request, admission *controllerA
 	if admission == nil {
 		return r
 	}
-	ctx := store.WithBeforeRequestWriteCommit(context.WithValue(r.Context(), controllerAdmissionKey{}, *admission), recheckAdmittedController(*admission))
+	ctx := store.WithBeforeRequestWriteCommit(r.Context(), recheckAdmittedController(*admission))
 	if s.afterControllerAdmitted != nil {
 		s.afterControllerAdmitted(ctx)
 	}
