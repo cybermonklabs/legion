@@ -247,7 +247,7 @@ What the two processes share, and what each keeps to itself:
   The walk and the BM25 counts fill can run at the same time, in processes of different roles, and each takes the search items lock for one bounded batch.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
-  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
+  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lease (`duty.TryTransactionLease`), and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) that the process's roles declare reserves a connection by name at boot, including callers that renew holds, and a process reserves no caller outside its roles.
   `store.LeaseCallers.Complete` refuses startup unless the reservations match the callers those roles declare.
@@ -824,7 +824,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
   The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 
-The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in Bazel `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+That target is `medium`, and CI runs only `small` tests.
+In CI, two smaller checks run the previous release on this tree's schema.
+`//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts it there and calls its API.
+`//packages/dispatch:e2e_cross_build_previous` and its siblings migrate the database to that schema while the release serves the web app.
 See [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) for commands to compare builds and collect restore evidence.
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, and races a write of each build on one issue, the previous build's committing first.

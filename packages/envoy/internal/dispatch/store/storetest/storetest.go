@@ -352,7 +352,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		if err != nil {
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
-		database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
+		database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool, defaultDecorators...)})
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
 			open, takenOut := held.split()
@@ -592,7 +592,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
-	database, err := store.Open(context.Background(), url)
+	database, err := store.Open(context.Background(), url, store.WithDecorator(defaultDecorators...))
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
@@ -1400,6 +1400,14 @@ func SetDefaultParallel() {
 		panic("storetest: set the default -parallel: " + err.Error())
 	}
 }
+
+var defaultDecorators []store.Decorator
+
+// SetDefaultDecorators gives the stores this package opens, those reopened from them (Reopened,
+// Traced, Planned) and a Filled's the decorators the package's code is served through in
+// production: a package whose tests read at a cut gives asof.Decorate. TestMain calls it before Main,
+// Run or an eager variant, so no store is open before it.
+func SetDefaultDecorators(decorators ...store.Decorator) { defaultDecorators = decorators }
 
 // Main takes the binary's slots of the server's test connection budget, finds or makes Open's
 // template on the server, runs the package's tests, then drops every template of the binary's own
