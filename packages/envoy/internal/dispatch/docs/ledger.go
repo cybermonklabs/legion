@@ -39,6 +39,7 @@ type Ledger struct {
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	flushes         []*RoomFlush
+	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
 	stepRebuilt  []RebuiltDocument
@@ -338,12 +339,17 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 }
 
 type pendingRoom struct {
-	head      int64
-	deletes   int64
-	recovered *int64
-	rebuilt   bool
-	appended  int64
-	changed   bool
+	head       int64
+	generation int64
+	deletes    int64
+	recovered  *int64
+	rebuilt    bool
+	appended   int64
+	changed    bool
+}
+
+func (pending *pendingRoom) historyHead() historyHead {
+	return historyHead{head: pending.head, generation: pending.generation}
 }
 
 func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
@@ -667,6 +673,15 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
 }
 
+func (l *Ledger) replacedHistory(tx pgx.Tx, artifactID string) {
+	if l == nil || l.tx != tx {
+		return
+	}
+	l.announced = slices.DeleteFunc(l.announced, func(announced ledgerAnnouncement) bool {
+		return announced.artifactID == artifactID
+	})
+}
+
 func (l *Ledger) announceAppends(ctx context.Context) error {
 	if len(l.announced) == 0 {
 		return nil
@@ -678,9 +693,18 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
-	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
-		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
-		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
+	return writeExec(ctx, l.tx, writeRoomStateWhat+" of the documents the transaction appended to", `
+		with announced as (
+			select room, head, position
+			from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
+		), state as (
+			insert into doc_room_state (artifact_id, head)
+			select room::uuid, head from announced
+			on conflict (artifact_id) do update set head = excluded.head
+			returning artifact_id, generation, head
+		)
+		select `+announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation")+`
+		from announced join state on state.artifact_id = announced.room::uuid
 		order by announced.position
 	`, rooms, heads, l.service.processID)
 }
@@ -796,10 +820,18 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
+	defer func() {
+		resolveInFlightRuns(l.inFlight, false)
+		l.inFlight = nil
+	}()
 	l.takeRoomCursors()
 	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
 		l.endRebuilds()
 	})
+	if err == nil {
+		resolveInFlightRuns(l.inFlight, true)
+		l.inFlight = nil
+	}
 	if err == nil && l.service.afterLiveCommit != nil {
 		for _, artifactID := range l.order {
 			l.service.afterLiveCommit(artifactID)
@@ -850,21 +882,25 @@ func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
-			taken[flush] = true
-			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
-		} else {
-			advanceRoomCursorThrough(write.point.cursor, write.versions)
+		if write.point.cursor != nil && write.point.cursor.historyGeneration() == write.generation {
+			if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
+				taken[flush] = true
+				l.recordInFlight(flush.cursor, flush.appended(write.versions))
+			} else {
+				l.recordInFlight(write.point.cursor, write.versions)
+			}
 		}
-		for _, version := range write.versions {
-			l.service.tookResidentVersion(artifactID, version)
-		}
+		l.inFlight = append(l.inFlight, l.service.tookResidentVersions(artifactID, write.generation, write.versions)...)
 	}
 	for _, flush := range l.flushes {
 		if !taken[flush] {
-			advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
+			l.recordInFlight(flush.cursor, flush.appended(nil))
 		}
 	}
+}
+
+func (l *Ledger) recordInFlight(cursor *roomCursor, versions []persistence.Version) {
+	l.inFlight = recordInFlightRun(l.inFlight, cursor, versions)
 }
 
 type roomCapture struct {

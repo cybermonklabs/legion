@@ -25,7 +25,7 @@ import type {
   IssueReferenceSummary,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import { refocus } from "../issue-page/window-focus-fixture";
+import { refocus, restoreWindowFocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -48,7 +48,7 @@ let restore = () => {};
 afterEach(() => {
   restore();
   restore = () => {};
-  setSystemTime();
+  restoreWindowFocus();
 });
 
 interface PageRead {

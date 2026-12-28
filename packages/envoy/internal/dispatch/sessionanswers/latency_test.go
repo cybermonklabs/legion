@@ -7,7 +7,7 @@ import (
 )
 
 // Every read that ended runs no longer: reads that begin and end on many goroutines at once,
-// while another asks Slow throughout as the keyword fill does, leave no read running behind them,
+// while another asks Slow throughout as a fill's pause does, leave no read running behind them,
 // so once the last has ended a moment past SlowRead finds nothing slow. A read left running would
 // hold the fill paused for as long as the process lives.
 func TestEveryAnswersReadThatEndedRunsNoLonger(t *testing.T) {
