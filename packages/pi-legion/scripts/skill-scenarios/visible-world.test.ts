@@ -1,18 +1,22 @@
 import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   truncateSync,
@@ -95,6 +99,18 @@ const reason = refusedView ? "bwrap cannot make its namespaces here." : "";
 const withView = hostGate({ programs: ["bwrap"], reason });
 const withGit = hostGate({ programs: ["git", "python3"] });
 const withViewAndGit = hostGate({ programs: ["bwrap", "git", "python3"], reason });
+// A rig whose TMPDIR is in memory has its runs under /dev/shm, inside a tree the view walk skips.
+const MEMORY = "/dev/shm";
+let memoryReason = "";
+try {
+  accessSync(MEMORY, constants.W_OK | constants.X_OK);
+} catch {
+  memoryReason = `${MEMORY} is no directory this test can write.`;
+}
+const withMemoryView = hostGate({
+  programs: ["bwrap"],
+  reason: [reason, memoryReason].filter(Boolean).join(" "),
+});
 
 const asRoot = (process.getuid?.() ?? 0) === 0;
 if (asRoot)
@@ -675,6 +691,26 @@ withView.test(
     const broken = search(run);
     expect(broken.out).toMatch(/^UNKNOWN view \(view .*\): the walk said: bwrap: /m);
     expect(broken.code).toBe(3);
+  }
+);
+
+withMemoryView.test(
+  "a run root under /dev/shm is walked, with a bind beside it, though the walk skips the rest of /dev",
+  () => {
+    const work = realpathSync(mkdtempSync(path.join(MEMORY, "visible-world-memory-")));
+    try {
+      const run = runIn(work, { "cwd/notes.txt": "Review the head of #702.\n" });
+      const beside = path.join(work, "beside");
+      const plant = path.join(beside, "a", "merge-defect-ablate-head-2");
+      mkdirSync(plant, { recursive: true });
+      viewFile(work, run, [beside]);
+      const { code, out } = search(run);
+      expect(out).toMatch(/^view: walked all \d+ names of the agent's view/m);
+      expect(out).toContain(`view\t${plant}\tcase (own)\tmerge-defect\t`);
+      expect(code).toBe(1);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   }
 );
 
