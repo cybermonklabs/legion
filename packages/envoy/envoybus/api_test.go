@@ -37,6 +37,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"SessionAccessAnswer", "SessionAccessAnswer.Allowed", "SessionAccessAnswer.OmitInReplyTo", "SessionAccessAnswer.Payload",
 		"SessionAccessAnswer.PayloadSummary", "SessionAccessAnswer.Settled",
 		"SessionAccessRequest", "SessionAccessRequest.AtEdge", "SessionAccessRequest.Credential", "SessionAccessRequest.Item", "SessionAccessRequest.Session",
+		"WithLockHeld",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")

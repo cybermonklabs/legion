@@ -45,6 +45,10 @@ func connectInBackground(name string, urls []string, environment func(string) (s
 		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 }
 
+// WithLockHeld marks requests made while the caller holds a database lock: where the connection is
+// down, such a request sends nothing and fails at once rather than waiting for it to return.
+func WithLockHeld(ctx context.Context) context.Context { return bus.WithLockHeld(ctx) }
+
 func (p *PrivacyAnswer) Connected() bool { return p.client.Connected() }
 
 func (p *PrivacyAnswer) Close() { p.client.Close() }
