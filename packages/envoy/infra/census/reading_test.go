@@ -223,7 +223,7 @@ func TestCensusEnvelopeBoundsAndStrictDecoding(t *testing.T) {
 		_, decoded, err := DecodeEnvelope(encoded)
 		require.NoError(t, err)
 		require.Nil(t, decoded.Reading)
-		require.Equal(t, ReasonCensusOutput, decoded.NoReading.Code)
+		require.Equal(t, Reason{Code: ReasonCensusOutput, Message: "census envelope exceeds the bounded output size"}, *decoded.NoReading)
 	})
 	t.Run("result cannot mix outcomes", func(t *testing.T) {
 		require.Error(t, (Result{}).Validate())

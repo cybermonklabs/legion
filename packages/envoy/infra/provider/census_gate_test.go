@@ -242,9 +242,8 @@ func TestCensusGatePreviewsAndDiffReadNothing(t *testing.T) {
 func TestCensusGateRefusesEveryExternalNoReading(t *testing.T) {
 	server := censusServer(t)
 	for _, code := range []string{
-		"invalid_input", "read_failed", "running_census", "job_failed", "job_deadline", "layout_unreadable", "layout_hold", "layout_changed",
-		"layout_recent_release", "hold_unreadable", "hold_active", "hold_changed", "hold_recent_release", "token_mint", "token_expiry", "census_output",
-		"server_missing", "server_recent_change", "closed_recent", "closed_window", "server_build", "gate_changed",
+		"invalid_input", "read_failed", "running_census", "job_failed", "job_deadline", "hold_unreadable", "hold_active", "hold_changed", "hold_recent_release", "token_mint", "token_expiry", "census_output",
+		"server_missing", "server_recent_change", "closed_recent", "closed_window", "server_build",
 	} {
 		t.Run(code, func(t *testing.T) {
 			output := censusLiteralEnvelope(t, nil, map[string]any{"code": code, "message": "fixture refused"}, "9007199254740993", "2", censusCommit)

@@ -37,7 +37,7 @@ type censusPod struct {
 	scripted bool
 }
 
-// SetKubernetesReadStatus makes each read of resource (configmap, statefulset or cronjob) answer
+// SetKubernetesReadStatus makes each read of resource (statefulset or cronjob) answer
 // code with the API server's reason for it: NotFound, Forbidden, InternalError and so on.
 func (f *Fixture) SetKubernetesReadStatus(resource string, code int) {
 	f.mu.Lock()

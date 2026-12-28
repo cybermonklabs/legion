@@ -218,11 +218,8 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 		name, want string
 		during     func(*censusfixturetest.Fixture)
 	}{
-		{"layout hold set during the job", "layout_hold", func(fixture *censusfixturetest.Fixture) {
-			fixture.SetLayoutDuringJob(map[string]string{"step": "none", "hold": "backup"})
-		}},
-		{"layout hold set and cleared during the job", "layout_changed", func(fixture *censusfixturetest.Fixture) {
-			fixture.SetLayoutDuringJob(map[string]string{"step": "none", "hold": "backup"}, map[string]string{"step": "none"})
+		{"broker hold set during the job", "hold_active", func(fixture *censusfixturetest.Fixture) {
+			fixture.SetHoldDuringJob(200, censusHoldRow(2, "held", "2026-12-01T11:58:30Z", "2026-12-01T12:00:00Z"))
 		}},
 		{"broker hold prepared and released during the job", "hold_changed", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetHoldDuringJob(200, censusHoldRow(3, "released", "2026-12-01T11:58:30Z", "2026-12-01T12:00:00Z"))
@@ -239,11 +236,7 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 			run(t, held, "update", row.want)
 			require.Equal(t, 1, held.Effects().Jobs)
 			require.Equal(t, 1, held.Effects().Deletes)
-			wantReads := 2
-			if row.want == "layout_hold" {
-				wantReads = 1
-			}
-			require.Equal(t, wantReads, held.Effects().HoldReads, "only the required safety reads, no hold poll")
+			require.Equal(t, 2, held.Effects().HoldReads, "only the required safety reads, no hold poll")
 			if row.want == "hold_changed" {
 				require.Equal(t, []censusfixturetest.HoldEvent{
 					{Generation: 1, Phase: "released", Read: true},

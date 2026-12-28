@@ -162,8 +162,8 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 	}{
 		{"failed job", "job_failed", func(fixture *censusfixturetest.Fixture) { fixture.SetJobFailure("BackoffLimitExceeded") }},
 		{"job bound", "job_deadline", func(fixture *censusfixturetest.Fixture) { fixture.SetJobFailure("DeadlineExceeded") }},
-		{"forbidden layout", "layout_unreadable", func(fixture *censusfixturetest.Fixture) {
-			fixture.SetKubernetesReadStatus("configmap", http.StatusForbidden)
+		{"forbidden hub StatefulSet", "read_failed", func(fixture *censusfixturetest.Fixture) {
+			fixture.SetKubernetesReadStatus("statefulset", http.StatusForbidden)
 		}},
 		{"refused broker", "hold_unreadable", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetHoldResponse(http.StatusForbidden, json.RawMessage(`{"error":"forbidden"}`))

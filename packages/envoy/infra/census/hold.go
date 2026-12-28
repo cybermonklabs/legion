@@ -13,8 +13,8 @@ import (
 )
 
 type holdObservation struct {
-	present    bool
-	generation int64
+	present, held bool
+	generation    int64
 }
 
 func readHold(ctx context.Context, req Request, deps dependencies) (holdObservation, *Reason) {
@@ -106,5 +106,5 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 	} else if answer.HoldID == "" || req.HoldID == "" || answer.HoldID != req.HoldID {
 		return refuse(ReasonHoldActive, "broker hold is active for another caller")
 	}
-	return holdObservation{present: true, generation: answer.Gen}, nil
+	return holdObservation{present: true, held: phase != "released", generation: answer.Gen}, nil
 }
