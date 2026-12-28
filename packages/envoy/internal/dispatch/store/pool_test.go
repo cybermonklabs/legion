@@ -432,10 +432,10 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 }
 
-// A dial goes on after its caller has given up. The connection it opens is closed, and the next
-// caller gets one of its own login.
-func TestListenerHandsOutNoConnectionOfACallerThatGaveUp(t *testing.T) {
-	t.Parallel()
+// callerLeavesDuringLogin asks Listener for a connection whose login is held, ends the caller's
+// context, lets the login finish, and returns the store and the backend of that login.
+func callerLeavesDuringLogin(t *testing.T, ctx context.Context, leave func(), want error) (*Store, uint32) {
+	t.Helper()
 	abandoned, release := make(chan uint32, 1), make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	defer letGo()
@@ -447,11 +447,11 @@ func TestListenerHandsOutNoConnectionOfACallerThatGaveUp(t *testing.T) {
 				abandoned <- conn.PgConn().PID()
 				<-release
 			}
-			if connected == nil {
-				return nil
-			}
 			return connected(ctx, conn)
 		}
+	})
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the store's pools to come back, so they close", database.Pool.Close)
 	})
 	listen, err := database.Pool.listenerPool()
 	if err != nil {
@@ -459,17 +459,15 @@ func TestListenerHandsOutNoConnectionOfACallerThatGaveUp(t *testing.T) {
 	}
 
 	hold.Store(true)
-	ctx, giveUp := context.WithCancel(t.Context())
-	defer giveUp()
 	ended := make(chan error, 1)
 	go func() {
 		_, err := database.Pool.Listener(ctx)
 		ended <- err
 	}()
 	pid := testwait.Receive(t, "the first dial to log in", abandoned)
-	giveUp()
-	if err := testwait.Receive(t, "Listener to end once its caller gave up", ended); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Listener whose caller gave up: %v, want context.Canceled", err)
+	leave()
+	if err := testwait.Receive(t, "Listener to end once its caller left", ended); !errors.Is(err, want) {
+		t.Fatalf("Listener whose caller left: %v, want %v", err, want)
 	}
 	letGo()
 	testwait.Until(t, "the abandoned dial to end", func() (int32, bool) {
@@ -477,14 +475,58 @@ func TestListenerHandsOutNoConnectionOfACallerThatGaveUp(t *testing.T) {
 		dialing := stat.ConstructingConns() + stat.AcquiredConns()
 		return dialing, dialing == 0
 	})
+	return database, pid
+}
+
+// The connection that a cancelled caller's dial opens is closed, unless another caller already
+// waits and the dial ends before the pool is reset: that caller can get it.
+func TestListenerHandsOutNoConnectionOfACancelledCaller(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	database, pid := callerLeavesDuringLogin(t, ctx, cancel, context.Canceled)
 
 	listener, err := database.Pool.Listener(testwait.Context(t))
 	if err != nil {
-		t.Fatalf("Listener after a caller gave up: %v", err)
+		t.Fatalf("Listener after a caller was cancelled: %v", err)
 	}
 	defer listener.Close(context.Background())
 	if got := listener.PgConn().PID(); got == pid {
-		t.Fatalf("Listener handed out backend %d, which a caller that gave up had dialled, want a new one", got)
+		t.Fatalf("Listener handed out backend %d, which a cancelled caller had dialled, want a new one", got)
+	}
+}
+
+// timedContext runs out of time when its channel closes.
+type timedContext struct {
+	context.Context
+	over <-chan struct{}
+}
+
+func (c timedContext) Done() <-chan struct{} { return c.over }
+
+func (c timedContext) Err() error {
+	select {
+	case <-c.over:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// A caller with a time limit gets a connection even while each login takes longer than the limit:
+// its next call takes the one that its last dial opened.
+func TestListenerKeepsTheConnectionOfACallerWhoseTimeRanOut(t *testing.T) {
+	t.Parallel()
+	over := make(chan struct{})
+	database, pid := callerLeavesDuringLogin(t, timedContext{t.Context(), over}, func() { close(over) }, context.DeadlineExceeded)
+
+	listener, err := database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("Listener after a caller's time ran out: %v", err)
+	}
+	defer listener.Close(context.Background())
+	if got := listener.PgConn().PID(); got != pid {
+		t.Fatalf("Listener handed out backend %d, want %d, whose login outlasted the last caller's time", got, pid)
 	}
 }
 
