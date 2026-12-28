@@ -84,14 +84,14 @@ func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, ite
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, keys)
+	read, err := issuesFirstStepRecords(r.Context(), s.deps.Store.Pool, keys, maxListLimit)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the steps of the listed issues: %w", err))
 		return false
 	}
 	for index := range items {
-		first := pageOf(stepRecordsOf(read[items[index].Key].Tasks), pageQuery{Limit: maxListLimit})
-		items[index].Steps, items[index].StepCount = &first.Items, &first.Total
+		first := read[items[index].Key]
+		items[index].Steps, items[index].StepCount = &first.records, &first.runs
 	}
 	return true
 }

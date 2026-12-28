@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A list read with `include=steps` on `GET /api/v2/issues` or `GET /api/v2/projects/{key}/issues`
+  now takes from the database only the runs it sends: at most 200 runs of each listed issue, the
+  first 200 in the order `GET /api/v2/issues/{key}/steps` answers them, and the count of every run
+  of the issue for `step_count`. Before, it read every run of each listed issue and dropped the
+  runs past 200 in the server. The response is the same.
+time: 2026-12-28T19:40:51Z
+custom:
+    Issue: INFRA-9398

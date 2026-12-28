@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -10,10 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type includedStepsRow struct {
@@ -398,6 +403,168 @@ func TestIssueListIncludeStepsReadsAPagesRunsInAFixedNumberOfStatements(t *testi
 		t.Logf("%s with include=steps sends %v statements more than without on the pages of 2 and 20 rows from offset 0, with one and two rows of more than 200 runs, and of 2 and 18 rows from offset 1, with none", list, added)
 		if added[0] < 1 || slices.ContainsFunc(added, func(more int) bool { return more != added[0] }) {
 			t.Errorf("%s with include=steps sends %v statements more than without on the pages of 2 and 20 rows from offset 0, with one and two rows of more than 200 runs, and of 2 and 18 rows from offset 1, with none; want the same number, at least one", list, added)
+		}
+	}
+}
+
+type returnedRows struct {
+	mu   sync.Mutex
+	sent []returnedStatement
+}
+
+type returnedStatement struct {
+	sql  string
+	rows int64
+}
+
+type returnedRowsSQL struct{}
+
+func (r *returnedRows) take() []returnedStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sent := r.sent
+	r.sent = nil
+	return sent
+}
+
+func (r *returnedRows) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(countedRead{}) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, returnedRowsSQL{}, data.SQL)
+}
+
+func (r *returnedRows) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	sql, counted := ctx.Value(returnedRowsSQL{}).(string)
+	if !counted {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, returnedStatement{sql: sql, rows: data.CommandTag.RowsAffected()})
+}
+
+func readsRunNodes(sql string) bool {
+	return strings.Contains(sql, "workflow_nodes") && strings.Contains(sql, "from_kind = '"+workflowstore.KindStep+"'")
+}
+
+func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.T) {
+	t.Parallel()
+	counter := &returnedRows{}
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: counter})
+	createTestProject(t, handler, "LEG")
+	ran := map[string]int{}
+	for index, runs := range []int{maxListLimit + 30, maxListLimit + 30, 3, 0} {
+		title := []string{"Rework the parser", "Profile the cache", "Fix the login form", "Plan the release"}[index]
+		issue := createProjectIssue(t, handler, "LEG", title, "")
+		ran[issue] = runs
+		for run := range runs {
+			startRun(t, handler, "LEG", issue, "a", "implementer", 1, 1, stepStart.Add(time.Duration(run)*time.Minute))
+		}
+	}
+	sendable := 0
+	for _, runs := range ran {
+		sendable += min(runs, maxListLimit)
+	}
+
+	for _, list := range []string{"/api/v2/projects/LEG/issues", "/api/v2/issues?project=LEG"} {
+		counter.take()
+		if response := countedGet(t, handler, list); response.Code != http.StatusOK {
+			t.Fatalf("%s answered %d %s, want 200", list, response.Code, response.Body.String())
+		}
+		for _, statement := range counter.take() {
+			if readsRunNodes(statement.sql) {
+				t.Fatalf("%s, without include=steps, read the nodes of runs: %s", list, statement.sql)
+			}
+		}
+
+		included := withQuery(list, "include=steps")
+		response := countedGet(t, handler, included)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s answered %d %s, want 200", included, response.Code, response.Body.String())
+		}
+		var page struct {
+			Items []includedStepsRow `json:"items"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode %s: %v", included, err)
+		}
+		if len(page.Items) != len(ran) {
+			t.Fatalf("%s answered %d rows, want %d", included, len(page.Items), len(ran))
+		}
+		for _, row := range page.Items {
+			if written := ran[row.Key]; row.Steps == nil || row.StepCount == nil || len(*row.Steps) != min(written, maxListLimit) || *row.StepCount != written {
+				t.Errorf("%s gives %s other steps or another step_count than the first %d of its %d runs", included, row.Key, min(written, maxListLimit), written)
+			}
+		}
+
+		var reads []returnedStatement
+		for _, statement := range counter.take() {
+			if readsRunNodes(statement.sql) {
+				reads = append(reads, statement)
+			}
+		}
+		if len(reads) != 1 {
+			t.Fatalf("%s sent %d statements that read the nodes of runs, want 1", included, len(reads))
+		}
+		if reads[0].rows > int64(sendable) {
+			t.Errorf("%s took %d runs from the database for the %d it sends, the first %d of each issue's runs: %s", included, reads[0].rows, sendable, maxListLimit, reads[0].sql)
+		}
+	}
+}
+
+func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	daemon := daemonSessionOf("LEG")
+	createTestProject(t, handler, "LEG")
+	busy := createProjectIssue(t, handler, "LEG", "An issue past a page of runs over two planned tasks and two others", "")
+	plan := uuid.NewString()
+	for version, tasks := range [][]string{{"x", "y"}, {"y", "x"}} {
+		planned := make([]map[string]any, len(tasks))
+		for index, task := range tasks {
+			planned[index] = map[string]any{"id": task, "steps": []string{"implementer"}, "needs": []string{}}
+		}
+		putPlanRecordOK(t, handler, busy, plan, map[string]any{
+			"actor": daemon, "generation": 1, "source": "owner", "artifact_id": uuid.NewString(), "version": version + 2, "tasks": planned,
+		})
+	}
+	const ran = maxListLimit + 20
+	for index := range ran {
+		run := map[string]any{
+			"actor": daemon, "task": []string{"z", "x", "w", "y"}[index%4], "step": 1 + index%3, "kind": "step", "role": "implementer",
+			"generation": 1 + (index/4)%2,
+		}
+		if index%7 != 0 {
+			started := stepStart.Add(time.Duration((ran-1-index)/3) * time.Second)
+			if index%5 == 1 {
+				started = started.Add(-500 * time.Nanosecond)
+			}
+			run["started_at"] = started
+		}
+		putStepOK(t, handler, busy, uuid.NewString(), run)
+	}
+
+	own := "/api/v2/issues/" + busy + "/steps?limit=" + strconv.Itoa(maxListLimit)
+	var runs struct {
+		Items []json.RawMessage `json:"items"`
+		Total int               `json:"total"`
+	}
+	if err := json.Unmarshal(wantStatus(t, own, dispatchRequest(t, handler, http.MethodGet, own, nil, "alice"), http.StatusOK).Body.Bytes(), &runs); err != nil {
+		t.Fatalf("decode %s: %v", own, err)
+	}
+	if len(runs.Items) != maxListLimit || runs.Total != ran {
+		t.Fatalf("%s answered %d runs of %d, want %d of %d", own, len(runs.Items), runs.Total, maxListLimit, ran)
+	}
+	for _, list := range []string{"/api/v2/projects/LEG/issues?include=steps", "/api/v2/issues?project=LEG&include=steps"} {
+		row, listed := listedRows(t, handler, list)[busy]
+		switch {
+		case !listed || row.Steps == nil || row.StepCount == nil:
+			t.Errorf("%s gives %s no steps or step_count member (listed: %v)", list, busy, listed)
+		case *row.StepCount != ran:
+			t.Errorf("%s gives %s the step_count %d, want %d", list, busy, *row.StepCount, ran)
+		case !slices.Equal(rawTexts(*row.Steps), rawTexts(runs.Items)):
+			t.Errorf("%s gives %s the runs %v, want the runs %v that %s answers: the newest plan's tasks y and x, then z and w in the order of their first runs, each task's runs by generation, then start, a run with no start first, then id", list, busy, runIDs(t, list, *row.Steps), runIDs(t, own, runs.Items), own)
 		}
 	}
 }

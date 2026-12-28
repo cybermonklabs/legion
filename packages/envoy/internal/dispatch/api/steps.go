@@ -400,6 +400,39 @@ func issuesStepTasks(ctx context.Context, q store.Queryer, keys []string) (map[s
 	return read, nil
 }
 
+type firstStepRecords struct {
+	records []model.StepRecord
+	runs    int
+}
+
+func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int) (map[string]firstStepRecords, error) {
+	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	planned := make(map[string][]string, len(plans))
+	for key, held := range plans {
+		if len(held.Versions) == 0 {
+			continue
+		}
+		tasks := held.Versions[len(held.Versions)-1].Plan.Tasks
+		planned[key] = make([]string, len(tasks))
+		for index, task := range tasks {
+			planned[key][index] = task.ID
+		}
+	}
+	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[string]firstStepRecords, len(keys))
+	for _, key := range keys {
+		tasks := issueStepTasks(key, plans[key].Versions, runs[key].Steps).Tasks
+		read[key] = firstStepRecords{records: stepRecordsOf(tasks), runs: runs[key].Runs}
+	}
+	return read, nil
+}
+
 func stepRecordsOf(tasks []model.StepTask) []model.StepRecord {
 	runs := 0
 	for _, task := range tasks {

@@ -37,22 +37,110 @@ func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	reads := make(map[string][]StepRead, len(keys))
+	for _, issue := range keys {
+		reads[issue] = withAttempts(runs[issue].Steps)
+	}
+	return reads, nil
+}
+
+func withAttempts(steps []Step) []StepRead {
 	type place struct {
 		task, kind string
 		step       int
 	}
-	reads := make(map[string][]StepRead, len(keys))
-	for _, issue := range keys {
-		steps := make([]StepRead, 0, len(runs[issue].Steps))
-		attempts := map[place]int{}
-		for _, step := range runs[issue].Steps {
-			key := place{step.Task, step.Kind, step.Place}
-			attempts[key]++
-			steps = append(steps, StepRead{Step: step, Attempt: attempts[key]})
-		}
-		reads[issue] = steps
+	reads := make([]StepRead, 0, len(steps))
+	attempts := map[place]int{}
+	for _, step := range steps {
+		key := place{step.Task, step.Kind, step.Place}
+		attempts[key]++
+		reads = append(reads, StepRead{Step: step, Attempt: attempts[key]})
 	}
-	return reads, nil
+	return reads
+}
+
+// IssueFirstRuns is what IssuesFirstStepReads answers of one issue: the runs it read, in the order
+// they happened (compareRuns), each with its attempt, and Runs, how many runs the issue holds.
+type IssueFirstRuns struct {
+	Steps []StepRead
+	Runs  int
+}
+
+// IssuesFirstStepReads answers, by issue, the first limit runs of each issue of keys and how many
+// runs the issue holds; an issue Legion never ran answers neither. The first runs are those of the
+// tasks planned names for the issue, task by task in that order, then those of each other task, the
+// tasks in the order of their first runs, each task's runs in the order they happened: the order
+// the steps routes answer an issue's runs in where planned holds the tasks of its newest plan. It
+// answers them in the order they happened, as IssuesStepReads does, and the runs of a task it
+// leaves out all came after the ones it answers, so each attempt is the one IssuesStepReads gives.
+//
+// It reads the `part_of` tuples into the issues as readSteps does and each run's node row to rank
+// the runs, but the database ranks them and sends none past the limit. The rank orders starts as
+// the text StepWrite stores (moment: UTC, RFC 3339 to the nanosecond), its fraction padded to nine
+// digits so the text sorts as the time does, and ids byte by byte, as compareRuns orders both.
+func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, planned map[string][]string, limit int) (map[string]IssueFirstRuns, error) {
+	issues, tasks, places := []string{}, []string{}, []int{}
+	for issue, named := range planned {
+		for place, task := range named {
+			issues, tasks, places = append(issues, issue), append(tasks, task), append(places, place)
+		}
+	}
+	started := `n.attributes->>'` + AttributeStartedAt + `'`
+	rows, err := q.Query(ctx, `
+		with ran as (
+			select t.to_id as issue, n.id, coalesce(n.attributes->>'`+AttributeTask+`', '') as task,
+				row_number() over (partition by t.to_id order by
+					coalesce((n.attributes->>'`+AttributeGeneration+`')::bigint, 0),
+					left(`+started+`, 19) || rpad(split_part(split_part(`+started+`, '.', 2), 'Z', 1), 9, '0') collate "C" nulls first,
+					n.id collate "C") as happened
+			from workflow_tuples t
+			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
+				and t.from_kind = '`+KindStep+`' and t.asserted
+		), tasked as (
+			select ran.issue, ran.id, ran.happened, p.place as planned,
+				min(ran.happened) over (partition by ran.issue, ran.task) as first_run
+			from ran
+			left join unnest($2::text[], $3::text[], $4::int[]) as p(issue, task, place)
+				on p.issue = ran.issue and p.task = ran.task
+		), ranked as (
+			select issue, id, count(*) over (partition by issue) as runs,
+				row_number() over (partition by issue order by planned nulls last, first_run, happened) as place
+			from tasked
+		)
+		select r.issue, n.id, n.attributes, n.made_by, n.made_at, r.runs
+		from ranked r
+		join workflow_nodes n on n.kind = '`+KindStep+`' and n.id = r.id
+		where r.place <= $5
+	`, keys, issues, tasks, places, limit)
+	if err != nil {
+		return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+	}
+	defer rows.Close()
+	steps, runs := map[string][]Step{}, map[string]int{}
+	for rows.Next() {
+		var issue, id string
+		var attributes, madeBy []byte
+		var madeAt time.Time
+		var count int
+		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt, &count); err != nil {
+			return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+		}
+		step, err := stepFrom(id, attributes, madeBy, madeAt)
+		if err != nil {
+			return nil, err
+		}
+		steps[issue], runs[issue] = append(steps[issue], step), count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+	}
+	first := make(map[string]IssueFirstRuns, len(steps))
+	for issue, held := range steps {
+		slices.SortFunc(held, compareRuns)
+		first[issue] = IssueFirstRuns{Steps: withAttempts(held), Runs: runs[issue]}
+	}
+	return first, nil
 }
 
 // Record is the run as every reader outside Dispatch is given it, by the step routes and by
