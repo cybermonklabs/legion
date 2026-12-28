@@ -12,7 +12,7 @@ body: >-
   project's settings with no `slack_channels`, and `POST /legion/v1/controller/secret` answers no
   `watchedWorkflows`, as the daemon API contract entry 20261224072637
   (`daemon-slack-and-watched-workflows-gone`) records. `legion config check` prints no
-  watched-workflows line. The roles' plugins speak Envoy plugin interface version 12: install the
+  watched-workflows line. The roles' plugins speak Envoy plugin interface version 13: install the
   `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` released beside this daemon together.
 time: 2026-12-24T08:19:31Z
 custom:

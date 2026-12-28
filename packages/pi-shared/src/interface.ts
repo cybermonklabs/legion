@@ -3,7 +3,7 @@ import type { SessionUserTurns } from "./injected-user-turns";
 import type { LegionRoleClaimBridge } from "./role-claim-bridge";
 import type { TurnAskGate } from "./turn-ask";
 
-export const ENVOY_PLUGIN_INTERFACE_VERSION = 12;
+export const ENVOY_PLUGIN_INTERFACE_VERSION = 13;
 export const ENVOY_PLUGIN_INTERFACE_KEY = Symbol.for("legion.pi-shared.envoy-plugin-interface");
 export const LEGION_PLUGIN_LOADED_KEY = Symbol.for("legion.pi-legion.loaded");
 export const LEGACY_LEGION_LOADED_KEY = Symbol.for("legion.pi-envoy.legion-loaded");
