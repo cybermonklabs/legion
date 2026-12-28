@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -11,23 +12,149 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+// TestReferenceNodeLoadsAtProductionSize uses the route's edge read to supply the exact IDs
+// each loader takes. Only the loader statements are explained; the edge read never warms
+// them by running them before the cold pass explains them.
+// CI leaves DISPATCH_BENCH_DATABASE_URL unset, so the test skips there
+// (database-skips.sh's EXPECTED_SKIPS names it).
+//
+//nolint:paralleltest // it times statement planning and execution on the database openReadSize opens; another test could compete for CPU and PostgreSQL's shared buffers.
+func TestReferenceNodeLoadsAtProductionSize(t *testing.T) {
+	b := openReadSize(t)
+	rows, err := b.conn.Query(t.Context(), `
+		with counts as materialized (
+			select to_kind as kind, to_id as id, count(*) as edges
+			from graph_edges where to_kind = any($1) group by to_kind, to_id
+		), heavy as (
+			select kind, id from counts order by edges desc, md5(kind || ':' || id), kind, id limit 20
+		), sampled as (
+			select kind, id from counts c
+			where not exists (select 1 from heavy h where (h.kind, h.id) = (c.kind, c.id))
+			order by md5(kind || ':' || id), kind, id limit 200
+		)
+		select kind, id from (
+			select 0 as cohort, * from heavy union all select 1, * from sampled
+		) s order by cohort, md5(kind || ':' || id), kind, id`, refs.VisibilityKinds())
+	if err != nil {
+		t.Fatalf("sample inbound reference subjects: %v", err)
+	}
+	targets, err := pgx.CollectRows(rows, pgx.RowToStructByPos[refs.Target])
+	if err != nil || len(targets) == 0 {
+		t.Fatalf("sample inbound reference subjects: %d nodes, %v", len(targets), err)
+	}
+	for _, target := range targets {
+		query := refs.Query{Direction: "in", Kind: target.Kind, ID: target.ID}
+		switch target.Kind {
+		case "ask":
+			query.ExcludeKinds = refs.AskBacklinkExclusions
+		case "artifact", "comment", "message":
+			query.ExcludeKinds = []string{"part_of"}
+		}
+		for _, reader := range readSizeReaders {
+			capture := referenceLoadCapture{edgeQueryer: b.conn}
+			if _, err := refs.Edges(t.Context(), &capture, reader.actor, query); err != nil {
+				t.Fatalf("read inbound edges of %s %s as %s: %v", target.Kind, target.ID, reader.name, err)
+			}
+			subject := target.Kind + ":" + target.ID
+			for _, statement := range capture.loads {
+				name := referenceLoaderName(t, statement)
+				b.measure("references in", subject, reader.name, name, statement.SQL, statement.Args...)
+			}
+			if len(capture.loads) != 0 {
+				b.loaderGroup(subject, reader.name, capture.loads)
+			}
+		}
+	}
+	b.finish()
+}
+
+type referenceLoadCapture struct {
+	edgeQueryer refs.BatchQueryer
+	loads       []benchtime.Statement
+}
+
+func (c *referenceLoadCapture) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return c.edgeQueryer.SendBatch(ctx, batch)
+}
+
+func (*referenceLoadCapture) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	panic("the inbound edge read uses SendBatch and its loaders SendBatchInOneTrip")
+}
+
+func (*referenceLoadCapture) QueryRow(context.Context, string, ...any) pgx.Row {
+	panic("the inbound edge read uses SendBatch and its loaders SendBatchInOneTrip")
+}
+
+func (c *referenceLoadCapture) SendBatchInOneTrip(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, q := range batch.QueuedQueries {
+		c.loads = append(c.loads, benchtime.Statement{SQL: q.SQL, Args: dismissedScaleArgs(q.Arguments)})
+	}
+	return emptyLoadBatch{Batch: batch}
+}
+
+type emptyLoadBatch struct {
+	pgx.BatchResults
+	Batch *pgx.Batch
+}
+
+func (emptyLoadBatch) Query() (pgx.Rows, error) { return emptyRows{}, nil }
+
+func (r emptyLoadBatch) Close() error {
+	for _, q := range r.Batch.QueuedQueries {
+		if q.Fn != nil {
+			if err := q.Fn(r); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func referenceLoaderName(t *testing.T, statement benchtime.Statement) string {
+	t.Helper()
+	_, predicate, _ := strings.Cut(statement.SQL, refs.VisibilityMarker)
+	kind, _, _ := strings.Cut(predicate, " */")
+	switch kind {
+	case "the row's own kind":
+		return "loadStoreNodes"
+	case "block":
+		if _, one := statement.Args[0].(string); one {
+			return "loadBlockNodes(one)"
+		}
+		return "loadBlockNodes(many)"
+	case "ask_block":
+		return "loadAskBlockNodes"
+	case "comment_block":
+		return "loadCommentBlockNodes"
+	case "message_block":
+		return "loadMessageBlockNodes"
+	case "issue", "artifact", "ask", "comment", "message", "component":
+		return "load" + strings.ToUpper(kind[:1]) + kind[1:] + "Nodes"
+	default:
+		t.Fatalf("unrecognized visibility kind %q in node loader: %s", kind, statement.SQL)
+		return ""
+	}
+}
 
 var readSizeReaders = []struct {
 	name  string
 	actor model.Actor
 }{
-	{"person", model.Actor{Kind: "user", ID: "seed@dispatch.invalid", Proven: true}},
-	{"session", model.Actor{Kind: "session", ID: "seed-session-00001", Proven: true}},
-	{"nobody", model.Actor{}},
+	{"person", model.Actor{Kind: "user", ID: "seed@dispatch.invalid", Proven: true, Viewer: model.ServerViewer}},
+	{"session", model.Actor{Kind: "session", ID: "seed-session-00001", Proven: true, Viewer: model.ServerViewer}},
+	{"nobody", model.ServerReader},
 }
 
 const readSizeExplain = "explain (analyze, buffers, settings, format json) "
@@ -37,22 +164,35 @@ type readSize struct {
 	conn            *pgx.Conn
 	pass, out, head string
 	measurements    []readSizeMeasurement
+	groups          []readSizeGroup
 }
 
 type readSizeMeasurement struct {
-	Head        string   `json:"head"`
-	Pass        string   `json:"pass"`
-	Route       string   `json:"route"`
-	Statement   string   `json:"statement"`
-	StatementID string   `json:"statement_id"`
-	Subject     string   `json:"subject"`
-	Reader      string   `json:"reader"`
-	PlanMode    string   `json:"plan_mode"`
-	Planning    float64  `json:"planning_ms"`
-	Execution   float64  `json:"execution_ms"`
-	Read        int64    `json:"shared_read"`
-	Hit         int64    `json:"shared_hit"`
-	TopNodes    []string `json:"top_nodes,omitempty"`
+	Head        string             `json:"head"`
+	Pass        string             `json:"pass"`
+	Route       string             `json:"route"`
+	Statement   string             `json:"statement"`
+	StatementID string             `json:"statement_id"`
+	Subject     string             `json:"subject"`
+	Reader      string             `json:"reader"`
+	PlanMode    string             `json:"plan_mode"`
+	Planning    float64            `json:"planning_ms"`
+	Execution   float64            `json:"execution_ms"`
+	Read        int64              `json:"shared_read"`
+	Hit         int64              `json:"shared_hit"`
+	TopNodes    []string           `json:"top_nodes,omitempty"`
+	LoaderGroup *readSizeGroupTime `json:"loader_group,omitempty"`
+}
+
+type readSizeGroup struct {
+	subject, reader string
+	loads           []benchtime.Statement
+	customReading   int
+}
+
+type readSizeGroupTime struct {
+	Batched   bool    `json:"batched"`
+	ElapsedMS float64 `json:"elapsed_ms"`
 }
 
 func openReadSize(t *testing.T) *readSize {
@@ -206,6 +346,33 @@ func readSizeTopNodes(root readSizePlan) []string {
 	return nodes
 }
 
+func (b *readSize) loaderGroup(subject, reader string, loads []benchtime.Statement) {
+	index := len(b.measurements) - 1
+	if b.pass == "warm" {
+		index--
+	}
+	b.groups = append(b.groups, readSizeGroup{subject, reader, loads, index})
+}
+
+func (b *readSize) replayLoaderGroup(group readSizeGroup) float64 {
+	b.t.Helper()
+	ctx := b.t.Context()
+	var batch pgx.Batch
+	for _, stmt := range group.loads {
+		batch.Queue(stmt.SQL, stmt.Args...)
+	}
+	tx, err := b.conn.Begin(ctx)
+	if err != nil {
+		b.t.Fatalf("begin the loader replay: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	started := time.Now()
+	if err := b.pool.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); err != nil {
+		b.t.Fatalf("replay loaders for %s as %s: %v", group.subject, group.reader, err)
+	}
+	return float64(time.Since(started)) / float64(time.Millisecond)
+}
+
 func (b *readSize) finish() {
 	b.t.Helper()
 	if len(b.measurements) == 0 {
@@ -233,6 +400,17 @@ func (b *readSize) finish() {
 		}
 		fmt.Fprintf(&report, "| `%s` | `%s` | %s | %s | %d | %.3f | %.3f | %.3f | %.3f | %s |\n",
 			k.statement, k.id, b.pass, k.mode, len(times), readSizePercentile(times, .50), p95, readSizePercentile(times, .99), highest, verdict)
+	}
+	if len(b.groups) > 0 {
+		times := make([]float64, 0, len(b.groups))
+		for _, group := range b.groups {
+			elapsed := b.replayLoaderGroup(group)
+			times = append(times, elapsed)
+			b.measurements[group.customReading].LoaderGroup = &readSizeGroupTime{Batched: true, ElapsedMS: elapsed}
+		}
+		slices.Sort(times)
+		fmt.Fprintf(&report, "\nNode loader group replay after the explains: n %d, p50 %.3f, p95 %.3f, p99 %.3f, max %.3f ms (client elapsed time).\n",
+			len(times), readSizePercentile(times, .50), readSizePercentile(times, .95), readSizePercentile(times, .99), times[len(times)-1])
 	}
 	var readings strings.Builder
 	encoder := json.NewEncoder(&readings)

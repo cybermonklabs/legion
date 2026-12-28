@@ -276,7 +276,7 @@ func unkeyedRead(tb testing.TB, keys *explaintest.IndexKeys, node explaintest.No
 
 // TestTheHeldReferencesStatementsReadEachRuleByItsKey reads the plan of every statement a held
 // read sends - the edge statement of each arm, both closure statements and each loader's (the block
-// loader's at batches below and above blockNodesKeptPlan) - under both plan cache modes, with
+// loader's for one block and for several) - under both plan cache modes, with
 // sequential and bitmap scans off, so a read no index can key shows as a sequential scan or an index
 // scan under no condition. The reasoning loader's part_of walk reads graph_tuples by an index's key
 // too.
@@ -321,12 +321,8 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	if _, _, err := RemovedItemBlockNode(ctx, recorder, accessOutsider, ItemComment, "comment/"+accessPrivateComment+"#b2", 2); err != nil {
 		t.Fatalf("read the removed block for bob: %v", err)
 	}
-	fewBlocks := []edgeRow{{otherKind: BlockNodeKind, otherID: "PRIV-1/secret#b1"}, {otherKind: BlockNodeKind, otherID: "PUB-1/open#b1"}}
-	manyBlocks := slices.Clone(fewBlocks)
-	for len(manyBlocks) <= blockNodesKeptPlan {
-		manyBlocks = append(manyBlocks, edgeRow{otherKind: BlockNodeKind, otherID: fmt.Sprintf("PUB-1/open#b%d", len(manyBlocks)+1)})
-	}
-	for _, rows := range [][]edgeRow{fewBlocks, manyBlocks} {
+	manyBlocks := []edgeRow{{otherKind: BlockNodeKind, otherID: "PRIV-1/secret#b1"}, {otherKind: BlockNodeKind, otherID: "PUB-1/open#b1"}}
+	for _, rows := range [][]edgeRow{manyBlocks[:1], manyBlocks} {
 		if _, err := resolveNodes(ctx, recorder, accessOutsider, false, allScopes, rows); err != nil {
 			t.Fatalf("resolve %d blocks for bob: %v", len(rows), err)
 		}
@@ -359,7 +355,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	if got := len(held(EdgesTag)); got != len(edgeQueries) {
 		t.Errorf("bob's reads sent %d edge statements that bind an access rule, want one for each of the %d edge reads", got, len(edgeQueries))
 	}
-	for _, marker := range []string{"targets (kind, id)", `d.node_id = any((select $1::text[])::text[])`, `d.node_id = any($1)`} {
+	for _, marker := range []string{"targets (kind, id)", `d.node_id = $1`, `d.node_id = requested.node_id`} {
 		if len(held(marker)) == 0 {
 			t.Errorf("bob's reads sent no statement holding %q that binds an access rule", marker)
 		}

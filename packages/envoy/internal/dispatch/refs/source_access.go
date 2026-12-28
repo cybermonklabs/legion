@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -42,7 +43,7 @@ func boundOnce(bind func(any) string, argument []byte) func() string {
 	placeholder := ""
 	return func() string {
 		if placeholder == "" {
-			placeholder = bind(argument)
+			placeholder = bind(json.RawMessage(argument))
 		}
 		return placeholder
 	}
