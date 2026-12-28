@@ -179,7 +179,7 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 const rangeHoldsLease = `select exists (select 1 from ci_receipt_debts
 	where stream_epoch = $1 and raw_seq between $2 and $3 and raw_stream = $4 and claimed_through > 0
 		and claimed_through >= raw_seq and raw_seq > answered_through and not recovery_checked
-		and claimed_at is distinct from 'infinity')`
+		and false)`
 
 // rewindLossCursors moves each cursor of epoch's ranges, and of its interior scan, that has passed a
 // receipt of released back to just before the earliest such receipt, at its sequences with no
