@@ -44,9 +44,11 @@ func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
 		createSessionAsk(t, f.handler, issue.Key, "Which region?"),
 	}
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
+	handled := handledIssueWakes(t, f, issue.Key)
 	if closed := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
+	awaitIssueWake(t, f, issue.Key, handled)
 	if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the closed issue's documents: %v", err)
 	}

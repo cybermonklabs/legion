@@ -439,7 +439,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			return service.Evict(context.Background(), artifactID)
 		}, "before, edited\n\nadded\n", true},
 		{"an issue's close", func(service *Service, artifactID string) error {
-			service.setRoomIssueOpen(context.Background(), artifactID, false, true)
+			service.setRoomIssueOpen(context.Background(), artifactID, issueRead{open: false, at: time.Now()}, true)
 			return nil
 		}, "before, edited\n\nadded\n", false},
 		{"Shutdown with an editor connected", func(service *Service, artifactID string) error {
@@ -594,7 +594,7 @@ func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan st
 			t.Fatal("the room's close returned without waiting for the repair's commit")
 		default:
 		}
-		waiting := closeWaitsForRepair()
+		waiting := closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_xact_lock(%") > 0
 		return fmt.Sprintf("close waits for repair: %t", waiting), waiting
 	})
 }
