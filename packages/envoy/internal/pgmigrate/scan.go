@@ -166,8 +166,12 @@ func blankComments(text string, out []byte, at int, body bool) {
 	}, nil)
 }
 
+// Statements is the statements of text as psql sends them, each without the comments around and
+// inside it, but with the comments of a dollar-quoted body, which are the body's own text.
 func Statements(text string) []string {
-	blanked := WithoutComments(text)
+	out := []byte(text)
+	blankComments(text, out, 0, true)
+	blanked := string(out)
 	var statements []string
 	from := 0
 	cut := func(to int) {
