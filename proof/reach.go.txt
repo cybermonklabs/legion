@@ -1,0 +1,376 @@
+// Command zzfacts asks of each fact in the base's facts files: do the types that the change writes for that
+// package reach the fact's object, and can an importer then read the fact? An object is matched by its name and
+// position, not by its path. The second argument "drop" takes one readable fact from each file, and "unrepaired"
+// reads the base's facts through the change's types, as the patch did before it wrote each path again.
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/gob"
+	"fmt"
+	"go/token"
+	"go/types"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/ctrlflow"
+	"golang.org/x/tools/go/analysis/passes/printf"
+	"golang.org/x/tools/go/gcexportdata"
+	"golang.org/x/tools/go/types/objectpath"
+
+	"github.com/sjawhar/envoy/internal/lint"
+)
+
+type gobFact struct {
+	PkgPath string
+	Object  objectpath.Path
+	Fact    analysis.Fact
+}
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func read(work, arm string) map[string]string {
+	found := map[string]string{}
+	roots, err := filepath.Glob(work + "/*-" + arm + "/*/execroot/_main/bazel-out")
+	check(err)
+	for _, root := range roots {
+		check(filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasSuffix(path, ".facts") {
+				found[strings.SplitN(path, "/bazel-out/", 2)[1]] = path
+			}
+			return nil
+		}))
+	}
+	return found
+}
+
+func decode(data []byte) map[string]gobFact {
+	out := map[string]gobFact{}
+	if len(data) == 0 {
+		return out
+	}
+	var facts []gobFact
+	check(gob.NewDecoder(bytes.NewReader(data)).Decode(&facts))
+	for _, f := range facts {
+		out[fmt.Sprintf("%s %s %T %v", f.PkgPath, f.Object, f.Fact, f.Fact)] = f
+	}
+	return out
+}
+
+func flat(s string) string {
+	return strings.NewReplacer("/", "_", "-", "_", ".", "_").Replace(strings.ToLower(s))
+}
+
+// home is the flattened directory of the package pkg below a configuration's bin.
+func home(pkg string) string {
+	for _, module := range [][2]string{{"github.com/sjawhar/envoy", "packages/envoy"}, {"github.com/sjawhar/legion/daemon", "packages/daemon"}, {"github.com/sjawhar/legion", ""}} {
+		if pkg == module[0] || strings.HasPrefix(pkg, module[0]+"/") {
+			return flat(strings.TrimPrefix(module[1]+strings.TrimPrefix(pkg, module[0]), "/"))
+		}
+	}
+	parts := strings.Split(pkg, "/")
+	host := strings.Split(parts[0], ".")
+	for i, j := 0, len(host)-1; i < j; i, j = i+1, j-1 {
+		host[i], host[j] = host[j], host[i]
+	}
+	return "go_deps+" + flat(strings.Join(append(host, parts[1:]...), "/"))
+}
+
+// method is the path of a concrete method, which starts at its own receiver type.
+var method = regexp.MustCompile(`^[^.]+\.M[0-9]+$`)
+
+type loaded struct {
+	fset *token.FileSet
+	pkgs map[string]*types.Package
+	all  map[string]map[string]bool
+}
+
+func load(file string) ([]byte, *loaded) {
+	data, err := os.ReadFile(file)
+	check(err)
+	l := &loaded{fset: token.NewFileSet(), pkgs: map[string]*types.Package{}, all: map[string]map[string]bool{}}
+	if len(data) == 0 {
+		return nil, l
+	}
+	n := binary.BigEndian.Uint64(data)
+	_, err = gcexportdata.Read(bytes.NewReader(data[8+n:]), l.fset, l.pkgs, "self")
+	check(err)
+	return data[8 : 8+n], l
+}
+
+func (l *loaded) id(o types.Object) string { return o.Name() + " " + l.fset.Position(o.Pos()).String() }
+
+// objects is every object of the package at path that these types reach.
+func (l *loaded) objects(path string) map[string]bool {
+	if l.all[path] != nil || l.pkgs[path] == nil {
+		return l.all[path]
+	}
+	pkg, out, seen := l.pkgs[path], map[string]bool{}, map[types.Type]bool{}
+	var walk func(t types.Type)
+	add := func(o types.Object) {
+		if o.Pkg() == pkg {
+			out[l.id(o)] = true
+		}
+		walk(o.Type())
+	}
+	tuple := func(t *types.Tuple) {
+		for i := 0; i < t.Len(); i++ {
+			add(t.At(i))
+		}
+	}
+	walk = func(t types.Type) {
+		if t == nil || seen[t] {
+			return
+		}
+		seen[t] = true
+		switch t := t.(type) {
+		case *types.Alias:
+			walk(t.Rhs())
+		case *types.Named:
+			if t.Obj().Pkg() != pkg {
+				return
+			}
+			for i := 0; i < t.NumMethods(); i++ {
+				add(t.Method(i))
+			}
+			walk(t.Underlying())
+		case *types.Map:
+			walk(t.Key())
+			walk(t.Elem())
+		case interface{ Elem() types.Type }:
+			walk(t.Elem())
+		case *types.Struct:
+			for i := 0; i < t.NumFields(); i++ {
+				add(t.Field(i))
+			}
+		case *types.Interface:
+			for i := 0; i < t.NumExplicitMethods(); i++ {
+				add(t.ExplicitMethod(i))
+			}
+			for i := 0; i < t.NumEmbeddeds(); i++ {
+				walk(t.EmbeddedType(i))
+			}
+		case *types.Signature:
+			tuple(t.Params())
+			tuple(t.Results())
+		}
+	}
+	for _, name := range pkg.Scope().Names() {
+		add(pkg.Scope().Lookup(name))
+	}
+	l.all[path] = out
+	return out
+}
+
+func main() {
+	var register func(a *analysis.Analyzer)
+	register = func(a *analysis.Analyzer) {
+		for _, f := range a.FactTypes {
+			gob.Register(f)
+		}
+		for _, r := range a.Requires {
+			register(r)
+		}
+	}
+	for _, a := range append(lint.Analyzers(), printf.Analyzer, ctrlflow.Analyzer) {
+		register(a)
+	}
+	before, after := read(os.Args[1], "old"), read(os.Args[1], "new")
+	mode := ""
+	if len(os.Args) > 2 {
+		mode = os.Args[2]
+	}
+	inDir, configs := map[string][]string{}, map[string][]string{}
+	for path := range after {
+		config, rest, _ := strings.Cut(path, "/bin/")
+		dir := flat(filepath.Dir(rest))
+		if _, external, ok := strings.Cut(dir, "go_deps+"); ok {
+			dir = "go_deps+" + external
+		}
+		if _, planted, ok := strings.Cut(dir, "_testdata_src_"); ok {
+			dir = "planted " + planted
+		}
+		inDir[config+" "+dir] = append(inDir[config+" "+dir], after[path])
+		if before[path] != "" {
+			configs[config] = append(configs[config], path)
+		}
+	}
+	var mu sync.Mutex
+	count, unknown, unnamed, lost := map[string]int{}, map[string]int{}, map[string]int{}, []string{}
+	var wait sync.WaitGroup
+	for config, paths := range configs {
+		sort.Strings(paths)
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			full, names := map[string][]*loaded{}, map[string]string{}
+			// name identifies the object of a fact in the types of the package that declares it.
+			name := func(pkg string, object objectpath.Path) string {
+				key := pkg + " " + string(object)
+				if found, ok := names[key]; ok {
+					return found
+				}
+				if full[pkg] == nil {
+					files := append(append([]string{}, inDir[config+" "+home(pkg)]...), inDir[config+" planted "+flat(pkg)]...)
+					sort.Strings(files)
+					for _, file := range files {
+						_, l := load(file)
+						full[pkg] = append(full[pkg], l)
+					}
+				}
+				for _, l := range full[pkg] {
+					if l.pkgs["self"] == nil {
+						continue
+					}
+					if o, err := objectpath.Object(l.pkgs["self"], object); err == nil {
+						names[key] = l.id(o)
+						return names[key]
+					}
+				}
+				names[key] = ""
+				return ""
+			}
+			for _, path := range paths {
+				raw, err := os.ReadFile(before[path])
+				check(err)
+				facts, l := load(after[path])
+				old, now := decode(raw), decode(facts)
+				if mode == "unrepaired" {
+					now = old
+				}
+				n := map[string]int{"files": 1}
+				// The change writes facts only of packages that its types name, so one that they do not name is the file's own.
+				self := ""
+				for _, f := range decode(facts) {
+					if l.pkgs[f.PkgPath] == nil {
+						self = f.PkgPath
+						break
+					}
+				}
+				// A module's directory follows a "+", as in go_deps+com_github_x.
+				dir := strings.ReplaceAll(flat(filepath.Dir(path)), "+", "_")
+				for _, f := range old {
+					if self == "" && l.pkgs[f.PkgPath] == nil && (strings.HasSuffix("_"+dir, "_"+strings.TrimPrefix(home(f.PkgPath), "go_deps+")) || strings.HasSuffix(dir, "_testdata_src_"+flat(f.PkgPath))) {
+						self = f.PkgPath
+					}
+				}
+				if self != "" {
+					l.pkgs[self] = l.pkgs["self"]
+				} else {
+					n["files with no fact of their own package"]++
+				}
+				readable := map[string]bool{}
+				for _, f := range now {
+					if f.Object == "" {
+						readable[fmt.Sprintf("%s  %T %v", f.PkgPath, f.Fact, f.Fact)] = true
+						continue
+					}
+					n["facts in the change's files"]++
+					if l.pkgs[f.PkgPath] != nil {
+						if o, err := objectpath.Object(l.pkgs[f.PkgPath], f.Object); err == nil {
+							readable[fmt.Sprintf("%s %s %T %v", f.PkgPath, l.id(o), f.Fact, f.Fact)] = true
+							continue
+						}
+					}
+					n["facts in the change's files that no importer can follow"]++
+				}
+				if mode == "drop" {
+					for key := range readable {
+						delete(readable, key)
+						break
+					}
+				}
+				for _, f := range old {
+					n["facts in the base's files"]++
+					if f.Object == "" {
+						if !readable[fmt.Sprintf("%s  %T %v", f.PkgPath, f.Fact, f.Fact)] {
+							n["LOST package facts"]++
+						}
+						continue
+					}
+					if l.pkgs[f.PkgPath] == nil {
+						n["base facts of a package that the types do not name"]++
+						if self == "" {
+							mu.Lock()
+							unnamed[filepath.Dir(path)+" "+f.PkgPath]++
+							mu.Unlock()
+						}
+						continue
+					}
+					id := name(f.PkgPath, f.Object)
+					switch {
+					case id == "" && method.MatchString(string(f.Object)) && l.pkgs[f.PkgPath].Scope().Lookup(strings.Split(string(f.Object), ".")[0]) == nil:
+						n["base facts of a method whose receiver type the types do not reach"]++
+					case id == "":
+						n["base facts whose object was not identified"]++
+						mu.Lock()
+						unknown[f.PkgPath+" "+string(f.Object)]++
+						mu.Unlock()
+					case !l.objects(f.PkgPath)[id]:
+						n["base facts of an object that the types do not reach"]++
+					case readable[fmt.Sprintf("%s %s %T %v", f.PkgPath, id, f.Fact, f.Fact)]:
+						n["base facts of a reached object, readable"]++
+					default:
+						n["LOST base facts of a reached object, not readable"]++
+						mu.Lock()
+						lost = append(lost, fmt.Sprintf("%s %s %s %s %T", path, f.PkgPath, f.Object, id, f.Fact))
+						mu.Unlock()
+					}
+				}
+				mu.Lock()
+				for k, v := range n {
+					count[k] += v
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wait.Wait()
+	var keys []string
+	for k := range count {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Printf("RESULT reach %s: %d %s\n", mode, count[k], k)
+	}
+	sort.Strings(lost)
+	for i, line := range lost {
+		if i == 25 {
+			break
+		}
+		fmt.Println("LOST", mode, line)
+	}
+	keys = keys[:0]
+	for k := range unknown {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return unknown[keys[i]] > unknown[keys[j]] })
+	for i, k := range keys {
+		if i == 15 {
+			break
+		}
+		fmt.Println("UNIDENTIFIED", mode, unknown[k], k)
+	}
+	fmt.Println("RESULT reach", mode, len(unnamed), "pairs of a file that names no package as its own and a package that its types do not name")
+	keys = keys[:0]
+	for k := range unnamed {
+		file, pkg, _ := strings.Cut(k, " ")
+		if filepath.Base(file) == filepath.Base(pkg) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	fmt.Println("RESULT reach", mode, len(keys), "of them could be the file's own package:", keys[:min(len(keys), 12)])
+}
