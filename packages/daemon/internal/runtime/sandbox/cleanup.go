@@ -127,7 +127,7 @@ func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {
 	return record != "" && record == string(uid)
 }
 
-func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string, whileSuspended bool) error {
+func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string, decided types.UID, whileSuspended bool) error {
 	for {
 		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
@@ -135,6 +135,9 @@ func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string, whileSus
 		}
 		if err != nil {
 			return fmt.Errorf("read sandbox %s: %w", name, err)
+		}
+		if decided != "" && object.GetUID() != decided {
+			return fmt.Errorf("delete sandbox %s: it is now %s, not %s, the one decided on, so nothing was written; the Sandbox in its place is kept", name, object.GetUID(), decided)
 		}
 		if mode, _, _ := unstructured.NestedString(object.Object, "spec", "operatingMode"); whileSuspended && mode != modeSuspended {
 			return fmt.Errorf("sandbox %s is in mode %q where this launch read it Suspended over no pod, so it is not deleted: its delete would end the pod its controller makes; the next try judges the pod that stands",

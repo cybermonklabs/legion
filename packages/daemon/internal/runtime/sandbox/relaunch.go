@@ -1278,7 +1278,7 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 	if named := s.Annotations[displacedAnnotation]; named != "" {
 		r.strand(l.name, named)
 	}
-	if err := r.deleteStoredSandbox(ctx, l.name, whileSuspended); err != nil {
+	if err := r.deleteStoredSandbox(ctx, l.name, s.UID, whileSuspended); err != nil {
 		return nil, err
 	}
 	deadline := r.clock.Now().Add(r.bootTimeout)
