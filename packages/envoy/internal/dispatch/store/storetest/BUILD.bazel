@@ -29,6 +29,7 @@ go_library(
         "plans.go",
         "question_map_revisions.go",
         "request.go",
+        "restore.go",
         "rollback.go",
         "runs.go",
         "second.go",
