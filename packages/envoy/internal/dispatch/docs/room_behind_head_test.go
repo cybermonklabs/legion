@@ -1846,7 +1846,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	if write := joinedLiveWrite(joined, artifactID); write == nil || !write.cold {
 		t.Fatal("the write forked the loading room, so nothing here is tested")
 	}
-	if err := ledger.Writes.Commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write while the room loads: %v", err)
 	}
 	if head := storedHead(t, service.store, artifactID); head != read+1 {

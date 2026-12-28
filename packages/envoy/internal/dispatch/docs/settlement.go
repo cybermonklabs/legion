@@ -375,7 +375,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.ledger.Send(ctx); err != nil {
+	if err := st.ledger.writes.Send(ctx); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {

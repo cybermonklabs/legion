@@ -92,6 +92,16 @@ func queueAll(t *testing.T, writes *Writes, steps ...Step) {
 	}
 }
 
+func requireRolledBack(t *testing.T, database *store.Store, tx pgx.Tx) {
+	t.Helper()
+	if err := tx.Commit(context.Background()); !errors.Is(err, pgx.ErrTxClosed) {
+		t.Fatalf("a commit of the transaction after the failure: %v, want pgx.ErrTxClosed: Commit rolled it back", err)
+	}
+	if got := probedSteps(t, database); len(got) != 0 {
+		t.Fatalf("the failure left rows %v", got)
+	}
+}
+
 func TestQueuedStepsRunInOrderAtCommit(t *testing.T) {
 	t.Parallel()
 	database := openProbe(t)
@@ -158,7 +168,7 @@ func TestCommitStopsAtTheFirstFailureAndRollsBack(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openProbe(t)
-			_, writes := begin(t, database, Hooks{})
+			tx, writes := begin(t, database, Hooks{})
 			var ran []int
 			queueAll(t, writes, test.steps(&ran)...)
 			if err := writes.Commit(context.Background()); !test.want(err) {
@@ -167,9 +177,7 @@ func TestCommitStopsAtTheFirstFailureAndRollsBack(t *testing.T) {
 			if !slices.Equal(ran, []int{1}) {
 				t.Fatalf("callbacks that ran: %v, want only the one before the failure", ran)
 			}
-			if got := probedSteps(t, database); len(got) != 0 {
-				t.Fatalf("a failed write phase left rows %v", got)
-			}
+			requireRolledBack(t, database, tx)
 			if err := writes.Queue(probeStep(3, &ran)); !errors.Is(err, ErrSealed) {
 				t.Fatalf("a step queued after a failed Commit: %v, want ErrSealed", err)
 			}
@@ -245,9 +253,7 @@ func newHookedCommit(t *testing.T, failAt string) *hookedCommit {
 			_ = c.step("after commit")
 			return err
 		},
-		Committed:    func() { _ = c.step("committed") },
-		CommitFailed: func(error) { _ = c.step("commit failed") },
-		Discarded:    func() { _ = c.step("discarded") },
+		Discarded: func() { _ = c.step("discarded") },
 	})
 	queueAll(t, c.writes, probeStep(1, &c.ran))
 	if err := c.writes.AfterWrites(func(b *store.WriteBatch) error {
@@ -276,7 +282,7 @@ func TestTheHooksRunAroundACommitInOrder(t *testing.T) {
 	if err := c.commit(); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	if want := []string{"last writes", "after writes", "read", "before commit", "after commit", "committed"}; !slices.Equal(c.steps, want) {
+	if want := []string{"last writes", "after writes", "read", "before commit", "after commit"}; !slices.Equal(c.steps, want) {
 		t.Fatalf("the commit ran %v, want %v", c.steps, want)
 	}
 	if !slices.Equal(c.ran, []int{1, 2, 3}) {
@@ -303,25 +309,46 @@ func TestAFailureBeforeTheCommitRollsBackAndDiscards(t *testing.T) {
 			if !slices.Equal(c.steps, want) {
 				t.Fatalf("the commit ran %v, want %v", c.steps, want)
 			}
-			if got := probedSteps(t, c.database); len(got) != 0 {
-				t.Fatalf("a commit that failed at %s left rows %v", failAt, got)
-			}
+			requireRolledBack(t, c.database, c.writes.Tx())
 		})
 	}
 }
 
-func TestAFailedCommitTellsTheHookAndDiscardsNothing(t *testing.T) {
+func TestAFailedCommitReturnsItsErrorAndDiscardsNothing(t *testing.T) {
 	t.Parallel()
 	c := newHookedCommit(t, "")
 	queueAll(t, c.writes, failingAtCommit)
 	if err := c.commit(); !store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("commit returned %v, want the commit's own unique violation", err)
 	}
-	if want := []string{"last writes", "after writes", "read", "before commit", "after commit", "commit failed"}; !slices.Equal(c.steps, want) {
+	if want := []string{"last writes", "after writes", "read", "before commit", "after commit"}; !slices.Equal(c.steps, want) {
 		t.Fatalf("the commit ran %v, want %v", c.steps, want)
 	}
 	if got := probedSteps(t, c.database); len(got) != 0 {
 		t.Fatalf("a refused commit left rows %v", got)
+	}
+}
+
+func TestSendRefusesAStepThatOnlyCommitRuns(t *testing.T) {
+	t.Parallel()
+	database := openProbe(t)
+	_, writes := begin(t, database, Hooks{})
+	var ran []int
+	queueAll(t, writes, probeStep(1, &ran))
+	if err := writes.AfterWrites(probeStep(2, &ran)); err != nil {
+		t.Fatalf("queue a step after the writes: %v", err)
+	}
+	if err := writes.Send(context.Background()); !errors.Is(err, errAfterWrites) {
+		t.Fatalf("send with a step after the writes: %v, want its refusal", err)
+	}
+	if len(ran) != 0 {
+		t.Fatalf("a refused Send ran %v", ran)
+	}
+	if err := writes.Commit(context.Background()); err != nil {
+		t.Fatalf("commit after the refused Send: %v", err)
+	}
+	if got := probedSteps(t, database); !slices.Equal(got, []int{1, 2}) {
+		t.Fatalf("committed rows %v, want [1 2]", got)
 	}
 }
 

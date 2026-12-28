@@ -26,11 +26,10 @@ import (
 
 // Ledger is what one transaction of a caller has written into documents and not published yet.
 // Its write queue is the platform's (writequeue.Writes): Commit ends it with the documents'
-// rooms locked, and publishes what it wrote.
+// rooms locked, and publishes what it wrote. Asks holds the asks that the queue still holds.
 type Ledger struct {
-	*writequeue.Writes
-	// Asks holds the asks that the queue still holds.
 	Asks            *asks.Unsent
+	writes          *writequeue.Writes
 	service         *Service
 	tx              pgx.Tx
 	ownTx           bool
@@ -78,12 +77,24 @@ func (l *Ledger) logger() *slog.Logger {
 
 func (l *Ledger) openQueue(tx pgx.Tx, hooks writequeue.Hooks) {
 	hooks.Reads, hooks.Discarded = l.ReadContext, l.release
-	l.Writes = writequeue.New(tx, hooks)
-	l.Asks = asks.NewUnsent(l.Writes)
+	l.writes = writequeue.New(tx, hooks)
+	l.Asks = asks.NewUnsent(l.writes)
 }
 
+// Queue holds step until Commit, in the order of the calls.
+func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step) }
+
+// AfterWrites holds step until Commit has run every other write, and then sends it by itself.
+func (l *Ledger) AfterWrites(step writequeue.Step) error { return l.writes.AfterWrites(step) }
+
+// Now returns the transaction's time, or the one SeedNow gave.
+func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.Now(ctx) }
+
+// SeedNow gives Now the transaction's time where a read of the caller's already answered it.
+func (l *Ledger) SeedNow(now time.Time) { l.writes.SeedNow(now) }
+
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
-	if ledger := ledgerFrom(ctx); ledger != nil && ledger.Holds(tx) {
+	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes.Holds(tx) {
 		return ledger
 	}
 	return nil
@@ -97,8 +108,8 @@ func unsentAsks(ctx context.Context, tx pgx.Tx) *asks.Unsent {
 }
 
 func write(ctx context.Context, tx pgx.Tx, step writequeue.Step) error {
-	if ledger := ledgerFrom(ctx); ledger != nil && ledger.Writes != nil && ledger.Tx() == tx {
-		return ledger.Write(ctx, step)
+	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes != nil && ledger.writes.Tx() == tx {
+		return ledger.writes.Write(ctx, step)
 	}
 	return store.RunWrite(ctx, tx, step)
 }
@@ -137,12 +148,12 @@ func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 }
 
 func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.Time, error) {
-	if l.Writes == nil {
+	if l.writes == nil {
 		return 0, time.Time{}, errUnjoined
 	}
 	number, numbered := l.numbers[artifactID]
 	if !numbered {
-		latest, now, err := latestStoredVersion(ctx, l.Tx(), artifactID)
+		latest, now, err := latestStoredVersion(ctx, l.writes.Tx(), artifactID)
 		if err != nil {
 			return 0, time.Time{}, err
 		}
@@ -159,7 +170,7 @@ func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.
 }
 
 func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, bool) {
-	if l.Sealed() {
+	if l.writes.Sealed() {
 		return "", false
 	}
 	pending, queued := l.latest[artifactID]
@@ -242,13 +253,13 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 }
 
 func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
-	if l.Writes == nil {
+	if l.writes == nil {
 		return model.Version{}, errUnjoined
 	}
-	if l.Sealed() {
+	if l.writes.Sealed() {
 		return model.Version{}, writequeue.ErrSealed
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.Tx(), artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
 }
 
 type pendingRoom struct {
@@ -295,7 +306,7 @@ func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
 
 func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 	ledger := ledgerFrom(ctx)
-	if ledger == nil || ledger.Sealed() {
+	if ledger == nil || ledger.writes.Sealed() {
 		return nil
 	}
 	pending := slices.Clone(ledger.anchors[artifactID])
@@ -391,7 +402,7 @@ func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
 }
 
 func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
-	if l == nil || l.Sealed() {
+	if l == nil || l.writes.Sealed() {
 		return "", false
 	}
 	pending, queued := l.latest[artifactID]
@@ -422,15 +433,15 @@ func (l *Ledger) QueueAskParts(
 	questionReconciled bool,
 	beside model.ReferenceChanges,
 ) (model.ReferenceChanges, error) {
-	if l.Writes == nil {
+	if l.writes == nil {
 		return model.ReferenceChanges{}, errUnjoined
 	}
-	if l.Sealed() {
+	if l.writes.Sealed() {
 		return model.ReferenceChanges{}, writequeue.ErrSealed
 	}
 	ctx = l.ReadContext(ctx)
-	reader := refs.NewReaderInScope(ctx, l.Tx(), ask.Author, "ask", ask.ID, origins, document)
-	changes, parts, err := planAskPartsCounted(ctx, l.Tx(), reader, ask, indexed, at, questionReconciled, beside)
+	reader := refs.NewReaderInScope(ctx, l.writes.Tx(), ask.Author, "ask", ask.ID, origins, document)
+	changes, parts, err := planAskPartsCounted(ctx, l.writes.Tx(), reader, ask, indexed, at, questionReconciled, beside)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -478,9 +489,6 @@ func (l *Ledger) queuedReferences(source refs.Target) ([]refs.Target, bool) {
 }
 
 func (l *Ledger) keepReferences(source refs.Target, held []refs.Target) {
-	if l == nil {
-		return
-	}
 	if source.Kind == "ask" {
 		l.Asks.KeepReferences(source.ID, held)
 		return
@@ -499,7 +507,7 @@ func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change
 }
 
 func (l *Ledger) PendingReview(artifactID string) (model.ArtifactReview, bool) {
-	if l == nil || l.Sealed() {
+	if l == nil || l.writes.Sealed() {
 		return model.ArtifactReview{}, false
 	}
 	review, queued := l.reviews[artifactID]
@@ -560,8 +568,6 @@ func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger
 	ledger.openQueue(tx, writequeue.Hooks{
 		LastWrites:   ledger.commitWrites,
 		AroundCommit: ledger.commitConsuming,
-		Committed:    ledger.committed,
-		CommitFailed: ledger.fail,
 	})
 	return withLedger(ctx, ledger), ledger
 }
@@ -569,7 +575,7 @@ func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger
 // kept for one release: decisions-step
 func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	joined, ledger := s.Join(ctx, tx)
-	ledger.Seal()
+	ledger.writes.Seal()
 	return joined, ledger
 }
 
@@ -610,7 +616,7 @@ func (l *Ledger) Commit(ctx context.Context) error {
 
 // CommitReading is Commit with a last read of the written transaction before it commits.
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	if err := l.Writes.CommitReading(ctx, read); err != nil {
+	if err := l.writes.CommitReading(ctx, read); err != nil {
 		return err
 	}
 	l.publish()
@@ -646,18 +652,20 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		}
 	}
 	l.takeRoomCursors()
-	return l.service.commitConsuming(ctx, commit, captures, func(error) {
+	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
 		l.endRebuilds()
 	})
-}
-
-func (l *Ledger) committed() {
-	if l.service.afterLiveCommit != nil {
+	if err == nil && l.service.afterLiveCommit != nil {
 		for _, artifactID := range l.order {
 			l.service.afterLiveCommit(artifactID)
 		}
 	}
 	l.versions = nil
+	if err != nil {
+		l.fail(err)
+		l.flushes = nil
+		return err
+	}
 	for _, flush := range l.flushes {
 		if flush.storedContentChange() {
 			l.service.scheduleSettleAfterAppend(flush.room)
@@ -666,6 +674,7 @@ func (l *Ledger) committed() {
 	l.noteAppended()
 	l.flushes = nil
 	l.creditRooms()
+	return nil
 }
 
 func (l *Ledger) noteAppended() {
@@ -761,11 +770,11 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 // Discard gives up the writes the queue still holds and the documents not published yet. A
 // caller defers it, since after Commit it only releases what the ledger holds.
 func (l *Ledger) Discard() {
-	if l.Writes == nil {
+	if l.writes == nil {
 		l.release()
 		return
 	}
-	l.Writes.Discard()
+	l.writes.Discard()
 }
 
 func (l *Ledger) release() {
@@ -1059,5 +1068,4 @@ func (l *Ledger) fail(cause error) {
 		}
 		l.service.finishLiveWrite(write)
 	}
-	l.versions, l.flushes = nil, nil
 }

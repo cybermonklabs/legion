@@ -403,7 +403,9 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 			return refs.Replacement{}, false, err
 		}
 	}
-	ledger.keepReferences(source, replacement.Held())
+	if ledger != nil {
+		ledger.keepReferences(source, replacement.Held())
+	}
 	return replacement, read, nil
 }
 
@@ -439,7 +441,9 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 	if err != nil {
 		return refs.ItemIndexing{}, refs.ItemIndex{}, err
 	}
-	unsent.KeepParts(ask.ID, indexing.Held())
+	if unsent != nil {
+		unsent.KeepParts(ask.ID, indexing.Held())
+	}
 	return indexing, index, nil
 }
 

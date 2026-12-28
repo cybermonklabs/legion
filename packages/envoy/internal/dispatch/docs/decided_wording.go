@@ -159,7 +159,7 @@ func (s *Service) restoreDecidedWording(ctx context.Context, id string, owner st
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := ledger.Send(ctx); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		return 0, 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {

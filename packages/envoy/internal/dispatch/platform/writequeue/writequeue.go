@@ -19,23 +19,26 @@ type Step func(b *store.WriteBatch) error
 // ErrSealed answers a write that comes too late for the queue.
 var ErrSealed = errors.New("writequeue: the transaction's write queue is sealed: Commit has begun or the queue was discarded")
 
-var errNoQueue = errors.New("writequeue: the operation needs a transaction with a write queue")
+var (
+	errNoQueue     = errors.New("writequeue: the operation needs a transaction with a write queue")
+	errAfterWrites = errors.New("writequeue: Send runs no step of AfterWrites, and one waits: end the transaction with Commit")
+)
 
 // Hooks tie state that a caller holds outside the transaction to its commit. Each may be nil.
+//
+// Reads returns the context under which a read finds the writes the queue still holds.
+// LastWrites writes behind every queued step, in the queue's own batch.
+//
+// AroundCommit calls commit once and returns its error. What it locks before that call cannot
+// move between the transaction's last statement and its commit. A commit that returned an error
+// may have reached the database.
+//
+// Discarded runs at each Discard, and where Commit rolls back a write that failed.
 type Hooks struct {
-	// Reads returns the context under which a read finds the writes the queue still holds.
-	Reads func(ctx context.Context) context.Context
-	// LastWrites writes behind every queued step, in the queue's own batch.
-	LastWrites func(ctx context.Context) error
-	// AroundCommit calls commit once and returns its error. What it locks before the call and
-	// releases after it cannot move between the transaction's last statement and its commit.
+	Reads        func(ctx context.Context) context.Context
+	LastWrites   func(ctx context.Context) error
 	AroundCommit func(ctx context.Context, commit func(context.Context) error) error
-	// Committed runs after a commit that succeeded.
-	Committed func()
-	// CommitFailed runs after a commit that returned an error, which may have reached the database.
-	CommitFailed func(err error)
-	// Discarded runs at each Discard, and where Commit rolls back a write that failed.
-	Discarded func()
+	Discarded    func()
 }
 
 // Writes is the write queue of one transaction. A nil Writes takes no write.
@@ -72,7 +75,7 @@ func (w *Writes) Seal() { w.sealed = true }
 
 // Queue holds step until Commit or Send runs the queue, in the order of the calls.
 func (w *Writes) Queue(step Step) error {
-	if err := w.open(); err != nil {
+	if err := w.Refusal(); err != nil {
 		return err
 	}
 	w.queue = append(w.queue, step)
@@ -81,14 +84,15 @@ func (w *Writes) Queue(step Step) error {
 
 // AfterWrites holds step until Commit has run the whole queue, and then sends it by itself.
 func (w *Writes) AfterWrites(step Step) error {
-	if err := w.open(); err != nil {
+	if err := w.Refusal(); err != nil {
 		return err
 	}
 	w.afterWrites = append(w.afterWrites, step)
 	return nil
 }
 
-func (w *Writes) open() error {
+// Refusal returns the error with which Queue refuses a write now, or nil while it takes one.
+func (w *Writes) Refusal() error {
 	switch {
 	case w == nil:
 		return errNoQueue
@@ -136,7 +140,7 @@ func (w *Writes) Now(ctx context.Context) (time.Time, error) {
 
 // SeedNow gives Now the transaction's time where a read of the caller's already answered it.
 func (w *Writes) SeedNow(now time.Time) {
-	if w.now == nil {
+	if w != nil && w.now == nil {
 		w.now = &now
 	}
 }
@@ -150,8 +154,12 @@ func ReadNow(ctx context.Context, q store.Queryer) (time.Time, error) {
 	return now, nil
 }
 
-// Send runs the queue and leaves the commit to the caller.
+// Send runs the queue and leaves the commit to the caller. It refuses a queue that holds a step
+// of AfterWrites, which only Commit runs.
 func (w *Writes) Send(ctx context.Context) error {
+	if len(w.afterWrites) > 0 {
+		return errAfterWrites
+	}
 	return w.send(ctx, nil)
 }
 
@@ -208,20 +216,9 @@ func (w *Writes) CommitReading(ctx context.Context, read func(context.Context, p
 		return err
 	}
 	if w.hooks.AroundCommit != nil {
-		err = w.hooks.AroundCommit(ctx, w.tx.Commit)
-	} else {
-		err = w.tx.Commit(ctx)
+		return w.hooks.AroundCommit(ctx, w.tx.Commit)
 	}
-	if err != nil {
-		if w.hooks.CommitFailed != nil {
-			w.hooks.CommitFailed(err)
-		}
-		return err
-	}
-	if w.hooks.Committed != nil {
-		w.hooks.Committed()
-	}
-	return nil
+	return w.tx.Commit(ctx)
 }
 
 // Discard gives up what the queue holds. It leaves the transaction to its owner, and after

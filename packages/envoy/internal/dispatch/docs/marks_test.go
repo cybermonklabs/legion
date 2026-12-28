@@ -966,7 +966,7 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 	}, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("project mark: %v", err)
 	}
-	if err := ledger.Writes.Commit(context.Background()); err != nil {
+	if err := ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit projection transaction: %v", err)
 	}
 	ledger.publish()
@@ -1018,7 +1018,7 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 	}, alice); err != nil {
 		t.Fatalf("project mark: %v", err)
 	}
-	if err := ledger.Writes.Commit(context.Background()); err != nil {
+	if err := ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit comment transaction: %v", err)
 	}
 	ledger.publish()

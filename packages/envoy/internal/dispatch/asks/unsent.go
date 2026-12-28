@@ -44,11 +44,18 @@ func (u *Unsent) Discard() {
 	}
 }
 
+func (u *Unsent) refusal() error {
+	if u == nil {
+		return (*writequeue.Writes)(nil).Refusal()
+	}
+	return u.writes.Refusal()
+}
+
 // QueueReads queues on b what PlanSettle and Parts read of an ask, so that its caller sends them
 // with reads of its own in one round trip.
 func (u *Unsent) QueueReads(b *pgx.Batch, askID string) error {
-	if u.writes.Sealed() {
-		return writequeue.ErrSealed
+	if err := u.refusal(); err != nil {
+		return err
 	}
 	held := QueueHeldAnswer(b, askID)
 	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
@@ -66,8 +73,8 @@ func (u *Unsent) QueueReads(b *pgx.Batch, askID string) error {
 // PlanSettle plans change on the ask as the settlements planned before it leave the ask. The
 // caller queues what it answers.
 func (u *Unsent) PlanSettle(ctx context.Context, askID string, change Change) (Settled, error) {
-	if u.writes.Sealed() {
-		return Settled{}, writequeue.ErrSealed
+	if err := u.refusal(); err != nil {
+		return Settled{}, err
 	}
 	var settled Settled
 	var err error
@@ -193,14 +200,14 @@ func (u *Unsent) Restored() []string {
 	return u.restored
 }
 
-// Parts returns the index of an ask's parts as the queue leaves it, or else as QueueReads or tx
-// reads it.
+// Parts returns the index of an ask's parts as the queue leaves it, or else as tx reads it. It
+// takes the read of QueueReads only while the queue is open, since the queue's writes change it.
 func (u *Unsent) Parts(ctx context.Context, tx pgx.Tx, askID string) (refs.ItemIndex, error) {
 	if u != nil {
 		if index, kept := u.parts[askID]; kept {
 			return index, nil
 		}
-		if read := u.partReads[askID]; read != nil {
+		if read := u.partReads[askID]; read != nil && !u.writes.Sealed() {
 			delete(u.partReads, askID)
 			return read.Index(ctx, tx)
 		}
@@ -241,6 +248,9 @@ func (u *Unsent) KeepReferences(askID string, held []refs.Target) {
 
 // KeepAnchor records the anchor of an open ask as the queue leaves it.
 func (u *Unsent) KeepAnchor(id string, anchor model.Anchor) {
+	if u == nil {
+		return
+	}
 	if u.anchors == nil {
 		u.anchors = make(map[string][]UnsentAnchor)
 	}
