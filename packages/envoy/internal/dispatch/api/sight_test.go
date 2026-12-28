@@ -420,8 +420,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, Sight: sightPath,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
 	}
-	privacyReach := func(pattern string, caller callerKind) apiRoute {
-		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: caller}, Sight: sightPath,
+	privacyReach := func(method, pattern string, caller callerKind) apiRoute {
+		return mountRow(routeRow{Method: method, Pattern: pattern, Caller: callerRule{Kind: caller}, Sight: sightPath,
 			PrivacyStoresReach: true, Versions: onlyV2})[0]
 	}
 	for _, rule := range []struct {
@@ -449,10 +449,14 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
-		{"a privacy store reaches only privacy-state routes", privacyReach("/projects/{key}/issues", callerPrivacyStore),
-			privacyReach(projectPrivacyStatePattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
-		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(projectPrivacyStatePattern, callerSignedIn),
-			privacyReach(projectPrivacyStatePattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", callerPrivacyStore),
+			privacyReach(http.MethodGet, projectPrivacyStatePattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, projectPrivacyStatePattern, callerSignedIn),
+			privacyReach(http.MethodGet, projectPrivacyStatePattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a privacy store writes no privacy state", privacyReach(http.MethodPut, projectPrivacyStatePattern, callerPrivacyStore),
+			privacyReach(http.MethodGet, projectPrivacyStatePattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a privacy store reads no acknowledgement", privacyReach(http.MethodGet, projectPrivacyAckPattern, callerPrivacyStore),
+			privacyReach(http.MethodPut, projectPrivacyAckPattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
