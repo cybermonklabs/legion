@@ -525,7 +525,6 @@ GROUPS = [
         "TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption",
         "TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt",
         "TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt",
-        "TestTheEdgeAndTheRelayReadAFramesFieldsAlike",
         "TestTheFanoutRecordsARecipientItCannotReachBeforeItsException",
         "TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt",
         "TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges",
