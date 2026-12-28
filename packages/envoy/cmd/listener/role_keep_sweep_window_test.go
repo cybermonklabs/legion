@@ -901,18 +901,14 @@ func TestASweepWhoseIncrementalWalkStopsPartWayEndsEachCopyOfAHeldLane(t *testin
 			if index := listener.cfg.keptIndex.view(keptLane{role: role}); !index.ready || !slices.Contains(index.copies, held.sequence) {
 				t.Fatalf("the index after the first pass is %+v, want it to name the held copy at %d", index, held.sequence)
 			}
-			stop := listener.sweep.through
+			from := listener.sweep.through + 1
 			first := rig.keep(role, listenerCopy(role, sender, "the first copy kept since the last pass"))
 			second := rig.keep(role, listenerCopy(role, sender, "the second copy kept since the last pass"))
 			if row.read == 1 {
-				stop = first.sequence
+				from = first.sequence + 1
 			}
 			rig.moveClock(roleKeepWindow + time.Minute)
-			reads.Before(func(read bustest.StoredRead) {
-				if read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">" && read.Seq > stop {
-					reads.Fail(bustest.NextRead, read.Subject, -1)
-				}
-			})
+			reads.FailNextFrom(bus.KeptTopicPrefix+">", from, -1)
 			sweepAgain(t, listener.cfg, listener.sweep)
 			if stopped := linesIn(listener.harness.logs.String(), sweepWalkFailedLine, nil); len(stopped) != 1 || stopped[0]["read"] != float64(row.read) {
 				t.Fatalf("the pass logged %v, want one walk that failed after it read %d copies", stopped, row.read)

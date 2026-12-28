@@ -43,11 +43,17 @@ type StoredRead struct {
 // read past every sequence, after every time, or of a subject the stream holds nothing on, so the
 // answer is the server's own. Every other request passes unchanged.
 type UnreadableReads struct {
-	relay  *testnats.UnansweredRelay
-	mu     sync.Mutex
-	faults map[unreadableRead]int
-	reads  []StoredRead
-	before func(StoredRead)
+	relay    *testnats.UnansweredRelay
+	mu       sync.Mutex
+	faults   map[unreadableRead]int
+	nextFrom map[string]nextFromFault
+	reads    []StoredRead
+	before   func(StoredRead)
+}
+
+type nextFromFault struct {
+	from  uint64
+	reads int
 }
 
 type unreadableRead struct {
@@ -65,7 +71,7 @@ var afterEveryTime = time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	t.Helper()
-	u := &UnreadableReads{faults: map[unreadableRead]int{}}
+	u := &UnreadableReads{faults: map[unreadableRead]int{}, nextFrom: map[string]nextFromFault{}}
 	u.relay = testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.STREAM.MSG.GET."+bus.Stream, u.rewrite)
 	return u
 }
@@ -87,10 +93,19 @@ func (u *UnreadableReads) FailSequence(seq uint64, reads int) {
 	u.faults[unreadableRead{kind: SequenceRead, seq: seq}] = reads
 }
 
+// FailNextFrom makes reads of the next message on subject that start at or past from answer "no
+// message found"; a negative count lasts until Heal.
+func (u *UnreadableReads) FailNextFrom(subject string, from uint64, reads int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.nextFrom[subject] = nextFromFault{from: from, reads: reads}
+}
+
 func (u *UnreadableReads) Heal() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	clear(u.faults)
+	clear(u.nextFrom)
 }
 
 func (u *UnreadableReads) Before(hook func(StoredRead)) {
@@ -136,6 +151,12 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 		read.Unread = true
 		if left > 0 {
 			u.faults[key] = left - 1
+		}
+	} else if fault, ok := u.nextFrom[read.Subject]; ok && read.Kind == NextRead && read.Seq >= fault.from && fault.reads != 0 {
+		read.Unread = true
+		if fault.reads > 0 {
+			fault.reads--
+			u.nextFrom[read.Subject] = fault
 		}
 	}
 	u.reads = append(u.reads, read)
