@@ -641,7 +641,7 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
   }
 });
 
-test("a human can unsubscribe an agent from an issue and the session is told", async ({
+test("a human can request an agent's unsubscribe from an issue and the session is told", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -674,11 +674,15 @@ test("a human can unsubscribe an agent from an issue and the session is told", a
     await subscribedAgents.getByRole("button", { name: "Unsubscribe" }).click();
     const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
     await expect(dialog).toContainText(
-      `Unsubscribe Worker (e2e) from ${issue.key}? They will be told.`
+      `Unsubscribe Worker (e2e) from ${issue.key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
     );
     await dialog.getByRole("button", { name: "Confirm" }).click();
 
-    await expect(page.getByRole("region", { name: "Subscribed agents" })).toHaveCount(0);
+    await expect(
+      subscribedAgents.getByText("Unsubscribe requested", { exact: true })
+    ).toBeVisible();
+    await expect(subscribedAgents.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+    await expect(subscribedAgents).toContainText("No released agent program can confirm this yet");
 
     await expect
       .poll(async () =>
@@ -688,15 +692,19 @@ test("a human can unsubscribe an agent from an issue and the session is told", a
 
     await expect
       .poll(async () =>
-        (await getIssueEvents(issue.key)).some((event) => event.type === "subscription.removed")
+        (await getIssueEvents(issue.key))
+          .map((event) => event.type)
+          .filter((type) => type.startsWith("subscription."))
       )
-      .toBe(true);
+      .toEqual(["subscription.remove_requested"]);
 
     await page.getByRole("tab", { name: "Activity" }).click();
-    await expect(page.getByRole("list", { name: "Issue activity" })).toContainText("unsubscribed");
+    await expect(page.getByRole("list", { name: "Issue activity" })).toContainText(
+      "Unsubscribe requested for Worker (e2e)"
+    );
     await page.getByRole("tab", { name: "Conversation" }).click();
     await expect(page.getByRole("list", { name: "Conversation turns" })).not.toContainText(
-      "unsubscribed"
+      "Unsubscribe requested"
     );
   } finally {
     await alice.close();
