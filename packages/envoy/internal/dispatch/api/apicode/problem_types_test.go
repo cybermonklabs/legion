@@ -37,9 +37,9 @@ func TestTheConditionsTheRoutesDeclareFollowAMeaningAsOneSentence(t *testing.T) 
 		want := meaning[item.Code]
 		switch item.Code {
 		case AskNotFound.Name():
-			want, reached = want+" Routes answer it for: ask missing; issue missing.", reached+1
+			want, reached = strings.TrimSpace(want+" Routes answer it for: ask missing; issue missing."), reached+1
 		case ParentCycle.Name():
-			want, reached = want+" Routes answer it for: issue missing; project missing.", reached+1
+			want, reached = strings.TrimSpace(want+" Routes answer it for: issue missing; project missing."), reached+1
 		}
 		if item.Meaning != want {
 			t.Errorf("%s's meaning = %q, want %q", item.Code, item.Meaning, want)
