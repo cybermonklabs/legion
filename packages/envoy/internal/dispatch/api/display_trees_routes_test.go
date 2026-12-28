@@ -21,9 +21,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -194,6 +196,12 @@ var storedTextRegistry = []storedTextField{
 	{constraintRead{}, "Value", treeSibling, nil, "the constraints read and its write", nil},
 	{constraintRead{}, "TakenWhere", treeSibling, nil, "the constraints read and its write", nil},
 	{goingRequest{}, "Words", treeSibling, nil, "the going requests' writes", nil},
+	{goingrun.Run{}, "Words", treeSibling, nil, "GET /api/v2/going-runs/{id}", nil},
+	{decisionEntry{}, "Selected", treeSiblingList, nil, "GET /api/v1/issues/{key}/decisions", nil},
+	{decisionReading{}, "Text", treeSibling, nil, "GET /api/v1/issues/{key}/decisions", nil},
+	{commentBodyV2{}, "Body", treeSibling, bodyMode, "GET /api/v2/comments/{id}/body", nil},
+	{commentBodyBlockV2{}, "Text", treeSibling, bodyMode, "GET /api/v2/comments/{id}/body", nil},
+	{report.Facts{}, "Body", treeHandoffFields, nil, "the run report reads", nil},
 	{lensRead{}, "Verdict", treeSibling, nil, "GET /api/v1/lenses", nil},
 	{lensFindingRead{}, "Text", treeSibling, nil, "GET /api/v1/lenses", nil},
 	{lensReadKind{}, "Words", treeSibling, nil, "GET /api/v1/lenses", nil},
@@ -250,6 +258,7 @@ var plainTextFields = []plainTextField{
 	{displaymodel.ReferenceTarget{}, "DocumentName", plainDocumentName},
 	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
 	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
+	{decisionEntry{}, "Question", "the question of an entry is its text, and text_tree draws it"},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
@@ -604,6 +613,14 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
+	"GET /api/v2/comments/{id}/body": {also: []string{"/api/v2/comments/$footerComment/body", "/api/v2/comments/$pieceComment/body"},
+		why: "the drive names a comment whose body holds no HTML and no U+FEFF, which reads alike in both modes and as a whole text or a piece"},
+	"GET /api/v1/issues/{key}/decisions": {also: []string{"/api/v1/issues/$issue/decisions?view=spec-marks"},
+		why: "the drive reads every decision, and the view of the spec's marks answers its entries through a read of its own"},
+	"GET /api/v1/issues/{key}/events": {also: []string{"/api/v1/issues/$closedIssue/events"},
+		why: "the drive names an issue that stands open and was created with no reason for its components"},
+	"GET /api/v2/issues/{key}/events": {also: []string{"/api/v2/issues/$closedIssue/events"},
+		why: "the drive names an issue that stands open and was created with no reason for its components"},
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v1/issues/{key}/references": {also: []string{"/api/v1/issues/$issue/references?direction=out", "/api/v1/issues/$issue/references?direction=in"},
@@ -688,8 +705,9 @@ func withQuery(target, query string) string {
 // carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
 // beside it, and a request without the header is answered no tree at all.
 //
-// It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed
-// that misses a record cannot hide a route.
+// It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
+// event's text that an issue's event log does not hold (loggedEventTexts), so a seed that misses a
+// record cannot hide a route or an event.
 func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	index := storedTextIndex(t)
@@ -739,6 +757,19 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 }
 
+var loggedEventTexts = []string{
+	"artifact.approved payload.reason",
+	"artifact.changes_requested payload.reason",
+	"artifact.renamed payload.artifact.approval.reason",
+	"ask.answered payload.answer.selected.0",
+	"comment.created payload.reply_block.text",
+	"issue.closed payload.components.reason",
+	"issue.created payload.components.reason",
+	"issue.updated payload.components.reason",
+	"message.answered payload.reply_block.text",
+	"message.answered payload.reply_body",
+}
+
 func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []string, body any, paths []storedTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
@@ -751,7 +782,7 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		})
 	}
 	held := map[string]bool{}
-	namedPlain := map[string]bool{}
+	namedPlain, logged := map[string]bool{}, map[string]bool{}
 	readings := 0
 	for _, target := range targets {
 		for _, variant := range variantsOf(route, cut) {
@@ -782,6 +813,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 				t.Logf("%s %s (%s) %s: %d stored texts", name, at, variant.name, path.at(), len(texts))
 				for _, text := range texts {
 					text.check(t, name+" ("+variant.name+")", path)
+					for member := range text.want {
+						logged[text.event+" "+member] = true
+					}
 				}
 				for _, bareText := range readStoredTexts(t, bare, path) {
 					if bareText.tree != nil || len(bareText.trees) != 0 {
@@ -796,6 +830,13 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		for kind, why := range targetNamesWithoutATree {
 			if !namedPlain[kind] {
 				t.Errorf("%s was read for no target of kind %s, whose name carries no tree (%s)", name, kind, why)
+			}
+		}
+	}
+	if strings.HasSuffix(route.Pattern, "/issues/{key}/events") {
+		for _, text := range loggedEventTexts {
+			if !logged[text] {
+				t.Errorf("%s answered no event holding %s: the seed holds no such event", name, text)
 			}
 		}
 	}
@@ -836,7 +877,7 @@ func readPlainTargetNames(t *testing.T, read string, response *httptest.Response
 func (w *driveWorld) storedTextAnswer(t *testing.T, route apiRoute, target string, body any, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
-	if strings.Contains(route.Pattern, "{session_id}") {
+	if strings.Contains(route.Pattern, "{session_id}") || readRowDrives[route.Method+" "+route.Pattern].provenSession {
 		request = w.caller.presenting(t, route.Method, target, w.writer, body)
 	} else {
 		request = newDispatchRequest(t, route.Method, target, body, drivePerson)
@@ -857,6 +898,7 @@ type storedTextPlace struct {
 	piece       bool
 	trees, want map[string]json.RawMessage
 	where       string
+	event       string
 }
 
 var textsNoReadFills = map[reflect.Type][]string{
@@ -867,8 +909,10 @@ var textsNoReadFills = map[reflect.Type][]string{
 var readsNeverFill = map[string]bool{noTextOnACitedDocument: true}
 
 var nodeTextsAReadFills = map[string][]string{
-	"GET /api/v1/references": {"node.text"},
-	"GET /api/v2/references": {"node.text"},
+	"GET /api/v1/references":             {"node.text"},
+	"GET /api/v2/references":             {"node.text"},
+	"GET /api/v1/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "decisions.[].links.[].to.text"},
+	"GET /api/v2/issues/{key}/decisions": {"items.[].links.[].to.text"},
 }
 
 func (path storedTextPath) noReadFills(route string) bool {
@@ -1030,6 +1074,8 @@ var pieceFields = map[reflect.Type]pieceField{
 	}},
 	reflect.TypeOf(displaymodel.ItemBlock{}):          {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(decisionReading{}):                 {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(commentBodyBlockV2{}):              {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {"Text", func(holder map[string]any) bool {
 		return itemBodyBlock(replyBlockOwner(memberString(holder, "node")))
 	}},
@@ -1161,9 +1207,9 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 			if len(want) == 0 && len(trees) == 0 {
 				return
 			}
+			kind := memberString(holder, "type")
 			places = append(places, storedTextPlace{
-				trees: trees, want: want,
-				where: path.at() + " of " + memberString(holder, "type"),
+				trees: trees, want: want, event: kind, where: path.at() + " of " + kind,
 			})
 		default:
 			text, _ := value.(string)
@@ -1200,10 +1246,33 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 			add(option, at, "description", pmdoc.DisplayLatest)
 		}
 	}
+	selected := func(object map[string]any, prefix string) {
+		labels, _ := object["selected"].([]any)
+		for index, raw := range labels {
+			if text, ok := raw.(string); ok && text != "" {
+				want[prefix+".selected."+strconv.Itoa(index)] = sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+			}
+		}
+	}
+	piece := func(object map[string]any, at, field string, mode pmdoc.DisplayMode) {
+		if text := memberString(object, field); text != "" {
+			want[at+"."+field] = sameShape(t, pmdoc.DisplayJSON(pmdoc.PieceMarkdown(text), mode))
+		}
+	}
+	replyBlock := func() {
+		block := child(payload, "reply_block")
+		mode := replyBlockMode(nil, block)
+		if itemBodyBlock(replyBlockOwner(memberString(block, "node"))) {
+			piece(block, "payload.reply_block", "text", mode)
+			return
+		}
+		add(block, "payload.reply_block", "text", mode)
+	}
 	ask := func(object map[string]any, prefix string) {
 		add(object, prefix, "question", pmdoc.DisplayLatest)
 		options(object, prefix)
 		add(child(object, "answer"), prefix+".answer", "text", pmdoc.DisplayLatest)
+		selected(child(object, "answer"), prefix+".answer")
 		add(child(object, "resolution"), prefix+".resolution", "reason", pmdoc.DisplayLatest)
 	}
 	kind := memberString(event, "type")
@@ -1218,25 +1287,32 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		ask(child(payload, "previous"), "payload.previous")
 		previousAnswer := child(payload, "previous_answer")
 		add(previousAnswer, "payload.previous_answer", "text", pmdoc.DisplayLatest)
-		selected, _ := previousAnswer["selected"].([]any)
-		for index, raw := range selected {
-			if text, ok := raw.(string); ok && text != "" {
-				at := "payload.previous_answer.selected." + strconv.Itoa(index)
-				want[at] = sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
-			}
-		}
+		selected(previousAnswer, "payload.previous_answer")
 	case "comment.created", "comment.edited", "suggestion.accepted", "suggestion.rejected":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
 		add(child(payload, "suggestion"), "payload.suggestion", "replace_with", pmdoc.DisplayBody)
 		add(payload, "payload", "ask_question", pmdoc.DisplayLatest)
+		replyBlock()
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
-	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
-		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
-		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated",
+		if child(payload, "reply_block") != nil {
+			piece(payload, "payload", "reply_body", pmdoc.DisplayBody)
+		} else {
+			add(payload, "payload", "reply_body", pmdoc.DisplayBody)
+		}
+		replyBlock()
+	case "artifact.approved", "artifact.changes_requested":
+		add(payload, "payload", "reason", pmdoc.DisplayLatest)
+	case "artifact.renamed":
+		add(child(child(payload, "artifact"), "approval"), "payload.artifact.approval", "reason", pmdoc.DisplayLatest)
+	case "issue.closed", "issue.created", "issue.updated":
+		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
+	case "architecture.synced", "artifact.created", "artifact.version", "handoff.recorded",
+		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
+		"plan.recorded", "priority.updated", "project.created", "project.updated",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
-		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated":
+		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
+		report.Event:
 	default:
 		t.Errorf("the seed's event type %q has no independent tree expectation; add its text fields", kind)
 	}

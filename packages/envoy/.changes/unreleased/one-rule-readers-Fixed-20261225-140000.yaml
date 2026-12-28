@@ -30,6 +30,12 @@ body: |-
   one that names a reasoning node. Every read of a comment, and the answer of a write of one,
   gives a suggestion's `replace_with` its `replace_with_tree`; the repeat of a create with the same
   idempotency key gives no trees. An event gives it at `trees["payload.suggestion.replace_with"]`.
+  With the same header, the decisions reads give the text of each block a decision shaped its
+  `text_tree`, and `GET /api/v1/issues/{key}/decisions` gives an entry `selected_trees` and each of
+  its readings `text_tree`; `GET /api/v2/comments/{id}/body` gives `body_tree` and each block's
+  `text_tree`, the reads of a run's report give `field_trees`, and `GET /api/v2/going-runs/{id}`
+  gives `words_tree`. An event also gives the tree of a review's reason, of an issue's components
+  reason, of the message or the block a reply answers, and of each label an answer chose.
   A generated status comment no longer shows its reader an issue of a project that the reader may
   not see: in the name and the tree of a reference target that is the comment or a block of it, in
   the references of an issue, in the titles of the search records, in the subject and first line of

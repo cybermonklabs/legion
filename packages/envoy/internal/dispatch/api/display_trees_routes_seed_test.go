@@ -26,6 +26,7 @@ func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedReportReads(t)
 	world.seedStoredTexts(t)
 	run, err := world.rig.served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: drivePerson}, "",
 		"Which ledger does the **page** draw its rows from?")
@@ -112,6 +113,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		driveProject + "/artifact/" + w.values["guideSlug"] + " says.\n\n" + specAskBlock}})
 	specAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
 	w.seedStoredTextRewrite(t, specAsk)
+	w.seedDecisions(t)
 
 	write("a review asking for changes, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "The **rollback** step is missing."}, http.StatusCreated)
@@ -120,6 +122,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 
 	w.as(t, drivePerson, http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "approved", "reason": "The notes read **complete** to me."}, http.StatusCreated)
+	correctedTitle(t, w.rig.handler, notes, "The drive's notes")
 
 	ask := w.values["ask"]
 	write("the ask reworded to carry two options", http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
@@ -320,6 +323,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	w.seedFooterBodies(t, write)
 
 	w.seedRelatedQuestions(t, write)
+	w.seedClosedIssue(t, write)
 	w.publishPersonWords(t)
 
 	spec := "dispatch://" + issue + "/spec"
@@ -523,6 +527,30 @@ func (w *driveWorld) seedRelatedQuestions(
 		}, http.StatusCreated))
 	write("the resolution that question carries", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "The ledger the **plan** names draws them."}, http.StatusOK)
+}
+
+func (w *driveWorld) seedDecisions(t *testing.T) {
+	t.Helper()
+	issue := w.values["issue"]
+	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "ledgers.md",
+		"# Ledgers\n\n:::callout{#one-table kind=\"note\" title=\"\"}\nThe ledger is **one** table.\n:::\n")
+	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "choices.md",
+		"# Choices\n\n::::decision{#one-ledger shaped=\"dispatch://"+issue+"/spec#b-r1 dispatch://"+issue+"/artifact/ledgers-md#b-one-table\"}\n"+
+			"Keep **one** ledger.\n\n:::reading{#every-page}\nEvery page draws from the *one* ledger.\n:::\n::::\n")
+}
+
+func (w *driveWorld) seedClosedIssue(
+	t *testing.T,
+	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	closed := decodeBody[model.Issue](t, write("an issue that gives the reason it names no component", http.MethodPost,
+		"/api/v1/issues", map[string]any{
+			"project": driveProject, "title": "Hire a reader for the drive", "force": true,
+			"components": map[string]any{"mode": "none", "reason": "It is **hiring**, not code."},
+		}, http.StatusCreated))
+	write("the close of that issue", http.MethodPatch, "/api/v1/issues/"+closed.Key, map[string]any{"status": "done"}, http.StatusOK)
+	w.values["closedIssue"] = closed.Key
 }
 
 func (w *driveWorld) publishPersonWords(t *testing.T) {

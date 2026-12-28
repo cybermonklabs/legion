@@ -260,7 +260,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 			texts[target] = projectStatusComment(ctx, *answers[index].Author, whole)
 		}
 	}
-	var placing, held []refs.DocumentBlock
+	var placing []refs.DocumentBlock
 	var targets []refs.Target
 	var wholes []string
 	for _, target := range blocks {
@@ -269,16 +269,11 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 			continue
 		}
 		placing, targets, wholes = append(placing, block), append(targets, target), append(wholes, texts[target])
-		if strings.Contains(texts[target], "\n") {
-			held = append(held, block)
-		}
 	}
-	outermost, err := refs.OutermostContainers(ctx, s.deps.Store.Pool, held)
+	placements, err := s.documentBlockPlacements(ctx, placing, wholes)
 	if err != nil {
 		return err
 	}
-	left := placementWorkMax
-	placements := containerPlacements(outermost, placing, wholes, &left)
 	prefixes := make(map[refs.Target]string, len(placements))
 	var drawn map[refs.Target]drawnText
 	for at, target := range targets {

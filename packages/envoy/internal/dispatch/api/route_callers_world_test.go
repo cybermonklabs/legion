@@ -291,7 +291,7 @@ func stoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
 		}
 		return response
 	}
-	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
+	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the **drive** read?"}, http.StatusCreated))
 	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
 	return run
 }

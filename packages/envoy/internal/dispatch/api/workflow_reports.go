@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -483,6 +484,11 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	return receipt, nil
 }
 
+type runReportRead struct {
+	report.Receipt
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
+}
+
 func (s *server) getRunReport(w http.ResponseWriter, r *http.Request) {
 	s.readRunReport(w, r, "", false)
 }
@@ -547,7 +553,15 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, receipt)
+	if replay {
+		WriteJSON(w, http.StatusOK, receipt)
+		return
+	}
+	read := runReportRead{Receipt: receipt}
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	shapeHandoffBody(reader, read.Body, &read.FieldTrees)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, read)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {
