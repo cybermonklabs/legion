@@ -177,11 +177,20 @@ Stop writing the old shape no earlier than the release after the one that stops 
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
+It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
+Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
+One that locks several never waits: behind `set local lock_timeout` its first statement is one `lock table … nowait` for all of them, and the runner tries again after a refusal.
+A partitioned table counts as several, and `lock table` on the parent takes its partitions.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
   A constant default does not rewrite the table.
   A later release can remove the default once every running build supplies the column.
+
+- Give a new column a name that no other table has if the previous build joins the two tables and writes that name with no table in front.
+  Postgres refuses such a statement as ambiguous (SQLSTATE `42702`), and in a sub-select the name can silently read the new column instead of the outer query's.
+  A search for the name does not show this, because the join is often a constant of another file.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
@@ -243,6 +252,7 @@ Grant the role nothing else: no table privilege, no write, no sequence, no defau
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, and no grants Job runs after them.
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there until a later migration grants them.
+A deployed database also keeps each column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and add it to `readerColumnsOfReplacedTexts` and to the deployed-late case that adds those columns.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
 A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` must also delete the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
 

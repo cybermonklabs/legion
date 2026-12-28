@@ -289,7 +289,8 @@ func TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `create table user_threads (
 		login text, replied_at timestamptz, dismissed_at timestamptz, thread_id text,
 		project_key text, issue_key text, artifact_id text);
-		create table legion_current (value jsonb, field text)`); err != nil {
+		create table legion_current (value jsonb, field text);
+		create table events (payload jsonb, type text)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.MigrateDeferredIndexes(ctx); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
@@ -297,6 +298,13 @@ func TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails(t *testing.T) {
 	}
 	if _, valid, found := indexValidity(t, store, "user_threads_dismissed_covering"); !found || !valid {
 		t.Fatal("failure of the unread build skipped the dismissed index")
+	}
+	if _, valid, found := indexValidity(t, store, "events_undelivered_copy"); !found || !valid {
+		t.Error("failure of the unread build skipped the index of the undelivered notices")
+	}
+	var undelivered bool
+	if err := store.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = 20261225233024)`).Scan(&undelivered); err != nil || !undelivered {
+		t.Errorf("the index of the undelivered notices recorded=%t (%v), want true", undelivered, err)
 	}
 	var unread, dismissed bool
 	if err := store.Pool.QueryRow(ctx, `select
