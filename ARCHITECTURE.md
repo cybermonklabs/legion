@@ -40,9 +40,9 @@ A measurement outranks any line here.
 ## Components
 
 Legion has three parts, and each one writes its own kind of fact.
-The daemon decides: admission, the workflow, the issue record, process supervision and credentials.
+The daemon runs workers, manages their processes and credentials, and drives the workflow of a plan that still lists steps.
 Envoy carries events and messages between sessions and holds no workflow policy.
-Dispatch records the issues, the specs, the asks and each decision a person makes.
+Dispatch records issues, specs, asks and people's decisions. For a plan that lists tasks, it decides task readiness, who holds each attempt, which reports count and which work must run again. The daemon acts on those decisions.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
 

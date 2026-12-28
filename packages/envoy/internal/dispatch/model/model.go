@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -4098,38 +4099,7 @@ func HandoffWaitsFor(body string) []string {
 // start; null when its generation has no plan version made at or before its start, or that
 // version has no document. A run with no start takes the newest plan of its generation. A write
 // answers null because it does not read the plan.
-type StepRecord struct {
-	PlanDocument *StepPlanDocument `json:"plan_document"`
-	ID           string            `json:"id"`
-	Issue        string            `json:"issue"`
-	Task         string            `json:"task"`
-	Step         int               `json:"step"`
-	Kind         string            `json:"kind" enum:"step,retro,merge"`
-	Role         string            `json:"role"`
-	Type         string            `json:"type"`
-	Agent        string            `json:"agent"`
-	Session      string            `json:"session"`
-	Model        string            `json:"model"`
-	SetModel     string            `json:"set_model"`
-	Answers      []StepAnswer      `json:"answers"`
-	Profile      *string           `json:"profile"`
-	Generation   int64             `json:"generation"`
-	Attempt      int               `json:"attempt"`
-	StartedAt    *time.Time        `json:"started_at"`
-	EndedAt      *time.Time        `json:"ended_at"`
-	Result       string            `json:"result" enum:",passed,failed,stopped"`
-	ReturnedTo   *int              `json:"returned_to"`
-	Report       *string           `json:"report"`
-	Rating       *int              `json:"rating"`
-	RatingReason *string           `json:"rating_reason"`
-	Experiment   *string           `json:"experiment"`
-	Variant      *string           `json:"variant"`
-	StartCommit  *string           `json:"start_commit"`
-	EndCommit    *string           `json:"end_commit"`
-	FixCheck     *string           `json:"fix_check"`
-	Repo         *string           `json:"repo"`
-	PullRequest  *int              `json:"pull_request"`
-}
+type StepRecord = report.StepRecord
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
 // append for each write of a step record or a run's plan that sets a field (api/steps.go,
@@ -4172,16 +4142,10 @@ type StepRecordedEventPayload struct {
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
 // its count of calls during the step, 1 or more.
-type StepAnswer struct {
-	Model string `json:"model"`
-	Calls int64  `json:"calls"`
-}
+type StepAnswer = report.StepAnswer
 
 // StepPlanDocument identifies the document and version a workflow plan was made from.
-type StepPlanDocument struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-}
+type StepPlanDocument = report.StepPlanDocument
 
 // AttestationRecord keeps the task block identities and source pull request, even when another
 // source supplies the verdict, heads and run provenance. Repo and PullRequest are both null for
@@ -4260,30 +4224,14 @@ type IssueSteps struct {
 	Tasks []StepTask `json:"tasks"`
 }
 
-// PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
-// an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
-// steps in order, each a role or `role:key` or such steps joined by `+`, which run together
-// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
-// for a task that needs none and null where the write that recorded the plan carried no needs.
-// Attesters are the steps of the plan that attest this task's work, each its task and its place in
-// that task: [] where the plan requires no attestation of it, and null where the write that recorded
-// the plan carried none, which no check reads as none required. It has the fields of
-// workflowstore.PlanTask, which the route converts it from.
-type PlanTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs"`
-	Attesters *[]PlanAttester `json:"attesters"`
-}
+// PlanTask describes either a role and its attested tasks or a list of positional
+// steps. Omitted needs or attesters from an earlier daemon do not mean none.
+type PlanTask = report.PlanTask
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
 // and the place of the step in it, from 1. It is the one type of the pair in the route's body, the
 // store and the answer (workflowstore.PlanAttester), so a task converts between them whole.
-type PlanAttester struct {
-	Task  string `json:"task"`
-	Place int    `json:"place"`
-}
+type PlanAttester = report.PlanAttester
 
 // PlanRecord is the plan one run of an issue ran from, as the Legion daemon wrote it when that
 // run's work started and replaced it at each later version of the owner's plan that Legion took
@@ -4291,15 +4239,7 @@ type PlanAttester struct {
 // (Generation), its source, the owner's document and the version of it the plan was read from
 // (both null for the source default, the default steps of an issue whose owner gave none, or
 // whose experiment's group takes none from its owner), and its tasks.
-type PlanRecord struct {
-	ID         string     `json:"id"`
-	Issue      string     `json:"issue"`
-	Generation int64      `json:"generation"`
-	Source     string     `json:"source" enum:"default,owner"`
-	ArtifactID *string    `json:"artifact_id"`
-	Version    *int       `json:"version"`
-	Tasks      []PlanTask `json:"tasks"`
-}
+type PlanRecord = report.PlanRecord
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
 // carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the

@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: callerRule{Kind: callerLegionDaemon, Record: "a plan"}, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: callerRule{Kind: callerIssuePlan, Record: "a plan"}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Write the plan one run of the issue ran from, " +
 			"a bearer naming its session in actor: the Legion daemon writes it under the " +
@@ -26,8 +26,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same " +
 			"version can fill missing attesters and block identities without overwriting held values. The default plan counts as " +
 			"version 0. The first write sets the generation. An unchanged body " +
-			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
-			"missing to it. The actor " +
+			"answers the plan and writes nothing. The write records the plan under the given id. " +
+			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
+			"and archives for removed work. Only the proven daemon of the issue's project can select this form. " +
+			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
+			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
+			"For a positional record, the actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
 			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before " +
 			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
@@ -50,6 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
+			runReportForbiddenRefusal, runReportConflictRefusal,
 		},
 	}
 })
