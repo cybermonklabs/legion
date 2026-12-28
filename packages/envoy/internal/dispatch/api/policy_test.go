@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -134,11 +133,10 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 		return registries
 	}
 	refusal := registerRefusalOf(t, withDefaults(Policy{
-		Caller: callerRule{Kind: callerSignedIn}, Sight: sightOpenOnly, OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
-		NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Caller: callerRule{Kind: callerSignedIn}, Sight: sightOpenOnly, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
 		Delegation: delegationResolve, DelegationState: "resolved", DelegationRead: true,
 	}))
-	for _, field := range []string{"Caller", "Sight", "OwnerRules", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
+	for _, field := range []string{"Caller", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}

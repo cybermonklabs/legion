@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -65,5 +66,15 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		case row.want == nil && (len(roles) != 3 || roles[1] == store.RequestRole || roles[2] != store.RequestRole):
 			t.Errorf("%s: the transaction ran as %v, want the tables' owner for the rule alone", row.pattern, roles)
 		}
+	}
+}
+
+func TestAModuleDefaultSetsNoOwnerRules(t *testing.T) {
+	t.Parallel()
+	registries := withRouteRegistry(packageRegistries().declarations())
+	registries.v1Legacy.defaults = Policy{OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree}}
+	const want = "module v1legacy: its default policy sets OwnerRules, which only a route's own declaration states"
+	if refusal := registerRefusalOf(t, registries); !strings.Contains(refusal, want) {
+		t.Errorf("Register refused a default that sets OwnerRules with %q, want %q", refusal, want)
 	}
 }
