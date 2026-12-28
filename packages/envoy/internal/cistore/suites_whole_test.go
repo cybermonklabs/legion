@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"maps"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -150,6 +151,38 @@ func TestADroppedRunCountsInItsAttempt(t *testing.T) {
 	}
 }
 
+func TestAReadPlacesADroppedRunInItsAttempt(t *testing.T) {
+	t.Parallel()
+	for _, noted := range []bool{false, true} {
+		t.Run("noted before the read "+strconv.FormatBool(noted), func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(56)
+			rerunOf(r, h, "56001", true)
+			placed := func(name string, id uint64) contracts.CIObservation {
+				run := actionsRun(h, name, id, "56001", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")
+				run.RunAttempt = 2
+				return run
+			}
+			if noted {
+				if err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 202, "56001", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")); err != nil {
+					t.Fatalf("note the dropped run: %v", err)
+				}
+			}
+			r.attemptEnds(h, "56001", 2, "2026-11-19T16:07:00Z")
+			if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{
+				Runs:    []contracts.CIObservation{placed("a", 200)},
+				Dropped: []contracts.CIObservation{placed("tester", 202)},
+				Suites:  []contracts.CIObservation{completedSuite(h, "56001", 2, "2026-11-19T16:07:00Z")},
+			}); err != nil {
+				t.Fatalf("record the read: %v", err)
+			}
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the read placed run a and the dropped tester run in attempt 2: %d settlements, want 1", got)
+			}
+		})
+	}
+}
+
 // A repair answer that brings nothing new moves no quiet period and settles no head again: the
 // listing of a settled head's runs and its suite's completion, folded once more, leave its
 // settlement count, generation and last event as they were.
@@ -278,6 +311,10 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 		older := Check{Name: "1a", CheckRunID: 902, SuiteID: "57", AppID: "57789", Status: "in_progress"}
 		st.Runs["1a"] = []Check{check, older}
 	}
+	own := func(st *State) {
+		check := Check{Name: "own", CheckRunID: 903, SuiteID: "78", AppID: app, Status: "completed", Conclusion: "success"}
+		st.Checks["own"], st.Runs["own"] = check, []Check{check}
+	}
 	for _, row := range []struct {
 		name       string
 		webhook    bool
@@ -292,6 +329,9 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 		{"a short first attempt", true, []func(*State){suite("1", 1, 1, 2)}, app, false, map[string]string{}},
 		{"a short re-run beside a short first attempt", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 2)}, app, true, map[string]string{"1": "91"}},
 		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, false, map[string]string{}},
+		{"a short re-run beside a whole re-run whose end is unknown", true, []func(*State){suite("1", 2, 1, 2), suite("2", 2, 2, 2)}, app, true, map[string]string{"1": "91"}},
+		{"a short re-run beside a suite whose run count is unknown", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 0)}, app, true, map[string]string{"1": "91"}},
+		{"a short re-run beside a run of the verdict App whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), own}, app, true, map[string]string{"1": "91"}},
 		{"a short re-run with a run that has not ended", true, []func(*State){suite("1", 2, 1, 2), running}, app, false, nil},
 		{"a short re-run beside a running job that a newer one of its name hides", true, []func(*State){suite("1", 2, 1, 2), hidden}, app, false, nil},
 		{"a short re-run no webhook marked", false, []func(*State){suite("1", 2, 1, 2)}, app, false, map[string]string{"1": "91"}},

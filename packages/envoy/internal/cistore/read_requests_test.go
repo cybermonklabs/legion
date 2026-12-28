@@ -621,37 +621,38 @@ func TestACommitThatLacksASuitesFactIsMendedByOneRead(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		deliver func(r *missedRig)
+		early   bool
 	}{
-		{"a run whose suite's end is lost", func(r *missedRig) { r.record(passed, failed) }},
+		{"a run whose suite's end is lost", func(r *missedRig) { r.record(passed, failed) }, false},
 		{"a rerun whose suite's end is lost", func(r *missedRig) {
 			rerun(r)
 			r.record(passed, failed)
-		}},
+		}, false},
 		{"a finished rerun whose own end is not on record", func(r *missedRig) {
 			rerun(r)
 			r.record(passed, failed, ended)
-		}},
+		}, false},
 		{"a finished rerun that only its jobs name", func(r *missedRig) {
 			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
 			r.record(first, completedSuite(h, "501", 1, "2026-11-19T15:36:00Z"))
 			r.job(h, 200, 2)
 			r.job(h, 201, 2)
 			r.record(passed, failed, ended)
-		}},
+		}, false},
 		{"a rerun short of a lost run", func(r *missedRig) {
 			rerun(r)
 			r.record(passed, ended)
-		}},
+		}, true},
 		{"a suite's end without a count, no attempt known", func(r *missedRig) {
 			r.record(passed, failed, completedSuite(h, "501", 0, ended.ObservedAt))
-		}},
+		}, false},
 		{"a suite's end that counts none of its runs", func(r *missedRig) {
 			r.record(passed, failed, suiteObservation(h, "501", contracts.GithubActionsAppID, "completed", "failure", ended.ObservedAt))
-		}},
+		}, false},
 		{"a workflow known by its start alone", func(r *missedRig) {
 			r.attempt(h, "501", 1, "2026-11-19T16:00:00Z")
 			r.record(actionsRun(h, "docs", 300, "502", "2026-11-19T16:01:00Z", "2026-11-19T16:02:00Z"), completedSuite(h, "502", 1, "2026-11-19T16:03:00Z"))
-		}},
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newMissedRig(t)
@@ -663,8 +664,8 @@ func TestACommitThatLacksASuitesFactIsMendedByOneRead(t *testing.T) {
 				_, asked := readRequestOf(t, r.store, h)
 				return asked
 			}
-			if early, asked := ask(0), ask(heldBound); held != 0 || early || !asked {
-				t.Fatalf("the head published %d settlements, and asked for a read at once: %t, and at the held-head bound: %t; want none, false and true", held, early, asked)
+			if early, asked := ask(0), ask(heldBound); held != 0 || early != tc.early || !asked {
+				t.Fatalf("the head published %d settlements, and asked for a read at once: %t, and at the held-head bound: %t; want none, %t and true", held, early, asked, tc.early)
 			}
 			listed, writer := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, &Writer{store: r.store}
 			r.readAttemptEnd(h, "501", ended.ObservedAt)

@@ -97,10 +97,17 @@ func noteDropped(st *State, observation contracts.CIObservation) bool {
 	if observation.SuiteID == "" || id == 0 || !contracts.GithubSuiteCanHold(observation.AppID) {
 		return false
 	}
+	placed := observation.RunAttempt > 1 && st.JobAttempts[id] != observation.RunAttempt
+	if placed {
+		if st.JobAttempts == nil {
+			st.JobAttempts = map[checkRunID]int{}
+		}
+		st.JobAttempts[id] = observation.RunAttempt
+	}
 	ids := st.DroppedRuns[observation.SuiteID]
 	i, found := slices.BinarySearch(ids, id)
 	if found {
-		return false
+		return placed
 	}
 	if st.DroppedRuns == nil {
 		st.DroppedRuns = map[string][]checkRunID{}

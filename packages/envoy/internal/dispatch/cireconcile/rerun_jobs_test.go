@@ -37,7 +37,8 @@ type rerunAttempt struct {
 	number         int
 	started, ended string
 	jobs           []rerunJob
-	startLost      bool
+	runLost        bool
+	endLost        bool
 }
 
 func rerunFirst() rerunAttempt {
@@ -78,8 +79,13 @@ func (a rerunAttempt) but(name string, change func(*rerunJob)) rerunAttempt {
 	return a
 }
 
-func (a rerunAttempt) withoutStart() rerunAttempt {
-	a.startLost = true
+func (a rerunAttempt) withoutRun() rerunAttempt {
+	a.runLost, a.endLost = true, true
+	return a
+}
+
+func (a rerunAttempt) withoutEnd() rerunAttempt {
+	a.endLost = true
 	return a
 }
 
@@ -98,6 +104,14 @@ func (a rerunAttempt) withMoreJobs(n int, copied bool) rerunAttempt {
 			started: "2026-11-05T02:31:00Z", ended: "2026-11-05T02:34:00Z", copied: copied,
 		})
 	}
+	return a
+}
+
+func (a rerunAttempt) withTester(copied bool) rerunAttempt {
+	a.jobs = append(a.jobs, rerunJob{
+		name: "tester", id: int64(100*a.number + 5), conclusion: "success",
+		started: "2026-11-05T02:31:00Z", ended: "2026-11-05T02:34:00Z", copied: copied,
+	})
 	return a
 }
 
@@ -154,7 +168,9 @@ func (h *harness) rerunListed(a rerunAttempt, earlier ...rerunAttempt) {
 	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read", "actions": "read"})
 	h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
 	h.github.setCheckSuites(gitHubRepository, headSHA, listsPulls(suite, gitHubRepository, 7))
-	h.github.setWorkflowRuns(gitHubRepository, headSHA, workflowRun(rerunRun, rerunSuite, "pull_request", rerunWorkflow, a.number, a.started))
+	listed := workflowRun(rerunRun, rerunSuite, "pull_request", rerunWorkflow, a.number, a.started)
+	listed["status"], listed["updated_at"] = status, suite["updated_at"]
+	h.github.setWorkflowRuns(gitHubRepository, headSHA, listed)
 	h.github.setRunJobs(gitHubRepository, rerunRun, jobs...)
 }
 
@@ -166,11 +182,12 @@ func (h *harness) rerunDelivered(a rerunAttempt) {
 			h.t.Fatalf("record %s of attempt %d: %v", what, a.number, err)
 		}
 	}
-	if !a.startLost {
-		fold("the start", h.listener.RecordSuiteEvent(h.ctx, contracts.SuiteEventObservation{
-			Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite),
-			Event: "pull_request", Path: rerunWorkflow, RunID: fmt.Sprint(rerunRun), Attempt: a.number, RunStartedAt: a.started,
-		}))
+	run := contracts.SuiteEventObservation{
+		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite),
+		Event: "pull_request", Path: rerunWorkflow, RunID: fmt.Sprint(rerunRun), Attempt: a.number, RunStartedAt: a.started,
+	}
+	if !a.runLost {
+		fold("the start", h.listener.RecordSuiteEvent(h.ctx, run))
 	}
 	for _, job := range a.jobs {
 		if !job.copied {
@@ -184,6 +201,9 @@ func (h *harness) rerunDelivered(a rerunAttempt) {
 		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite), AppID: contracts.GithubActionsAppID,
 		Status: "completed", Conclusion: a.conclusion(), ObservedAt: a.ended, SuiteLatestRuns: len(a.jobs),
 	}))
+	if run.RunEndedAt = a.ended; !a.endLost {
+		fold("the end of the workflow run", h.listener.RecordSuiteEvent(h.ctx, run))
+	}
 }
 
 func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
@@ -205,7 +225,11 @@ func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
 	if job.ended != "" {
 		observation.Status, observation.Conclusion, observation.CompletedAt, observation.ObservedAt = "completed", job.conclusion, job.ended, job.ended
 	}
-	if err := h.listener.Record(h.ctx, observation); err != nil {
+	record := h.listener.Record
+	if job.name == "tester" {
+		record = h.listener.NoteDroppedRun
+	}
+	if err := record(h.ctx, observation); err != nil {
 		h.t.Fatalf("record %s of attempt %d: %v", job.name, attempt, err)
 	}
 }
@@ -324,12 +348,14 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 func TestARerunSettlesWhereWebhooksOfItsWorkflowRunWereLost(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		first  rerunAttempt
-		within time.Duration
+		name         string
+		first, rerun rerunAttempt
+		within       time.Duration
 	}{
-		{"the re-run's", rerunFirst(), rerunSettlesIn},
-		{"both attempts'", rerunFirst().withoutStart(), 3 * time.Minute},
+		{"the re-run's", rerunFirst(), rerunFailedJobs("failure").withoutRun(), rerunSettlesIn},
+		{"the end of the re-run's", rerunFirst(), rerunFailedJobs("failure").withoutEnd(), rerunSettlesIn},
+		{"the end of a re-run of every job", rerunFirst(), rerunAllJobs("failure").withoutEnd(), 13 * time.Minute},
+		{"both attempts'", rerunFirst().withoutRun(), rerunFailedJobs("failure").withoutRun(), 3 * time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -338,8 +364,8 @@ func TestARerunSettlesWhereWebhooksOfItsWorkflowRunWereLost(t *testing.T) {
 					t.Parallel()
 					h := newHarnessBeforeTheListener(t, verdictAppID)
 					settlements := h.rerunHarnessSettled(verify, row.first)
-					h.rerunListed(rerunFailedJobs("failure"))
-					h.rerunDelivered(rerunFailedJobs("failure").withoutStart())
+					h.rerunListed(row.rerun)
+					h.rerunDelivered(row.rerun)
 					h.wantRerunSettled(settlements, row.within, 1, 1, 2)
 				})
 			}
@@ -426,6 +452,20 @@ func TestARerunSettlesWhereGitHubListsTheRunsOfBothAttempts(t *testing.T) {
 			if pages := h.github.countPath(rerunJobsPath); pages != 2 {
 				t.Fatalf("GitHub was asked for %d pages of the run's jobs, want 2", pages)
 			}
+		})
+	}
+}
+
+func TestARerunThatKeepsARunTheVerdictRuleDropsSettles(t *testing.T) {
+	t.Parallel()
+	for _, verify := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			settlements := h.rerunHarnessSettled(verify, rerunFirst().withTester(false))
+			h.rerunListed(rerunFailedJobs("success").withTester(true))
+			h.rerunDelivered(rerunFailedJobs("success").withTester(true))
+			h.wantRerunSettled(settlements, rerunSettlesIn, 2, 0, 2)
 		})
 	}
 }
