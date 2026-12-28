@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -43,6 +44,55 @@ func BenchmarkRoomLoad(b *testing.B) {
 			}
 		}
 	}
+}
+
+// BenchmarkColdHeadingInserts grows one document by 16 inserts of a thousand headings each, each a
+// write with no room of the document open: it forks the stored document (coldFork) and judges its
+// published text at the stored head (lostAtStoredHead). Nothing settles, so each load folds every
+// stored update. cpu-ms/op is this process's user and system time over the 16 inserts.
+func BenchmarkColdHeadingInserts(b *testing.B) {
+	const inserts = 16
+	insert := []model.EditOp{{Op: "insert", After: "end", Markdown: strings.Repeat("# a\n", 1_000)}}
+	database := storetest.Open(b)
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: stagedAhead})
+	testcleanup.Add(b, func() {
+		if err := docstest.Shutdown(b, context.Background(), service); err != nil {
+			b.Errorf("shutdown cold insert benchmark service: %v", err)
+		}
+	})
+	b.ReportAllocs()
+	var cpu time.Duration
+	for run := range b.N {
+		b.StopTimer()
+		artifactID := createIssueDocument(b, database, run+1, "# First")
+		if _, err := joinedReplaceText(service, artifactID, "Before sentinel.\n", roomLoadActor); err != nil {
+			b.Fatalf("seed the document: %v", err)
+		}
+		if service.roomHeld(artifactID) {
+			evictRoomLoadRoom(b, service, artifactID)
+		}
+		b.StartTimer()
+		started := processCPU(b)
+		for index := range inserts {
+			if _, err := joinedApplyOps(service, artifactID, insert, roomLoadActor, nil); err != nil {
+				b.Fatalf("insert %d: %v", index+1, err)
+			}
+			if service.roomHeld(artifactID) {
+				b.Fatalf("insert %d loaded a room of the document, and the inserts after it are not cold", index+1)
+			}
+		}
+		cpu += processCPU(b) - started
+	}
+	b.ReportMetric(float64(cpu.Milliseconds())/float64(b.N), "cpu-ms/op")
+}
+
+func processCPU(tb testing.TB) time.Duration {
+	tb.Helper()
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		tb.Fatalf("read this process's CPU time: %v", err)
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
 type roomLoadFixtureTB struct {

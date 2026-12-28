@@ -1,12 +1,16 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -73,6 +77,297 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A cold write forks the document its load decoded to read the stored updates back, not a second
+// decode of the update the load answers (loadDecoded). That fork is the document buildFork makes of
+// the update: the client ID, the state, the parked structs, the text and the update an edit of it
+// makes are the same. So is the document a published write is judged on at the stored head.
+func TestAColdForkIsTheDocumentItsLoadedUpdateDecodesTo(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
+	ctx := context.Background()
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	closeDocumentRoom(t, service, artifactID)
+	forked := map[*liveWrite]bool{}
+	service.checkRendering = func(at string, write *liveWrite) {
+		if at != "fork" || write.artifactID != artifactID || !write.cold || len(write.updates) > 0 || forked[write] {
+			return
+		}
+		forked[write] = true
+		loaded, err := service.persistence.Load(ctx, artifactID)
+		if err != nil {
+			t.Errorf("load the stored document beside write %d's fork: %v", len(forked), err)
+			return
+		}
+		what := fmt.Sprintf("write %d's fork", len(forked))
+		want := decodedFork(t, what, write.clientID, loaded.Update)
+		if write.fork.ClientID() != want.ClientID() {
+			t.Errorf("%s writes as client %d, buildFork's document as %d", what, write.fork.ClientID(), want.ClientID())
+		}
+		requireSameDocument(t, what, write.fork, want)
+	}
+	const writes = 4
+	for index := 1; index <= writes; index++ {
+		insert := []model.EditOp{{Op: "insert", After: "end", Markdown: fmt.Sprintf("# Write %d\n", index)}}
+		if _, err := joinedApplyOps(service, artifactID, insert, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+			t.Fatalf("write %d: %v", index, err)
+		}
+		if service.roomHeld(artifactID) {
+			t.Fatalf("write %d loaded a room of the document, and no later write forks the stored document", index)
+		}
+	}
+	service.checkRendering = nil
+	if len(forked) != writes {
+		t.Fatalf("%d of %d writes forked the stored document cold", len(forked), writes)
+	}
+	text, err := service.Text(ctx, artifactID)
+	if err != nil || !strings.HasPrefix(text, "Alpha paragraph.\n") || strings.Count(text, "# Write ") != writes {
+		t.Fatalf("document = %q (%v), want the seeded paragraph and the %d written headings", text, err, writes)
+	}
+	if rows := storedUpdateCount(t, service.store, artifactID); rows < 2 {
+		t.Fatalf("the document holds %d stored update(s), want the writes' rows beside the seed's: one update is not folded", rows)
+	}
+
+	if _, decoded, err := service.loadFork(ctx, artifactID, crdt.NewClientID()); err != nil || decoded == nil {
+		t.Fatalf("a fork's load of the stored updates answered document %v (%v), want the one it read back", decoded, err)
+	}
+	fresh := crdt.NewClientID()
+	fork, want := coldForkBeside(t, service, artifactID, fresh)
+	if fork.ClientID() != fresh || want.ClientID() != fresh {
+		t.Fatalf("a cold fork as client %d writes as %d, buildFork's document as %d", fresh, fork.ClientID(), want.ClientID())
+	}
+	requireSameDocument(t, "a cold fork", fork, want)
+	requireSameEdit(t, "a cold fork", fork, want)
+
+	head, deletes, err := service.readStoredHeadAndDeletes(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), state: newRoomState()}
+	first, err := service.coldFork(ctx, released, head, deletes)
+	if err != nil {
+		t.Fatalf("fork the stored document cold: %v", err)
+	}
+	written := editOf(first)
+	released.updates = [][]byte{written}
+	released.releaseFork()
+	client := released.clientID
+	rebuilt, err := service.rebuildFork(ctx, released)
+	if err != nil {
+		t.Fatalf("rebuild the released cold fork: %v", err)
+	}
+	if released.fork != rebuilt || released.clientID != rebuilt.ClientID() {
+		t.Fatalf("the rebuilt fork is not the write's, or writes as client %d beside the write's %d", rebuilt.ClientID(), released.clientID)
+	}
+	loaded, err := service.persistence.Load(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = decodedFork(t, "the stored document", client, loaded.Update)
+	if err := crdt.ApplyUpdateV1(want, written, nil); err != nil {
+		t.Fatal(err)
+	}
+	requireSameDocument(t, "a released cold fork rebuilt with the write's update", rebuilt, want)
+
+	versioned := NewPgVersioned(service.store)
+	for _, caps := range []struct {
+		store, caller int
+		reused        bool
+	}{
+		{maxUpdateItems, maxUpdateItems, true},
+		{testPendingItems, maxUpdateItems, true},
+		{maxUpdateItems, testPendingItems, false},
+		{0, 1, false},
+	} {
+		versioned.maxPendingItems = caps.store
+		if _, decoded, err := loadDecoded(ctx, versioned, artifactID, caps.caller); err != nil || (decoded != nil) != caps.reused {
+			t.Fatalf("a load for a pending cap of %d from a store whose cap is %d answered document %v (%v), want one: %t", caps.caller, caps.store, decoded, err, caps.reused)
+		}
+	}
+
+	stored := newDocumentCopy()
+	loaded, err = service.persistence.Load(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := crdt.ApplyUpdateV1(stored, loaded.Update, nil); err != nil {
+		t.Fatal(err)
+	}
+	var writer crdt.ClientID
+	clocks := stored.StateVector()
+	for client, clock := range clocks {
+		if clock > clocks[writer] {
+			writer = client
+		}
+	}
+	if clocks[writer] == 0 {
+		t.Fatalf("the stored document's state vector %v names no client that wrote it", clocks)
+	}
+	fork, want = coldForkBeside(t, service, artifactID, writer)
+	if fork.ClientID() == writer || want.ClientID() == writer {
+		t.Fatalf("a cold fork as client %d, which wrote the stored history, writes as %d, buildFork's document as %d; want both moved off it", writer, fork.ClientID(), want.ClientID())
+	}
+	requireSameDocument(t, "a cold fork as a client of the stored history", fork, want)
+
+	missing := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(missing, loaded.Update, nil); err != nil {
+		t.Fatal(err)
+	}
+	missing.Transact(typeParagraph(missing, "Never stored."))
+	before := missing.StateVector()
+	missing.Transact(typeParagraph(missing, "Parked behind it."))
+	if _, err := service.persistence.pgVersioned().AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(missing, before)); err != nil {
+		t.Fatalf("store an update whose origin the store lacks: %v", err)
+	}
+	fork, want = coldForkBeside(t, service, artifactID, fresh)
+	if fork.PendingStats().Items == 0 {
+		t.Fatal("the cold fork parks nothing of the update whose origin the store lacks; nothing parked is compared")
+	}
+	requireSameDocument(t, "a cold fork of a history that parks", fork, want)
+	requireSameEdit(t, "a cold fork of a history that parks", fork, want)
+
+	loaded, judged, err := loadDecoded(ctx, service.persistence, artifactID, maxUpdateItems)
+	if err != nil || judged == nil {
+		t.Fatalf("the published write's load of the stored updates answered document %v (%v), want the one it read back", judged, err)
+	}
+	stored = newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(stored, loaded.Update, nil); err != nil {
+		t.Fatal(err)
+	}
+	requireSameDocument(t, "the document a published write is judged on", judged, stored)
+}
+
+// A cold fork through a store that wraps PgVersioned is a decode of the update the wrapper answers,
+// whatever the wrapper did in place to the bytes of the load under it, and whichever other room it
+// loaded after it: only PgVersioned's own load hands over the document it read back.
+func TestAColdForkThroughAWrappedStoreDecodesTheUpdateTheWrapperAnswers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createIssueDocument(t, database, 1, "# First")
+	other := createIssueDocument(t, database, 2, "# First")
+	wrapped := &rewritingLoads{VersionedStore: NewPgVersioned(database)}
+	deps := testServiceDeps(database)
+	deps.Persistence, deps.Settle = wrapped, stagedAhead
+	service := New(deps)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	ctx := context.Background()
+	for _, room := range []struct{ id, text string }{{artifactID, "Alpha paragraph.\n"}, {other, "Other paragraph.\n"}} {
+		seedServiceText(t, service, room.id, room.text)
+		closeDocumentRoom(t, service, room.id)
+		insert := []model.EditOp{{Op: "insert", After: "end", Markdown: "# Written\n"}}
+		if _, err := joinedApplyOps(service, room.id, insert, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+			t.Fatalf("write to %s: %v", room.id, err)
+		}
+		if _, decoded, err := loadDecoded(ctx, wrapped.VersionedStore, room.id, maxUpdateItems); err != nil || decoded == nil {
+			t.Fatalf("PgVersioned's own load of %s answered document %v (%v), want the one it read back", room.id, decoded, err)
+		}
+	}
+	t.Run("loads another room after", func(t *testing.T) {
+		wrapped.alsoLoad.Store(&other)
+		defer wrapped.alsoLoad.Store(nil)
+		fork, want := coldForkBeside(t, service, artifactID, crdt.NewClientID())
+		requireSameDocument(t, "a cold fork through a store that loads another room after", fork, want)
+		if text, err := renderDocument(fork); err != nil || !strings.Contains(text, "Alpha paragraph.") {
+			t.Fatalf("the fork reads %q (%v), want the document's own seeded paragraph", text, err)
+		}
+	})
+	t.Run("rewritten in place", func(t *testing.T) {
+		wrapped.rewrite.Store(true)
+		defer wrapped.rewrite.Store(false)
+		fork, want := coldForkBeside(t, service, artifactID, crdt.NewClientID())
+		requireSameDocument(t, "a cold fork through a store that rewrites its load in place", fork, want)
+		if text, err := renderDocument(fork); err != nil || !strings.Contains(text, "Bravo paragraph.") {
+			t.Fatalf("the fork reads %q (%v), want the wrapper's rewrite of the seeded paragraph", text, err)
+		}
+	})
+}
+
+type rewritingLoads struct {
+	VersionedStore
+	rewrite  atomic.Bool
+	alsoLoad atomic.Pointer[string]
+}
+
+func (s *rewritingLoads) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.VersionedStore.Load(ctx, room)
+	if err != nil {
+		return loaded, err
+	}
+	if at := bytes.Index(loaded.Update, []byte("Alpha paragraph.")); s.rewrite.Load() && at >= 0 {
+		copy(loaded.Update[at:], "Bravo paragraph.")
+	}
+	if also := s.alsoLoad.Load(); also != nil && *also != room {
+		if _, err := s.VersionedStore.Load(ctx, *also); err != nil {
+			return persistence.LoadResult{}, err
+		}
+	}
+	return loaded, nil
+}
+
+func coldForkBeside(t *testing.T, service *Service, artifactID string, client crdt.ClientID) (fork, want *crdt.Doc) {
+	t.Helper()
+	ctx := context.Background()
+	head, deletes, err := service.readStoredHeadAndDeletes(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := &liveWrite{artifactID: artifactID, clientID: client, state: newRoomState()}
+	if fork, err = service.coldFork(ctx, write, head, deletes); err != nil {
+		t.Fatalf("fork the stored document cold: %v", err)
+	}
+	if write.clientID != fork.ClientID() || !write.cold {
+		t.Fatalf("the write's client ID = %d, cold %t; its fork's client ID = %d", write.clientID, write.cold, fork.ClientID())
+	}
+	loaded, err := service.persistence.Load(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fork, decodedFork(t, "the stored document", client, loaded.Update)
+}
+
+func decodedFork(t *testing.T, what string, client crdt.ClientID, update []byte) *crdt.Doc {
+	t.Helper()
+	fork, err := buildFork(client, update)
+	if err != nil {
+		t.Fatalf("%s: buildFork of the loaded update: %v", what, err)
+	}
+	return fork
+}
+
+func requireSameDocument(t *testing.T, what string, got, want *crdt.Doc) {
+	t.Helper()
+	if gotState, wantState := crdt.EncodeStateAsUpdateV1(got, nil), crdt.EncodeStateAsUpdateV1(want, nil); !bytes.Equal(gotState, wantState) {
+		t.Fatalf("%s encodes %d bytes of state, unlike the %d bytes of a decode of the loaded update", what, len(gotState), len(wantState))
+	}
+	if gotParked, wantParked := got.PendingStats(), want.PendingStats(); !reflect.DeepEqual(gotParked, wantParked) {
+		t.Fatalf("%s parks %+v, a decode of the loaded update %+v", what, gotParked, wantParked)
+	}
+	gotText, gotErr := renderDocument(got)
+	wantText, wantErr := renderDocument(want)
+	if gotText != wantText || fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
+		t.Fatalf("%s reads %q (%v), a decode of the loaded update %q (%v)", what, gotText, gotErr, wantText, wantErr)
+	}
+}
+
+func requireSameEdit(t *testing.T, what string, got, want *crdt.Doc) {
+	t.Helper()
+	if gotEdit, wantEdit := editOf(got), editOf(want); len(gotEdit) == 0 || !bytes.Equal(gotEdit, wantEdit) {
+		t.Fatalf("%s: an edit of it makes a %d-byte update, the same edit of a decode of the loaded update a %d-byte one, and they differ", what, len(gotEdit), len(wantEdit))
+	}
+}
+
+func editOf(doc *crdt.Doc) []byte {
+	var update []byte
+	unsubscribe := doc.OnUpdate(func(made []byte, _ any) { update = append(update, made...) })
+	doc.Transact(typeParagraph(doc, "An edit of the fork."))
+	unsubscribe()
+	return update
 }
 
 // If this test fails because it is brittle, delete it.
