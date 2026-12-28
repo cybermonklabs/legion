@@ -518,23 +518,37 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 
 func TestAFreshUnsequencedChildReopenHoldsTheParentsClose(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"todo", "testing", "future_status"} {
-		t.Run(status, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			rig.seedRoot(phase.Merging, "retro")
-			rig.seedChild(waitChild, phase.Done, "done")
-			rig.mergeRoot()
-			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: status}}, passing("c-after", waitRootMerge)))
-			rig.stands(waitRoot, phase.Verifying, "testing")
-			stored := rig.stored(waitRoot)
-			if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild || rig.statusWrites(waitRoot, "done") != 0 {
-				t.Fatalf("after a fresh %s child read: wait %+v, done writes %d; want the close held on %s",
-					status, stored, rig.statusWrites(waitRoot, "done"), waitChild)
-			}
-			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
-			closedOnChecks(t, rig, waitRoot)
-		})
+	for _, child := range []struct {
+		name        string
+		nextChanges int
+	}{
+		{name: "a child done in its record"},
+		{name: "a delivered child, its merge acted on by StartNextChange", nextChanges: 1},
+	} {
+		for _, status := range []string{"todo", "testing", "future_status"} {
+			t.Run(child.name+", Dispatch at "+status, func(t *testing.T) {
+				t.Parallel()
+				rig := newWaitRig(t, "")
+				rig.seedRoot(phase.Merging, "retro")
+				rig.seedChild(waitChild, phase.Done, "done")
+				if child.nextChanges > 0 {
+					delivered := rig.issue(waitChild)
+					delivered.NextChanges = child.nextChanges
+					seedAt(t, rig.pool, delivered, phase.Done)
+				}
+				rig.mergeRoot()
+				rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: status}}, passing("c-after", waitRootMerge)))
+				rig.stands(waitRoot, phase.Verifying, "testing")
+				stored := rig.stored(waitRoot)
+				if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild || rig.statusWrites(waitRoot, "done") != 0 {
+					t.Fatalf("after a fresh %s child read: wait %+v, done writes %d; want the close held on %s: the parent's close waits for "+
+						"the verified close of every open child, a delivered child's next change included (R41; the owner's ruling of "+
+						"2026-12-27 19:58:01Z)", status, stored, rig.statusWrites(waitRoot, "done"), waitChild)
+				}
+				rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
+				closedOnChecks(t, rig, waitRoot)
+			})
+		}
 	}
 }
 
