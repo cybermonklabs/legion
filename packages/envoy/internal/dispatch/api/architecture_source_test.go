@@ -990,8 +990,9 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		}
 		return ids
 	}
-	if got := components(); got != "api,store" {
-		t.Fatalf("components = %q, want api,store", got)
+	// acme/infra's save imported its one component, deploy; the sync of legion/arch adds api and store.
+	if got := components(); got != "api,deploy,store" {
+		t.Fatalf("components = %q, want api,deploy,store", got)
 	}
 
 	arch.commit = shaBroken
@@ -1003,8 +1004,8 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	if rejected.LastCommit == nil || *rejected.LastCommit != shaOne || rejected.Components != 2 {
 		t.Fatalf("rejected import moved the source: %s", rejected)
 	}
-	if got := components(); got != "api,store" {
-		t.Fatalf("components after a rejected import = %q, want api,store", got)
+	if got := components(); got != "api,deploy,store" {
+		t.Fatalf("components after a rejected import = %q, want api,deploy,store", got)
 	}
 
 	arch.commit = shaNul
