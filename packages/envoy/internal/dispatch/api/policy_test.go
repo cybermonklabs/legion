@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -53,8 +56,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"ApproveApprovalAsks":    "stamped by applyApprovePolicy",
 		"Delegation":             "stamped by applyDelegationPolicy",
 		"DelegationState":        "stamped by applyDelegationPolicy",
-		"storesNothing":          "computed by routes() across rows",
-		"columns":                "which kind of declaration mounted the route",
+		"storesNothing":          "computed by routes() across rows, and held below for each /api/v2 row",
+		"columns":                "which kind of declaration mounted the route, and held below for each /api/v2 row",
 		"ref":                    "the declaration's reference",
 		"handlerKey":             "the declaration's handler key, which binds its handler",
 		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
@@ -78,7 +81,13 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	walked := 0
 	hold := func(mounted apiRoute, policy Policy, query any, body requestBody, response any) {
 		walked++
-		built := routeFromPolicy(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
+		built := routeFromPolicy(routing.OperationFacts{
+			Huma:    huma.Operation{Method: mounted.Method, Path: mounted.Pattern},
+			Policy:  policy,
+			Query:   query,
+			Body:    body,
+			Answers: routing.AnswerSet{Response: response},
+		})
 		name := mounted.Method + " " + mounted.Pattern
 		want, got := reflect.ValueOf(mounted), reflect.ValueOf(built)
 		for field := range compared {
@@ -102,6 +111,16 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	for _, row := range served.routeRows() {
 		for _, route := range mountRow(row) {
 			hold(route, row.policy(), row.Query, row.Body, row.Shape.Response)
+			if route.Version != apiV2 {
+				continue
+			}
+			// A module operation replaces a row: it is mounted as a row is (columns), and reports no
+			// write recipients where the row is a computation, as routes() marks the row.
+			built := routeFromPolicy(routing.OperationFacts{Huma: huma.Operation{Method: route.Method, Path: route.Pattern}, Policy: row.policy()})
+			if !built.columns || built.storesNothing != (row.Kind == kindComputation) {
+				t.Errorf("%s %s: its Policy builds columns %t and storesNothing %t, want true and %t",
+					route.Method, route.Pattern, built.columns, built.storesNothing, row.Kind == kindComputation)
+			}
 		}
 	}
 	if walked == 0 {
