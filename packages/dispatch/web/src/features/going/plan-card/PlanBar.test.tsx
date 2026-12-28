@@ -297,6 +297,10 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     await give(bar, "run-1", "call", { label: "Read DEMO-15" });
     expect(within(runView()).getByRole("link", { name: "DEMO-15" })).toBeTruthy();
     expect(runView().textContent).toContain("Read DEMO-15");
+    await give(bar, "run-1", "call", { label: "Left out: DEMO-9 is closed" });
+    const steps = within(runView()).getAllByRole("listitem");
+    expect(steps.map((step) => step.querySelector("svg") !== null)).toEqual([true, false]);
+    expect(steps[1]?.textContent).toBe("–Left out: DEMO-9 is closed");
 
     await showPlan(bar, changePlan(threeRows));
     const plan = screen.getByRole("region", { name: "Plan" });
@@ -519,6 +523,7 @@ test("the result marks each row, says why one failed, counts what was made, and 
     await flush();
     expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/reversal")).toEqual([undefined]);
     expect(runView().textContent).toContain("Undone");
+    expect(runView().textContent).toContain("Plan · undone");
     expect(planRowElement(0).textContent).toContain(
       "Someone set the priority to P2 since, so it stays."
     );
