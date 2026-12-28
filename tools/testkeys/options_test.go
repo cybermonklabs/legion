@@ -80,15 +80,17 @@ var (
 	flagsList     = regexp.MustCompile(`(?s)\n +bazel_flags=\((.*?)\)\n`)
 	patternsWord  = regexp.MustCompile(`\n +patterns=(.*)\n`)
 	ciCommands    = map[string]*regexp.Regexp{
-		"build": regexp.MustCompile(`\n +bazel build ((?:.*\\\n)*.*)\n`),
-		"test":  regexp.MustCompile(`\n +bazel test ([^|]*)\|\| status=\$\?`),
+		"build":      regexp.MustCompile(`(?s)\n +bazel build (.*?)\|\| status=\$\?`),
+		"test-build": regexp.MustCompile(`(?s)\n +ci_bazel_phase=test-build bazel build (.*?)\|\| status=\$\?`),
+		"guard":      regexp.MustCompile(`(?s)\n +bazel test ([^\n]*//bazel/go:check_go_work_sum.*?)\|\| status=\$\?`),
+		"test":       regexp.MustCompile(`(?s)\n +bazel test ([^\n]*"\$patterns".*?)\|\| status=\$\?`),
 	}
 	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
-	leavesAnalysis = regexp.MustCompile(`^(config|sandbox_base|test_output|test_timeout|test_size_filters|(build|test)_tag_filters|build_tests_only|` +
+	leavesAnalysis = regexp.MustCompile(`^(config|jobs|keep_going|sandbox_base|test_output|test_timeout|test_size_filters|(build|test)_tag_filters|build_tests_only|` +
 		`build_event_json_file|execution_log_compact_file|experimental_ui_max_stdouterr_bytes)$`)
 )
 
-// ciOptions gives each option of the bazel command, build or test, of CI's jobs beside the file that holds
+// ciOptions gives each option of the bazel command, a key of ciCommands, of CI's jobs beside the file that holds
 // it, and what of these files it cannot read: an option that is written in such a form can be any option.
 func ciOptions(files map[string]string, command string) (options [][2]string, unread []string) {
 	type option struct {
@@ -113,7 +115,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 				if name == "--config" {
 					configs[config] = append(configs[config], option{at, file, "config " + value})
 				}
-			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}"):
+			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}" || text == "//bazel/go:check_go_work_sum"):
 			case i > 0 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(text, "-"):
 			default:
 				unread = append(unread, fmt.Sprintf("%s: %s", file, text))
@@ -126,7 +128,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 				sandboxLines = append(sandboxLines, joined)
 			}
 			if m := rcCommand.FindStringSubmatch(line[0]); m != nil {
-				if m[1] != "test" || command == "test" {
+				if m[1] != "test" || command == "test" || command == "guard" {
 					take(file, m[1], m[2], line[1:])
 				}
 			} else if !otherCommand.MatchString(line[0]) {
@@ -156,9 +158,9 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 		if !strings.Contains(file, "/workflows/") {
 			continue
 		}
-		if command == "build" && sandboxLine.MatchString(text) && strings.Count(text, "sandbox_line") == 3 && len(sandboxLines) == 1 {
+		if command != "test" && sandboxLine.MatchString(text) && strings.Count(text, "sandbox_line") == 4 && len(sandboxLines) == 1 {
 			if passed, ofTest := strings.CutPrefix(sandboxLines[0], "test "); ofTest {
-				text = strings.Replace(text, `"${sandbox_line#test }"`, passed, 1)
+				text = strings.ReplaceAll(text, `"${sandbox_line#test }"`, passed)
 			}
 		}
 		lists, calls := flagsList.FindAllStringSubmatch(text, -1), ciCommands[command].FindAllStringSubmatch(text, -1)
@@ -167,7 +169,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 				take(file, "the job", "", line)
 			}
 		}
-		if used := strings.Count(text, `"${bazel_flags[@]}"`); len(lists) != 1 || len(calls) != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
+		if used := strings.Count(text, `"${bazel_flags[@]}"`); used != len(ciCommands) || len(lists) != 1 || len(calls) != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
 			unread = append(unread, file+": the options of its bazel "+command+" command")
 		}
 	}
@@ -273,10 +275,12 @@ func analysisDifferences(files map[string]string, workflow string) []string {
 		maps.Copy(names, of[command])
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		if build, test := of["build"][name], of["test"][name]; !leavesAnalysis.MatchString(name) && !slices.Equal(build, test) {
-			found = append(found, fmt.Sprintf("%s: --%s is %q for bazel build and %q for bazel test, and Bazel discards the build's analysis at bazel test when an option of its configuration differs: "+
-				"give both the same, in a build: config that .bazelrc's test lines and the build step both name, or add the option to leavesAnalysis once a run shows that Bazel keeps the analysis",
-				workflow, name, build, test))
+		for command, options := range of {
+			if build, test := options[name], of["test"][name]; !leavesAnalysis.MatchString(name) && !slices.Equal(build, test) {
+				found = append(found, fmt.Sprintf("%s: --%s is %q for bazel %s and %q for bazel test, and Bazel discards the build's analysis at bazel test when an option of its configuration differs: "+
+					"give both the same, in a build: config that .bazelrc's test lines and the build step both name, or add the option to leavesAnalysis once a run shows that Bazel keeps the analysis",
+					workflow, name, build, command, test))
+			}
 		}
 	}
 	return found
@@ -354,7 +358,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		}
 	}
 	after := func(planted string) func(string) string { return func(text string) string { return text + planted } }
-	const flags, command = "            --jobs=64)\n", "\"$patterns\" --build_tests_only \\\n"
+	const flags, command = "            --jobs=64)\n", "--build_tests_only \\\n"
 	for name, c := range map[string]struct {
 		file, want string
 		plant      func(string) string
