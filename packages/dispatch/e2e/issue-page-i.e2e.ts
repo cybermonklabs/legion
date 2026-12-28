@@ -2435,10 +2435,11 @@ test("the children are one group of rows of the outline @phone", async ({ browse
           message: `/children does not focus the group's first row at ${at}`,
         })
         .toBe(firstChild);
-      expect(
-        await onScreen(childRow(page, firstChild).first()),
-        `/children leaves it off screen at ${at}`
-      ).toBe(true);
+      await expect
+        .poll(() => onScreen(childRow(page, firstChild).first()), {
+          message: `/children leaves it off screen at ${at}`,
+        })
+        .toBe(true);
       await toSecondChild(at);
     }
   });
