@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:        sightPath,
 		Read:         artifactIncludeRead,
 		VariesOnAsks: true,
@@ -15,7 +15,10 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactRowText + " slug=<slug or file name> keeps the artifacts at that slug and the documents of that " +
 			"exact file name, of the owners the list holds: " +
 			"one row for an owner that holds one, or more where one document's file name is another's slug " +
-			"or documents share a file name. name=<name> keeps the artifacts of that exact name, of every kind. " +
+			"or documents share a file name. reference=<text> keeps standing artifacts of any kind whose id, slug or " +
+			"file name equals the text, in the same order. With issue=none, these are exactly the matching rows of the " +
+			"v1 unlinked=true list, with the same include_deleted value. A retired artifact is always left out of a " +
+			"reference= result. name=<name> keeps the artifacts of that exact name, of every kind. " +
 			"after=<created_at>,<id> keeps the artifacts of this order beyond that place: it is a place in the " +
 			"order, not a row, so a page read this way leaves out no row when a row before it is deleted between " +
 			"two reads, which offset cannot answer, and a cursor whose own row was deleted still names where to " +

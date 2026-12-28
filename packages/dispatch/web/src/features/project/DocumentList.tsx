@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { projectArtifactHolding, projectDocumentsQuery } from "../../api/project-documents";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -33,7 +34,6 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 
 const DOCUMENT_ROW_PX = 64;
 

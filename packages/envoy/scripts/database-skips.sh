@@ -2,21 +2,21 @@
 set -euo pipefail
 export LC_ALL=C
 
-EXPECTED_SKIPS='github.com/sjawhar/envoy/cmd/cipherd TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer needs BROKER_TEST_RELEASED_CLIENT, a release build-released-scalar-client.sh writes, which no CI target builds
-github.com/sjawhar/envoy/cmd/cipherd TestThePreviousScalarProducerResponse needs BROKER_TEST_RELEASED_CLIENT and the broker that script builds with --with-broker, as the verifier row does
-github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormService is a subprocess helper, which the restart storm starts with NATSCALLOUT_STORM_SERVICE_DIR set
-github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTargetsReadsTheRecordedStagingDrill needs testdata/drill, a recorded staging drill the repository does not hold yet
-github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
-github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
-github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy: api_test skips it by name and only api_corpus_measurement_test (manual, ci-excluded) runs it; the line stays as the expected skip that the fixtures of database-skips-report.test.sh and go-test-checks.test.sh hold
-github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
-github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)
-github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset'
+EXPECTED_SKIPS='["github.com/sjawhar/envoy/cmd/cipherd", "TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer", "needs BROKER_TEST_RELEASED_CLIENT, a release build-released-scalar-client.sh writes, which no CI target builds"]
+["github.com/sjawhar/envoy/cmd/cipherd", "TestThePreviousScalarProducerResponse", "needs BROKER_TEST_RELEASED_CLIENT and the broker that script builds with --with-broker, as the verifier row does"]
+["github.com/sjawhar/envoy/internal/cipher/natscallout", "TestHelperProcessStormService", "is a subprocess helper, which the restart storm starts with NATSCALLOUT_STORM_SERVICE_DIR set"]
+["github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub", "TestFailedTargetsReadsTheRecordedStagingDrill", "needs testdata/drill, a recorded staging drill the repository does not hold yet"]
+["github.com/sjawhar/envoy/internal/cipher/proxyrules", "FuzzAirlock", "needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with"]
+["github.com/sjawhar/envoy/internal/cipher/proxyrules", "TestModelAgreesOnHostShapes", "needs AIRLOCK_MODEL, as FuzzAirlock does"]
+["github.com/sjawhar/envoy/internal/cipher/proxyrules", "TestTheModelRefusesAHostlessEntry", "needs AIRLOCK_MODEL, as FuzzAirlock does"]
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestPrioritiesReadTimeOnTheClock", "is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset"]
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled", "is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset"]
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds", "is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset"]
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestCountedWorkOfOneWalkOfTheList", "is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set"]
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost", "is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)"]
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestTwoSearchWorkersLockWaitsUnderLoad", "is a measurement of a minute, run only with DISPATCH_SEARCH_WORKERS_MEASURE=1, which CI leaves unset"]
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestRecordTheResultsCIParityURLs", "records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset"]
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestSearchReadsOnCorpus", "is a restored-corpus buffer-read comparison run by scripts/search-reads-compare.sh with DISPATCH_BENCH_DATABASE_URL, which CI leaves unset"]'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -153,11 +153,9 @@ write_result error
 if [ -n "$expected_file" ]; then
   EXPECTED_SKIPS=$(cat "$expected_file")
 fi
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  read -r _ _ reason <<<"$line"
-  [ -n "$reason" ] || unknown "EXPECTED_SKIPS line \"$line\" gives no reason it skips"
-done <<<"$EXPECTED_SKIPS"
+unread=$(jq -Rr 'select(. != "") | . as $line | (try fromjson catch null)
+  | select((type == "array" and length == 3 and all(.[]; type == "string" and . != "")) | not) | $line' <<<"$EXPECTED_SKIPS")
+[ -z "$unread" ] || unknown "EXPECTED_SKIPS holds a line that is not a JSON array of an import path, a test name and a reason: $unread"
 
 [ -e "$report" ] || unknown "the report $report does not exist"
 [ -s "$report" ] || unknown "the report $report is empty"
@@ -172,7 +170,8 @@ fi
 
 awk 'NF == 3 && $1 == "skip" { print $3 }' "$work/ended" | sort -u >"$work/skipped"
 awk 'NF == 3 { print $3 }' "$work/ended" | sort -u >"$work/held"
-printf '%s\n' "$EXPECTED_SKIPS" | awk -v pkg="$package" '$1 == pkg { print $2 }' | sort -u >"$work/expected"
+jq -Rr --arg pkg "$package" 'select(. != "") | fromjson | select(.[0] == $pkg) | .[1] | gsub("\n"; "\\n")' \
+  <<<"$EXPECTED_SKIPS" | sort -u >"$work/expected"
 if [ -n "$selected" ]; then
   awk 'FILENAME == ARGV[1] { selected[$0]; next } ($0 in selected)' "$work/selected" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"

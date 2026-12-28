@@ -193,7 +193,7 @@ export interface LiveContinuation {
     readonly of: string;
     readonly query: PagingQuery;
   };
-  readonly subscribe: (listener: () => void) => () => void;
+  readonly subscribe: (listener: (landedPages?: number) => void) => () => void;
 }
 
 export const ONE_POPULATION = Symbol("one population");
@@ -248,21 +248,25 @@ export function queryContinuation<Page, Param>(
       read,
       subscribe: (listener) =>
         cache.subscribe((event) => {
-          if (event.query === cache.find({ exact: true, queryKey: options.queryKey })) listener();
+          if (event.query !== cache.find({ exact: true, queryKey: options.queryKey })) return;
+          if (event.type === "updated" && event.action.type === "success") {
+            const landed = event.action.data as InfinitePages<Page, unknown>;
+            listener(landed.pages.length);
+          } else {
+            listener();
+          }
         }),
     },
     load: async (cursor, of) => {
       const live = read();
       if (live.query !== "idle" || live.cursor !== cursor || live.of !== of) return "skipped";
-      const held = rendered.data?.pages.length ?? 0;
       const result = await rendered.fetchNextPage();
       if (result.isFetchNextPageError) return "failed";
-      // A refresh of the pages this reader already holds can settle while the next page is in
-      // flight, and that success is not this page's. The page landed only when the reader holds
-      // more pages than before; otherwise this cursor was never read and must stay askable.
-      const now =
-        queryClient.getQueryData<InfinitePages<Page, unknown>>(options.queryKey)?.pages.length ?? 0;
-      return now > held ? "landed" : "skipped";
+      const held = queryClient.getQueryData<InfinitePages<Page, Param>>(options.queryKey);
+      const param = held?.pageParams[live.loaded];
+      return param != null && cursorOf(param) === cursor && identity(held?.pages[0]) === of
+        ? "landed"
+        : "skipped";
     },
     query: rendered.fetchStatus,
   };

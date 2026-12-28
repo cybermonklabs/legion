@@ -100,11 +100,11 @@ function normalMoves(moves: Readonly<Record<string, RowMove>>): Map<string, RowM
   return normal;
 }
 
-export function diffRows(input: {
+function diffRows(input: {
   readonly base: readonly ReportRow[];
   readonly head: readonly ReportRow[];
   readonly moves: Readonly<Record<string, RowMove>>;
-  readonly baseMoves?: Readonly<Record<string, RowMove>>;
+  readonly baseMoves: Readonly<Record<string, RowMove>>;
   readonly movedTable: readonly MovedTableRow[];
   readonly stubProjects: Readonly<Record<string, Pick<StubProject, "takes">>>;
 }): RowDiff {
@@ -124,14 +124,12 @@ export function diffRows(input: {
   }
   const base = byIdentity(input.base);
   const head = byIdentity(input.head);
-  if (input.baseMoves !== undefined) {
-    const carried = normalMoves(input.baseMoves);
-    const strays = [...moves.keys()].filter((id) => !carried.has(id) && !base.has(id));
-    if (strays.length > 0) {
-      throw new Error(
-        `UNKNOWN: e2e/row-moves.ts adds ${strays.length} key${strays.length === 1 ? "" : "s"} that name${strays.length === 1 ? "s" : ""} no row of the base report, so what ${strays.length === 1 ? "it moves is" : "they move is"} not known: ${strays.sort().join(", ")}`
-      );
-    }
+  const carried = normalMoves(input.baseMoves);
+  const strays = [...moves.keys()].filter((id) => !carried.has(id) && !base.has(id));
+  if (strays.length > 0) {
+    throw new Error(
+      `UNKNOWN: e2e/row-moves.ts adds ${strays.length} key${strays.length === 1 ? "" : "s"} that name${strays.length === 1 ? "s" : ""} no row of the base report, so what ${strays.length === 1 ? "it moves is" : "they move is"} not known: ${strays.sort().join(", ")}`
+    );
   }
   const lost: Finding[] = [];
   let kept = 0;

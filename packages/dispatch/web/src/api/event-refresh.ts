@@ -9,11 +9,7 @@ import { buildDispatchReference, parseNodeReference } from "../features/refs/rou
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
-import {
-  type DocumentWrite,
-  projectDocumentsKey,
-  refreshProjectDocuments,
-} from "./project-documents";
+import { type DocumentWrite, projectDocumentsTarget } from "./project-documents";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -483,8 +479,15 @@ function readsHoldingDocument(id: string): RefreshTarget[] {
     {
       queryKey: ["issue"],
       when: (data, query) => {
-        if (query.queryKey.length !== 3 || query.queryKey[2] !== "references") {
+        if (query.queryKey[2] !== "references") {
           return false;
+        }
+        if (
+          query.queryKey[3] === "out" ||
+          query.queryKey[3] === "in" ||
+          field(data, "references_count") !== undefined
+        ) {
+          return true;
         }
         const answer = data as IssueReferencesAnswer | undefined;
         return (
@@ -502,7 +505,7 @@ const RESTORED_GRAPH_READS: readonly RefreshTarget[] = [
   { queryKey: ["references", "to"] },
   {
     queryKey: ["issue"],
-    when: (_data, query) => query.queryKey.length === 3 && query.queryKey[2] === "references",
+    when: (_data, query) => query.queryKey[2] === "references",
   },
 ];
 
@@ -964,6 +967,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.edited": "none",
   "comment.reopened": "none",
   "comment.resolved": "none",
+  "controller.feed": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
   "deploy.written": "none",
@@ -1012,6 +1016,7 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "workflow.report.accepted": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1163,15 +1168,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   const targets: RefreshTarget[] = [
     { queryKey: ["artifact", id] },
     { queryKey: ["project", event.project, "artifacts"] },
-    {
-      queryKey: projectDocumentsKey(event.project),
-      when: (_data, _query, client) => {
-        if (client !== undefined) {
-          void refreshProjectDocuments(client, event.project ?? "", documentWriteOf(event, id));
-        }
-        return false;
-      },
-    },
+    projectDocumentsTarget(event.project, documentWriteOf(event, id)),
     {
       queryKey: ["artifact-ref"],
       when: (data) => data === undefined || (data as Artifact).id === id,
@@ -1347,6 +1344,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.controller_changed") {
     return [];
   }
+  if (event.type === "controller.feed") {
+    return [];
+  }
   if (event.type === "deploy.written") {
     return [];
   }
@@ -1408,7 +1408,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(inboxThreadRowsOf(key));
   }
   if (changesReferenceGraph(event)) {
-    targets.push({ exact: true, queryKey: ["issue", key, "references"] });
+    targets.push({ queryKey: ["issue", key, "references"] });
   }
   if (changesCollaborators(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "collaborators"] });
@@ -1457,8 +1457,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["comments", key] },
       issueSummaryOf(key, event),
-      { exact: true, queryKey: ["issue", key, "coverage"] },
-      { exact: true, queryKey: ["issue", key, "results"] }
+      { queryKey: ["issue", key, "coverage"] },
+      { queryKey: ["issue", key, "results"] }
     );
     if (event.type === "artifact.version") {
       const artifactId = event.payload.artifact_id;
@@ -1484,10 +1484,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       referencePanel(issueReference)
     );
     if (event.type === "artifact.removed" || event.type === "artifact.restored") {
-      targets.push(
-        { exact: true, queryKey: ["issue", key, "references"] },
-        ...readsHoldingDocument(id)
-      );
+      targets.push({ queryKey: ["issue", key, "references"] }, ...readsHoldingDocument(id));
       if (slug !== undefined) {
         targets.push(documentAddressReads(buildDispatchReference({ key, kind: "artifact", slug })));
       }
@@ -1524,18 +1521,18 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (event.type === "result.recorded" || event.type === "result.retracted") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     if (event.payload.issue && event.payload.issue !== key) {
-      targets.push({ exact: true, queryKey: ["issue", event.payload.issue, "results"] });
+      targets.push({ queryKey: ["issue", event.payload.issue, "results"] });
     }
     return targets;
   }
   if (event.type === "check.state_changed") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
   if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
   if (isAskEvent(event)) {
@@ -1623,7 +1620,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status") {
+  if (event.type === "child.status" || event.type === "workflow.report.accepted") {
     return targets;
   }
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
@@ -1664,7 +1661,10 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
         node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
     ),
   ],
-  issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
+  issue: [
+    { queryKey: ["issue"], when: (_data, query) => query.queryKey[2] === "references" },
+    referencePanels(({ node }) => node.kind === "issue"),
+  ],
 };
 
 const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
@@ -1683,9 +1683,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        { exact: true, queryKey: ["issue", target.id] },
-        { exact: true, queryKey: ["issue", target.id, "full"] },
-        { exact: true, queryKey: ["issue", target.id, "references"] },
+        { queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );
       continue;
