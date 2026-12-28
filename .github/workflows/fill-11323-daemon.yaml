@@ -1,6 +1,6 @@
-# Scratch: build and test the part `dispatch` of what `ci` of #11323 builds and tests, so that a later attempt
+# Scratch: build and test the part `daemon` of what `ci` of #11323 builds and tests, so that a later attempt
 # reads every result. Each job checks out the commit under test, not this branch.
-name: Fill of 11323, dispatch
+name: Fill of 11323, daemon
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-11323-dispatch-7b09fa8b15a590911615eb7858ad37842da8b476
+  group: legion-fill-11323-daemon-e74308f9868eac33324cfc1ef71b489e76b8895c
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 7b09fa8b15a590911615eb7858ad37842da8b476
+          ref: e74308f9868eac33324cfc1ef71b489e76b8895c
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 7b09fa8b15a590911615eb7858ad37842da8b476 ]]
+          [[ "$head" == e74308f9868eac33324cfc1ef71b489e76b8895c ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
           base=15d364c4d77f15aa276b3d6786e445871b44853c
-          git merge-base --is-ancestor 15d364c4d77f15aa276b3d6786e445871b44853c "$head"
+          [[ "$(git show -s --format=%P "$head")" == "15d364c4d77f15aa276b3d6786e445871b44853c 881f18103e66428aa7ebf6679cb02beccd22a2b2" ]]
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -156,8 +156,8 @@ jobs:
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
             printf '%s=%s\n' "$name" "${!name:?}"
           done > "$RUNNER_TEMP/selection/run.env"
-          [[ $parts == *'"dispatch"'* ]] || parts='[]'
-          [[ $parts == '[]' ]] || parts='["dispatch"]'
+          [[ $parts == *'"daemon"'* ]] || parts='[]'
+          [[ $parts == '[]' ]] || parts='["daemon"]'
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
@@ -594,7 +594,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: 7b09fa8b15a590911615eb7858ad37842da8b476
+          CI_TEST_HEAD: 881f18103e66428aa7ebf6679cb02beccd22a2b2
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
