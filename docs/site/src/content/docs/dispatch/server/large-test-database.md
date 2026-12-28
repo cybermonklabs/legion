@@ -34,6 +34,8 @@ Read `answerswindow.StartQuery` from the seeded database and bind its answer as 
 
 The seed prints subjects that a measurement can bind (`reportSubjects`), such as the largest project and the row whose embedding is the query vector: read them from the report or the database, not from the code.
 
+`seedOutputFile` gives a test a file in Bazel's undeclared outputs for its seed's progress, beside any buffer that the test reads, so that the timings of completed phases remain when the test process times out.
+
 Measure with durability on and memory pinned, and record these settings beside each measurement: `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers`, `maintenance_work_mem` and `effective_cache_size`; a small `shared_buffers` can decide a share-of-plan reading on its own.
 With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
 
