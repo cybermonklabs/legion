@@ -1,16 +1,16 @@
-# Scratch: build and test the part `envoy` of what `ci` of #12926 builds and tests, so that a later attempt
+# Scratch: build and test the part `dispatch` of what `ci` of #13540 builds and tests, so that a later attempt
 # reads every result. Each job checks out the commit under test, not this branch.
-name: Fill of 12926, envoy
+name: Fill of 13540, dispatch
 
 on:
   push:
-    branches: [proof/infra-6469-fill-12926]
+    branches: [proof/infra-6469-fill-13540]
 
 permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-12926-envoy-8a6c8d8a212636f12530680f27bde79f1f24b545
+  group: legion-fill-13540-dispatch-2bf950dbf1f0f331f53058c84bf8e747a37f9707
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 8a6c8d8a212636f12530680f27bde79f1f24b545
+          ref: 2bf950dbf1f0f331f53058c84bf8e747a37f9707
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 8a6c8d8a212636f12530680f27bde79f1f24b545 ]]
+          [[ "$head" == 2bf950dbf1f0f331f53058c84bf8e747a37f9707 ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=78a26e616feb7f0aff9f751ff9d0d439f3d1329f
-          [[ "$(git show -s --format=%P "$head")" == "78a26e616feb7f0aff9f751ff9d0d439f3d1329f b7d50adbb50ef479c699e0324b74014539a6a5e2" ]]
+          base=6c212de4db91e0f53111b796d471e59846290d76
+          git merge-base --is-ancestor 6c212de4db91e0f53111b796d471e59846290d76 "$head"
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -89,6 +89,7 @@ jobs:
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
+          git -c protocol.version=2 fetch --no-tags --filter=blob:none origin 8a6c8d8a212636f12530680f27bde79f1f24b545
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -97,12 +98,12 @@ jobs:
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
           # the step rather than selecting less.
-          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "8a6c8d8a212636f12530680f27bde79f1f24b545" "$TESTED_SHA")
           if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
             printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
             printf '//...\n' > "$selected"
-          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
-             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
+          elif ! git cat-file -e "8a6c8d8a212636f12530680f27bde79f1f24b545:MODULE.bazel" ||
+             [[ $(git show "8a6c8d8a212636f12530680f27bde79f1f24b545:.bazelversion") != "$(<.bazelversion)" ]]; then
             echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
             printf '//...\n' > "$selected"
           elif [[ "$shared" == '//...' ]]; then
@@ -112,7 +113,7 @@ jobs:
             printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
             printf '//...\n' > "$selected"
           else
-            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+            git worktree add --quiet --detach "$base_tree" "8a6c8d8a212636f12530680f27bde79f1f24b545"
             bazel_bin=${BAZEL:-$(command -v bazel)}
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
@@ -152,18 +153,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/selection"
-          "${BAZEL:-bazel}" query --config=ci 'kind(rule, rdeps(//..., set(//packages/envoy/internal/dispatch/outbox:lane_batch_state_test.go //packages/envoy/internal/dispatch/outbox:role.go //packages/envoy/internal/dispatch/outbox:send_answer.go //packages/envoy/internal/dispatch/outbox:stopped_pass_test.go)))' | sed -E 's/^@@?//' | sort -u > "$RUNNER_TEMP/dependents.txt"
-          sed -E 's/^@@?//' "$RUNNER_TEMP/affected-targets.txt" | sort -u > "$RUNNER_TEMP/selected.txt"
-          if [[ $(<"$RUNNER_TEMP/selected.txt") == '//...' ]]; then cp "$RUNNER_TEMP/dependents.txt" "$RUNNER_TEMP/selected.txt"; fi
-          comm -12 "$RUNNER_TEMP/selected.txt" "$RUNNER_TEMP/dependents.txt" > "$RUNNER_TEMP/affected-targets.txt"
-          echo "Kept $(wc -l < "$RUNNER_TEMP/affected-targets.txt") of $(wc -l < "$RUNNER_TEMP/selected.txt") targets."
-          [[ -s "$RUNNER_TEMP/affected-targets.txt" ]]
           parts=$(python3 .github/scripts/main-cache-parts.py divide "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/selection/parts")
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
             printf '%s=%s\n' "$name" "${!name:?}"
           done > "$RUNNER_TEMP/selection/run.env"
-          [[ $parts == *'"envoy"'* ]] || parts='[]'
-          [[ $parts == '[]' ]] || parts='["envoy"]'
+          [[ $parts == *'"dispatch"'* ]] || parts='[]'
+          [[ $parts == '[]' ]] || parts='["dispatch"]'
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
@@ -600,7 +595,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: b7d50adbb50ef479c699e0324b74014539a6a5e2
+          CI_TEST_HEAD: 2bf950dbf1f0f331f53058c84bf8e747a37f9707
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
