@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -22,9 +23,11 @@ type owedReads struct {
 	watch, via               *natsgo.Conn
 	entryGets, recordGets    *natsgo.Subscription
 	lists                    *natsgo.Subscription
+	streamInfo               *natsgo.Subscription
 	sessions                 string
 	marks                    int
 	records, entries, listed int
+	streamReads              int
 }
 
 func watchOwedReads(t *testing.T, url string, via *natsgo.Conn, sessions string) *owedReads {
@@ -41,6 +44,7 @@ func watchOwedReads(t *testing.T, url string, via *natsgo.Conn, sessions string)
 	reads.entryGets = subscribe("$JS.API.DIRECT.GET.KV_" + bus.LegionAgentBucket + ".>")
 	reads.recordGets = subscribe("$JS.API.*.GET.KV_" + bus.OwedWakeBucket + ".>")
 	reads.lists = subscribe("$JS.API.CONSUMER.CREATE.KV_" + bus.OwedWakeBucket + ".>")
+	reads.streamInfo = subscribe("$JS.API.STREAM.INFO." + bus.Stream)
 	if err := watch.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +92,7 @@ func (r *owedReads) drain() (records, entries, lists int) {
 	}
 	records = pending(r.recordGets, func(*natsgo.Msg) bool { return true })
 	lists = pending(r.lists, func(msg *natsgo.Msg) bool { return bytes.Contains(msg.Data, []byte("$KV."+bus.OwedWakeBucket+".")) })
+	r.streamReads += pending(r.streamInfo, func(*natsgo.Msg) bool { return true })
 	r.records, r.entries, r.listed = r.records+records, r.entries+entries, r.listed+lists
 	return records, entries, lists
 }
@@ -103,12 +108,37 @@ func (r *owedReads) skip() int {
 
 func TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours(t *testing.T) {
 	t.Parallel()
+	const cohorts = 6
+	for cohort := range cohorts {
+		t.Run(fmt.Sprint(cohort), func(t *testing.T) {
+			t.Parallel()
+			checkOwedWakeSweepCost(t, cohort, cohorts)
+		})
+	}
+}
+
+func checkOwedWakeSweepCost(t *testing.T, cohort, cohorts int) {
+	t.Helper()
 	const (
-		wakes       = 6000
+		totalWakes  = 6000
 		window      = 12 * time.Hour
 		lookupsEach = 17
 	)
-	rig := newWakeCopiesRig(t)
+	wakes := totalWakes / cohorts
+	server, err := natsserver.NewServer(&natsserver.Options{
+		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.Start()
+	t.Cleanup(server.WaitForShutdown)
+	t.Cleanup(server.Shutdown)
+	if !server.ReadyForConnections(5 * time.Second) {
+		t.Fatal("the cost test's JetStream server did not start")
+	}
+	url := server.ClientURL()
+	rig := newWakeCopiesRigOn(t, newSenderLimitRigOn(t, setupPublishTestClientOn(t, url), url))
 	h := rig.deps.handoff
 	second := restartedHandoff(t, rig)
 	second.clock = h.clock
@@ -121,6 +151,14 @@ func TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours(t *tes
 	ctx := testwait.Context(t)
 	prefix := "ses_owed_cost_" + id.New() + "_"
 	reads := watchOwedReads(t, rig.url, rig.harness.client.Conn, prefix)
+	if _, err := h.client.JS().StreamInfo(bus.Stream); err != nil {
+		t.Fatal(err)
+	}
+	reads.drain()
+	if got := reads.streamReads; got != 1 {
+		t.Fatalf("control: counted %d requests for one stream read", got)
+	}
+	reads.streamReads = 0
 
 	h.sweepOwed(ctx, true)
 	if bound := owedWakeBoundOf(h); bound <= window {
@@ -130,20 +168,23 @@ func TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours(t *tes
 		t.Fatalf("control: the start sweep's list of the owed records counted %d lists, want 1: the instrument cannot see the list", lists)
 	}
 	start := clk.Now()
-	every := window / wakes
+	every := window / totalWakes
 	made, ownReads, sweeps := 0, 0, 0
 	// A report carries a wall-clock time; the hand-off's clock dates its owing and its retries.
 	reported := time.Now()
 	end := start.Add(window)
+	madeAt := func(made int) time.Time {
+		return start.Add(time.Duration(made*cohorts+cohort) * every)
+	}
+	const topic = "notifications.team.owed-cost"
 	for tick := 1; ; tick++ {
 		now := start.Add(time.Duration(tick) * owedWakeSweep)
 		if now.After(end) {
 			break
 		}
-		for ; made < wakes && !start.Add(time.Duration(made)*every).After(now); made++ {
-			clk.Set(start.Add(time.Duration(made) * every))
+		for ; made < wakes && !madeAt(made).After(now); made++ {
+			clk.Set(madeAt(made))
 			session := fmt.Sprintf("%s%d", prefix, made)
-			const topic = "notifications.team.owed-cost"
 			report := wakeReport{Kind: wakeKindFollowed, Session: session, Topic: topic, At: reported.UnixMilli()}
 			if err := h.owe(ctx, owedWake{Key: followedWakeID(session, topic, reported), Report: report}); err != nil {
 				t.Fatalf("keep %s's wake owed: %v", session, err)
@@ -162,8 +203,12 @@ func TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours(t *tes
 	h.sweepOwed(ctx, true)
 	reads.drain()
 	tries := retried() + secondRetried()
-	t.Logf("%d wakes over %s, %d sweeps per listener: %d registry lookups across both listeners, %d wake retries, %d record reads, %d lists",
-		wakes, window, sweeps, reads.entries, tries, reads.records, reads.listed)
+	t.Logf("%d wakes over %s, %d sweeps per listener: %d registry lookups, %d retries, %d record reads, %d lists, %d stream reads",
+		wakes, window, sweeps, reads.entries, tries, reads.records, reads.listed, reads.streamReads)
+	wantRefreshes := 2 + 2*(sweeps/60)
+	if reads.streamReads != wantRefreshes {
+		t.Errorf("unresolved wakes: saw %d stream reads, want exactly %d retention refreshes", reads.streamReads, wantRefreshes)
+	}
 	// Each wake was looked up once when it was owed, before the listener kept it owed.
 	if most := wakes * (lookupsEach - 1); reads.entries > most {
 		t.Errorf("the sweeps looked up registry entries %d times, want at most %d: with each wake's first lookup, at most %d for each of %d wakes", reads.entries, most, lookupsEach, wakes)
@@ -173,9 +218,21 @@ func TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours(t *tes
 	if most := int64(wakes * (lookupsEach - 1)); tries > most {
 		t.Errorf("the sweeps retried owed wakes %d times, want at most %d: each wake at most %d times in %s after its first lookup", tries, most, lookupsEach-1, window)
 	}
-	if kept, gone := owed(), lost(wakeLostExpiredUnresolved); kept != wakes || gone != 0 {
+	if kept, gone := owed(), lost(wakeLostExpiredUnresolved); kept != int64(wakes) || gone != 0 {
 		t.Errorf("after %s, %d wakes are owed and %d lost, want all %d still owed", window, kept, gone, wakes)
 	}
+
+	probe := prefix + "0"
+	rig.agentOf(t, probe, "acme")
+	reads.drain()
+	before := reads.streamReads
+	h.settleLanded(ctx, probe)
+	reads.drain()
+	if replayReads := reads.streamReads - before; replayReads != 2 {
+		t.Errorf("one replay that stored a copy read the stream %d times, want two duplicate-window reads", replayReads)
+	}
+	requirePrivateWakeAlone(t, "the replay after the registry entry landed", followedCopiesOn(t, h.client, probe, topic),
+		followedRaised(probe, topic), owedPrivateLane)
 }
 
 func TestOwedWakeRetryTimeIsSharedByTwoListeners(t *testing.T) {
