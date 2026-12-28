@@ -41,7 +41,7 @@ var proxies sync.Map
 // then overrides, then the name its proxy was registered under, then SchemaName.
 func NewRegistry(overrides map[reflect.Type]string) huma.Registry {
 	owners := map[string]reflect.Type{}
-	return huma.NewMapRegistry(SchemaPrefix, func(t reflect.Type, hint string) string {
+	registry := huma.NewMapRegistry(SchemaPrefix, func(t reflect.Type, hint string) string {
 		for t.Kind() == reflect.Pointer {
 			t = t.Elem()
 		}
@@ -61,7 +61,16 @@ func NewRegistry(overrides map[reflect.Type]string) huma.Registry {
 		}
 		return name
 	})
+	registry.RegisterTypeAlias(reflect.TypeFor[int](), reflect.TypeFor[plainInt]())
+	return registry
 }
+
+// plainInt stands for int, to which Huma gives the format int64 and today's document gives none.
+// Huma drops a pointer when it reads an alias, so a *int member that can be null is tagged
+// nullable:"true".
+type plainInt int
+
+func (plainInt) Schema(huma.Registry) *huma.Schema { return &huma.Schema{Type: huma.TypeInteger} }
 
 func typeName(t reflect.Type, overrides map[reflect.Type]string) string {
 	if name, named := NameMethod(t); named {
