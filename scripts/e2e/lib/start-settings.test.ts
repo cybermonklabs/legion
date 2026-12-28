@@ -2406,7 +2406,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 
   test("control: a cleared write clears its own word in its own file, and nothing else", () => {
-    const file = "scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh";
+    const file = "scripts/e2e/lib/cleared-here.sh";
     const elsewhere = "scripts/e2e/lib/elsewhere.sh";
     const listed = '"DATABASE_URL=$base"';
     const other = '"DATABASE_URL=$database_url"';
@@ -2421,23 +2421,28 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       });
       return answer;
     };
-    expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
-    expect(read(elsewhere, listed)).toEqual({
-      found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
-      met: false,
-    });
-    expect(read(file, other)).toEqual({
-      found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
-      met: false,
-    });
-    expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
-      found: [
-        `${file}:3: TOKEN (through $@)`,
-        `${file}:4: ${listed}`,
-        `${file}:4: TOKEN (through $base)`,
-      ],
-      met: true,
-    });
+    cleared = new Set([`${file}: ${listed}`]);
+    try {
+      expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
+      expect(read(elsewhere, listed)).toEqual({
+        found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
+        met: false,
+      });
+      expect(read(file, other)).toEqual({
+        found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
+        met: false,
+      });
+      expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
+        found: [
+          `${file}:3: TOKEN (through $@)`,
+          `${file}:4: ${listed}`,
+          `${file}:4: TOKEN (through $base)`,
+        ],
+        met: true,
+      });
+    } finally {
+      cleared = undefined;
+    }
   });
 
   // Each refusal is a named exception with a checked reason: either no secret-named setting
@@ -2463,12 +2468,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The runner-steps test gives the client --env NAME=x for each name the runner sets in a step, and expects a refusal. Every value is the letter x.",
-        refused: [
-          'scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh:75: refused "$name=x": a setting whose name is a variable, known only at run time',
-        ],
-      },
-      {
         why: "await_start runs the readiness command after its first four arguments. The one shell among its callers' commands is the bash -c in results-many-heads.sh's start_stack. Its text reads a listener's /healthz at the URL it is given.",
         refused: [
           'scripts/e2e/lib/rig.sh:254: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2481,7 +2480,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each bash -c names its library in an argument. daemon-go-job.sh's daemon_go_fetch_jj, jj_digest and jj_version use the checkout's .github/scripts/ci-tools.sh under $root. Only CI_TOOLS_MANIFEST comes from the tested tree. daemon_go_nats_copy, nats_recipe and the bucket test use lib/daemon-go-job-run.sh. The scan reads both files.",
+        why: "Each bash -c names its library in an argument. daemon-go-job.sh's daemon_go_fetch_jj, jj_digest and jj_version use the checkout's .github/scripts/ci-tools.sh under $root. Only CI_TOOLS_MANIFEST comes from the tested tree. daemon_go_nats_copy and nats_recipe use lib/daemon-go-job-run.sh. The scan reads both files.",
         refused: [
           ...[399, 526, 529].map(
             (line) =>
@@ -2491,7 +2490,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
             (line) =>
               `scripts/e2e/daemon-go-job.sh:${line}: . "$1": a source in text another shell runs, whose file this reader cannot name`
           ),
-          'scripts/e2e/lib/daemon-go-job-bucket.test.sh:162: . "$1": a source in text another shell runs, whose file this reader cannot name',
         ],
       },
       {
@@ -2589,7 +2587,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. This rule does not cover credentials in other argument forms.",
+        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. pane-rig.sh's string starts the pane rig's daemon in the outer tmux session; pane_rig_launch_daemon builds it only from fixed words and quoted paths, and it holds no secret. This rule does not cover credentials in other argument forms.",
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
           "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
@@ -2603,6 +2601,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           ),
           'scripts/e2e/issue-pod-start-kind.sh:159: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/github-apps.sh:489: sh "$command": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/pane-rig.sh:336: /bin/sh "$command": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:263: trap "rm -f $quoted_tmp; cleanup; exit 130": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:265: trap "rm -f $quoted_tmp; cleanup; exit 143": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:554: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',

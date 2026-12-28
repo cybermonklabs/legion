@@ -36,7 +36,10 @@ a call is made again on the shared token rather than refused. No send is ever ma
 old listener refuses fails its attempt, which the delivery records. The listener runs as machine
 `<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
 `hostname`, or, with `natsAudience`, the broker's two
-`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). Both Envoy containers mount the NATS
+`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). With
+`ownReplyInbox`, `envoy-dispatch` gets the same machine id
+([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)).
+Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
@@ -61,7 +64,7 @@ replica count. At one pod it is recreated, stopping the old pod before the new o
 would run the outgoing and the incoming builds together, which is safe only once the outgoing
 build follows the rules for two builds running side by side and keeps its assets in the shared
 store, and a one-pod release cannot know that of the build it replaces. Above one pod it rolls,
-with `maxUnavailable: 0` and `maxSurge: 1`, so a new pod is ready before any old one goes down: an
+with `maxUnavailable: 0` and `maxSurge: 1` (or a `roles` entry's own `maxSurge` where it sets one), so a new pod is ready before any old one goes down: an
 operator who runs a workload above one pod runs such builds and wants no gap in service. So at one
 replica an input or image update recreates that workload's one pod, which is a brief outage, and
 the front door, at its default of two, rolls. The one input that sets a strategy is
