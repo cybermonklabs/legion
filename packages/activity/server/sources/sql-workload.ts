@@ -701,6 +701,9 @@ export async function runSqlWorkload(read: ReadSql) {
       ["stale-link"]
     );
     assert(sources.changedSessions);
+    // The read starts the store's visibility margin before `previous` and has no upper bound, so
+    // it names the batches loaded just before `previous` (fixture-a 4, fixture-b 2) and after the
+    // observation (fixture-a 3, fixture-b 1) as well.
     assert.deepEqual(
       (await Array.fromAsync(sources.changedSessions({ ...scope, issueKeys: [] }, signal))).map(
         ({ host, sessionId }) => [host, sessionId]
@@ -712,11 +715,14 @@ export async function runSqlWorkload(read: ReadSql) {
           "deleted",
           "future-invalidation",
           "invalidated",
+          "left-edge",
           "membership-only",
           "old-comment",
+          "other-project",
           "reset",
           s,
         ].map((session) => [h, session]),
+        ...["future", "future-reset", s].map((session) => [other, session]),
         // Its newest batch started loading and has not loaded.
         ["fixture-held", "loading-session"],
         [legacyHost, legacySession],

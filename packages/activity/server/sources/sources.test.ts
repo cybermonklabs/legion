@@ -10,14 +10,26 @@ import {
 } from "./index";
 import { queries } from "./queries";
 import {
+  formFieldLimitBytes,
   type StoreReader,
   StoreResponseError,
+  storeVisibilityMarginMs,
   UnreadIssuesError,
   UnreadSessionsError,
 } from "./store";
-import type { ReadCut, Sources } from "./types";
+import type { ReadCut, RejectedLink, Sources } from "./types";
 
 const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
+// A refresh 15 minutes after the last one, whose window ended a millisecond before it observed.
+const incremental = {
+  ...cut,
+  to: cut.to + 900_000,
+  observedAt: cut.to + 900_000,
+  previous: cut.to,
+  previousTo: cut.to - 1,
+};
+// The longest the replica this login reads was seen behind the store (its owner's measure).
+const replicaLagMs = 392_000;
 const host = "fixture-host";
 const sessionId = "fixture-session";
 
@@ -431,12 +443,13 @@ test("reads the issue events written or issued since the previous refresh", asyn
     const read = async (issueCut: ReadCut) => {
       await collect(source.issues(issueCut, new AbortController().signal));
       const form = requests.at(-1);
-      return [form?.get("param_previous"), form?.get("param_previousTo")];
+      return [Number(form?.get("param_previous")), Number(form?.get("param_previousTo"))];
     };
-    expect(await read(cut)).toEqual(["0", "0"]);
-    expect(
-      await read({ ...cut, observedAt: cut.to + 5, previous: cut.to - 10, previousTo: cut.to - 20 })
-    ).toEqual([String(cut.to - 10), String(cut.to - 20)]);
+    expect(await read(cut)).toEqual([0, 0]);
+    const [previous, previousTo] = await read(incremental);
+    expect(previousTo).toBe(incremental.previousTo);
+    expect(previous).toBeGreaterThan(0);
+    expect(previous).toBeLessThanOrEqual(incremental.previous - replicaLagMs);
   });
 });
 
@@ -455,15 +468,10 @@ test("reads the Dispatch marks of the events written or issued since the previou
   };
   const source = createSources({}, read);
   await collect(source.markers(cut, new AbortController().signal));
-  await collect(
-    source.markers(
-      { ...cut, observedAt: cut.to + 5, previous: cut.to - 10, previousTo: cut.to - 20 },
-      new AbortController().signal
-    )
-  );
-  expect(seen).toEqual([
-    ["window", undefined, undefined],
-    ["changed", cut.to - 10, cut.to - 20],
+  await collect(source.markers(incremental, new AbortController().signal));
+  expect(seen.map(([read, , previousTo]) => [read, previousTo])).toEqual([
+    ["window", undefined],
+    ["changed", incremental.previousTo],
   ]);
 });
 
@@ -478,16 +486,63 @@ test("reads the claims written or issued since the previous refresh", async () =
   const { claims } = createSources({}, read);
   if (!claims) throw new Error("The source reads no claims.");
   await collect(claims(cut, new AbortController().signal));
+  await collect(claims(incremental, new AbortController().signal));
+  expect(seen.map(([, previousTo]) => previousTo)).toEqual([0, incremental.previousTo]);
+  expect(seen[0]?.[0]).toBe(0);
+});
+
+// The replica this login reads can show a row up to 392 s after the row's stamp (the store owner's
+// measured peak), and a loads row before its batch's rows. So each read whose lower bound is a stamp
+// (a write time, a load time, a link version, an invalidation or epoch time) starts at least that
+// far before the last cut, and it still reads only what changed, not every row from the start.
+test("each read bounded by a store stamp starts the replica's lag before the last cut", async () => {
+  const starts = new Map<string, number>();
+  const names = new Map(Object.entries(queries).map(([name, sql]) => [sql, name]));
+  const read: StoreReader = async function* (sql, params, decode) {
+    const name = names.get(sql);
+    if (name !== undefined && "previous" in params) starts.set(name, Number(params.previous));
+    // A candidate's own start of what changed is a store stamp as well.
+    if (Array.isArray(params.since))
+      starts.set(`${name}.since`, Math.max(...params.since.map(Number)));
+    if (sql === queries.epochChanges) yield decode({ n: 0 });
+  };
+  const source = createSources({}, read);
+  const signal = new AbortController().signal;
+  if (
+    !source.claims ||
+    !source.changedSessions ||
+    !source.revisionChanges ||
+    !source.workReplacements
+  )
+    throw new Error("The source lacks an incremental read.");
+  await collect(source.issues(incremental, signal));
+  await collect(source.claims(incremental, signal));
+  await collect(source.markers(incremental, signal));
+  await collect(source.changedSessions(incremental, signal));
+  await source.revisionChanges(incremental, "1", signal);
+  const candidate = { host, sessionId, completeThrough: incremental.to };
   await collect(
-    claims(
-      { ...cut, observedAt: cut.to + 5, previous: cut.to - 10, previousTo: cut.to - 20 },
-      new AbortController().signal
+    source.workReplacements(
+      incremental,
+      [candidate, { ...candidate, since: incremental.previous }],
+      signal
     )
   );
-  expect(seen).toEqual([
-    [0, 0],
-    [cut.to - 10, cut.to - 20],
-  ]);
+  expect([...starts.keys()].sort()).toEqual(
+    [
+      "changedMarkers",
+      "changes",
+      "claims",
+      "epochChanges",
+      "issues",
+      "workReplacements",
+      "workReplacements.since",
+    ].sort()
+  );
+  for (const [name, start] of starts) {
+    expect([name, start > 0]).toEqual([name, true]);
+    expect([name, start <= incremental.previous - replicaLagMs]).toEqual([name, true]);
+  }
 });
 
 test("rejects malformed projects reported by a public event", async () => {
@@ -828,15 +883,17 @@ test("T15 prior interval reads bind an exact revision for each host-qualified se
   expect(match?.intervals.map(({ revision }) => revision)).toEqual(["19000000000000001"]);
 });
 
-test("T15 replacement reads bind the prior observation and refuse reversed cuts", async () => {
+test("T15 replacement reads bind the prior observation less the margin and refuse reversed cuts", async () => {
   const source = createSources({}, async function* (sql, params, decode) {
     expect(sql).toBe(queries.workReplacements);
-    expect(params.previous).toBe(cut.from);
+    expect(params.previous).toBe(cut.from - storeVisibilityMarginMs);
     expect(params.observedAt).toBe(cut.to);
     expect(params.hosts).toEqual([host, "other-host"]);
     expect(params.sessions).toEqual([sessionId, sessionId]);
     expect(params.completeThrough).toEqual([cut.to - 30, cut.to - 10]);
-    expect(params.since).toEqual([cut.from, cut.from + 1]);
+    expect(params.since).toEqual(
+      [cut.from, cut.from + 1].map((at) => at - storeVisibilityMarginMs)
+    );
     yield decode({ host: "other-host", sessionId });
   });
   const workReplacements = source.workReplacements;
@@ -1300,6 +1357,139 @@ test("issue link coverage counts the links the membership read rejected, and rea
     [host, "fixture-only-rejected"],
   ]);
   expect(queries.coverage).not.toContain("events.issue_sessions");
+});
+
+// A refresh after the last reads the links of the sessions a write may have moved, not every link:
+// the store keeps links by issue, so a read of named sessions passes them in a list, and a list
+// longer than the store takes in one form field is read in parts.
+test("reads only the named sessions' links, in parts within the store's form-field limit", async () => {
+  await fixture(async (source, requests) => {
+    const sessions = Array.from({ length: 4_000 }, (_, index) => ({
+      host,
+      sessionId: `${"s".repeat(30)}-${index}`,
+    }));
+    await collect(source.memberships({ ...incremental, sessions }, new AbortController().signal));
+    const queried = (form: FormData) => String(form.get("query")).replaceAll("\r\n", "\n");
+    const parts = requests.filter((form) => queried(form) === queries.namedMembers);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const form of parts)
+      for (const field of ["param_hosts", "param_sessions"])
+        expect(Buffer.byteLength(String(form.get(field)))).toBeLessThanOrEqual(formFieldLimitBytes);
+    expect(parts.flatMap((form) => String(form.get("param_sessions")).match(/s+-\d+/g))).toEqual(
+      sessions.map((row) => row.sessionId)
+    );
+    expect(
+      requests.filter((form) =>
+        [queries.members, queries.membersWithClaimPeriods].includes(queried(form))
+      )
+    ).toEqual([]);
+  });
+});
+
+test("a read of no named sessions reads no link", async () => {
+  await fixture(async (source, requests) => {
+    expect(
+      await collect(
+        source.memberships({ ...incremental, sessions: [] }, AbortSignal.timeout(2_000))
+      )
+    ).toEqual([]);
+    expect(
+      requests.filter((form) => String(form.get("query")).includes("events.issue_sessions"))
+    ).toEqual([]);
+  });
+});
+
+// The writer keeps what each read rejected, with the link's stored span and, from a read of named
+// sessions, its transcript end, so a refresh that reads some sessions again can keep the others'
+// rejected links while they are in the window and count them as a read of every link does.
+test("tells the writer each link it does not publish, why, and when it was live", async () => {
+  const link = (issueKey: string, linkHost: string, linkSession: string) => ({
+    issueKey,
+    host: linkHost,
+    sessionId: linkSession,
+    title: null,
+    role: null,
+    startedAt: cut.from,
+    endedAt: null,
+    evidence: ["title"],
+    claimFrom: cut.from,
+    claimTo: null,
+    transcriptTo: cut.from + 7,
+  });
+  const read: StoreReader = async function* (sql, _params, decode) {
+    if (sql === queries.claimPeriodsColumn) yield decode({ n: 0 });
+    if (sql === queries.members || sql === queries.namedMembers) {
+      yield decode(link("DEMO-1", host, "kept"));
+      yield decode({
+        ...link("DEMO-007", "fixture-only-rejected", "bad-key"),
+        endedAt: String(cut.from + 9),
+      });
+      yield decode(link("DEMO-1", "", "no-host"));
+      yield decode(link("demo-2", "", "both"));
+      yield decode({ ...link("DEMO-1", host, "unreadable"), evidence: [] });
+    }
+  };
+  const source = createSources({}, read);
+  const signal = new AbortController().signal;
+  const log = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const named = { ...incremental, sessions: [{ host, sessionId: "kept" }] };
+    for (const readCut of [cut, named] as ReadCut[]) {
+      const rejected: RejectedLink[] = [];
+      const rows = await collect(source.memberships(readCut, signal, (row) => rejected.push(row)));
+      expect(rows.map((row) => row.sessionId)).toEqual(["kept"]);
+      const flags = {
+        invalidKey: false,
+        noHost: false,
+        unreadable: false,
+        startedAt: cut.from,
+        endedAt: null,
+        ...(readCut === named ? { transcriptTo: cut.from + 7 } : {}),
+      };
+      expect(rejected).toEqual([
+        {
+          ...flags,
+          issueKey: "DEMO-007",
+          host: "fixture-only-rejected",
+          sessionId: "bad-key",
+          invalidKey: true,
+          endedAt: cut.from + 9,
+        },
+        { ...flags, issueKey: "DEMO-1", host: "", sessionId: "no-host", noHost: true },
+        {
+          ...flags,
+          issueKey: "demo-2",
+          host: "",
+          sessionId: "both",
+          invalidKey: true,
+          noHost: true,
+        },
+        { ...flags, issueKey: "DEMO-1", host, sessionId: "unreadable", unreadable: true },
+      ]);
+    }
+  } finally {
+    log.mockRestore();
+  }
+});
+
+// After a refresh that read only some sessions' links, the writer gives the counts and hosts of
+// the window's links from the links it keeps.
+test("the coverage read takes the writer's account of the window's links when it gives one", async () => {
+  const linkHosts: unknown[] = [];
+  // biome-ignore lint/correctness/useYield: the test reads the parameters only, so the store answers no row.
+  const read: StoreReader = async function* (sql, params) {
+    if (sql === queries.coverage) linkHosts.push(params.linkHosts);
+  };
+  const rows = await createSources({}, read).coverage(incremental, new AbortController().signal, {
+    invalidKey: 3,
+    noHost: 1,
+    unreadable: 2,
+    hosts: ["kept-host", "rejected-host"],
+  });
+  expect(rows.find((row) => row.source === "issue links")?.detail).toBe(
+    "Rejected membership rows with invalid issue keys: 3. Rejected membership rows without a transcript host: 1. Membership rows this version could not read: 2. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32)."
+  );
+  expect(linkHosts).toEqual([["kept-host", "rejected-host"]]);
 });
 
 test("an empty replacement set does not open heavy reads", async () => {

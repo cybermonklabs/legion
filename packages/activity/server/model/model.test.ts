@@ -166,8 +166,9 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
     }
   };
   input.changedSessions = async function* (cut) {
-    // The change read starts at the previous window's end, which is before its observation.
-    expect(cut).toMatchObject({ previous: 100, previousTo: 100, observedAt: 300 });
+    // The change read starts at the previous window's end, which is before its observation, and
+    // names the writes through the time it reads (`now`), which is after the observation.
+    expect(cut).toMatchObject({ previous: 100, previousTo: 100, observedAt: 450 });
     yield { host: "a", sessionId: "same" };
     yield { host: "c", sessionId: "unlinked" };
   };
@@ -191,7 +192,7 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
   };
   try {
     await model.refresh(input, first, signal());
-    await model.refresh(input, second, signal());
+    await model.refresh(input, second, signal(), [], { now: () => 450 });
     expect(model.db.query("SELECT * FROM activity ORDER BY host, session_id, at").all()).toEqual([
       { host: "a", session_id: "same", at: 40, count: 6 },
       { host: "b", session_id: "same", at: 40, count: 4 },

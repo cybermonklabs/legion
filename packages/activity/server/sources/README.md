@@ -18,7 +18,10 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Once `events.issue_sessions` has `claim_periods`, the reader reads each claim period of a root claim row, and a link whose only evidence is a claim belongs during those periods.
   Before that column exists, a claim-only link belongs from its stored start to its stored end.
   Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
-  The membership read returns those links too, and the reader counts and drops them and keeps the hosts of every link, so the coverage read takes the counts and hosts from it and reads no link rows itself.
+  The membership read returns those links too; the reader tells the writer each link it does not publish, why, and its stored span, and counts them with the hosts of every link.
+  The writer gives the coverage read those counts and hosts from the links it read and kept; the coverage read reads no link rows itself.
+  A read of named sessions (`cut.sessions`) takes their links by the same rules, in parts that fit the store's form-field limit. Each part finds the named links' keys by session, reads each link's newest row by version, and reads the sessions' transcript rows once, for their title, folder and transcript end (`transcriptTo`).
+  After a generation whose writer kept its links, rejected links, transcript ends, waiting sessions' rows and claims, the writer reads only the sessions the change read names, the held ones, and those with a kept link that gained a claim, that it could not read, or whose stored span is out of the window while it knows no transcript end that decides it. Every other kept link stays while its stored span or its kept transcript end is in the window, and leaves when both are out. Past `memberKeyedSessions` (6,000) sessions it reads every link.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
   A date on a claim does not turn folder or parent evidence into a time allocation.
   The reader finds title and folder evidence from the session's own title and working directory, whatever kind the store names.
@@ -31,7 +34,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   A read that drops more than a thousand rows fails instead, because that is a change of the answer and not a bad row.
 - Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
   Both sources select each session's newest retained metadata row from batches committed before the observation, then apply path and window rules.
-  A read of given sessions names them in each source, in lists of 2,048, and takes for each the same newest row a read of every session takes.
+  A read of given sessions names them in parts whose form fields fit the store's limit, each source taking only its own hosts' sessions, and takes for each the same newest row a read of every session takes.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.
@@ -55,14 +58,16 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Only transcript compactions carry a host and session; issue-level markers make no session attribution.
 
 The event window is `[from,to)`.
-The import window is `[previous,observedAt)` and uses committed `(host,batch)` records.
+Each incremental read whose lower bound is a store stamp (a load time, a Dispatch write time, a link version, an invalidation or epoch time) starts `storeVisibilityMarginMs` (15 minutes) before the previous cut, because the replica this login reads can show a row minutes after it was written; rows read again replace the same keys.
+The session-change read names each session with a write since then and has no upper bound: batches loaded or still loading, non-usage resets in those batches, invalidations, and links written in any state.
+A write after the observation that the refresh's reads see is named too, so a classifier answer it uncertifies is read again.
 Reset and invalidation records also identify sessions whose previously stored rows can disappear.
-On a rolling event window, the new tail can require reads even without a new import.
 The writer replaces affected session rows rather than adding counts to the prior generation.
 It compares interval revisions separately because the classifier can finish after the import checkpoint advances.
-Every member's revisions are read in parts of 32,768 consecutive member keys, each part named by the first and last `(host, session_id)` of its run, and the same key range filters every table the read scans.
+After a refresh whose answers it kept, the writer reads the revisions of the members a store write moved: those the change read names, those with a classifier result from the newest run it saw on, and members with no kept answer. A new classifier epoch moves every member.
+The read of every member's revisions runs on a first refresh, after a new epoch, and when the writer kept no answers. It reads in parts of 32,768 consecutive member keys, each part named by the first and last `(host, session_id)` of its run, and the same key range filters every table the read scans.
 A part the store stops at its time or memory limit is cut in half down to 2,048 members, which is then tried again, and the sessions of a part that still fails are named in `UnreadSessionsError`.
-A read of given sessions, such as the experiment members, names them in lists of 2,048.
+A read of given members' revisions, such as the members a write moved, names them in lists of 2,048.
 When a new certificate is pending, the writer keeps the work measured under the earlier certificate through its own frontier.
 It uses saved sums when the earlier intervals are unavailable in the store.
 To find earlier work that a new input may change, it reads non-usage resets, invalidations, and newly loaded calls that started before the frontier.

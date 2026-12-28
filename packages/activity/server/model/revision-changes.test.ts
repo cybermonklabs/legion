@@ -86,8 +86,9 @@ const after: Store = {
     classified: { revision: "9", certified: true, refused: false },
     new: { revision: "9", certified: true, refused: false },
   },
-  // A batch of `loaded` committed; the classifier wrote a result for `classified`.
-  changed: ["loaded"],
+  // A batch of `loaded` committed; the store wrote the link of `new`; the classifier wrote a
+  // result for `classified`.
+  changed: ["loaded", "new"],
   moved: ["classified"],
 };
 

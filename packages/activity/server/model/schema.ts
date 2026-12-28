@@ -29,6 +29,16 @@ const tablesAtCore001 = {
   coverage: `source TEXT NOT NULL, host TEXT, through INTEGER, state TEXT NOT NULL, detail TEXT, complete_through INTEGER`,
 } as const;
 
+// Each link in the window that the membership read refused (`RejectedLink`), with its stored span
+// (null when the row was unreadable), so a refresh that keeps the window's links keeps these too.
+const rejectedLinkColumns = `issue_key TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+  started_at INTEGER, ended_at INTEGER, invalid_key INTEGER NOT NULL, no_host INTEGER NOT NULL,
+  unreadable INTEGER NOT NULL`;
+// Each session of a link that a read of named sessions gave, with its transcript end at that read's
+// cut (`MembershipRecord.transcriptTo`; null: none).
+const transcriptEndColumns = `host TEXT NOT NULL, session_id TEXT NOT NULL, transcript_to INTEGER,
+  PRIMARY KEY (host, session_id)`;
+
 export const tables = {
   issues: tablesAtCore001.issues,
   issue_ancestors: tablesAtCore001.issue_ancestors,
@@ -51,6 +61,8 @@ export const tables = {
   // Every claim of an issue by a session that the claims read gave (`ClaimRecord`).
   issue_claims: `issue_key TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY (issue_key, session_id, at)`,
+  rejected_links: rejectedLinkColumns,
+  transcript_ends: transcriptEndColumns,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -68,6 +80,9 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   issue_events: "issue_key, newest_event, snapshot_event",
   revision_answers: "host, session_id, revision, certified, refused",
   issue_claims: "issue_key, session_id, at",
+  rejected_links:
+    "issue_key, host, session_id, started_at, ended_at, invalid_key, no_host, unreadable",
+  transcript_ends: "host, session_id, transcript_to",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -315,15 +330,39 @@ const issueClaims: Migration = {
   ALTER TABLE generation ADD COLUMN issue_claims_generation_id TEXT;`,
 };
 
-// The sessions that wait to be added as members, so a refresh that reads only the changed
-// experiment members reads these again. A writer from before this table publishes without it; the
-// stamp then makes the next refresh read every experiment member.
+// The sessions that wait to be added as members. A writer from before this table publishes without
+// it; the stamp then makes the next refresh read every experiment member.
 const waitingMembers: Migration = {
   id: "core.025",
   sql: `CREATE TABLE waiting_members (
     host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
   ) WITHOUT ROWID, STRICT;
   ALTER TABLE generation ADD COLUMN experiment_keys_generation_id TEXT;`,
+};
+
+// The rows of the sessions that wait to be added, as the refresh that found them read them, so a
+// later refresh reads such a session again only when the store wrote it since; and the experiment
+// source definition the generation's experiment rows were read with. The same checkpoint writes
+// both and the stamp; a writer from before them publishes without the stamp, so the next refresh
+// reads every member.
+const waitingRows: Migration = {
+  id: "core.026",
+  sql: `CREATE TABLE waiting_memberships (${tablesAtCore001.memberships}) STRICT;
+  CREATE TABLE waiting_membership_claims (${membershipClaimColumns}) STRICT;
+  CREATE TABLE waiting_experiment_memberships (${experimentMembershipColumns}) STRICT;
+  ALTER TABLE generation ADD COLUMN waiting_rows_generation_id TEXT;
+  ALTER TABLE generation ADD COLUMN experiment_definition TEXT;`,
+};
+
+// The links of the window the membership read refused, and the transcript ends of the sessions a
+// read of named sessions gave, so a later refresh reads a link again only when the store wrote it
+// since or the window's advance may move it. The same checkpoint writes both and the stamp; a
+// writer from before them publishes without the stamp, so the next refresh reads every link.
+const linkRows: Migration = {
+  id: "core.027",
+  sql: `CREATE TABLE rejected_links (${rejectedLinkColumns}) STRICT;
+  CREATE TABLE transcript_ends (${transcriptEndColumns}) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN link_rows_generation_id TEXT;`,
 };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
@@ -353,6 +392,8 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     revisionAnswers,
     issueClaims,
     waitingMembers,
+    waitingRows,
+    linkRows,
     ...migrations,
   ];
   const ids = new Set<string>();

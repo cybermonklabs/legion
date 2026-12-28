@@ -75,6 +75,39 @@ export interface MembershipRecord extends SessionKey {
    * `startedAt` to `endedAt`.
    */
   claimSpan?: { from: number; to: number | null };
+  /**
+   * A read of named sessions only: the latest end of the session's transcript rows from batches
+   * loaded before the observation that started before the window's end, or null without one. The
+   * link is in a later window by its transcript exactly when this is after that window's start,
+   * until a batch of the session loads.
+   */
+  transcriptTo?: number | null;
+}
+
+/**
+ * A live link of the window that the reader does not publish: its issue key is not canonical, it
+ * has no transcript host, or the reader could not read the row. The writer keeps these, with the
+ * link's stored span, to count the window's rejected links when a refresh reads only some sessions'
+ * links again.
+ */
+export interface RejectedLink extends SessionKey {
+  issueKey: string;
+  invalidKey: boolean;
+  noHost: boolean;
+  unreadable: boolean;
+  /** The link's stored start and end, as `MembershipRecord` has them; null when unreadable. */
+  startedAt: number | null;
+  endedAt: number | null;
+  /** As `MembershipRecord.transcriptTo`, from a read of named sessions only. */
+  transcriptTo?: number | null;
+}
+
+/** The window's rejected links by cause, and the host of every link that has one. */
+export interface LinkCoverage {
+  invalidKey: number;
+  noHost: number;
+  unreadable: number;
+  hosts: readonly string[];
 }
 
 /** A claim of an issue by a session, at the claim's issue time. */
@@ -161,6 +194,13 @@ export interface TranscriptRecord extends TranscriptCursor {
 }
 
 export interface Sources {
+  /**
+   * The sessions whose rows a store write at or after `cut.previous` and before `cut.observedAt`
+   * may have moved: a batch loaded or still loading, a reset, an invalidation, a link in any
+   * state. The writer gives the time it reads as `observedAt`, so a write after its observation
+   * that its reads see is named. The store's read starts `storeVisibilityMarginMs` before
+   * `previous` and has no upper bound, so it names later writes too; reading one again is harmless.
+   */
   changedSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
   intervalRevisions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<IntervalRevision>;
   /**
@@ -186,9 +226,24 @@ export interface Sources {
    * window's end. The writer keeps the claims it read and marks links with them.
    */
   claims?(cut: ReadCut, signal: AbortSignal): AsyncIterable<ClaimRecord>;
-  memberships(cut: ReadCut, signal: AbortSignal): AsyncIterable<MembershipRecord>;
+  /**
+   * The live links of the window, or with `cut.sessions` those of the named sessions only, by the
+   * same rules, each with its session's transcript end (`transcriptTo`). `onRejected` receives
+   * each link the reader does not publish.
+   */
+  memberships(
+    cut: ReadCut,
+    signal: AbortSignal,
+    onRejected?: (link: RejectedLink) => void
+  ): AsyncIterable<MembershipRecord>;
   experiments?(cut: ReadCut, signal: AbortSignal): AsyncIterable<ExperimentMembership>;
   experimentHosts?: { modern: string; legacy: string | null };
+  /**
+   * What decides the experiment read's answer besides the store's rows
+   * (`experimentSourceDefinition`). The writer keeps experiment rows only from a read of the same
+   * definition; without one it reads every member on each refresh.
+   */
+  experimentDefinition?: string;
   activity(cut: ReadCut, signal: AbortSignal): AsyncIterable<ActivityRecord>;
   intervals(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionIntervals>;
   recoverableWork?(cut: RecoverableWorkCut, signal: AbortSignal): AsyncIterable<RecoverableWork>;
@@ -212,7 +267,12 @@ export interface Sources {
      */
     onRefused?: (issueKey: string, at: number) => void
   ): AsyncIterable<MarkerRecord>;
-  coverage(cut: ReadCut, signal: AbortSignal): Promise<CoverageRecord[]>;
+  /**
+   * The coverage of each source. The issue-link line counts the window's rejected links and the
+   * host lines include every link's host: from `links` when the writer gives them, else from the
+   * last membership read, which then must have read every link of the window.
+   */
+  coverage(cut: ReadCut, signal: AbortSignal, links?: LinkCoverage): Promise<CoverageRecord[]>;
   transcriptSpans?(cut: ReadCut, signal: AbortSignal): AsyncIterable<TranscriptSpan>;
   /**
    * Of `cut.sessions`, those the store shows at the cut. A session whose newest batch is still

@@ -261,6 +261,7 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
     model.db
       .query("SELECT 1 FROM coverage WHERE source = 'legacy trial membership' AND host IS ?")
       .get(sources.experimentHosts?.legacy ?? null) !== null &&
+    model.sameExperimentSource(sources) &&
     model.hasCertifiedGeneration() &&
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);

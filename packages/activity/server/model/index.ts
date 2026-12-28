@@ -1,7 +1,7 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import { sessionsBeingAddedSource } from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
-import { dispatchMarkerId } from "../sources/queries";
+import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
   isRecoveryReadFailure,
   operatorCause,
@@ -12,12 +12,14 @@ import {
 } from "../sources/store";
 import type {
   Evidence,
+  LinkCoverage,
   MarkerRecord,
   PriorIntervalRevision,
   ReadCut,
   RecoverableWorkCut,
   RecoverableWorkProof,
   RecoveryReadOperation,
+  RejectedLink,
   SessionIntervals,
   SessionKey,
   Sources,
@@ -192,6 +194,11 @@ export interface Model extends ReadModel {
   lastPublishMs(): number | null;
   ensureTimelineIndexes(): boolean;
   hasCertifiedGeneration(): boolean;
+  /**
+   * Whether the saved generation's experiment rows were read with `sources`' experiment definition
+   * (`Sources.experimentDefinition`), by a writer that kept it.
+   */
+  sameExperimentSource(sources: Sources): boolean;
   refresh(
     sources: Sources,
     range: TimeRange,
@@ -211,8 +218,8 @@ export const refreshOperations: readonly string[] = [
   "validating the refresh cut",
   "preparing the read model",
   "reading issues",
-  "reading memberships",
   "reading session changes",
+  "reading memberships",
   "reading experiment memberships",
   "reading classifier revisions",
   // A refresh that reads recovery proofs reads coverage here; one that does not reads it after
@@ -392,6 +399,17 @@ export function heldSessionsDetail(host: string, sessions: number, dataAt: numbe
  */
 export const newMemberRefreshLimit = 3_000;
 
+/**
+ * The tables whose rows of a waiting session the writer keeps in `waiting_${table}`, as the
+ * refresh that found the session read them, until a refresh adds it.
+ */
+const waitingTables = ["memberships", "membership_claims", "experiment_memberships"] as const;
+
+/** The experiment definition a generation's experiment rows are read with: none without a read. */
+function experimentDefinitionOf(sources: Sources) {
+  return sources.experiments ? (sources.experimentDefinition ?? null) : null;
+}
+
 /** The coverage line for the sessions that got an issue and that a later refresh adds. */
 export function waitingMembersDetail(sessions: number, limit: number) {
   const count = sessions === 1 ? "1 session" : `${sessions.toLocaleString("en-US")} sessions`;
@@ -428,6 +446,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`CREATE TEMP TABLE stage_revision_keys (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
+    // The sessions whose issue links a refresh reads, when it keeps the other links.
+    db.run(`CREATE TEMP TABLE stage_link_keys (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
     db.run(`CREATE TEMP TABLE changed_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
@@ -436,10 +458,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       host TEXT NOT NULL, session_id TEXT NOT NULL, first_held_at INTEGER NOT NULL,
       refreshes INTEGER NOT NULL, data_at INTEGER NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
-    // Sessions that are members in this refresh's reads and wait for a later refresh to be added.
+    // Sessions that are members in this refresh's reads and wait for a later refresh to be added,
+    // and the rows of them this refresh read.
     db.run(`CREATE TEMP TABLE stage_waiting_members (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
+    for (const table of waitingTables)
+      db.run(`CREATE TEMP TABLE stage_waiting_${table} (${tables[table]}) STRICT`);
     db.run(`CREATE TEMP TABLE stage_changed_work (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
@@ -499,13 +524,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const issueClaimsReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_claims_generation_id = id AS ready FROM generation"
   );
-  const experimentKeysReady = db.query<{ ready: number }, []>(
-    "SELECT id IS NOT NULL AND experiment_keys_generation_id = id AS ready FROM generation"
+  // The last generation's links, waiting links, rejected links, transcript ends and claims
+  // describe the store at its cut only when its writer kept them all.
+  const linkKeysReady = db.query<{ ready: number }, []>(
+    `SELECT id IS NOT NULL AND link_rows_generation_id = id AND waiting_rows_generation_id = id
+      AND issue_claims_generation_id = id AS ready FROM generation`
   );
-  // The hosts the last generation's experiment read took, as its coverage names them.
-  const experimentSourceHosts = db.query<{ modern: string | null; legacy: string | null }, []>(
-    `SELECT (SELECT host FROM coverage WHERE source = 'experiment membership') AS modern,
-      (SELECT host FROM coverage WHERE source = 'legacy trial membership') AS legacy`
+  // The last generation's experiment rows and its waiting sessions' rows describe the store at its
+  // cut for a source of definition `?1` only when its writer kept them.
+  const experimentKeysReady = db.query<{ ready: number }, [string]>(
+    `SELECT id IS NOT NULL AND experiment_keys_generation_id = id AND waiting_rows_generation_id = id
+      AND experiment_definition = ?1 AS ready FROM generation`
+  );
+  const savedExperimentSource = db.query<{ same: number }, [string | null]>(
+    `SELECT id IS NOT NULL AND waiting_rows_generation_id = id AND experiment_definition IS ?1 AS same
+      FROM generation`
   );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
@@ -513,7 +546,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     work_sums_generation_id = ?1, session_spans_generation_id = ?1,
     membership_claims_generation_id = ?1, issue_events_generation_id = ?1,
     revision_answers_generation_id = ?1, issue_claims_generation_id = ?1,
-    experiment_keys_generation_id = ?1, certified_generation_id = NULL`);
+    experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
+    link_rows_generation_id = ?1,
+    experiment_definition = ?6, certified_generation_id = NULL`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
   const readChanges = db.query<{ host: string; sessionId: string }, []>(
     `SELECT c.host, c.session_id AS sessionId FROM changed_sessions c
@@ -588,17 +623,97 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     "SELECT DISTINCT host, session_id AS sessionId FROM stage_experiment_memberships"
   );
   // The experiment members a refresh after the last generation reads again: those a store write
-  // moved (`changed_sessions`), the held ones and those that wait to be added. Every other member
-  // of the last generation keeps its row while it overlaps the window (`?1` to `?2`).
+  // moved (`changed_sessions`) and the held ones. Every other member of the last generation, and
+  // every session that waits to be added, keeps its row while it overlaps the window (`?1` to `?2`).
   const experimentRereads = `SELECT host, session_id FROM changed_sessions
-    UNION SELECT host, session_id FROM held_sessions UNION SELECT host, session_id FROM waiting_members`;
+    UNION SELECT host, session_id FROM held_sessions`;
   const rereadExperiments = db.query<SessionKey, []>(
     `SELECT host, session_id AS sessionId FROM (${experimentRereads}) ORDER BY host, sessionId`
   );
+  // SQLite tests a row value against a compound subquery row by row, so the test is by key.
   const keepExperiments = db.query(`INSERT INTO stage_experiment_memberships
-    (${tableColumns.experiment_memberships}) SELECT ${tableColumns.experiment_memberships}
-    FROM experiment_memberships WHERE started_at < ?2 AND coalesce(ended_at, started_at) >= ?1
-      AND (host, session_id) NOT IN (${experimentRereads})`);
+    (${tableColumns.experiment_memberships}) SELECT ${tableColumns.experiment_memberships} FROM (
+      SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
+      UNION ALL SELECT ${tableColumns.experiment_memberships} FROM waiting_experiment_memberships
+    ) k WHERE started_at < ?2 AND coalesce(ended_at, started_at) >= ?1
+      AND NOT EXISTS (SELECT 1 FROM changed_sessions c WHERE c.host = k.host AND c.session_id = k.session_id)
+      AND NOT EXISTS (SELECT 1 FROM held_sessions h WHERE h.host = k.host AND h.session_id = k.session_id)`);
+  // The issue links of the last generation that a later refresh may keep: its members' links, its
+  // waiting sessions' links and its rejected links (`k`), with the transcript end the last read of
+  // each one's session gave (`e`, none when no read of named sessions gave one). In the window
+  // `?1` to `?2`, a kept link is in by its stored span or by that transcript end, and out when
+  // both are out. Stored times are milliseconds rounded down, so a span that ends, or a transcript
+  // that ends, at the window's start is neither in nor out by it.
+  const keptLinks = `SELECT issue_key, host, session_id, started_at, ended_at, 0 AS unreadable
+      FROM memberships
+    UNION ALL SELECT issue_key, host, session_id, started_at, ended_at, 0 FROM waiting_memberships
+    UNION ALL SELECT issue_key, host, session_id, started_at, ended_at, unreadable FROM rejected_links`;
+  const linkIn = `((k.started_at < ?2 AND (k.ended_at IS NULL OR k.ended_at > ?1))
+    OR coalesce(e.transcript_to > ?1, 0))`;
+  const linkOut = `((k.started_at >= ?2 OR coalesce(k.ended_at < ?1, 0)) AND e.host IS NOT NULL
+    AND (e.transcript_to IS NULL OR e.transcript_to < ?1))`;
+  // By key: SQLite tests a row value against a subquery row by row.
+  const notLinkKey = `NOT EXISTS (SELECT 1 FROM stage_link_keys x
+    WHERE x.host = k.host AND x.session_id = k.session_id)`;
+  // The sessions whose links a refresh after the last generation reads: those a store write moved
+  // (`changed_sessions`), the held ones, those with a kept link that gained a claim, that this
+  // version could not read, or that the window's advance may have moved in or out.
+  const pickLinkKeys = db.query(`INSERT OR IGNORE INTO stage_link_keys
+    SELECT host, session_id FROM changed_sessions
+    UNION SELECT host, session_id FROM held_sessions
+    UNION SELECT k.host, k.session_id FROM (${keptLinks}) k
+      LEFT JOIN transcript_ends e ON (e.host, e.session_id) = (k.host, k.session_id)
+      WHERE k.unreadable = 1 OR k.started_at IS NULL OR NOT (${linkIn} OR ${linkOut})
+        OR (k.issue_key, k.session_id) IN (SELECT issue_key, session_id FROM (
+          SELECT ${tableColumns.issue_claims} FROM stage_issue_claims
+          EXCEPT SELECT ${tableColumns.issue_claims} FROM issue_claims))`);
+  const linkKeys = db.query<SessionKey, []>(
+    "SELECT host, session_id AS sessionId FROM stage_link_keys ORDER BY host, sessionId"
+  );
+  // Every other link of the last generation is in or out of the window by its stored span or its
+  // kept transcript end: those in keep their rows, claim periods and transcript ends.
+  const keepLinks = (from: number, to: number) => {
+    const memberColumns = tableColumns.memberships
+      .split(", ")
+      .map((column) => `k.${column}`)
+      .join(", ");
+    db.query(`INSERT INTO stage_memberships (${tableColumns.memberships}) SELECT ${memberColumns}
+      FROM (SELECT ${tableColumns.memberships} FROM memberships
+        UNION ALL SELECT ${tableColumns.memberships} FROM waiting_memberships) k
+      LEFT JOIN transcript_ends e ON (e.host, e.session_id) = (k.host, k.session_id)
+      WHERE ${notLinkKey} AND ${linkIn}`).run(from, to);
+    db.run(`INSERT INTO stage_membership_claims (${tableColumns.membership_claims})
+      SELECT ${tableColumns.membership_claims} FROM (
+        SELECT ${tableColumns.membership_claims} FROM membership_claims
+        UNION ALL SELECT ${tableColumns.membership_claims} FROM waiting_membership_claims
+      ) WHERE (issue_key, host, session_id) IN (SELECT issue_key, host, session_id FROM stage_memberships)`);
+    const rejectedColumns = tableColumns.rejected_links
+      .split(", ")
+      .map((column) => `k.${column}`)
+      .join(", ");
+    db.query(`INSERT INTO stage_rejected_links (${tableColumns.rejected_links})
+      SELECT ${rejectedColumns} FROM rejected_links k
+      LEFT JOIN transcript_ends e ON (e.host, e.session_id) = (k.host, k.session_id)
+      WHERE ${notLinkKey} AND k.unreadable = 0 AND k.started_at IS NOT NULL AND ${linkIn}`).run(
+      from,
+      to
+    );
+    db.run(`INSERT INTO stage_transcript_ends (${tableColumns.transcript_ends})
+      SELECT ${tableColumns.transcript_ends} FROM transcript_ends k WHERE ${notLinkKey}
+        AND (host, session_id) IN (SELECT host, session_id FROM stage_memberships
+          UNION SELECT host, session_id FROM stage_rejected_links)`);
+  };
+  const rejectedLink = db.query("INSERT INTO stage_rejected_links VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const transcriptEnd = db.query("INSERT OR REPLACE INTO stage_transcript_ends VALUES (?, ?, ?)");
+  // The window's rejected links by cause and the hosts of its links, for the coverage read.
+  const linkCounts = db.query<Omit<LinkCoverage, "hosts">, []>(
+    `SELECT coalesce(sum(invalid_key), 0) AS invalidKey, coalesce(sum(no_host), 0) AS noHost,
+      coalesce(sum(unreadable), 0) AS unreadable FROM stage_rejected_links`
+  );
+  const linkHosts = db.query<{ host: string }, []>(
+    `SELECT host FROM stage_memberships WHERE host != ''
+      UNION SELECT host FROM stage_rejected_links WHERE host != '' ORDER BY host`
+  );
   const memberSessions = `SELECT host, session_id FROM stage_memberships
     UNION SELECT host, session_id FROM stage_experiment_memberships`;
   const allSessionKeys = db.query<{ host: string; sessionId: string }, []>(`
@@ -963,7 +1078,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     incremental: boolean,
     apply: WriteGeneration[],
     surfaces: Awaited<ReturnType<typeof prepareSurfaces>>,
-    surfaceBudgetMs: number
+    surfaceBudgetMs: number,
+    experimentDefinition: string | null
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
@@ -1009,6 +1125,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run("INSERT INTO held_sessions SELECT * FROM stage_held_sessions");
     db.run("DELETE FROM waiting_members");
     db.run("INSERT INTO waiting_members SELECT * FROM stage_waiting_members");
+    for (const table of waitingTables) {
+      db.run(`DELETE FROM waiting_${table}`);
+      db.run(`INSERT INTO waiting_${table} (${tableColumns[table]})
+        SELECT ${tableColumns[table]} FROM stage_waiting_${table}`);
+    }
     publishWorkSums(db, !incremental, cut.from, id);
     publishSessionSpans(db, !incremental, cut.from, cut.to);
     if (!incremental) for (const table of rawWorkTables) db.run(`DELETE FROM ${table}`);
@@ -1019,7 +1140,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     prepareTimelineIndexes(id, rebuildIndexes);
     // Surface steps use the same generation checks as readers. The stamps become visible
     // outside the writer only when this transaction commits.
-    checkpoint.run(id, cut.from, cut.to, cut.observedAt, Date.now());
+    checkpoint.run(id, cut.from, cut.to, cut.observedAt, Date.now(), experimentDefinition);
     if (compare) stageProjectWorkDays(db, fromDay, toDay, 1, id);
     publishProjectWorkFalls(db, id);
     for (const write of apply) {
@@ -1045,6 +1166,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     lastPublishMs: () => publishMs,
     ensureTimelineIndexes: () => ensureTimelineIndexes.immediate(),
     hasCertifiedGeneration,
+    sameExperimentSource: (sources) =>
+      savedExperimentSource.get(experimentDefinitionOf(sources))?.same === 1,
     async refresh(
       sources,
       { from, to, observedAt = Date.now() },
@@ -1097,6 +1220,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
         db.run("DELETE FROM stage_held_sessions");
+        db.run("DELETE FROM stage_link_keys");
         let sessionCut = cut;
         // A refresh that follows its window from a certified generation reads only what changed.
         const delta =
@@ -1159,9 +1283,58 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
           if (claimsDelta) keepClaims.run();
         }
+        // The sessions a store write may have moved, read from the last window's end, which is at
+        // or before its observation: a session that started after that end loaded after it
+        // started, so this read names it even when it loaded before that observation. It names
+        // the writes through the time it reads, not through this refresh's observation, so a batch
+        // that commits after the observation and before the reads is named too.
+        if (delta && sources.changedSessions) {
+          operation = stage("reading session changes");
+          for await (const row of sources.changedSessions(
+            { ...delta, previous: delta.previousTo, observedAt: Math.max(delta.observedAt, now()) },
+            signal
+          )) {
+            signal.throwIfAborted();
+            changed.run(row.host, row.sessionId);
+          }
+        }
         operation = stage("reading memberships");
-        for await (const row of sources.memberships(cut, signal)) {
+        // After a generation whose writer kept its links, rejected links, transcript ends, waiting
+        // sessions' rows and claims, the read takes only the sessions `pickLinkKeys` names; every
+        // other link keeps its rows while it is in the window. With more of those sessions than
+        // `memberKeyedSessions`, a read of every link costs less.
+        const keyable = delta !== null && linkKeysReady.get()?.ready === 1;
+        if (keyable) pickLinkKeys.run(from, to);
+        const keys = keyable ? linkKeys.all() : [];
+        const named =
+          keyable && keys.length <= memberKeyedSessions
+            ? new Set(keys.map(({ host, sessionId }) => `${host}\u0000${sessionId}`))
+            : undefined;
+        if (named) keepLinks(from, to);
+        const isNamed = (link: SessionKey) =>
+          named === undefined || named.has(`${link.host}\u0000${link.sessionId}`);
+        const rejected = (link: RejectedLink) => {
+          if (!isNamed(link)) return;
+          rejectedLink.run(
+            link.issueKey,
+            link.host,
+            link.sessionId,
+            link.startedAt,
+            link.endedAt,
+            Number(link.invalidKey),
+            Number(link.noHost),
+            Number(link.unreadable)
+          );
+          if (named && link.transcriptTo !== undefined)
+            transcriptEnd.run(link.host, link.sessionId, link.transcriptTo);
+        };
+        for await (const row of sources.memberships(
+          named ? { ...cut, sessions: keys } : cut,
+          signal,
+          rejected
+        )) {
           signal.throwIfAborted();
+          if (!isNamed(row)) continue;
           const span = row.claimSpan ?? { from: row.startedAt, to: row.endedAt };
           const evidence =
             !row.evidence.includes("claim") &&
@@ -1180,33 +1353,28 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           );
           for (const period of mergeClaimPeriods(row.claimPeriods ?? []))
             claimPeriod.run(row.issueKey, row.host, row.sessionId, period.from, period.to);
+          if (named && row.transcriptTo !== undefined)
+            transcriptEnd.run(row.host, row.sessionId, row.transcriptTo);
         }
-        // The sessions a store write may have moved, read from the last window's end, which is at
-        // or before its observation: a session that started after that end loaded after it
-        // started, so this read names it even when it loaded before that observation.
-        if (delta && sources.changedSessions) {
-          operation = stage("reading session changes");
-          for await (const row of sources.changedSessions(
-            { ...delta, previous: delta.previousTo },
-            signal
-          )) {
-            signal.throwIfAborted();
-            changed.run(row.host, row.sessionId);
-          }
-        }
+        // The coverage read counts the window's rejected links and names its links' hosts, from
+        // the links this refresh read and kept.
+        const links: LinkCoverage = {
+          ...(linkCounts.get() ?? { invalidKey: 0, noHost: 0, unreadable: 0 }),
+          hosts: linkHosts.all().map(({ host }) => host),
+        };
         if (sources.experiments) {
           operation = stage("reading experiment memberships");
           const hosts = sources.experimentHosts;
-          const lastHosts = experimentSourceHosts.get();
-          // After a generation whose writer kept its keys, from a source of the same hosts, the
-          // read takes only the members the change read named, the held ones and those that wait
-          // to be added; every other member keeps its row while it overlaps the window. With more
-          // of those than `experimentKeyedSessions`, a read of every member costs less.
+          const definition = sources.experimentDefinition;
+          // After a generation whose writer kept its keys and its waiting sessions' rows, from a
+          // source of the same definition, the read takes only the members the change read named
+          // and the held ones; every other member, and every session that waits to be added,
+          // keeps its row while it overlaps the window. With more of those than
+          // `experimentKeyedSessions`, a read of every member costs less.
           const keyedSource =
             delta !== null &&
-            experimentKeysReady.get()?.ready === 1 &&
-            lastHosts?.modern === (hosts?.modern ?? null) &&
-            lastHosts?.legacy === (hosts?.legacy ?? null);
+            definition !== undefined &&
+            experimentKeysReady.get(definition)?.ready === 1;
           const rereads = keyedSource ? rereadExperiments.all() : [];
           const keyed = keyedSource && rereads.length <= experimentKeyedSessions;
           const experimentCut = keyed ? { ...cut, sessions: rereads } : cut;
@@ -1247,16 +1415,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         // A refresh reads each new member's whole window, so one that reads only what changed adds
         // at most `newMemberLimit` sessions that were no members of the last generation, the
-        // newest work first. The others are no members of this generation: nothing of them is
-        // read or kept, and a later refresh adds them. They are new, not held: a held session
-        // was a member of the last generation.
+        // newest work first. The others are no members of this generation: their membership rows
+        // wait in `waiting_${table}` and nothing else of them is read, and a later refresh adds
+        // them. They are new, not held: a held session was a member of the last generation.
         db.run("DELETE FROM stage_waiting_members");
+        for (const table of waitingTables) db.run(`DELETE FROM stage_waiting_${table}`);
         if (delta) {
           waitNewMembers.run(observedAt, Math.max(0, newMemberLimit));
           const waiting = waitingCount.get()?.n ?? 0;
           if (waiting > 0) {
-            for (const table of ["memberships", "membership_claims", "experiment_memberships"])
+            for (const table of waitingTables) {
+              const columns = tableColumns[table];
+              db.run(`INSERT INTO stage_waiting_${table} (${columns}) SELECT ${columns}
+                FROM stage_${table} WHERE (host, session_id) IN (${waitingKeys})`);
               db.run(`DELETE FROM stage_${table} WHERE (host, session_id) IN (${waitingKeys})`);
+            }
             coverage.run(
               sessionsBeingAddedSource,
               null,
@@ -1535,7 +1708,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         };
         const readCoverage = async () => {
           operation = stage("reading coverage");
-          for (const row of await sources.coverage(cut, signal)) {
+          for (const row of await sources.coverage(cut, signal, links)) {
             const completeThrough =
               row.completeThrough ?? (row.state === "complete" ? row.through : null);
             coverage.run(row.source, row.host, row.through, row.state, row.detail, completeThrough);
@@ -2118,7 +2291,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             delta !== null,
             apply,
             surfaces,
-            surfaceBudgetMs
+            surfaceBudgetMs,
+            experimentDefinitionOf(sources)
           );
         } finally {
           publishMs = performance.now() - started;

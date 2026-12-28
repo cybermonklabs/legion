@@ -1,0 +1,29 @@
+[
+  {
+    "fingerprint": "46611801191e2651e0a85defbd0cf5ed6a51497539fb12ae71d95f81c5eeca5f",
+    "params": [
+      ["from", "1900000020000"],
+      [
+        "hosts",
+        "['linux-experiments','linux-experiments','linux-experiments','legion-a','legion-b','fixture-legacy','fixture-plain']"
+      ],
+      ["legacyHost", "fixture-legacy"],
+      ["legacyRoot", "/fixture/legacy-trials"],
+      ["observedAt", "1900000220000"],
+      ["sessions", "['m-named','m-moved','m-pending','w-named','dup','l-named','plain']"],
+      ["to", "1900000120000"]
+    ],
+    "ndjson": "{\"experimentId\":\"exp-a\",\"host\":\"linux-experiments\",\"sessionId\":\"m-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\"}\n{\"experimentId\":\"exp-c\",\"host\":\"linux-experiments\",\"sessionId\":\"m-moved\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\"}\n{\"experimentId\":\"exp-a\",\"host\":\"linux-experiments\",\"sessionId\":\"m-pending\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\"}\n{\"experimentId\":\"Trial-1\",\"host\":\"fixture-legacy\",\"sessionId\":\"l-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"trial_folder\"}\n{\"experimentId\":\"linux-exp-three\",\"host\":\"legion-b\",\"sessionId\":\"dup\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\"}\n{\"experimentId\":\"linux-exp-one\",\"host\":\"legion-a\",\"sessionId\":\"w-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\"}\n"
+  },
+  {
+    "fingerprint": "80344e9f0fd6d00f3655181f30decdcef667ad1decd6ba72db27d67caec90f0b",
+    "params": [
+      ["from", "1900000020000"],
+      ["legacyHost", "fixture-legacy"],
+      ["legacyRoot", "/fixture/legacy-trials"],
+      ["observedAt", "1900000220000"],
+      ["to", "1900000120000"]
+    ],
+    "ndjson": "{\"experimentId\":\"exp-a\",\"host\":\"linux-experiments\",\"sessionId\":\"m-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\"}\n{\"experimentId\":\"exp-c\",\"host\":\"linux-experiments\",\"sessionId\":\"m-moved\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\"}\n{\"experimentId\":\"exp-e\",\"host\":\"linux-experiments\",\"sessionId\":\"dup\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\"}\n{\"experimentId\":\"exp-b\",\"host\":\"linux-experiments\",\"sessionId\":\"m-unnamed\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\"}\n{\"experimentId\":\"exp-a\",\"host\":\"linux-experiments\",\"sessionId\":\"m-pending\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\"}\n{\"experimentId\":\"Trial-1\",\"host\":\"fixture-legacy\",\"sessionId\":\"l-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"trial_folder\"}\n{\"experimentId\":\"Trial-2\",\"host\":\"fixture-legacy\",\"sessionId\":\"l-unnamed\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"trial_folder\"}\n{\"experimentId\":\"linux-exp-three\",\"host\":\"legion-b\",\"sessionId\":\"dup\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\"}\n{\"experimentId\":\"linux-exp-one\",\"host\":\"legion-a\",\"sessionId\":\"w-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\"}\n{\"experimentId\":\"linux-exp-two\",\"host\":\"legion-a\",\"sessionId\":\"w-unnamed\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\"}\n"
+  }
+]

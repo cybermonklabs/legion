@@ -28,6 +28,7 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
+import type { MembershipRecord, ReadCut, RejectedLink, SessionKey, Sources } from "./types";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
 const json = (value: unknown) => quote(JSON.stringify(value));
@@ -55,6 +56,7 @@ const tables: Record<string, string> = {
     ('DEMO-6','fixture-late','late-batch',${time(-100)},${time(-50)},'title','','worker',0,1))`,
   "transcripts.sessions": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), path Nullable(String), role Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
     ('${h}','${s}',1,'Legion worker · DEMO-1','/legion/workspaces/example/job/demo-1',NULL,NULL,${time(6)},${time(990)}),
+    ('${h}','stale-link',0,NULL,'/legion/workspaces/example/job/demo-6',NULL,NULL,${time(-100)},${time(2000)}),
     ('${h}','stale-link',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
     ('fixture-late','late-batch',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
     ('${other}','${s}',1,NULL,'/legion/workspaces/example/job/demo-2',NULL,NULL,${time(1002)},${time(1997)}),
@@ -179,6 +181,14 @@ export function fixtureQuery(
   const resetFixture =
     [queries.recoverableWork, queries.recoverableWorkProofs, queries.intervalSizes].includes(sql) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
+  // The change control's reads start at most two hours before its last cut, which no other read
+  // of the fixture's time comes near.
+  const changeFixture = params.some(
+    ([name, value]) =>
+      name === "previous" &&
+      Number(value) <= changeCut.previous &&
+      Number(value) >= changeCut.previous - 7_200_000
+  );
   const skillFixture =
     sql === skillCallsQuery || sql === skillPriorCallsQuery || sql === skillHistoryCallsQuery;
   if (skillFixture) {
@@ -190,6 +200,7 @@ export function fixtureQuery(
   const relations: Record<string, string> = {
     ...tables,
     ...(resetFixture ? recoveryResetRelations : {}),
+    ...(changeFixture ? changeRelations : {}),
     ...replaced,
   };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
@@ -301,7 +312,7 @@ export function fixtureQuery(
       const array =
         key === "revisions"
           ? /^\[(?:'\d*'(?:,'\d*')*)?\]$/
-          : /^\[(?:'[a-zA-Z0-9_-]+'(?:,'[a-zA-Z0-9_-]+')*)?\]$/;
+          : /^\[(?:'[a-zA-Z0-9_-]*'(?:,'[a-zA-Z0-9_-]*')*)?\]$/;
       assert(array.test(value), "Unexpected synthetic fixture array");
     } else {
       assert(
@@ -502,6 +513,194 @@ export async function verifyRecoveryResets(
     sizes,
     recoverySessions.map((id) => [id, 1])
   );
+}
+
+/**
+ * Sources whose store answers each request with `read`, through the writer's own reader over a
+ * loopback HTTP server, so the parameters the reader binds are the ones a real store receives.
+ */
+async function withLoopbackSources<T>(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>,
+  use: (sources: Sources) => Promise<T>
+): Promise<T> {
+  let failure: unknown;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      try {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        form.delete("query");
+        const params = Array.from(form, ([key, value]): [string, string] => [
+          key.slice("param_".length),
+          String(value),
+        ]);
+        return new Response(await read(sql, params));
+      } catch (error) {
+        failure ??= error;
+        return new Response(null, { status: 422 });
+      }
+    },
+  });
+  try {
+    return await use(createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href }));
+  } catch (error) {
+    throw failure ?? error;
+  } finally {
+    await store.stop(true);
+  }
+}
+
+// The session-change read of a refresh 15 minutes after the last, whose window ended at `previous`.
+// A row 5 minutes before that end is one the replica this login reads can show only after the last
+// refresh (the store's owner measured up to 392 s); a row 50 minutes before it is old history.
+const changePrevious = at + 100_000_000;
+export const changeCut = {
+  from: at,
+  to: changePrevious + 900_000,
+  observedAt: changePrevious + 900_000,
+  previous: changePrevious,
+  previousTo: changePrevious,
+};
+const changeHost = "fixture-change";
+const oldHistory = changePrevious - 3_000_000 - at;
+const lateVisible = changePrevious - 300_000 - at;
+const sincePrevious = changePrevious + 60_000 - at;
+const afterCut = changeCut.observedAt + 60_000 - at;
+const version = (offset: number) => String((at + offset) * 1000);
+const changeRelations = {
+  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
+    ('${changeHost}',1,${time(oldHistory)},1), ('${changeHost}',2,${time(lateVisible)},2),
+    ('${changeHost}',3,${time(sincePrevious)},3), ('${changeHost}',4,${time(afterCut)},4),
+    ('${changeHost}',6,${time(lateVisible)},6))`,
+  "events.session_batches": `values('host String, batch Int32, session_id String',
+    ('${changeHost}',1,'unchanged'), ('${changeHost}',2,'late-visible-load'),
+    ('${changeHost}',3,'loaded-since'), ('${changeHost}',4,'committed-after-cut'),
+    ('${changeHost}',5,'loading'))`,
+  "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
+    ('${changeHost}',5,${time(sincePrevious)}))`,
+  "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
+    ('${changeHost}',6,'reset-in-late-batch',NULL), ('${changeHost}',3,'usage-only','usage'))`,
+  "events.session_invalidations": `values('host String, session_id String, at DateTime64(3), _block_number UInt64',
+    ('${changeHost}','old-invalidation',${time(oldHistory)},1),
+    ('${changeHost}','late-visible-invalidation',${time(lateVisible)},2),
+    ('${changeHost}','invalidated-after-cut',${time(afterCut)},3))`,
+  "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64',
+    ('DEMO-1','${changeHost}','old-link',${time(0)},${time(changePrevious + 600_000 - at)},'title','','',0,${version(oldHistory)}),
+    ('DEMO-1','${changeHost}','late-visible-link',${time(0)},${time(1000)},'title','','',0,${version(lateVisible)}),
+    ('DEMO-1','${changeHost}','moved-out-of-window',${time(-200_000)},${time(-100_000)},'title','','',0,${version(sincePrevious)}),
+    ('DEMO-1','${changeHost}','deleted-link',${time(0)},${time(1000)},'title','','',0,${version(oldHistory)}),
+    ('DEMO-1','${changeHost}','deleted-link',${time(0)},${time(1000)},'title','','',1,${version(sincePrevious)}),
+    ('DEMO-007','${changeHost}','invalid-key-link',${time(0)},${time(1000)},'title','','',0,${version(sincePrevious)}),
+    ('DEMO-1','','hostless-link',${time(0)},${time(1000)},'claim','','',0,${version(sincePrevious)}),
+    ('DEMO-1','${changeHost}','linked-after-cut',${time(0)},${time(1000)},'title','','',0,${version(afterCut)}))`,
+};
+
+/**
+ * The session-change read names every session whose rows a store write since the last refresh can
+ * have moved: rows the replica showed late, and rows the store wrote after this refresh's cut but
+ * before its reads, which the reads of the cut still see (a classifier answer is uncertified by a
+ * batch or an invalidation after the cut). It names every link written since, in any state, so
+ * the writer can read a changed session's links again; and it names no session for old history,
+ * however far that history's link reaches into the window.
+ */
+export async function verifyChangeSelection(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const named = await withLoopbackSources(read, async (sources) => {
+    assert(sources.changedSessions);
+    return Array.fromAsync(
+      sources.changedSessions(changeCut, AbortSignal.timeout(60_000)),
+      ({ host, sessionId }) => [host, sessionId]
+    );
+  });
+  assert.deepEqual(named, [
+    ["", "hostless-link"],
+    ...[
+      "committed-after-cut",
+      "deleted-link",
+      "invalid-key-link",
+      "invalidated-after-cut",
+      "late-visible-invalidation",
+      "late-visible-link",
+      "late-visible-load",
+      "linked-after-cut",
+      "loaded-since",
+      "loading",
+      "moved-out-of-window",
+      "reset-in-late-batch",
+    ].map((session) => [changeHost, session]),
+  ]);
+}
+
+/**
+ * A membership read of named sessions answers, for those sessions, what a read of every link
+ * answers: the same rows and the same rejected links. It also gives each row its session's
+ * transcript end, from batches loaded before the observation only. The fixture holds a link in the
+ * window by its transcript only, whose older batch has another title and folder, a deleted link, a
+ * link whose newest row moved its span, a link whose transcript load is after the cut, a link with
+ * no host and one with an invalid issue key.
+ */
+export async function verifyNamedMembers(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  await withLoopbackSources(read, async (sources) => {
+    const answer = async (cut: ReadCut) => {
+      const rejected: RejectedLink[] = [];
+      const rows = await Array.fromAsync(
+        sources.memberships(cut, AbortSignal.timeout(60_000), (link) => rejected.push(link))
+      );
+      return { rows, rejected };
+    };
+    const cut = { ...sqlCut, previous: null };
+    const whole = await answer(cut);
+    const linked = [
+      ...(tables["events.issue_sessions"] ?? "").matchAll(/\('[^']*','([^']*)','([^']*)'/g),
+    ]
+      .map(([, host = "", sessionId = ""]) => ({ host, sessionId }))
+      .concat([{ host: h, sessionId: "not-linked" }]);
+    // The fixture is one that a read with a missed rule answers differently.
+    const names = (rows: readonly SessionKey[]) => rows.map((row) => row.sessionId);
+    assert(names(whole.rows).includes("stale-link"));
+    assert(!names(whole.rows).includes("deleted"));
+    assert(!names(whole.rows).includes("late-batch"));
+    assert.deepEqual(
+      whole.rows.find((row) => row.sessionId === s && row.host === h)?.startedAt,
+      at + 8
+    );
+    assert.deepEqual(names(whole.rejected), ["malformed-link", hostlessSession]);
+    const withoutEnds = ({
+      rows,
+      rejected,
+    }: {
+      rows: MembershipRecord[];
+      rejected: RejectedLink[];
+    }) => ({
+      rows: rows.map(({ transcriptTo: _, ...row }) => row),
+      rejected: rejected.map(({ transcriptTo: _, ...link }) => link),
+    });
+    const named = await answer({ ...cut, sessions: linked });
+    assert.deepEqual(withoutEnds(named), whole);
+    // `${other}`'s transcript loaded at the observation, which is not before it.
+    assert.deepEqual(
+      named.rows
+        .filter((row) => [s, "stale-link", "membership-only"].includes(row.sessionId))
+        .map((row) => [row.host, row.sessionId, row.transcriptTo]),
+      [
+        [h, s, at + 990],
+        [other, s, null],
+        [h, "stale-link", at + 3000],
+        [h, "membership-only", null],
+      ]
+    );
+    const some = new Set(["stale-link", "deleted", "late-batch", s, hostlessSession]);
+    const chosen = (rows: readonly SessionKey[]) => rows.filter((row) => some.has(row.sessionId));
+    assert.deepEqual(withoutEnds(await answer({ ...cut, sessions: chosen(linked) })), {
+      rows: chosen(whole.rows),
+      rejected: chosen(whole.rejected),
+    });
+  });
 }
 
 // The store's door sometimes refuses a request (503) or holds it past the timeout; the reads are of
@@ -906,6 +1105,8 @@ if (import.meta.main) {
   );
   await verifyRecoveryResets(recording.read);
   await verifyIssueChanges(recording.read);
+  await verifyChangeSelection(recording.read);
+  await verifyNamedMembers(recording.read);
   const rows = recording.recordings();
   console.log(
     `${rows.length} exact source requests: ClickHouse → reader → writer → Timeline and its summary`

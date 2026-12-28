@@ -123,7 +123,7 @@ const lines = (model: Model, source: string) =>
 
 test("a refresh adds at most its limit of new members, the newest work first, and says how many wait", async () => {
   const model = openModel(":memory:");
-  const state = { issue: new Map<string, Link>() };
+  const state = { issue: new Map<string, Link>(), changed: new Set<string>() };
   const { sources, asked } = store(state);
   try {
     await model.refresh(sources, c0, signal());
@@ -135,6 +135,8 @@ test("a refresh adds at most its limit of new members, the newest work first, an
       ["s4", { startedAt: 10, endedAt: 60 }],
       ["s5", { startedAt: 30, endedAt: 80 }],
     ]);
+    // The store wrote their links since the last refresh.
+    state.changed = new Set(state.issue.keys());
     asked.length = 0;
     await model.refresh(sources, c1, signal(), [], { newMemberLimit: 2 });
     // An open link works now; then the latest end; then the latest start.
@@ -152,6 +154,7 @@ test("a refresh adds at most its limit of new members, the newest work first, an
     expect(sessions(model, "session_work_coverage")).toEqual(["old", "s3", "s5"]);
 
     asked.length = 0;
+    state.changed = new Set();
     await model.refresh(sources, c2, signal(), [], { newMemberLimit: 2 });
     expect(sessions(model, "memberships")).toEqual(["old", "s2", "s3", "s4", "s5"]);
     expect(asked).toEqual([["s2", "s4"]]);
@@ -213,7 +216,11 @@ test("new experiment members count against the same limit", async () => {
 
 test("a waiting new member is not held, and a held member is not new", async () => {
   const model = openModel(":memory:");
-  const state = { issue: new Map<string, Link>(), loading: new Set<string>() };
+  const state = {
+    issue: new Map<string, Link>(),
+    loading: new Set<string>(),
+    changed: new Set<string>(),
+  };
   const { sources, visibleAsked } = store(state);
   try {
     await model.refresh(sources, c0, signal());
@@ -224,6 +231,8 @@ test("a waiting new member is not held, and a held member is not new", async () 
       ["s2", { startedAt: 10, endedAt: 50 }],
       ["s3", { startedAt: 10, endedAt: 60 }],
     ]);
+    // The store wrote their links since the last refresh.
+    state.changed = new Set(state.issue.keys());
     await model.refresh(sources, c1, signal(), [], { newMemberLimit: 1 });
     expect(visibleAsked).toEqual([["old"]]);
     expect(sessions(model, "held_sessions")).toEqual(["old"]);

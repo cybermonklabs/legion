@@ -1,19 +1,26 @@
 import { z } from "zod";
 import { issueKeySchema, projectKeySchema } from "../../shared/contract";
-import { parseLegacyExperimentConfig, readExperimentMemberships } from "./experiments";
+import {
+  experimentSourceDefinition,
+  parseLegacyExperimentConfig,
+  readExperimentMemberships,
+} from "./experiments";
 import { queries } from "./queries";
 import {
   createReader,
   defaultExecutionSeconds,
   isRecoveryReadFailure,
   type Params,
+  partsWithinFieldLimit,
   StoreResponseError,
+  storeVisibilityMarginMs,
   UnreadIssuesError,
   UnreadSessionsError,
   wait,
 } from "./store";
 import type {
   CoverageRecord,
+  LinkCoverage,
   ReadCut,
   RecoverableWorkCut,
   RecoveryReadOperation,
@@ -58,6 +65,7 @@ const membership = session
     claimPeriods: z.array(z.tuple([integer, nullableInteger])).optional(),
     claimFrom: integer,
     claimTo: nullableInteger,
+    transcriptTo: nullableInteger.optional(),
   })
   .transform(({ claimPeriods, claimFrom, claimTo, ...row }) => ({
     ...row,
@@ -163,15 +171,25 @@ function parameters(cut: ReadCut): CutParameters {
 type SessionBatch = CutParameters & { hosts: string[]; sessions: string[] };
 
 /**
- * The previous refresh's observation and window end, when a read takes only what the store wrote
- * since (both set), or zeros, which make the same read take everything.
+ * Where an incremental read whose lower bound is a store stamp starts: `storeVisibilityMarginMs`
+ * before the previous cut, so a row the replica showed only after that cut is read now. A read
+ * that starts at 0 takes everything.
+ */
+function visibleSince(previous: number) {
+  return Math.max(0, previous - storeVisibilityMarginMs);
+}
+
+/**
+ * The previous refresh's observation, less the visibility margin, and its window end, when a read
+ * takes only what the store wrote since (both set), or zeros, which make the same read take
+ * everything.
  */
 function since(cut: ReadCut, observedAt: number) {
   const { previous, previousTo } = cut;
   if (previous === null || previousTo === undefined) return { previous: 0, previousTo: 0 };
   if (!Number.isSafeInteger(previous) || !Number.isSafeInteger(previousTo) || previous > observedAt)
     throw new RangeError("Use valid source checkpoints in observation order.");
-  return { previous, previousTo };
+  return { previous: visibleSince(previous), previousTo };
 }
 
 const recoveryPacketKeys = 16;
@@ -358,11 +376,11 @@ export function createSources(
   const decodeInterval = decoder("interval", interval);
   const decodeRecoverable = decoder("recoverable interval", recoverableInterval);
   const decodeIntervalSize = decoder("interval size", intervalSize);
-  // The membership rows of the last read that the schema refused, and the links it rejected (an
-  // invalid issue key, no host) with the hosts of every link, for the coverage. A refresh reads the
-  // memberships before the coverage, so the coverage names this read's counts and hosts.
-  let droppedMemberships = 0;
-  let rejectedLinks = { invalidKey: 0, noHost: 0, hosts: new Set<string>() };
+  // The account of the window's links that the last membership read gave, when it read them all:
+  // the links it rejected (an invalid issue key, no host, a row the schema refuses) by cause, with
+  // the hosts of every link. A refresh reads the memberships before the coverage, so a coverage
+  // the writer gives no account names this read's.
+  let lastLinks: LinkCoverage | undefined = { invalidKey: 0, noHost: 0, unreadable: 0, hosts: [] };
 
   async function* batches(cut: ReadCut, signal: AbortSignal, keyLimit = 2048) {
     const params = parameters(cut);
@@ -529,6 +547,7 @@ export function createSources(
 
   return {
     experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
+    experimentDefinition: experimentSourceDefinition(legacy),
     issues(cut, signal) {
       const params = parameters(cut);
       return read(
@@ -547,7 +566,11 @@ export function createSources(
         signal
       );
     },
-    async *memberships(cut, signal) {
+    async *memberships(cut, signal, onRejected) {
+      const named = cut.sessions !== undefined;
+      // The coverage takes this read's account of the window's links only if it read them all.
+      lastLinks = undefined;
+      if (cut.sessions?.length === 0) return;
       // A later store version adds `claim_periods`; read it once it is there.
       let found = 0;
       for await (const { n } of read(
@@ -563,11 +586,9 @@ export function createSources(
       // and the generation keeps its last whole state.
       let dropped = 0;
       let firstField = "";
-      droppedMemberships = 0;
-      rejectedLinks = { invalidKey: 0, noHost: 0, hosts: new Set() };
+      const links = { invalidKey: 0, noHost: 0, unreadable: 0, hosts: new Set<string>() };
       const decode = skippable(membership, (field) => {
         dropped += 1;
-        droppedMemberships = dropped;
         if (dropped === 1) firstField = field;
         if (dropped > droppedMembershipLimit) {
           // The case that matters most keeps the same signal as the small one.
@@ -577,27 +598,58 @@ export function createSources(
           throw new Error("The activity store returned an invalid membership row.");
         }
       });
-      // A link with an invalid issue key or no host is no membership: count it, and keep its host.
+      // A link with an invalid issue key or no host is no membership, and nor is a row the schema
+      // refuses: count each, keep its host, and tell the writer.
       const linkOf = (raw: unknown) => {
-        const { host: linkHost, issueKey } = (raw ?? {}) as { host?: unknown; issueKey?: unknown };
-        const invalidKey = !issueKeySchema.safeParse(issueKey).success;
-        const noHost = linkHost === "";
-        if (typeof linkHost === "string" && !noHost) rejectedLinks.hosts.add(linkHost);
-        if (invalidKey) rejectedLinks.invalidKey += 1;
-        if (noHost) rejectedLinks.noHost += 1;
-        return invalidKey || noHost ? undefined : decode(raw);
+        const fields = (raw ?? {}) as Record<string, unknown>;
+        const invalidKey = !issueKeySchema.safeParse(fields.issueKey).success;
+        const noHost = fields.host === "";
+        const row = invalidKey || noHost ? undefined : decode(raw);
+        const unreadable = !invalidKey && !noHost && row === undefined;
+        if (typeof fields.host === "string" && !noHost) links.hosts.add(fields.host);
+        if (invalidKey) links.invalidKey += 1;
+        if (noHost) links.noHost += 1;
+        if (unreadable) links.unreadable += 1;
+        if (row === undefined) {
+          const time = (value: unknown) => nullableInteger.safeParse(value ?? null).data ?? null;
+          onRejected?.({
+            issueKey: String(fields.issueKey ?? ""),
+            host: String(fields.host ?? ""),
+            sessionId: String(fields.sessionId ?? ""),
+            invalidKey,
+            noHost,
+            unreadable,
+            startedAt: time(fields.startedAt),
+            endedAt: time(fields.endedAt),
+            ...(named ? { transcriptTo: time(fields.transcriptTo) } : {}),
+          });
+        }
+        return row;
       };
-      for await (const row of read(
-        found > 0 ? queries.membersWithClaimPeriods : queries.members,
-        parameters(cut),
-        linkOf,
-        signal
-      ))
-        if (row !== undefined) yield row;
+      const params = parameters(cut);
+      // The store takes a list of the named sessions in one form field, so a long list is read in
+      // parts that each fit it.
+      const reads: [string, Params][] = cut.sessions
+        ? Array.from(
+            partsWithinFieldLimit(cut.sessions, ({ host, sessionId }) => [host, sessionId]),
+            (part) => [
+              found > 0 ? queries.namedMembersWithClaimPeriods : queries.namedMembers,
+              {
+                ...params,
+                hosts: part.map((row) => row.host),
+                sessions: part.map((row) => row.sessionId),
+              },
+            ]
+          )
+        : [[found > 0 ? queries.membersWithClaimPeriods : queries.members, params]];
+      for (const [sql, partParams] of reads)
+        for await (const row of read(sql, partParams, linkOf, signal))
+          if (row !== undefined) yield row;
       if (dropped > 0)
         console.error(
           `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
         );
+      if (!named) lastLinks = { ...links, hosts: [...links.hosts] };
     },
     experiments(cut, signal) {
       return readExperimentMemberships(read, cut, legacy, signal);
@@ -678,18 +730,14 @@ export function createSources(
       const params = parameters(cut);
       if (cut.previous === null)
         return read(queries.sessionKeys, params, decoder("session key", session), signal);
-      const previousTo = cut.previousTo ?? cut.to;
-      if (
-        !Number.isSafeInteger(cut.previous) ||
-        cut.previous > params.observedAt ||
-        !Number.isSafeInteger(previousTo)
-      ) {
+      if (!Number.isSafeInteger(cut.previous) || cut.previous > params.observedAt)
         throw new RangeError("Use valid source checkpoints in observation order.");
-      }
+      // A link written since can have no host; the writer reads its session's links again, and
+      // such a session is never a member.
       return read(
         queries.changes,
-        { ...params, previous: cut.previous, previousTo },
-        decoder("changed session", session),
+        { previous: visibleSince(cut.previous) },
+        decoder("changed session", session.extend({ host: text })),
         signal
       );
     },
@@ -706,12 +754,12 @@ export function createSources(
         yield* read(
           queries.workReplacements,
           {
-            previous,
+            previous: visibleSince(previous),
             observedAt: params.observedAt,
             hosts: batch.map(({ host }) => host),
             sessions: batch.map(({ sessionId }) => sessionId),
             completeThrough: batch.map(({ completeThrough }) => completeThrough),
-            since: batch.map(({ since }) => since ?? previous),
+            since: batch.map(({ since }) => visibleSince(since ?? previous)),
           },
           decode,
           signal
@@ -806,7 +854,7 @@ export function createSources(
         throw new RangeError("Use valid source checkpoints in observation order.");
       for await (const { n } of read(
         queries.epochChanges,
-        { previous },
+        { previous: visibleSince(previous) },
         decoder("epoch count", columnCount),
         signal
       ))
@@ -876,12 +924,17 @@ export function createSources(
       for await (const params of batches(cut, signal))
         yield* read(queries.visibleSessions, params, decode, signal);
     },
-    async coverage(cut, signal) {
+    async coverage(cut, signal, given) {
+      const links = given ?? lastLinks;
+      if (links === undefined)
+        throw new RangeError(
+          "Give the coverage the window's links after a read of named sessions."
+        );
       const result: CoverageRecord[] = [];
       const params = parameters(cut);
       for await (const row of read(
         queries.coverage,
-        { ...params, linkHosts: [...rejectedLinks.hosts].sort() },
+        { ...params, linkHosts: [...links.hosts].sort() },
         decoder("coverage", hostCoverage),
         signal
       )) {
@@ -962,7 +1015,7 @@ export function createSources(
         host: null,
         through: null,
         state: "unknown",
-        detail: `Rejected membership rows with invalid issue keys: ${rejectedLinks.invalidKey}. Rejected membership rows without a transcript host: ${rejectedLinks.noHost}. Membership rows this version could not read: ${droppedMemberships}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
+        detail: `Rejected membership rows with invalid issue keys: ${links.invalidKey}. Rejected membership rows without a transcript host: ${links.noHost}. Membership rows this version could not read: ${links.unreadable}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
       });
       return result;
     },

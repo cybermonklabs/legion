@@ -127,6 +127,14 @@ function intervalRevisions(selected: string, scanned = "") {
     ORDER BY host, sessionId`;
 }
 
+/**
+ * The most sessions the writer reads issue links of by name. Each part of that read, as many
+ * sessions as fit the store's form field, reads the key columns of every link and the transcript
+ * rows of every block that holds a named session, whatever the part's size; past this number the
+ * writer reads every link instead.
+ */
+export const memberKeyedSessions = 6_000;
+
 // A root claim row keeps its session's transcript span in `started_at` and
 // `ended_at`, and each claim of the issue in `claim_periods`. The column arrives with that
 // migration, so the reader asks for it only when `claimPeriodsColumn` finds it.
@@ -139,29 +147,66 @@ function intervalRevisions(selected: string, scanned = "") {
 // writer adds that word from the claims it keeps (`claims`), testing them against `claimFrom` and
 // `claimTo`, the span in whole milliseconds rounded up, which a claim's millisecond time is in
 // exactly when it is in the span. The read returns every live link of the window, also one with an
-// invalid issue key or no host, which the reader counts for the issue-link coverage and drops, so
-// the coverage read reads no link of its own.
-function members(claimPeriods: boolean) {
-  return `WITH members AS (
-    SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role${claimPeriods ? ", claim_periods" : ""}
+// invalid issue key or no host, which the reader reports to the writer and drops; the writer keeps
+// those for the issue-link coverage, so the coverage read reads no link of its own.
+// With `named`, the read takes the links of the sessions `pairs` names only, by the same rules,
+// and each session's transcript end (`transcriptTo`), so the writer can tell whether a link it
+// keeps is still in a later window without reading it again. The store keeps links by issue, so a
+// filter on the session reads every link's key columns; the read finds the named links' keys that
+// way, then reads their rows by key, each link's newest row by version, which is the row FINAL
+// keeps. The session's title and folder and its transcript end come from one read of its
+// transcript rows: the newest batch's title and folder (the row the store's latest view keeps),
+// and the latest end of the rows from batches loaded before the observation that started before
+// the window's end, which is after the window's start exactly when such a row overlaps it.
+function members(claimPeriods: boolean, named = false) {
+  const periods = claimPeriods ? ", claim_periods" : "";
+  const sources = named
+    ? `WITH links AS (
+    SELECT issue_key, host, session_id,
+      argMax(tuple(started_at, ended_at, found_by, worker_role, role, is_deleted${periods}), version) AS row
+    FROM events.issue_sessions
+    WHERE (issue_key, host, session_id) IN (
+      SELECT issue_key, host, session_id FROM events.issue_sessions WHERE (host, session_id) IN ${pairs}
+    ) AND ${issueFilter}
+    GROUP BY issue_key, host, session_id
+  ), spans AS (
+    SELECT host, session_id, argMax(tuple(title, cwd), batch) AS meta,
+      maxIf(ended_at, started_at < ${upper} AND (host, batch) IN (
+        SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed}
+      )) AS transcript_to
+    FROM transcripts.sessions WHERE (host, session_id) IN ${pairs}
+    GROUP BY host, session_id
+  ), members AS (
+    SELECT l.issue_key AS issue_key, l.host AS host, l.session_id AS session_id,
+      l.row.1 AS started_at, l.row.2 AS ended_at, l.row.3 AS found_by, l.row.4 AS worker_role,
+      l.row.5 AS role${claimPeriods ? ", l.row.7 AS claim_periods" : ""},
+      t.meta.1 AS title, t.meta.2 AS cwd, t.transcript_to AS transcript_to
+    FROM links AS l LEFT JOIN spans AS t ON (l.host, l.session_id) = (t.host, t.session_id)
+    WHERE l.row.6 = 0 AND ((l.row.1 < ${upper} AND (l.row.2 IS NULL OR l.row.2 > ${lower}))
+      OR t.transcript_to > ${lower})
+  )`
+    : `WITH members AS (
+    SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role${periods}
     ${liveMembers}
   ), metadata AS (
     SELECT host, session_id, title, cwd
     FROM transcripts.sessions_latest
     WHERE (host, session_id) IN (SELECT host, session_id FROM members)
-  )
+  )`;
+  const s = named ? "m" : "s";
+  return `${sources}
   SELECT m.issue_key AS issueKey, toString(m.host) AS host, m.session_id AS sessionId,
-    nullIf(s.title, '') AS title,
+    nullIf(${s}.title, '') AS title,
     coalesce(nullIf(toString(m.worker_role), ''), nullIf(m.role, '')) AS role,
     toUnixTimestamp64Milli(m.started_at) AS startedAt, toUnixTimestamp64Milli(m.ended_at) AS endedAt,
     intDiv(toUnixTimestamp64Nano(m.started_at) + 999999, 1000000) AS claimFrom,
     if(isNull(m.ended_at), NULL,
       intDiv(toUnixTimestamp64Nano(assumeNotNull(m.ended_at)) + 999999, 1000000)) AS claimTo,
     arrayFilter(x -> x != '', [
-      if(m.found_by = 'title' OR extract(ifNull(s.title, ''), '^Legion [a-z][a-z0-9-]* · ([A-Z][A-Z0-9]*-[0-9]+)$') = m.issue_key, 'title', ''),
-      if(m.found_by = 'cwd' OR upper(extract(ifNull(s.cwd, ''),
+      if(m.found_by = 'title' OR extract(ifNull(${s}.title, ''), '^Legion [a-z][a-z0-9-]* · ([A-Z][A-Z0-9]*-[0-9]+)$') = m.issue_key, 'title', ''),
+      if(m.found_by = 'cwd' OR upper(extract(ifNull(${s}.cwd, ''),
         '^/legion/workspaces/[^/]+/[^/]+/([a-z][a-z0-9]*-[0-9]+)(?:/|$)')) = m.issue_key
-        OR upper(extract(ifNull(s.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
+        OR upper(extract(ifNull(${s}.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
       if(m.found_by = 'parent', 'parent', ''),
       if(m.found_by = 'claim'${claimPeriods ? " OR length(m.claim_periods) > 0" : ""}, 'claim', ''),
       if(m.found_by NOT IN ('title', 'cwd', 'parent', 'claim')${claimPeriods ? " AND length(m.claim_periods) = 0" : ""}, 'other', '')
@@ -172,9 +217,8 @@ function members(claimPeriods: boolean) {
       if(isNull(tupleElement(p, 'released_at')), NULL,
         toUnixTimestamp64Milli(assumeNotNull(tupleElement(p, 'released_at'))))), m.claim_periods) AS claimPeriods`
         : ""
-    }
-  FROM members AS m
-  LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)
+    }${named ? ",\n    toUnixTimestamp64Milli(m.transcript_to) AS transcriptTo" : ""}
+  FROM members AS m${named ? "" : "\n  LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)"}
   ORDER BY issueKey, host, sessionId`;
 }
 
@@ -366,6 +410,8 @@ export const queries = {
 
   members: members(false),
   membersWithClaimPeriods: members(true),
+  namedMembers: members(false, true),
+  namedMembersWithClaimPeriods: members(true, true),
   // Every claim of an issue by a session, or with `previous` and `previousTo` those the store wrote
   // since the previous observation or that were issued since its window's end. Reading a claim's
   // session reads the event's payload, which the view reads for every event, so only a write-time
@@ -384,11 +430,15 @@ export const queries = {
 
   sessionKeys: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId ${memberRows} ORDER BY host, sessionId`,
 
-  // The sessions a store write may have moved since `previous`: a batch loaded, a reset or an
-  // invalidation since, a link written since, a link in the window's new tail, and a session whose
-  // newest batch is loading, because the store hides its row until that batch loads.
+  // The sessions a store write since `previous` may have moved: a batch loaded, a non-usage reset
+  // in such a batch, an invalidation, a link written in any state (deleted, out of the window, with
+  // an invalid key or no host), and a session whose newest batch is loading, because the store hides
+  // its row until that batch loads. A read of the cut still sees what the store wrote after the cut
+  // (a later batch or invalidation uncertifies a classifier answer; the link read takes each link's
+  // newest row), so no bound stops at the cut. Each changed link's newest row is one written since,
+  // so its versions are read without FINAL.
   changes: `WITH loaded AS (
-    SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at >= ${previous} AND loaded_at < ${observed}
+    SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at >= ${previous}
   ), changed AS (
     SELECT b.host AS host, b.session_id AS session_id
     FROM events.session_batches AS b WHERE (b.host, b.batch) IN (SELECT host, batch FROM loaded)
@@ -396,14 +446,9 @@ export const queries = {
     SELECT host, session_id FROM transcripts.resets FINAL
     WHERE (host, batch) IN (SELECT host, batch FROM loaded) AND ifNull(scope, '') != 'usage'
     UNION ALL
-    SELECT host, session_id FROM events.session_invalidations WHERE at >= ${previous} AND at < ${observed}
+    SELECT host, session_id FROM events.session_invalidations WHERE at >= ${previous}
     UNION ALL
-    SELECT host, session_id FROM events.issue_sessions FINAL
-    WHERE version >= toUInt64({previous:Int64}) * 1000 AND version < toUInt64({observedAt:Int64}) * 1000
-      AND ${memberBounds} AND ${issueFilter} AND ${canonicalIssue} AND host != ''
-    UNION ALL
-    SELECT host, session_id ${memberRows} AND {previousTo:Int64} < {to:Int64}
-      AND (ended_at IS NULL OR ended_at > fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
+    SELECT host, session_id FROM events.issue_sessions WHERE version >= toUInt64({previous:Int64}) * 1000
     UNION ALL
     SELECT host, session_id FROM events.session_batches
     WHERE (host, batch) IN (
@@ -411,7 +456,7 @@ export const queries = {
       WHERE (host, batch) NOT IN (SELECT host, batch FROM transcripts.loads)
     )
   )
-  SELECT DISTINCT toString(host) AS host, session_id AS sessionId FROM changed WHERE host != ''
+  SELECT DISTINCT toString(host) AS host, session_id AS sessionId FROM changed
   ORDER BY host, sessionId`,
 
   workReplacements: `WITH candidates AS (
