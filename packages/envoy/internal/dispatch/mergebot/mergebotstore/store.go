@@ -3,11 +3,13 @@ package mergebotstore
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -220,6 +222,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	var recorded []model.Event
+	var kept, pruned int64
 	if tag.RowsAffected() == 1 {
 		projects, err := events.RepositoryProjects(ctx, tx, g.Repo)
 		if err != nil {
@@ -233,15 +236,57 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		if err := recordForkDepartures(ctx, tx, g); err != nil {
 			return false, err
 		}
+		if err := tx.QueryRow(ctx, pruneGroupHistorySQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention,
+			mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue).Scan(&kept, &pruned); err != nil {
+			return false, fmt.Errorf("prune group history of %s: %w", g.Repo, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
+	}
+	if tag.RowsAffected() == 1 {
+		slog.InfoContext(ctx, "dispatch: merge bot: pruned group history", "repo", g.Repo, "kept_before_cutoff", kept, "pruned", pruned)
 	}
 	for _, event := range recorded {
 		s.broker.Publish(event)
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+const pruneGroupHistorySQL = `
+	with retention as (
+		select $2::timestamptz - $3::interval as cutoff,
+			(select min(read_at) from merge_bot_queue_reads where repo=$1) as first_queue_read
+	), old_proposals as materialized (
+		select g.id,g.judgement,g.pass_at,array(
+			select (omitted.value->>'number')::int from jsonb_array_elements(g.left_out) as omitted(value)
+			where omitted.value->>'reason'=$4 and omitted.value->>'fact'=$5
+				and omitted.value->>'number' is not null
+		) as queue_unread
+		from merge_bot_groups g, retention where g.repo=$1 and g.pass_at < retention.cutoff
+	), pruned as (
+		delete from merge_bot_groups g using old_proposals older, retention
+		where g.repo=$1 and g.id=older.id
+			and exists (
+				select from old_proposals dominating
+				where (dominating.judgement,dominating.pass_at,dominating.id) > (older.judgement,older.pass_at,older.id)
+					and dominating.pass_at >= older.pass_at
+					and dominating.pass_at < least(retention.cutoff,retention.first_queue_read)
+					and dominating.queue_unread <@ older.queue_unread
+			)
+			and not exists (
+				select from merge_bot_stagings s where s.repo=g.repo and s.group_id=g.id and (
+					s.ended_at is null
+					or (s.verdict='splits' and cardinality(s.consumed_halves) <
+						case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end)
+					or (s.verdict in ('unknown','stalled') and cardinality(s.told_members) <
+						case when jsonb_typeof(s.members)='array' then jsonb_array_length(s.members) else 0 end)
+					or exists (select from merge_bot_staging_left l where l.repo=s.repo and l.staging=s.id and l.told_at is null)
+				)
+			)
+		returning g.id
+	)
+	select (select count(*) from old_proposals) - count(*), count(*) from pruned`
 
 const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts`
 

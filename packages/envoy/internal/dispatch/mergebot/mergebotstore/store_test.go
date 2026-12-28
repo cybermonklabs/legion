@@ -326,3 +326,116 @@ func TestDayQueueReadsAnswersOnlyThatUTCDaysReadsOfTheRepositoryInOrder(t *testi
 		t.Fatalf("DayQueueReads of a repository with none = %#v, %v; want an empty list", got, err)
 	}
 }
+
+func TestRecordGroupPrunesOnlyHistoryThatCannotAnswerTheShadowLookup(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const repo = "acme/widgets"
+	const other = "acme/gadgets"
+
+	seed := func(repository string, age int, unread string) mergebot.Group {
+		t.Helper()
+		g := group(t, pool, repository, now.Add(-time.Duration(age)*24*time.Hour))
+		if _, err := pool.Exec(ctx, `
+			insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
+			values ($1,$2,$3,$4,$5,'[]',4,$6::jsonb,'print')`,
+			g.Repo, g.ID, g.PassAt, g.Judgement, g.BaseSHA, unread); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	bothUnread := `[{"number":7,"reason":"fact_not_read","fact":"queue"},{"number":8,"reason":"fact_not_read","fact":"queue"}]`
+	for range 75 {
+		seed(repo, 40, bothUnread)
+	}
+	both := seed(repo, 33, `[]`)
+	seven := seed(repo, 32, `[{"number":8,"reason":"fact_not_read","fact":"queue"}]`)
+	eight := seed(repo, 31, `[{"number":7,"reason":"fact_not_read","fact":"queue"}]`)
+	recent := seed(repo, 29, bothUnread)
+	foreign := seed(other, 40, `[]`)
+
+	compareAt := now.Add(-24 * time.Hour)
+	checkAnswers := func() {
+		t.Helper()
+		for _, c := range []struct {
+			members []int
+			id      uuid.UUID
+		}{
+			{[]int{7}, seven.ID},
+			{[]int{8}, eight.ID},
+			{[]int{7, 8}, both.ID},
+		} {
+			got, found, err := s.GroupAtOrBefore(ctx, repo, compareAt, nil, c.members)
+			if err != nil || !found || got.ID != c.id {
+				t.Errorf("proposal for %v = %s, found %t, err %v, want %s", c.members, got.ID, found, err, c.id)
+			}
+		}
+	}
+	checkAnswers()
+	record(t, s, group(t, pool, repo, now))
+	checkAnswers()
+
+	var oldCount int
+	if err := pool.QueryRow(ctx, `select count(*) from merge_bot_groups where repo=$1 and pass_at < $2`,
+		repo, now.Add(-30*24*time.Hour)).Scan(&oldCount); err != nil || oldCount != 3 {
+		t.Errorf("pre-cutoff proposals = %d, err %v, want three proposals that still answer the shadow", oldCount, err)
+	}
+	for _, g := range []mergebot.Group{recent, foreign} {
+		var found bool
+		if err := pool.QueryRow(ctx, `select exists(select from merge_bot_groups where repo=$1 and id=$2)`, g.Repo, g.ID).Scan(&found); err != nil || !found {
+			t.Errorf("proposal %s for %s found %t, err %v, want retained", g.ID, g.Repo, found, err)
+		}
+	}
+}
+
+func TestRecordGroupKeepsAnUntoldDepartureUntilItsReceipt(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const repo = "acme/widgets"
+	old := group(t, pool, repo, now.Add(-32*24*time.Hour))
+	floor := group(t, pool, repo, now.Add(-31*24*time.Hour))
+	for _, g := range []mergebot.Group{old, floor} {
+		if _, err := pool.Exec(ctx, `
+			insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
+			values ($1,$2,$3,$4,$5,'[]',4,'[]','stage')`, repo, g.ID, g.PassAt, g.Judgement, g.BaseSHA); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := mergebot.StagingLeft{Repo: repo, Staging: newID(t), Number: 7, Head: "head", IssueKey: "ACME-7", Reason: mergebot.LeftConflict}
+	if _, err := pool.Exec(ctx, `
+		insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at,ended_at,verdict)
+		values ($1,$2,$3,'base','[]','[]',$4,$4,'leaves')`, repo, left.Staging, old.ID, old.PassAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into merge_bot_staging_left (repo,staging,number,head,issue_key,reason,run,test)
+		values ($1,$2,$3,$4,$5,$6,0,'path')`, repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason); err != nil {
+		t.Fatal(err)
+	}
+
+	record(t, s, group(t, pool, repo, now))
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if mode, err := mergebotstore.StagingModeTx(ctx, tx, left); err != nil || mode != "stage" {
+		t.Fatalf("mode for the untold departure = %q, %v, want stage", mode, err)
+	}
+	if inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "comment-7"); err != nil || !inserted {
+		t.Fatalf("write the tell receipt = %t, %v, want inserted", inserted, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	record(t, s, group(t, pool, repo, now.Add(time.Second)))
+
+	var found bool
+	if err := pool.QueryRow(ctx, `select exists(select from merge_bot_groups where repo=$1 and id=$2)`, repo, old.ID).Scan(&found); err != nil || found {
+		t.Errorf("dominated proposal with a told departure found %t, err %v, want pruned", found, err)
+	}
+}
