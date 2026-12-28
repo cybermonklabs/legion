@@ -12,35 +12,47 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
 
-type WriteScope string
+// WriteScope is routing.WriteScope: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type WriteScope = routing.WriteScope
 
-const (
-	ScopeProject    WriteScope = "project"
-	ScopeSession    WriteScope = "session"
-	ScopeDeployment WriteScope = "deployment"
-	// withinProjectScope passes the row through by this class rather than by a name it compares.
-	ScopeProjectInBody WriteScope = "project-in-body"
-	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	ScopeNoWrite WriteScope = "no-write"
-)
+// ScopeProject is routing.ScopeProject: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeProject = routing.ScopeProject
 
-type IDRoute struct {
-	Kind            string
-	WithinIssue     bool
-	Blocks          bool
-	NotFound        apicode.Code
-	NotFoundMessage string
-	NoNotFound      bool
-	BlockNotFound   apicode.Code
-	Reason          string
-}
+// ScopeSession is routing.ScopeSession: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeSession = routing.ScopeSession
+
+// ScopeDeployment is routing.ScopeDeployment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeDeployment = routing.ScopeDeployment
+
+// ScopeProjectInBody is routing.ScopeProjectInBody: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeProjectInBody = routing.ScopeProjectInBody
+
+// ScopeNoWrite is routing.ScopeNoWrite: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeNoWrite = routing.ScopeNoWrite
+
+// IDRoute is routing.IDRoute: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type IDRoute = routing.IDRoute
 
 func resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
 
@@ -86,7 +98,10 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-type Scopes []string
+// Scopes is routing.Scopes: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type Scopes = routing.Scopes
 
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
@@ -94,22 +109,20 @@ var (
 	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
 
-// ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind: none
-// (NoScopeRule), where the scopes alone decide, or the rule of a project's registered Legion
-// controller (ControllerRule, controller_rule.go).
-type ScopeRule uint8
+// ScopeRule is routing.ScopeRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type ScopeRule = routing.ScopeRule
 
-const (
-	NoScopeRule ScopeRule = iota
-	ControllerRule
-)
+// NoScopeRule is routing.NoScopeRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const NoScopeRule = routing.NoScopeRule
 
-func (rule ScopeRule) String() string {
-	if rule == ControllerRule {
-		return "controller"
-	}
-	return ""
-}
+// ControllerRule is routing.ControllerRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ControllerRule = routing.ControllerRule
 
 type routeDecl struct {
 	Method      string
@@ -407,7 +420,7 @@ func (s *server) routes() []apiRoute {
 		if !route.decoded() {
 			routes[index].Description += AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if route.Caller.alternative() == controllerRule {
+		if callerRuleAlternative(route.Caller) == controllerRule {
 			routes[index].Description += controllerRuleText
 		}
 	}
@@ -483,8 +496,8 @@ func routeIndexEntries(routes []apiRoute) []routeIndexEntry {
 		entries[index] = routeIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        route.Caller.auth(),
-			Scopes:      route.Caller.scopes(),
+			Auth:        callerRuleAuth(route.Caller),
+			Scopes:      callerRuleScopes(route.Caller),
 			Description: route.Description,
 		}
 	}
