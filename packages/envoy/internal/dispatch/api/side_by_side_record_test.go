@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -69,9 +71,10 @@ func proofKeyID(proof string) (string, error) {
 //
 // Once a world is built, before any drive runs, it writes the world (sidebyside.WorldFile) and waits
 // for the run to copy its database (sidebyside.ClonedFile): that copy is the seed. It then adds the
-// change log to its own database, settles after each request, and names each drive whose Setup
-// wrote a row between two requests (sidebyside.Outside). It writes the record and serves the
-// worlds' fakes, which the served worlds call, until standard input closes.
+// change log to its own database and settles after each request. The rows a drive's Setup writes
+// through the store between two requests it records as a line the run replays on each side
+// (sidebyside.Request.Replay). It writes the record and serves the worlds' fakes, which the served
+// worlds call, until standard input closes.
 //
 //nolint:paralleltest // it reads a flag and writes the process's key registry, and runs alone in the side-by-side run's process
 func TestSideBySideRecord(t *testing.T) {
@@ -144,7 +147,6 @@ func TestSideBySideRecord(t *testing.T) {
 				}
 			}
 			record.Worlds = append(record.Worlds, rec.world)
-			record.Outside = append(record.Outside, rec.outsides()...)
 		}
 	}
 	if err := written.Flush(); err != nil {
@@ -183,7 +185,6 @@ type sideBySideRecording struct {
 	caller   string
 	setups   int
 	own      bool
-	outside  map[[2]string]map[string]bool
 }
 
 // recordSideBySide writes the built world for the run, waits until the run has copied its database,
@@ -208,7 +209,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, name string, server callerS
 			Name: name, Writes: writes, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
 			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: testServerURL,
 		},
-		lines: json.NewEncoder(written), database: w.database.Pool, outside: map[[2]string]map[string]bool{},
+		lines: json.NewEncoder(written),
 	}
 	rec.settle = func(t *testing.T) { sideBySideSettle(t, w.served, w.database) }
 	writeSideBySide(t, filepath.Join(dir, sidebyside.WorldFile(k)), rec.world)
@@ -217,6 +218,12 @@ func (w *callerWorld) recordSideBySide(t *testing.T, name string, server callerS
 		_, err := os.Stat(cloned)
 		return err == nil, err == nil
 	})
+	logPool, err := pgxpool.New(t.Context(), w.database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("connect to the database of %s: %v", name, err)
+	}
+	testcleanup.Add(t, logPool.Close)
+	rec.database = logPool
 	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.database); err != nil {
 		t.Fatalf("add the change log to %s: %v", name, err)
 	}
@@ -256,39 +263,33 @@ func (rec *sideBySideRecording) setup(caller string) {
 }
 func (rec *sideBySideRecording) sends(caller string) { rec.caller, rec.own = caller, true }
 
-// end names the drive as one whose Setup wrote outside a request where the change log holds a row
-// no request wrote.
+// end records what the drive's Setup wrote through the store after its last request.
 func (rec *sideBySideRecording) end(t *testing.T) {
-	rec.noteOutside(t)
+	rec.replayOutside(t)
 	rec.t = nil
 }
 
-func (rec *sideBySideRecording) noteOutside(t *testing.T) {
-	tables, err := rec.logged.Tables(t.Context(), rec.database)
+// replayOutside records the rows the change log holds that no request wrote, since the last
+// request, as a line the run replays on each side at this place (sidebyside.Request.Replay): the
+// rows a drive's Setup wrote through the store, which the served worlds would otherwise lack. The
+// rows of the tables each server's own process writes on its own clock are not replayed.
+func (rec *sideBySideRecording) replayOutside(t *testing.T) {
+	rows, err := rec.logged.Next(t.Context(), rec.database)
 	if err != nil {
 		t.Errorf("read the recorder's change log: %v", err)
 		return
 	}
-	if len(tables) == 0 {
+	rows = slices.DeleteFunc(rows, func(row sidebyside.Change) bool {
+		_, own := sidebyside.ProcessTables[row.Table]
+		return own
+	})
+	if len(rows) == 0 {
 		return
 	}
-	key := [2]string{rec.mount, rec.step}
-	if rec.outside[key] == nil {
-		rec.outside[key] = map[string]bool{}
+	if err := rec.lines.Encode(sidebyside.Request{World: rec.world.Name, Mount: rec.mount, Step: rec.step, Caller: rec.caller,
+		Setup: rec.setups, Replay: rows}); err != nil {
+		t.Errorf("write a replay: %v", err)
 	}
-	for _, table := range tables {
-		rec.outside[key][table] = true
-	}
-}
-
-func (rec *sideBySideRecording) outsides() []sidebyside.Outside {
-	var found []sidebyside.Outside
-	for _, key := range slices.SortedFunc(maps.Keys(rec.outside), func(a, b [2]string) int {
-		return strings.Compare(a[0]+"\x00"+a[1], b[0]+"\x00"+b[1])
-	}) {
-		found = append(found, sidebyside.Outside{World: rec.world.Name, Mount: key[0], Step: key[1], Tables: slices.Sorted(maps.Keys(rec.outside[key]))})
-	}
-	return found
 }
 
 // handler serves next and records each request it serves while a drive runs.
@@ -301,7 +302,7 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 		}
 		upgrade := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 		if !upgrade {
-			rec.noteOutside(t)
+			rec.replayOutside(t)
 		}
 		var body []byte
 		if r.Body != nil {

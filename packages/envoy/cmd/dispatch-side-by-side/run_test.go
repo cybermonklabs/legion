@@ -23,6 +23,13 @@ create table events (id bigserial primary key, issue_key text, artifact_id uuid,
 	type text not null, payload jsonb not null default '{}', created_at timestamptz not null default now());
 create table digests (note uuid primary key references notes (id), words int not null);
 create table untouched (key text primary key);
+create table marks (note uuid not null references notes (id), label text primary key);
+create function marks_tag() returns trigger language plpgsql as $$
+begin
+	insert into untouched (key) values (new.label);
+	return null;
+end $$;
+create trigger marks_tag after insert on marks for each row execute function marks_tag();
 `
 
 // notesServer is a server of notes: a write stores a note and its event and answers the note, and
@@ -143,7 +150,12 @@ func runNotes(t *testing.T, left, right notesServer) *runLog {
 func runRequests(t *testing.T, left, right notesServer, requests []sidebyside.Request) *runLog {
 	t.Helper()
 	ctx := t.Context()
-	sides := [2]*sideServers{startNotes(t, ctx, left), startNotes(t, ctx, right)}
+	return sendOn(t, [2]*sideServers{startNotes(t, ctx, left), startNotes(t, ctx, right)}, requests)
+}
+
+func sendOn(t *testing.T, sides [2]*sideServers, requests []sidebyside.Request) *runLog {
+	t.Helper()
+	ctx := t.Context()
 	sides[head].which = head
 	shapes, err := tableShapes(ctx, sides[base].pools["notes"])
 	if err != nil {
@@ -155,6 +167,55 @@ func runRequests(t *testing.T, left, right notesServer, requests []sidebyside.Re
 		t.Fatal(err)
 	}
 	return log
+}
+
+// A Setup marks the note an earlier request made, through the store: the recorder's change log
+// holds the mark and the row the mark's trigger wrote. The run writes both on each side, the note
+// named by that side's own id, and the trigger does not write its row a second time.
+func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const recorded = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01"
+	requests := []sidebyside.Request{
+		{World: "notes", Mount: "GET /notes/{id}", Caller: "cookie", Setup: 1, Method: http.MethodPost,
+			Target: "/notes", Body: []byte(`{"body":"hello"}`), Writes: true,
+			Answer: &sidebyside.Answer{Status: http.StatusCreated, Body: []byte(`{"id":"` + recorded + `","made":"2026-12-27T10:00:00Z"}`)}},
+		{World: "notes", Mount: "GET /notes/{id}", Caller: "cookie", Setup: 2, Replay: []sidebyside.Change{
+			{Table: "marks", Op: "INSERT", New: json.RawMessage(`{"note":"` + recorded + `","label":"private"}`)},
+			{Table: "untouched", Op: "INSERT", New: json.RawMessage(`{"key":"private"}`)},
+		}},
+	}
+	sides := [2]*sideServers{startNotes(t, ctx, alike), startNotes(t, ctx, alike)}
+	log := sendOn(t, sides, requests)
+	if len(log.Differences) != 0 {
+		t.Fatalf("differences: %+v, want none", log.Differences)
+	}
+	for which, s := range sides {
+		var marked, tagged int
+		if err := s.pools["notes"].QueryRow(ctx, `
+			select (select count(*) from marks join notes on notes.id = marks.note), (select count(*) from untouched where key = 'private')`).Scan(&marked, &tagged); err != nil {
+			t.Fatal(err)
+		}
+		if marked != 1 || tagged != 1 {
+			t.Fatalf("the %s holds %d marks of its own note and %d tag rows, want one of each", side(which), marked, tagged)
+		}
+	}
+	if replayed := newReport(nil, nil, log).Replayed; len(replayed) != 1 || replayed[0].What != "GET /notes/{id}" {
+		t.Fatalf("the report names %+v as replayed, want the drive of GET /notes/{id}", replayed)
+	}
+}
+
+func TestARequestTheBaseAnswersOtherwiseThanTheRecorderIsAFailureOfTheRun(t *testing.T) {
+	t.Parallel()
+	requests := []sidebyside.Request{
+		{World: "notes", Mount: "POST /notes", Caller: "outsider", Method: http.MethodPost, Target: "/notes", Body: []byte(`{"body":"hello"}`),
+			Writes: true, Answer: &sidebyside.Answer{Status: http.StatusNotFound}},
+	}
+	log := runRequests(t, alike, alike, requests)
+	want := []servedOtherwise{{Request: 0, Route: "POST /notes", Caller: "outsider", Recorded: http.StatusNotFound, Served: http.StatusCreated}}
+	if !slices.Equal(log.ServedOtherwise, want) {
+		t.Fatalf("served otherwise: %+v, want %+v", log.ServedOtherwise, want)
+	}
 }
 
 func TestASetupRequestThatDiffersIsNamedByItsOwnPositionAndTheStepGetsEachSidesID(t *testing.T) {

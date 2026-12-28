@@ -93,6 +93,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-side-by-side:", err)
 		return 2
 	}
+	if len(found.ServedOtherwise) > 0 {
+		fmt.Fprintf(stderr, "dispatch-side-by-side: the base answered %d requests otherwise than the recorder, so the run is not as its drives meant; %s\n",
+			len(found.ServedOtherwise), filepath.Join(opts.out, "report.md"))
+		return 2
+	}
 	if len(found.Differences) > 0 {
 		fmt.Fprintf(stdout, "dispatch-side-by-side: %d differences; %s\n", len(found.Differences), filepath.Join(opts.out, "report.md"))
 		return 1
@@ -107,7 +112,8 @@ var notCoveredByDesign = []notCovered{
 	{What: "the wire to Envoy's listener", Why: "both servers call the recorder's one fake listener, so what it received is not compared; the rows each delivery is recorded in are"},
 	{What: "a web push", Why: "the run reads no push a server sends to a device"},
 	{What: "an embedding", Why: "the caller worlds' servers have no embedder"},
-	{What: "what a drive's setup left in the recorder's own process", Why: "a value its server holds in memory (a Deps field a step changed, an armed test-hook pause, a keyed body being received) does not reach the served worlds, which serve the seed's rows alone"},
+	{What: "what a drive's Setup left outside the database", Why: "a fake's state a Setup set, or a value its server holds in memory (a Deps field a step changed, an armed test-hook pause, a keyed body being received), does not reach the served worlds: the run replays only the rows the recorder's change log holds"},
+	{What: "an edit sent over a document's socket", Why: "the run opens each socket a drive opens and compares its handshake, and sends no message over it, so an edit only the editor makes there, such as taking an open question block out of a document and putting it back, is not compared"},
 }
 
 // matchedNotHeldEqual is what the run compares by matching rather than by equality.
@@ -206,14 +212,6 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		NotCovered: slices.Clone(notCoveredByDesign)}
 	for _, unbuilt := range record.Unbuilt {
 		log.Unbuilt[unbuilt.Mount] = unbuilt.Reason + " (on " + unbuilt.World + ")"
-	}
-	for _, outside := range record.Outside {
-		what := outside.Mount
-		if outside.Step != "" {
-			what += " [" + outside.Step + "]"
-		}
-		log.NotCovered = append(log.NotCovered, notCovered{What: what + " (" + outside.World + ")",
-			Why: "Setup wrote " + strings.Join(outside.Tables, ", ") + " outside a request: not covered"})
 	}
 	if err := b.serve(ctx, opts, record, binaries, env, progress, log); err != nil {
 		return report{}, err

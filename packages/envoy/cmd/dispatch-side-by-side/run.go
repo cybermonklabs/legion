@@ -72,6 +72,19 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, fir
 			if s.ids == nil {
 				s.ids = map[string]string{}
 			}
+			if request.Replay != nil {
+				start := time.Now()
+				if err := s.replay(ctx, request.World, request.Replay, r.shapes[request.World]); err != nil {
+					return fmt.Errorf("request %d (the store writes of the Setup of %s) on the %s: %w", at, request.Mount, which, err)
+				}
+				changed, err := s.changes(ctx, request.World)
+				if err != nil {
+					return fmt.Errorf("request %d on the %s: %w", at, which, err)
+				}
+				r.cmp.window(which, at, start, time.Now())
+				changes[which] = changed
+				continue
+			}
 			sent := s.rewrite(request)
 			proof, err := r.prove(sent)
 			if err != nil {
@@ -116,9 +129,15 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, fir
 		for _, written := range append(changes[base], changes[head]...) {
 			r.log.Changed[written.Table] = true
 		}
-		found := r.cmp.answers(at, answers[base], answers[head])
-		found = append(found, r.cmp.rows(at, r.shapes[request.World], changes[base], changes[head])...)
-		found = append(found, r.cmp.published(at, published[base], published[head])...)
+		found := r.cmp.rows(at, r.shapes[request.World], changes[base], changes[head])
+		if request.Replay == nil {
+			found = append(r.cmp.answers(at, answers[base], answers[head]), found...)
+			found = append(found, r.cmp.published(at, published[base], published[head])...)
+			if request.Answer != nil && answers[base].Status != request.Answer.Status {
+				r.log.ServedOtherwise = append(r.log.ServedOtherwise, servedOtherwise{Request: at, Route: request.Mount, Caller: request.Caller,
+					Recorded: request.Answer.Status, Served: answers[base].Status})
+			}
+		}
 		r.log.Differences = append(r.log.Differences, found...)
 		if r.progress != nil && (k+1)%500 == 0 {
 			fmt.Fprintf(r.progress, "dispatch-side-by-side: %d of %d requests sent to both sides, %d differences\n", k+1, len(requests), len(r.log.Differences))

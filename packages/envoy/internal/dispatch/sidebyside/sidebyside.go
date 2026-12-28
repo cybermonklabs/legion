@@ -106,6 +106,10 @@ type Request struct {
 	// Answer is what the recorder's own server answered: the run learns from it which id each
 	// server made in place of the recorder's.
 	Answer *Answer `json:"answer,omitempty"`
+	// Replay, where it is set, makes the line no request: it holds the rows a drive's Setup wrote
+	// through the store between two of its requests, in the order the recorder's change log holds
+	// them, which the run writes to each side's clone at this place in the stream.
+	Replay []Change `json:"replay,omitempty"`
 }
 
 // Answer is an HTTP answer.
@@ -147,9 +151,6 @@ type Record struct {
 	Keys map[string]string `json:"keys"`
 	// Unbuilt is each mount of a world whose drive failed to build its request.
 	Unbuilt []Unbuilt `json:"unbuilt,omitempty"`
-	// Outside is each drive whose Setup wrote rows outside an HTTP request: the served worlds do
-	// not hold them.
-	Outside []Outside `json:"outside,omitempty"`
 }
 
 // Unbuilt is a mount the recorder built no request for, on one world, and why.
@@ -160,12 +161,11 @@ type Unbuilt struct {
 	Reason string `json:"reason"`
 }
 
-// Outside is a drive whose Setup wrote to Tables outside an HTTP request.
-type Outside struct {
-	World  string   `json:"world"`
-	Mount  string   `json:"mount"`
-	Step   string   `json:"step,omitempty"`
-	Tables []string `json:"tables"`
+// ProcessTables are the tables each server's own process writes on its own clock, each with why:
+// the run neither replays nor compares their rows.
+var ProcessTables = map[string]string{
+	"duty_holds":  "a background duty's lease, which each server's own process takes and renews on its own clock",
+	"duty_passes": "when each background duty last ran, on each server's own clock",
 }
 
 // Serve is the serve mode's file.
@@ -285,8 +285,10 @@ type ChangeCursor struct {
 
 // Change is a row of the change log.
 type Change struct {
-	Table, Op string
-	Old, New  []byte
+	Table string          `json:"table"`
+	Op    string          `json:"op"`
+	Old   json.RawMessage `json:"old,omitempty"`
+	New   json.RawMessage `json:"new,omitempty"`
 }
 
 // Next answers the rows of the change log the cursor has not read, in the order they were logged.
@@ -320,9 +322,11 @@ func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
 	for rows.Next() {
 		var seq int64
 		var change Change
-		if err := rows.Scan(&seq, &change.Table, &change.Op, &change.Old, &change.New); err != nil {
+		var old, new []byte
+		if err := rows.Scan(&seq, &change.Table, &change.Op, &old, &new); err != nil {
 			return nil, fmt.Errorf("read the change log: %w", err)
 		}
+		change.Old, change.New = old, new
 		if !c.read[seq] {
 			c.read[seq] = true
 			changes = append(changes, change)

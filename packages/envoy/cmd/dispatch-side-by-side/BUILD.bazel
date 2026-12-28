@@ -8,6 +8,7 @@ go_library(
         "ids.go",
         "main.go",
         "procs.go",
+        "replay.go",
         "report.go",
         "routes.go",
         "rows.go",

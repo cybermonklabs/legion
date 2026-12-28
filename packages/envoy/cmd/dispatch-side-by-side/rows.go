@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 // change is one row a statement wrote, as the change log of side_by_side holds it: the table, the
@@ -38,10 +40,7 @@ func worldShapes(world string, shapes map[string]tableShape) map[string]tableSha
 }
 
 // leftOutTables are the tables whose rows the run does not compare, each with its reason.
-var leftOutTables = map[string]string{
-	"duty_holds":  "a background duty's lease, which each server's own process takes and renews on its own clock",
-	"duty_passes": "when each background duty last ran, on each server's own clock",
-}
+var leftOutTables = sidebyside.ProcessTables
 
 const eventsTable = "events"
 

@@ -22,6 +22,17 @@ type runLog struct {
 	Unbuilt map[string]string
 	// NotCovered is what the run itself found it could not compare.
 	NotCovered []notCovered
+	// ServedOtherwise is each request the base answered with another status than the recorder's
+	// own server did: the run did not send it to the world its drive meant.
+	ServedOtherwise []servedOtherwise
+}
+
+type servedOtherwise struct {
+	Request  int    `json:"request"`
+	Route    string `json:"route"`
+	Caller   string `json:"caller"`
+	Recorded int    `json:"recorded"`
+	Served   int    `json:"served"`
 }
 
 type notCovered struct {
@@ -47,29 +58,45 @@ type located struct {
 }
 
 type report struct {
-	Base            string       `json:"base"`
-	Head            string       `json:"head"`
-	Worlds          []string     `json:"worlds"`
-	Requests        int          `json:"requests"`
-	SetupRequests   int          `json:"setup_requests"`
-	Sent            []routeCount `json:"sent"`
-	NotSent         []notCovered `json:"not_sent"`
-	UnchangedTables []string     `json:"unchanged_tables"`
-	LeftOut         []notCovered `json:"left_out"`
-	Matched         []notCovered `json:"matched_not_held_equal"`
-	Background      []notCovered `json:"background_not_covered"`
-	NotCovered      []notCovered `json:"not_covered"`
-	Differences     []located    `json:"differences"`
+	Base            string            `json:"base"`
+	Head            string            `json:"head"`
+	Worlds          []string          `json:"worlds"`
+	Requests        int               `json:"requests"`
+	SetupRequests   int               `json:"setup_requests"`
+	Sent            []routeCount      `json:"sent"`
+	NotSent         []notCovered      `json:"not_sent"`
+	UnchangedTables []string          `json:"unchanged_tables"`
+	LeftOut         []notCovered      `json:"left_out"`
+	Matched         []notCovered      `json:"matched_not_held_equal"`
+	Background      []notCovered      `json:"background_not_covered"`
+	NotCovered      []notCovered      `json:"not_covered"`
+	Replayed        []notCovered      `json:"replayed_not_served"`
+	ServedOtherwise []servedOtherwise `json:"served_otherwise"`
+	Differences     []located         `json:"differences"`
 }
 
 func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 	var r report
-	r.Requests = len(run.Requests)
 	sent := map[string]*routeCount{}
 	callers := map[string]map[string]bool{}
 	worlds := map[string]bool{}
+	replayed := map[string]map[string]bool{}
 	for _, request := range run.Requests {
 		worlds[request.World] = true
+		if request.Replay != nil {
+			drive := request.Mount
+			if request.Step != "" {
+				drive += " step " + request.Step
+			}
+			if replayed[drive] == nil {
+				replayed[drive] = map[string]bool{}
+			}
+			for _, row := range request.Replay {
+				replayed[drive][row.Table] = true
+			}
+			continue
+		}
+		r.Requests++
 		if request.Setup > 0 {
 			r.SetupRequests++
 			continue
@@ -121,6 +148,11 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 		r.Background = append(r.Background, notCovered{What: route, Why: "leaves work owed in " + strings.Join(owed, ", ") + " after the settle"})
 	}
 	r.NotCovered = run.NotCovered
+	for _, drive := range slices.Sorted(maps.Keys(replayed)) {
+		r.Replayed = append(r.Replayed, notCovered{What: drive, Why: "its Setup wrote " + strings.Join(slices.Sorted(maps.Keys(replayed[drive])), ", ") +
+			" through the store, outside a request; the run wrote those rows on each side, so their comparison shows only that each side's ids were mapped"})
+	}
+	r.ServedOtherwise = run.ServedOtherwise
 	for _, found := range run.Differences {
 		switch {
 		case found.Request < 0:
@@ -132,6 +164,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 			found.World = request.World
 			r.Differences = append(r.Differences, located{difference: found, Route: request.Mount, Step: request.Step, Setup: request.Setup,
 				Caller: request.Caller, Target: request.Method + " " + request.Target})
+			if request.Replay != nil {
+				r.Differences[len(r.Differences)-1].Target = "the Setup's store writes, replayed"
+			}
 		}
 	}
 	return r
@@ -147,6 +182,14 @@ func (r report) markdown() string {
 	line("Base `%s`, head `%s`: %d requests to %d routes (%d of them a drive's Setup sent), in %d worlds.", r.Base, r.Head, r.Requests,
 		len(r.Sent), r.SetupRequests, len(r.Worlds))
 	line("")
+	if len(r.ServedOtherwise) > 0 {
+		line("**%d requests the base answered otherwise than the recorder: the run is not as its drives meant.**", len(r.ServedOtherwise))
+		line("")
+		for _, served := range r.ServedOtherwise {
+			line("- request %d, %s as %s: recorded %d, served %d", served.Request, served.Route, served.Caller, served.Recorded, served.Served)
+		}
+		line("")
+	}
 	if len(r.Differences) == 0 {
 		line("**No difference.**")
 	} else {
@@ -180,6 +223,7 @@ func (r report) markdown() string {
 	section("Fields left out of the comparison", r.LeftOut)
 	section("Values matched rather than held equal", r.Matched)
 	section("Background work not covered", r.Background)
+	section("Store writes replayed, not served", r.Replayed)
 	section("Not covered", r.NotCovered)
 	return text.String()
 }
