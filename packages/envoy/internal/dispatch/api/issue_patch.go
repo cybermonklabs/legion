@@ -427,8 +427,32 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 
+	// A write that may stop its issue is planned here, before any lock, because a stop locks more
+	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue below; a
+	// stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
+	// not by `call.close.cancelled`: judgeVerifiedClose sets that flag only after the locks, and only
+	// a close with a reason can be cancelled (issue_close.go). A label list without legion is a stop
+	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
+	// stop the plan misses.
+	mayCancel := closes && (fold != nil || call.close != nil && call.close.reason != "")
+	mayPark := input.Status != nil && isBacklogStatus(status)
+	mayRemoveLegion := false
+	if input.Labels != nil && !carriesLegion(labels) {
+		var current []string
+		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
+			!errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, err
+		}
+		mayRemoveLegion = carriesLegion(current)
+	}
+	mayStop := mayCancel || mayPark || mayRemoveLegion
+	// A planned stop takes the dependency locks that every parent and status write takes, so no issue
+	// joins or leaves the stopped issue's open descendants while the stop runs: the recipients it
+	// reads below are the ones it commits with. A status stop took them already; a label removal did
+	// not, and a reparent under a closed descendant, whose owner the stop does not lock, could land
+	// between the stop's last read of its recipients and its commit.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || input.Status != nil || input.CheckAdmission || fold != nil
+		input.RefuseOpenForeignChildren || input.Status != nil || input.CheckAdmission || fold != nil || mayStop
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
@@ -512,17 +536,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// The stop's recipients are read here, before the first owner lock, so that they join the one
-	// sorted set of owners this write locks. The predicate must hold whenever stopCauseOf can stop
-	// the issue below: a cause it misses finds recipients there whose owners were never locked, and
-	// every stop of that cause with an open descendant is refused 409 PARENT_CONTENDED. A reasoned
-	// close is read by its reason, not by `call.close.cancelled`: judgeVerifiedClose sets that flag
-	// only after this point, and only a close with a reason can be cancelled (issue_close.go).
+	// A planned stop reads its recipients here, before the first owner lock, so that they join the one
+	// sorted set of owners this write locks rather than being locked one at a time after it.
 	var stopOwners []string
-	mayCancel := closes && (fold != nil || call.close != nil && call.close.reason != "")
-	mayPark := input.Status != nil && isBacklogStatus(status)
-	mayRemoveLegion := input.Labels != nil && !carriesLegion(labels)
-	if mayCancel || mayPark || mayRemoveLegion {
+	if mayStop {
 		stopOwners, err = stopFanoutRecipients(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -1132,12 +1149,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
 	// descendants of a reasoned cancellation and leave a folded child's running.
 	//
-	// The recipients were read before the first owner lock (`stopOwners`) and locked in that one
-	// sorted set, with the stopped issue. Read again under those locks, a set that changed while
-	// this request waited is refused with 409 PARENT_CONTENDED rather than locked late, out of
-	// the owner order a concurrent writer takes.
+	// A stop runs only as planned before the locks (mayStop): with the dependency locks held and its
+	// recipients locked in the one sorted set of owners, with the stopped issue. A stop the plan
+	// missed, a label removal from an issue that gained legion after the plan read it, holds neither,
+	// so it is refused with 409 PARENT_CONTENDED and the retry plans it. The recipients are read
+	// again under the locks. Every Dispatch writer that moves an issue into or out of the set, or
+	// opens or closes one, takes the dependency locks this stop holds, so the two reads agree; a
+	// writer that skipped them would change the set here, and the stop is then refused the same way
+	// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
 	cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
 	if cause, stops := stopCauseOf(before, after, cancelled); stops {
+		if !mayStop {
+			return issueWriteResult{}, errorf(apicode.ParentContended,
+				"%s changed while this request read it, so its stop was not locked. Read the issue and retry.", key)
+		}
 		recipients, err := stopFanoutRecipients(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err

@@ -5,11 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -64,36 +65,33 @@ func TestStopFanOutLocksRecipientsWithTheStoppedIssue(t *testing.T) {
 	})
 }
 
-// TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks is the recheck: the stop read its
-// recipients before it waited on the lock of R, and while it waits an issue is moved under R's child.
-// The stop must refuse with 409 PARENT_CONTENDED and notify nobody, rather than lock the new
-// recipient late; the retry, with nothing waiting, notifies both.
+// TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks is the recheck. Every Dispatch writer
+// that moves an issue takes the dependency locks a stop holds
+// (TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop), so the move here is a direct
+// update that skips them, the shape of a writer outside those locks. The stop read its recipients
+// before it waited on the lock of R, and while it waits an issue is moved under R's child. The stop
+// must refuse with 409 PARENT_CONTENDED and notify nobody, rather than lock the new recipient late.
+// The stop carries an Idempotency-Key, and its retry under the same key must run again, not replay
+// the refusal (request_keys.go storedAnswer; TestAContendedStatusWriteRunsAgainUnderItsKey is the
+// same retry of an older PARENT_CONTENDED): it notifies both.
 func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 	t.Parallel()
 	rig, root, child := stopLockOrderPair(t)
 	putUnderForStopLockTest(t, rig, child, root)
 	newDescendant := rig.issueIn(t, legionOtherProject, "", "in_progress", "legion")
 	ctx := t.Context()
-	holder, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	holder := holdOwnerForStopLockTest(t, rig, root)
+	stop := func() *http.Request {
+		request := withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
+			map[string]any{"labels": []string{}}, "", ""), brokerTestPerson).WithContext(ctx)
+		request.Header.Set(contracts.IdempotencyKeyHeader, "stop-"+root)
+		return request
 	}
-	defer holder.Rollback(ctx)
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(root)); err != nil {
-		t.Fatalf("hold the first owner %s: %v", root, err)
-	}
-	fields := map[string]any{"labels": []string{}}
 	responses := make(chan *httptest.ResponseRecorder, 1)
-	request := withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root, fields, "", ""), brokerTestPerson).WithContext(ctx)
-	go func() { responses <- rig.serve(request) }()
+	go func() { responses <- rig.serve(stop()) }()
 	waitForStopPatch(t, holder, responses)
-
-	reparentCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	reparent := withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+newDescendant,
-		map[string]string{"parent": child}, "", ""), brokerTestPerson).WithContext(reparentCtx)
-	if attached := rig.serve(reparent); attached.Code != http.StatusOK {
-		t.Fatalf("put %s under %s while the stop waits: HTTP %d %s", newDescendant, child, attached.Code, attached.Body)
+	if _, err := rig.database.Pool.Exec(ctx, `update issues set parent_key = $1 where key = $2`, child, newDescendant); err != nil {
+		t.Fatalf("move %s under %s outside the dependency locks while the stop waits: %v", newDescendant, child, err)
 	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the first owner: %v", err)
@@ -106,15 +104,190 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 	if notices := stopNotices(t, rig); len(notices) != 0 {
 		t.Fatalf("refused stop notified %v, want no notices", reachedBy(notices))
 	}
-	accepted := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+root, fields)
-	if accepted.Code != http.StatusOK {
-		t.Fatalf("retry the stop of %s: HTTP %d %s", root, accepted.Code, accepted.Body)
+	accepted := rig.serve(stop())
+	if accepted.Code != http.StatusOK || replayed(accepted) {
+		t.Fatalf("retry the stop of %s under the same key: HTTP %d replayed=%v %s, want the stop run again",
+			root, accepted.Code, replayed(accepted), accepted.Body)
 	}
 	want := []string{child, newDescendant}
 	slices.Sort(want)
 	if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
 		t.Fatalf("successful retry notified %v, want exactly %v", got, want)
 	}
+}
+
+// TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop is the review of 2bf6bf08: a label
+// removal took no dependency lock, so a reparent of a running issue X under a closed child I of the
+// stopped issue R, whose owner the stop does not lock, could land between the stop's recheck of its
+// recipients and its commit, and the stop committed with its old recipients: X ran on beneath the
+// stopped R with no notice. The test holds the stop in that window: it holds the issues row of R's
+// open child C, which the stop first writes with its notice to C, after the recheck. A reparent of X
+// under I sent then must queue behind the stop, on the dependency locks every reparent takes, and
+// land after it: the stop notifies C alone and X then stands under I. Without the lock the reparent
+// lands while the stop is held, and the stop then commits with [C].
+func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRigOn(t, testServerOptions{testHooks: true})
+	seedProject(t, rig.brokerTokenRig, legionOtherProject, "Other")
+	root := rig.issueIn(t, brokerTestProject, "", "in_progress", "legion")
+	openChild := rig.issueIn(t, brokerTestProject, root, "in_progress", "legion")
+	closedChild := rig.issueIn(t, brokerTestProject, root, "in_progress", "legion")
+	rig.moveAsPerson(t, closedChild, "done")
+	running := rig.issueIn(t, legionOtherProject, "", "in_progress", "legion")
+	ctx := t.Context()
+	rowHolder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rowHolder.Rollback(context.Background()) })
+	if _, err := rowHolder.Exec(ctx, `select 1 from issues where key = $1 for update`, openChild); err != nil {
+		t.Fatalf("hold the issues row of %s: %v", openChild, err)
+	}
+	stops := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		stops <- rig.serve(withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
+			map[string]any{"labels": []string{}}, "", ""), brokerTestPerson).WithContext(ctx))
+	}()
+	waitForStopPatch(t, rowHolder, stops)
+	var held string
+	if err := rig.database.Pool.QueryRow(ctx, `select coalesce(string_agg(left(regexp_replace(query, '\s+', ' ', 'g'), 160), ' | '), '')
+		from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'`, IssuePatchApplicationName).Scan(&held); err != nil {
+		t.Fatalf("read the statement the stop waits in: %v", err)
+	}
+	t.Logf("MEASURED: the stop of %s waits behind the row of %s in: %s", root, openChild, held)
+	reparents := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		reparents <- rig.serve(withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+running,
+			map[string]string{"parent": closedChild}, "", ""), brokerTestPerson).WithContext(ctx))
+	}()
+	landedEarly := false
+	testwait.Until(t, "the reparent to queue behind the held stop, or to answer", func() (int, bool) {
+		if len(reparents) > 0 {
+			landedEarly = true
+			return 0, true
+		}
+		waiting, err := storetest.LockWaitersFrom(ctx, rowHolder, IssuePatchApplicationName)
+		if err != nil {
+			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
+		}
+		return waiting, waiting == 2
+	})
+	if err := rowHolder.Commit(ctx); err != nil {
+		t.Fatalf("release the row of %s: %v", openChild, err)
+	}
+	stopped := awaitResponse(t, stops)
+	moved := awaitResponse(t, reparents)
+	notified := reachedBy(stopNotices(t, rig))
+	if landedEarly {
+		t.Fatalf("the reparent of %s under %s answered HTTP %d while the stop of %s was held between its recheck and its commit; "+
+			"the stop then answered HTTP %d and notified %v, so %s runs on beneath the stopped %s with no notice",
+			running, closedChild, moved.Code, root, stopped.Code, notified, running, root)
+	}
+	if stopped.Code != http.StatusOK {
+		t.Fatalf("stop %s: HTTP %d %s", root, stopped.Code, stopped.Body)
+	}
+	if moved.Code != http.StatusOK {
+		t.Fatalf("put %s under %s after the stop: HTTP %d %s", running, closedChild, moved.Code, moved.Body)
+	}
+	if !slices.Equal(notified, []string{openChild}) {
+		t.Fatalf("the stop of %s notified %v, want exactly [%s]: %s moved in after it", root, notified, openChild, running)
+	}
+	var parent string
+	if err := rig.database.Pool.QueryRow(ctx, `select coalesce(parent_key, '') from issues where key = $1`, running).Scan(&parent); err != nil {
+		t.Fatalf("read the parent of %s: %v", running, err)
+	}
+	if parent != closedChild {
+		t.Fatalf("%s stands under %q after the reparent, want %s", running, parent, closedChild)
+	}
+}
+
+// TestAStopTheWriteDidNotPlanIsRefusedAndItsRetryStops covers the stop the plan before the locks can
+// miss: a label list without legion, sent while R carries no legion, is no stop when it is read; a
+// concurrent write adds legion before the request locks R, so the write removes it. That stop holds
+// neither the dependency locks nor its recipients' owners, so it is refused with 409
+// PARENT_CONTENDED and changes nothing; the retry plans it and stops R.
+//
+// With no open descendant the recheck under the locks finds the recipients the plan read (none), so
+// the unplanned-stop refusal is the only one left and the case pins its message. With an open child
+// the recheck refuses as well, so that case shows the refusal holds whichever check answers.
+func TestAStopTheWriteDidNotPlanIsRefusedAndItsRetryStops(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		openChild   bool
+		wantMessage string
+	}{
+		{name: "no_open_descendant", wantMessage: "so its stop was not locked"},
+		{name: "an_open_child", openChild: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLegionStatusRigOn(t, testServerOptions{testHooks: true})
+			root := rig.issueIn(t, brokerTestProject, "", "in_progress", "urgent")
+			var want []string
+			if tc.openChild {
+				want = []string{rig.issueIn(t, brokerTestProject, root, "in_progress", "legion")}
+			}
+			ctx := t.Context()
+			holder := holdOwnerForStopLockTest(t, rig, root)
+			fields := map[string]any{"labels": []string{"urgent"}}
+			responses := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				responses <- rig.serve(withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root, fields, "", ""),
+					brokerTestPerson).WithContext(ctx))
+			}()
+			waitForStopPatch(t, holder, responses)
+			if _, err := holder.Exec(ctx, `update issues set labels = array_append(labels, 'legion') where key = $1`, root); err != nil {
+				t.Fatalf("add legion to %s while the write waits: %v", root, err)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("release the owner of %s: %v", root, err)
+			}
+			refused := awaitResponse(t, responses)
+			if refused.Code != http.StatusConflict || refusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
+				!strings.Contains(refused.Body.String(), tc.wantMessage) {
+				t.Fatalf("the unplanned stop of %s: HTTP %d %s, want 409 PARENT_CONTENDED naming %q", root, refused.Code, refused.Body, tc.wantMessage)
+			}
+			if notices := stopNotices(t, rig); len(notices) != 0 {
+				t.Fatalf("the refused stop notified %v, want no notices", reachedBy(notices))
+			}
+			if labels := issueLabelsForStopLockTest(t, rig, root); !carriesLegion(labels) {
+				t.Fatalf("the refused stop left %s with labels %v, want legion kept", root, labels)
+			}
+			accepted := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+root, fields)
+			if accepted.Code != http.StatusOK {
+				t.Fatalf("retry the stop of %s: HTTP %d %s", root, accepted.Code, accepted.Body)
+			}
+			if labels := issueLabelsForStopLockTest(t, rig, root); carriesLegion(labels) {
+				t.Fatalf("the retried stop left %s with labels %v, want legion removed", root, labels)
+			}
+			if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
+				t.Fatalf("the retried stop of %s notified %v, want exactly %v", root, got, want)
+			}
+		})
+	}
+}
+
+func issueLabelsForStopLockTest(t *testing.T, rig *legionStatusRig, key string) []string {
+	t.Helper()
+	var labels []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select labels from issues where key = $1`, key).Scan(&labels); err != nil {
+		t.Fatalf("read the labels of %s: %v", key, err)
+	}
+	return labels
+}
+
+func holdOwnerForStopLockTest(t *testing.T, rig *legionStatusRig, key string) pgx.Tx {
+	t.Helper()
+	holder, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(key)); err != nil {
+		t.Fatalf("hold the owner of %s: %v", key, err)
+	}
+	return holder
 }
 
 // stopLockOrderPair makes two issues in two projects and returns them in owner lock order: the first
