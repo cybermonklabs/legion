@@ -151,6 +151,7 @@ func (declaration routeDecl) policy() Policy {
 		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
 		CreatesCredential: declaration.CreatesCredential, VariesOnAsks: declaration.VariesOnAsks,
 		BodyLimit: declaration.bodyLimit(), Resumes: declaration.Resumes,
+		NoRequestKey:      declaration.NoRequestKey,
 		AnswerHoldsSecret: declaration.AnswerHoldsSecret, Freshness: declaration.Freshness,
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
