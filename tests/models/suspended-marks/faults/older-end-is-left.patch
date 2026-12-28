@@ -1,0 +1,12 @@
+The owner leaves the end of an earlier mark under its suspended agent.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -215,7 +215,7 @@
+       else if (r.st == "running" or r.isOver) afterMark(x, p, op)
+       else if (isIts and op.mark.st == "ended")
+         afterMark(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isOver: true }), p, op)
+-      else if (isIts and not(isAll)) drop(x, p)
++      else if ((isIts or op.mark.st == "ended") and not(isAll)) drop(x, p)
+       else if (r.st == "suspending")
+         go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, id: x.nextId + 1, mail: NO_ANSWER, roles: NO_ANSWER }), p,
+           { ...op, id: x.nextId + 1, gen: r.gen, verdict: "first" })

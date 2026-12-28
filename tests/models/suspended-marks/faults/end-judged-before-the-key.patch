@@ -1,14 +1,23 @@
 The owner reads its record first and the key of the mark after it.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -261,8 +261,8 @@
-     else begin(x, p, { ...IDLE, kind: "end", s: s, verdict: "resumed" })
-   }
-   pure def endStep(x: World, t: str, op: Op): World = {
--    if (op.at == 1) (if (x.marks.get(op.s).st == "stands") go(x, t, { ...op, mark: x.marks.get(op.s) }) else drop(x, t))
--    else if (op.at == 2) (if (t == "O" or x.records.get(op.s).st == "running") go(x, t, op) else drop(x, t))
-+    if (op.at == 2) (if (x.marks.get(op.s).st == "stands") go(x, t, { ...op, mark: x.marks.get(op.s) }) else drop(x, t))
-+    else if (op.at == 1) (if (t == "O" or x.records.get(op.s).st == "running") go(x, t, op) else drop(x, t))
-     else if (op.mark.rev != x.marks.get(op.s).rev) drop(x, t)
-     else { val y = putEnded(x, op.s, op.mark, op.verdict)
-       drop(if (t == "O") y else take(y, t, "mark"), t) }
+@@ -144,7 +144,8 @@
+   // brings is one of these too, and says nothing about a key that it does not bring. The owner judges each value
+   // by its record alone, and holds no key in memory.
+   pure def lookAtMark(x: World, p: str, seen: Mark): World =
+-    begin(x, p, { ...IDLE, kind: "mark", s: sessionOf(p), n: x.ids.get("marks"), mark: seen })
++    begin(x, p, { ...IDLE, kind: "mark", s: sessionOf(p), n: x.ids.get("marks"), mark: seen,
++      verdict: if (x.records.get(sessionOf(p)).st == "running") "end" else "" })
+   pure def lookAtAnswer(x: World, p: str, key: str, seen: Answer): World =
+     begin(x, p, { ...IDLE, kind: key, s: sessionOf(p), answer: seen })
+   pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
+@@ -210,7 +211,8 @@
+     val isAll = op.kind == "recover"
+     val isIts = op.mark.st != "missing" and op.mark.id == r.id
+     if (op.at == 1) {
+-      if (isAll and r.store == op.n) drop(x, p)
++      if (op.verdict == "end") go(x, p, { ...op, mark: x.marks.get(op.s) })
++      else if (isAll and r.store == op.n) drop(x, p)
+       else if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, verdict: "end" })
+       else if (r.st == "running" or r.isOver) afterMark(x, p, op)
+       else if (isIts and op.mark.st == "ended")
