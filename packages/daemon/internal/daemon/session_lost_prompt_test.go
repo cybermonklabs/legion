@@ -58,10 +58,11 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(strings.Fields(told), issueBranch) {
+			words := strings.Fields(told)
+			if !slices.Contains(words, issueBranch) {
 				t.Errorf("the resumed agent is told %q, want issue branch %q", told, issueBranch)
 			}
-			if strings.Contains(told, separateBranch) != tc.wantSeparateBranch {
+			if slices.Contains(words, separateBranch) != tc.wantSeparateBranch {
 				t.Errorf("the resumed agent is told %q, want its separate task branch named: %t", told, tc.wantSeparateBranch)
 			}
 			if handoff := "dispatch handoff-read --issue " + c.Issue; !strings.Contains(told, handoff) {

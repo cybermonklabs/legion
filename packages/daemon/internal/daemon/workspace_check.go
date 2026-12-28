@@ -572,9 +572,10 @@ func commitList(ids []string) string {
 }
 
 const saveOwnWorkspaceWork = "Save only your own work. Push deliverable work to the assigned branch if safe and permitted. " +
-	"Otherwise save your own work on a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task. " +
-	"Fetch the exact ref as an origin tracking ref in the copy the daemon reads if that copy has the same origin. " +
-	"If the original copy still holds unpushed work, the hold stays until its authors resolve that work and a later read is clean."
+	"Otherwise save your own work on a new recovery branch from a separate checkout. Record the repository, full branch ref and exact commit on the Dispatch task. " +
+	"Verify the ref still names the recorded commit. Fetch it as an origin tracking ref in the copy the daemon reads if that copy has the same origin. " +
+	"If the original copy still holds unpushed work, remove only your own unpublished changes after confirming the recorded commit preserves them. " +
+	"Leave mixed, inherited or uncertain work for a person to decide. The hold stays until a later read finds no unpushed work."
 
 func declineMessage(work runtime.WorkspaceWork) string {
 	found := append([]string{"The daemon did not close this issue's pod. Its workspace holds work that no branch or tag on origin holds."},

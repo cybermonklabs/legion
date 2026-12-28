@@ -106,9 +106,12 @@ Do not infer that no work is known from `podHold.reason`.
 Have each role of the issue in the pod save the work it wrote.
 The role pushes deliverable work to its assigned branch when safe and permitted.
 Otherwise it saves its own work in a separate copy on a new recovery branch and records the repository, full branch ref and exact commit on the Dispatch task.
-It fetches that ref as an origin tracking ref in the copy the daemon reads if the copy has the same origin.
+It verifies that the ref points to the recorded commit, then fetches it as an origin tracking ref in the copy the daemon reads if that copy has the same origin.
+The fetch can clear a hold for an unchanged original commit reached by the ref.
+When the copy still holds work, its authors can remove only their own unpublished changes after confirming the recorded recovery commit fully preserves those changes.
+Leave mixed, inherited or uncertain work in place for a person to resolve.
 To obtain the next read, start a role other than the reviewer as described below if none runs.
-Wait until any work still present in the original copy is resolved and a later read is clean before asking a person.
+Wait for a later read to find no unpushed work before asking a person whether a pod with no reader may go.
 This also applies where the architect's copy was not delivered and a shim refused.
 To carry the work out by hand instead, follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
 

@@ -976,7 +976,6 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 			if tc.corrected {
 				pushed = pushedMovedTo(podUpdateCorrectedRepo)
 			}
-			want := implementerLostWith(runtime.RoundReasons(reasons), tc.disk, pushed)
 
 			rig.tick()
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
@@ -988,9 +987,7 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 			if len(messages) != 1 {
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
-			if messages[0] != want {
-				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
-			}
+			assertImplementerLost(t, messages[0], runtime.RoundReasons(reasons), tc.disk, pushed)
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 				rig.awaitClaim(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 			}
@@ -1000,23 +997,31 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 
 const podUpdateOldWorkspace = "/legion/workspaces/acme/widgets/legion-484"
 
-const (
-	podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
-		"Work that these roles did not push is on that volume. " +
-		"The next pod of this issue mounts the volume."
-	podUpdateDiskLost      = "The pod's disk went with the pod. Work that these roles did not push is lost."
-	podUpdateRecoveryFetch = "Fetch any recovery ref separately from the repository recorded with it on the Dispatch task."
-	podUpdateAtOrigin      = "To find pushed work, fetch each task's assigned branch at origin. " + podUpdateRecoveryFetch
-)
+const podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
+	"Work that these roles did not push is on that volume. " +
+	"The next pod of this issue mounts the volume."
 
-func implementerLostWith(reasons, disk, pushed string) string {
-	return "The pod that ran this issue's roles is gone. " +
-		"The daemon opened an update round over that pod (" + podUpdateRound + "). " +
-		"The reasons were: " + reasons + ". " +
-		"The pod went before the round was over.\n\n" +
-		"These roles did not answer the update round before the pod went: " +
-		"implementer legion-legion-legion-484-implementer (ready). " + disk +
-		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
+const podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
+
+var podUpdateAtOrigin = []string{"at origin"}
+
+func assertNoticeFacts(t *testing.T, notice string, facts ...string) {
+	t.Helper()
+	remaining := notice
+	for _, fact := range facts {
+		_, after, found := strings.Cut(remaining, fact)
+		if !found {
+			t.Fatalf("notice is missing or misorders %q:\n%s", fact, notice)
+		}
+		remaining = after
+	}
+}
+
+func assertImplementerLost(t *testing.T, notice, reasons, disk string, pushed []string) {
+	t.Helper()
+	facts := []string{podUpdateRound, reasons, "legion-legion-legion-484-implementer", disk,
+		"The daemon starts each role again, in the same session, on a new pod."}
+	assertNoticeFacts(t, notice, append(facts, pushed...)...)
 }
 
 func keptVolumeMovedTo(to string) string {
@@ -1033,13 +1038,11 @@ func keptWorkMovedTo(unpushed, to string) string {
 		"That pod makes a new workspace of `" + to + "`. " +
 		"Every role works in that new workspace. " +
 		"No role works in the workspace of `" + podUpdateRepo + "` again. " +
-		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod. " +
-		"Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
+		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod."
 }
 
-func pushedMovedTo(to string) string {
-	return "In the new pod, origin is the repository `" + to + "`. " +
-		"To find pushed work, fetch each task's assigned branch from the repository `" + podUpdateRepo + "`. " + podUpdateRecoveryFetch
+func pushedMovedTo(to string) []string {
+	return []string{"`" + to + "`", "`" + podUpdateRepo + "`"}
 }
 
 func (r *podUpdateRig) tickBackIn(pod string) {

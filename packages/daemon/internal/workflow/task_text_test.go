@@ -306,7 +306,7 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 		"`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
 	hasPrefix(t, "implementer", body, "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 3 of 4: implementer.")
 	holds(t, "implementer", body, "Input revisions: a at `"+pinned+"`.")
-	holds(t, "implementer", body, "Resolve conflicts on this branch and push the result. If you cannot safely update this branch, save your own work on a new recovery branch instead.")
+	lacks(t, "implementer", body, newer)
 
 	reviewer := branchOfferText(t, issue, stored, stepPlace(4))
 	body = taskAfterCopyOffer(t, "reviewer", reviewer, taskCopy, "Open this task's working copy: `")

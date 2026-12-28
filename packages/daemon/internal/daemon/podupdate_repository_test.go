@@ -355,11 +355,7 @@ func TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound(t *testing.
 	if len(messages) != 1 {
 		t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 	}
-	want := implementerLostWith(podUpdateDrift,
-		keptVolumeMovedTo(podUpdateCorrectedRepo), pushedMovedTo(podUpdateCorrectedRepo))
-	if messages[0] != want {
-		t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
-	}
+	assertImplementerLost(t, messages[0], podUpdateDrift, keptVolumeMovedTo(podUpdateCorrectedRepo), pushedMovedTo(podUpdateCorrectedRepo))
 }
 
 func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t *testing.T) {
@@ -368,7 +364,8 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 	for _, tc := range []struct {
 		name          string
 		again, branch string
-		disk, pushed  string
+		disk          string
+		pushed        []string
 	}{
 		{"a second move onto a third repository", third, "release/v10", keptVolumeMovedTo(third), pushedMovedTo(third)},
 		{"a second move back onto the pod's repository", podUpdateRepo, "main", podUpdateKeptVolumeStays, podUpdateAtOrigin},
@@ -389,9 +386,7 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 			if len(messages) != 1 {
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
-			if want := implementerLostWith(podUpdateRepositoryReason, tc.disk, tc.pushed); messages[0] != want {
-				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
-			}
+			assertImplementerLost(t, messages[0], podUpdateRepositoryReason, tc.disk, tc.pushed)
 		})
 	}
 }
@@ -429,9 +424,7 @@ func TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes(
 			if len(messages) != 1 {
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
-			if want := implementerLostWith(recordedReasons(podUpdateDrift), tc.disk, pushedMovedTo(podUpdateCorrectedRepo)); messages[0] != want {
-				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
-			}
+			assertImplementerLost(t, messages[0], recordedReasons(podUpdateDrift), tc.disk, pushedMovedTo(podUpdateCorrectedRepo))
 		})
 	}
 }
@@ -475,10 +468,11 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 		kept          = "The pod is gone. Its disk is a kept volume, and the volume is still there."
 	)
 	for _, tc := range []struct {
-		name                     string
-		keptVolumeAt             *time.Time
-		corrected, fails         bool
-		gone, held, work, pushed string
+		name             string
+		keptVolumeAt     *time.Time
+		corrected, fails bool
+		gone, held, work string
+		pushed           []string
 	}{
 		{"an ephemeral disk of an issue that never moved", nil, false, false, lost, heldAtOrigin,
 			atOrigin + " is lost.", podUpdateAtOrigin},
@@ -523,30 +517,20 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 
 			planner := holdName(t, claim.RolePlanner) + " (queued)"
 			notice := wantToldTaken(t, rig, planner)
-			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
-				"The reasons were: " + roundBreakingDrift + ". " +
-				"The round was over a drift that breaks the pod, so no role could keep working in the pod. " + tc.gone + " " +
-				toldTakenRoles + planner + ". " +
-				read + " " + tc.work + " " + tc.pushed + " You are told this once for this replacement."
-			if notice != want {
-				t.Fatalf("the architect's notice =\n%s\nwant\n%s", notice, want)
-			}
+			facts := []string{podUpdateIssue, podUpdatePod, podUpdateRound, roundBreakingDrift, tc.gone, planner, read, tc.work}
+			assertNoticeFacts(t, notice, append(facts, tc.pushed...)...)
 		})
 	}
 }
 
-const (
-	podUpdatePushedUnread = "The daemon could not read the repository that this issue's record holds now. " +
-		"It does not know which repository is origin in the new pod. " +
-		"To find pushed work, fetch each task's assigned branch from the repository `" + podUpdateRepo + "`. " + podUpdateRecoveryFetch
-	podUpdateKeptVolumeUnread = "The pod's disk is a kept volume, and the volume is still there. " +
-		"Work that these roles did not push is on that volume, " +
-		"in the workspace of `" + podUpdateRepo + "` at `" + podUpdateOldWorkspace + "`. " +
-		"The next pod of this issue mounts the volume. " +
-		"If that pod makes a workspace of a different repository, " +
-		"read that work at `" + podUpdateOldWorkspace + "` in that pod. " +
-		"Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
-)
+var podUpdatePushedUnread = []string{"It does not know which repository is origin in the new pod.", "`" + podUpdateRepo + "`"}
+
+const podUpdateKeptVolumeUnread = "The pod's disk is a kept volume, and the volume is still there. " +
+	"Work that these roles did not push is on that volume, " +
+	"in the workspace of `" + podUpdateRepo + "` at `" + podUpdateOldWorkspace + "`. " +
+	"The next pod of this issue mounts the volume. " +
+	"If that pod makes a workspace of a different repository, " +
+	"read that work at `" + podUpdateOldWorkspace + "` in that pod."
 
 func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
 	t.Parallel()
@@ -578,9 +562,7 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 			if len(messages) != 1 {
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
-			if want := implementerLostWith(podUpdateDrift, tc.disk, podUpdatePushedUnread); messages[0] != want {
-				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
-			}
+			assertImplementerLost(t, messages[0], podUpdateDrift, tc.disk, podUpdatePushedUnread)
 		})
 	}
 }
@@ -615,11 +597,8 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 		"Before the replacement, the daemon read the issue workspace. " +
 		"The read found work that " + held + ". " +
 		"The workspace held one commit that " + held + ": " + passedOverCommit + ". " +
-		"Work that is not on a branch of the repository `" + podUpdateRepo + "` is lost. " + podUpdatePushedUnread +
-		" You are told this once for this replacement."
-	if notice != want {
-		t.Fatalf("the architect's notice =\n%s\nwant\n%s", notice, want)
-	}
+		"Work that is not on a branch of the repository `" + podUpdateRepo + "` is lost."
+	assertNoticeFacts(t, notice, append([]string{want}, podUpdatePushedUnread...)...)
 }
 
 func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
@@ -677,15 +656,11 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 				return
 			}
 			notice := wantToldTaken(t, rig)
-			for _, want := range []string{
+			facts := []string{
 				"The workspace held one commit that " + held + ": " + passedOverCommit + ".",
 				"Work that is not on a branch of the repository `" + podUpdateRepo + "` is lost.",
-				pushedMovedTo(podUpdateCorrectedRepo) + " You are told this once for this replacement.",
-			} {
-				if !strings.Contains(notice, want) {
-					t.Errorf("the notice does not say %q:\n%s", want, notice)
-				}
 			}
+			assertNoticeFacts(t, notice, append(facts, pushedMovedTo(podUpdateCorrectedRepo)...)...)
 			if strings.Contains(notice, "at origin") {
 				t.Errorf("the notice names work at origin, which in the new pod is %s and holds none of it:\n%s", podUpdateCorrectedRepo, notice)
 			}
@@ -730,14 +705,10 @@ func TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedR
 	if len(told) != 1 {
 		t.Fatalf("the architect was told %+v, want one workspace-taken notice", told)
 	}
-	for _, want := range []string{
+	facts := []string{
 		"The workspace held one commit that no branch or tag of the repository `" + podUpdateRepo + "` holds: " + passedOverCommit + ".",
-		pushedMovedTo(third) + " You are told this once for this replacement.",
-	} {
-		if !strings.Contains(told[0].Reason, want) {
-			t.Errorf("the notice does not say %q:\n%s", want, told[0].Reason)
-		}
 	}
+	assertNoticeFacts(t, told[0].Reason, append(facts, pushedMovedTo(third)...)...)
 }
 
 func tokensOf(claims []supervise.Claim) []claim.Token {

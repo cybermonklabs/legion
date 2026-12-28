@@ -2974,18 +2974,15 @@ func blockedVolumeRestart(reason string) string {
 func keptDiskLocation(issue, unpushed string, moved repositoryMove) string {
 	if !moved.from.IsZero() {
 		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
-			location := fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`", moved.from, old, unpushed)
-			if moved.unread() {
-				return location + ". If the issue uses a different repository, put that work on its issue branch and push the issue branch."
-			}
-			return location + fmt.Sprintf(", put it on the issue branch in the workspace of `%s`, and push the issue branch.", moved.to)
+			return fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`. ", moved.from, old, unpushed) +
+				saveOldWork
 		}
 	}
 	return unpushed + " is on that volume."
 }
 
 func pushedWorkLocation(moved repositoryMove) string {
-	pushed := fmt.Sprintf("Work that each role pushed is on the issue branch of the repository `%[1]s`. To see it, read the issue branch of the repository `%[1]s`.", moved.from)
+	pushed := fmt.Sprintf("To find pushed work, fetch each task's assigned branch from the repository `%s`. %s", moved.from, recoveryRefSource)
 	if moved.unread() {
 		return pushed + " The daemon could not read the repository that this issue's record holds now."
 	}
@@ -3016,8 +3013,9 @@ func podOrigin(moved repositoryMove) string {
 	return fmt.Sprintf("of the repository `%s`", moved.from)
 }
 
+const saveOldWork = "Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a separate checkout and a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
+
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
-	const saveOldWork = "Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
 	if moved != (repositoryMove{}) {
 		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
 			if moved.unread() {
