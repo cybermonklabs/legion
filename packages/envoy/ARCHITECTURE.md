@@ -56,13 +56,16 @@ The three share one module, which pins their dependency versions, and one image;
   The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
   A viewer that sees every row omits project and conversation predicates, but every source must still exist.
 
-- The reads of the reference graph rest on five things that Dispatch's writes hold, and guard no state that breaks one of them.
+- The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
-  A document of an issue is made in the issue's project, and a document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
+  A document of an issue is made in the issue's project, so whoever may read the issue may read its documents and their blocks.
+  A document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
   Only a lens, a finding, a risk, a constraint and an interaction can be reserved for their author.
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
-  A change that breaks one of the five first gives each read of `internal/dispatch/refs` a rule for the state it adds.
+  A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
+  The reads guard no other state that breaks one of these rules.
+  A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
@@ -170,6 +173,44 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- The outbox sends a lane's consecutive publishes to its owner's topic family as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips, not one per event.
+  The stream stores a batch in its order and never past a missing or refused message, and a lane has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the lane's next batch, so a failed send keeps the owner's order.
+  A run of fewer than three sends goes one at a time, since a batch costs two round trips.
+  The outbox sends a batch only to nats-server 2.14 or later on a stream that allows fast batches, and one send at a time otherwise.
+  An event that may have been sent before goes by a single publish, never in a batch: on a stream with more than one copy a fast batch counts as stored a message whose earlier copy the stream has not committed yet, and if that copy is then lost the event is lost unseen.
+  Such an event is each one whose id is no higher than the highest there is once this process has taken the publisher hold, and each one it has handed to NATS since and not yet recorded as published, which it keeps in memory (`internal/dispatch/outbox/prior_sends.go`).
+  That highest id is read in a statement of its own once the take has committed, since the take can wait on the hold's row under a snapshot older than the last events its holder sent; a failed read ends the turn with nothing sent.
+  The read of a batch's events and the record of what the batch came to compare the take beside the process: each take writes an id of its own to the hold's row (`duty.Hold.TakeID`), so a statement that the database runs late, after the same process has taken the hold again, finds another take.
+  A batch's events are read only while the row records the turn's take and is live, so a process that was paused and wakes on a stopped clock reads no new event beside its successor; a read that finds another take ends the turn as a lost hold.
+  Events it had read before the pause can still go out, which is why the record compares the take too.
+  An event of which a fast batch's answer covered any subject is marked published, and that subject recorded as reached, only while the row still records the turn's take, since a later take may have sent the event again meanwhile; a single publish's answer is recorded whoever holds the hold.
+  Every topic send takes its message id from the bus (`bus.StoredMsgID`), and a fast batch takes envelopes alone, so no caller names an id: a resend is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds that id.
+
+- The outbox sends on a NATS connection of its own.
+  Only a process that runs the `worker` role opens it, so an inbox that the server refuses holds back no `api` or `rooms` process.
+  With `ENVOY_MACHINE_ID` set, its replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
+  With the setting unset, its replies come under `_INBOX.`, where sessions publish, so it sends one publish at a time, and the bus refuses every batch of a reply path there; `outboxReplies` in `cmd/dispatch` decides the inbox and the window together.
+  One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
+  The kept-lane, cursor, stream identity, role claim and holder reads that decide the outbox's sends use that connection too, so its loss or silence decides the publisher hold without depending on another connection.
+  The controller-claims bucket watch only wakes the outbox and stays on the shared client, as do the API's role reads and the server's other work.
+  In each life of the connection, from a connect to the next disconnect, the subscription is `ReplyNotSubscribed` (no life, or a subscription not yet sent), `ReplyPending` (sent and not yet confirmed), `ReplyConfirmed` or `ReplyRefused`.
+  Across lives and connections the type keeps the last settled outcome, `ConfirmedOutcome` or `RefusedOutcome`, and none before the first settles, and whether any life was ever confirmed.
+  The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.
+  nats.go reports a refusal with no subscription id, on one callback queue for each connection, so the type counts a refusal in the life whose callbacks it falls between.
+  It knows a refusal by the subject the server's error names, never by the connection's last error, which a publish denial also sets.
+  It confirms on a probe of the whole inbox, which a grant with no subscribe deny overlapping the inbox admits only where it admits every reply subscription the outbox's sends take, so such a grant narrower than the inbox fails at the probe and not at a later batch.
+  nats-server 2.15.4 refuses a subscription for a subscribe deny only where the deny covers all of it, so a deny of part of the inbox passes the probe and can still refuse a reply subscription or drop the stream's answers: Dispatch's own grant (`natsgrant.Dispatch`) holds no subscribe deny, and a grant made by hand must hold none that overlaps the inbox (`infra/docs/aws-dispatch.md`).
+  A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again, so once the grant admits the inbox again the type ends the connection and connects again.
+
+- Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
+  The gating probes, `/healthz` and `/readyz`, read `Status()` and nothing else of the outbox: a process with a life ever confirmed is ready for good; until then `RefusedOutcome` is not ready, whatever the current life, and with nothing settled `ReplyPending` is not ready and every other state is.
+  So neither a NATS outage nor a grant withdrawn later takes a confirmed replica out of service: each reaches every replica at once, and probes that followed it would take the whole web app down for a fault that only the outbox has.
+  A withdrawn grant shows instead in health's body and in one line at ERROR for each life's first refusal, whose words a deployment's alert matches.
+  A replica started while NATS is down has nothing settled and serves, and once NATS returns it is not ready until its first confirmation.
+  While NATS is up, a rollout whose grant does not admit the inbox keeps the earlier release where the deployment starts the new one first; during an outage a replica that cannot reach NATS has sent no subscription and serves, so the deploy order is the only guard then.
+  Health's body reports the current life's state beside whether the connection is up, and neither decides a status once an outcome has settled.
+  The one probe that restarts a process and reads the reply path is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
@@ -198,6 +239,7 @@ The three share one module, which pins their dependency versions, and one image;
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
   It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
   Its one NATS configuration scanner, `PrepareConf`, which the broker also links through `internal/cipher/config`, accepts only the forms the renders and the bundled chart write and refuses everything else, and resolves in memory only the includes and variables its caller allows, so nats-server's parser reads no file and no environment variable.
+  `staticcensus` reads a rendered `auth.conf` through it with nothing allowed.
   The declared-graph digest reads rendered configuration through it with nothing allowed, and excludes only the declaration's closed per-stack crossing kinds.
   `infra/core`'s closed-limit check reads generated hub configuration through it with the chart's `auth.conf` include and its three route and server-name variables allowed.
 
@@ -218,9 +260,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
-- The provider's layout-step invoke reads the hub's ConfigMap and StatefulSet on previews and updates, with an explicit kubeconfig.
-  A writer hold does not stop that read, so a deploy during a pause still learns its step; only the census refuses a reading under another caller's hold.
-  The separate census gate starts no external work during preview and checks a fresh reading on every update.
+- The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
 
@@ -229,6 +269,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.
   Marked reads verify signatures and the shared floor for every admitted role: a listed reader, Google operator or Kubernetes operator.
   A census read against an older broker fails closed as `hold_unreadable`.
+  The hold row is the census's only evidence of a pause: it reads no ConfigMap and no pod of the hub, and no hold excuses a server that the hub's StatefulSet declares from answering.
   `natsholdwire` defines those additive read and no-row responses and snapshot header constants without importing broker or infrastructure code, and effective phase metadata never replaces the stored signed fields.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
@@ -279,6 +320,10 @@ The three share one module, which pins their dependency versions, and one image;
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
+  It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
+  Fast batches go only where the setting is on.
+
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
@@ -295,6 +340,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
+
+- The two readers of the kept lanes, `NextKeptMessage` and `NewestKeptPosition`, answer by the rule of the notification stream's end readers: not found or zero only where the leader lists no such message, and `bus.ErrUnreadableSubject` for a listed one that cannot be read twice.
+  `NextKeptMessage` steps from one kept message of any role to the next, because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and the listener's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
@@ -371,6 +419,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers and whatever its builder holds.
   Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` both stream barriers.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
+  `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
+  In each block it reads, it refuses a key or a form that `infra/core` does not write, since nats-server reads more forms than the census does and one passed over could hide a publisher.
+  A key the render gains there is added to the census too.
   `natsgrant.DeniedFamilies` computes from the two which families every grant but a writer's refuses, for a check outside this repository.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
 
@@ -386,6 +437,7 @@ The three share one module, which pins their dependency versions, and one image;
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
+  So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
@@ -408,9 +460,12 @@ The three share one module, which pins their dependency versions, and one image;
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
-  Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
-  Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
-  Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
+  The order of Dispatch's subjects is held by depguard: `checks/subject-order/depguard.yml` names, for each subject, the subjects whose packages it may not import, and refuses every subject to each other folder of `internal/dispatch`, a new one too, but the folders that it excepts because they still import one.
+  Each subject's rule comes with the pull request that makes its imports hold, so the file holds only rules that pass.
+  The same file holds the wire families' rule, under which a family imports only the standard library and `dispatchwire` and never `net/http`, and lib's rules: lib imports no pgx and no `net/http`, and from the Envoy module only its own packages and what lib's note depends on outside Dispatch.
+  Lib's rule also denies each Dispatch directory's own import-path prefix and allows lib's packages by longer exact lines, so it holds lib to its own packages without relying on the Envoy module's path.
+  The independent evaluation, `internal/dispatch/evals/independent`, may import nothing of the Envoy module but its own package, so it shares none of the code that it evaluates.
+  The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.

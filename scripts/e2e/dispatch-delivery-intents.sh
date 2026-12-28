@@ -172,16 +172,6 @@ for name in "${inherited[@]}"; do
   esac
 done
 
-if [ -n "${TEST_SRCDIR:-}" ]; then
-  libpq_files=("${PGBIN:?the Bazel target declares the postgresql tool}"/../root/usr/lib/*/libpq.so.5)
-  [ "${#libpq_files[@]}" = 1 ] && [ -f "${libpq_files[0]}" ] ||
-    fail "the declared PostgreSQL client holds no single libpq.so.5"
-  libpq_dir=$(cd "${libpq_files[0]%/*}" && pwd -P) ||
-    fail "the declared PostgreSQL client library directory cannot be resolved"
-  export LOOPBACK_LIBPQ="$libpq_dir/libpq.so.5"
-  export LD_LIBRARY_PATH="$libpq_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
-
 work=''
 database=''
 database_created=''
@@ -391,6 +381,7 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
+    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }
