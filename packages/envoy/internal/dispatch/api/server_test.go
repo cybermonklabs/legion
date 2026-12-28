@@ -252,6 +252,7 @@ type testServerOptions struct {
 	}
 	takeoverWindow               time.Duration
 	defineBound                  time.Duration
+	adviceBound                  time.Duration
 	tracer                       pgx.QueryTracer
 	liveSocketAge                func() time.Duration
 	liveSocketClock              clock.Clock
@@ -610,6 +611,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.deps.AdviceBound = options.adviceBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit

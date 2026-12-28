@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func publishDesignGatesResponse(t *testing.T, handler http.Handler, issueKey string, body any) *httptest.ResponseRecorder {
@@ -109,7 +110,7 @@ func designGateEditRequest(t *testing.T, artifactID, markdown string) *http.Requ
 
 func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{adviceBound: testwait.UntilGiveUp(t)})
 	createAdviceProject(t, handler, "DGATE")
 	publishGatedSteps(t, handler, "DGATE", []string{model.GatedStepCriteria, model.GatedStepSpec})
 	spec := "# Design\n\nThe design, as approved.\n"
@@ -531,7 +532,15 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			answered <- response
 		}()
 		waitForDatabaseLocks(t, lockTx, 1)
-		response := <-answered
+		// End the gate read as its limit would, so the approval, which is read under that limit too,
+		// is in the answer however slow the database is.
+		var cancelled bool
+		if err := lockTx.QueryRow(context.Background(), `select pg_cancel_backend(pid) from pg_locks
+			where relation = 'design_gates'::regclass and not granted
+			and database = (select oid from pg_database where datname = current_database())`).Scan(&cancelled); err != nil || !cancelled {
+			t.Fatalf("cancel the gate read: cancelled %t, %v", cancelled, err)
+		}
+		response := awaitResponse(t, answered)
 
 		superseded := adviceFromResponse(t, response.Code, response.Body.String()).SupersededApproval
 		if superseded == nil || superseded.ApprovedVersion != approved || superseded.Version != approved+1 {
@@ -543,6 +552,14 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			read.Approval.LatestVersion != approved+1 || read.Approval.State != "stale" {
 			t.Fatalf("the document's approval = %#v, want version %d stored and that approval stale",
 				read.Approval, approved+1)
+		}
+
+		// Only the limit can end this edit's gate read.
+		served.deps.AdviceBound = 0
+		limited := httptest.NewRecorder()
+		handler.ServeHTTP(limited, designGateEditRequest(t, issue.PrimaryArtifactID, "A sentence the limit let through."))
+		if superseded := adviceFromResponse(t, limited.Code, limited.Body.String()).SupersededApproval; superseded != nil {
+			requireNoDesignGates(t, superseded, "a write whose gate read ran into its limit")
 		}
 	})
 }
@@ -595,7 +612,7 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 
 func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{adviceBound: testwait.UntilGiveUp(t)})
 	ctx := context.Background()
 	createAdviceProject(t, handler, "DROW")
 	if _, err := database.Pool.Exec(ctx, `update projects set gated_steps = array['decisions'] where key = 'DROW'`); err != nil {

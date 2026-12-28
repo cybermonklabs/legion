@@ -353,6 +353,11 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
+	// AdviceBound replaces the statement timeout of the reads behind a write's advice
+	// (adviceBound, write_advice.go). Zero keeps 500 ms; a deployment leaves it zero, and only a
+	// test whose answer needs an advice field sets another, so a slow database does not leave the
+	// field out.
+	AdviceBound time.Duration
 	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
 	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
 	// production's frozen answer to the question in place of the local search (goingSearch). Nil
