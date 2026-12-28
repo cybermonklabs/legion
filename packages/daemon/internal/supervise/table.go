@@ -974,14 +974,15 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 		m.tellAnsweredFailures(ctx)
-		if m.askTurn && m.claim.State == StateWorking {
+		if m.restoredTurn && m.unnumberedShim && m.claim.State == StateWorking {
 			return m.askRestoredTurn(ctx, ev)
 		}
 		return m.sendPending(ctx)
 	}, TimerProbe, m.deps.Timeouts.Probe)
 }
 
-func helloed(m *Machine, ctx context.Context, _ Event) error {
+func helloed(m *Machine, ctx context.Context, ev Event) error {
+	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	m.claim.State = StateShimConnected
 	m.armRegistration()
 	if err := m.persist(ctx); err != nil {
@@ -994,21 +995,20 @@ func enrolledOnly(m *Machine, ctx context.Context, _ Event) error { return m.ens
 
 // reconnectedMidTurn takes a hello on a working claim. A shim that numbers its turn ends sends
 // again, after its hello, each end the daemon did not acknowledge, so the turn's end comes on its
-// stream. A shim from before numbered turn ends sends no end again: when this daemon loaded the
-// claim working, the turn an earlier daemon saw start may have ended while no daemon read the
-// stream, so the daemon asks the agent whether the turn still runs.
+// stream. A shim from before numbered turn ends sends no end again: when this daemon built the
+// claim from a working row (at its start, or again after a refused write), the turn an earlier
+// run of the machine saw start may have ended while nothing read the stream, so the daemon asks
+// the agent whether the turn still runs, at this hello and at each observation until it answers.
+// What the hello says is kept for the connection, across a rebuild of the row; letting the
+// process go forgets it.
 func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
+	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
-	if ev.(StreamHello).TurnEnds {
-		m.restoredTurn, m.askTurn = false, false
+	if !m.unnumberedShim || !m.restoredTurn {
 		return nil
 	}
-	if !m.restoredTurn {
-		return nil
-	}
-	m.askTurn = true
 	return m.askRestoredTurn(ctx, ev)
 }
 
@@ -1032,7 +1032,7 @@ func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
 			"unanswered", m.unansweredTurnAsks)
 		return nil
 	}
-	m.restoredTurn, m.askTurn, m.unansweredTurnAsks = false, false, 0
+	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	if streaming {
 		return nil
 	}
@@ -1046,7 +1046,8 @@ func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
 	return turnEnded(m, ctx, ev)
 }
 
-func reconnected(m *Machine, ctx context.Context, _ Event) error {
+func reconnected(m *Machine, ctx context.Context, ev Event) error {
+	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	if m.send != nil {
 		m.helloDuringSend = true
 	}
@@ -1477,7 +1478,7 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.compacting.inTurn, m.compacting.back = true, StateIdle
 	} else {
-		m.askFirst = false
+		m.askFirst, m.restoredTurn = false, false
 	}
 	m.log.Info("supervise: a turn started while this claim works for a compaction; the claim is left working for it",
 		"generation", m.claim.Generation, "compactionKnown", m.compacting != nil)
@@ -1504,7 +1505,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
 	m.asked = askedTask{}
-	m.restoredTurn, m.askTurn, m.unansweredTurnAsks = false, false, 0
+	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true

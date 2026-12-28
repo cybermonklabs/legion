@@ -69,7 +69,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 			t.Fatal("no relaunch is held for the turn")
 		}
 
-		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation()}); err != nil {
+		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true}); err != nil {
 			t.Fatalf("the reconnected shim's hello = %v, want nil", err)
 		}
 		h.wantState(StateWorking)

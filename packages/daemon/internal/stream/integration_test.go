@@ -491,7 +491,7 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 
 	g.opened()
-	first.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	first.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	testwait.Eventually(t, "the shim to spawn OMP after the ack", shim.childStarted)
 	ctx := context.Background()
 	await := testwait.Context(t)
@@ -600,7 +600,7 @@ func TestTheRealShimRedialsAHelloTheDaemonCouldNotResolve(t *testing.T) {
 
 	shim := startFakeOMPShim(t, legion, d.listener.Addr())
 
-	d.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	d.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	testwait.Eventually(t, "the shim to spawn OMP after the redial's ack", shim.childStarted)
 	mu.Lock()
 	resolved := hellos

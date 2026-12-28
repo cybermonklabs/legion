@@ -11,7 +11,8 @@ body: |-
   acknowledges only a numbered end, so an older shim never reads the new frame. The shim's
   `hello2` says `turnEnds`. An older shim does not say it and sends no end again, so when a
   daemon that restarted finds such a shim's claim `working`, it asks the agent whether the turn
-  still runs, as before, and ends the turn when it does not.
+  still runs, as before: at the shim's hello and at each observation until the agent answers.
+  It ends the turn when the agent is in no turn.
 time: 2026-12-25T15:24:59Z
 custom:
   Issue: INFRA-3570
