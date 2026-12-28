@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -336,6 +337,20 @@ func TestMailThatCannotBeReadIsCountedAndStopsNothing(t *testing.T) {
 		t.Errorf("after 72 hours %d and %d copies are left, want the one of each role that cannot be read", s.waiting("reviewer"), s.waiting("tester"))
 	}
 	s.wants(unreadableSeries, 3)
+}
+
+func TestAPassLeavesTheOperatorsBarrierAlone(t *testing.T) {
+	const barrier = "notifications.envoy.mailbox.role.hold.barrier"
+	s := plainScene(t)
+	if err := s.world.Mail.Put(t.Context(), barrier, nil, []byte("hold")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.engine.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.world.Mail.Subjects(t.Context(), ""); err != nil || !slices.Equal(left, []string{barrier}) {
+		t.Errorf("after a pass the mailboxes' stream holds %q (%v), want the barrier", left, err)
+	}
 }
 
 func TestRunPassesAtOnceAndThenEachMinute(t *testing.T) {
