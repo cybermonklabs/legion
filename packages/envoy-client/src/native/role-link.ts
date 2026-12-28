@@ -23,9 +23,15 @@ import {
   sessionServiceSubject,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { headers, type Msg, type MsgHdrs, type NatsConnection } from "@nats-io/nats-core";
+import {
+  headers,
+  type Msg,
+  type MsgHdrs,
+  type NatsConnection,
+  PermissionViolationError,
+} from "@nats-io/nats-core";
 import type { HeartbeatAnswer } from "./heartbeat";
-import { ReplyInbox, randomToken } from "./reply-inbox";
+import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
 import type { RoleAnswer, RoleRequest } from "./role";
 import type { RoleWire } from "./role-mail";
 
@@ -54,6 +60,8 @@ export class RoleLink implements Omit<RoleWire, "close"> {
   readonly #authority: MsgHdrs;
   readonly #roles: ReplyInbox;
   readonly #catchup: ReplyInbox;
+  readonly #pushes: Listener;
+  readonly #refused = new Set<string>();
   #isOver = false;
 
   constructor(options: RoleLinkOptions) {
@@ -70,12 +78,9 @@ export class RoleLink implements Omit<RoleWire, "close"> {
       connection,
       `${sessionReplyPrefix(session, this.#context)}.${CATCHUP_REPLY_TOKEN}`
     );
-    connection.subscribe(sessionLiveSubject(session, this.#context), {
-      callback: (error, message) => {
-        if (error !== null) options.warn(`the session's live name is closed: ${error.message}`);
-        else this.#takePush(message);
-      },
-    });
+    this.#pushes = new Listener(connection, sessionLiveSubject(session, this.#context), (message) =>
+      this.#takePush(message)
+    );
     void this.#watch();
   }
 
@@ -135,11 +140,20 @@ export class RoleLink implements Omit<RoleWire, "close"> {
     for await (const status of this.#options.connection.status()) {
       if (this.#isOver) return;
       if (status.type === "disconnect") this.#options.down();
-      else if (status.type === "reconnect") this.#options.up();
-      else if (status.type === "error") {
-        this.#options.warn(`the role connection has an error: ${status.error.message}`);
-      }
+      else if (status.type === "reconnect") {
+        for (const heard of [this.#roles, this.#catchup, this.#pushes]) heard.listen();
+        this.#options.up();
+      } else if (status.type === "error") this.#warnOf(status.error);
     }
+  }
+
+  #warnOf(error: Error): void {
+    if (error instanceof PermissionViolationError) {
+      const refused = `${error.operation} ${error.subject}`;
+      if (this.#refused.has(refused)) return;
+      this.#refused.add(refused);
+    }
+    this.#options.warn(`the role connection has an error: ${error.message}`);
   }
 }
 

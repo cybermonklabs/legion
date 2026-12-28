@@ -12,17 +12,20 @@ import {
   type CanonicalScope,
   type EnvoyPresence,
   encodeHeartbeatAnswer,
+  sessionReplyPrefix,
+  tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { until } from "@legion/test-fixtures/wait";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
+import { Bench } from "../../test/native/role-bench";
 import { StandInRoleService } from "../../test/native/role-service";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
   natsHookDeadline,
-  natsServer,
+  natsServerWithConfig,
   useNatsServerDirectory,
 } from "../../test/nats-server";
 import { type NativeClock, systemClock } from "../native/clock";
@@ -72,8 +75,31 @@ function faster(times: number): NativeClock {
   };
 }
 
+test("after a reconnect the session listens again where the hub refused it before", async () => {
+  const bench = new Bench();
+  bench.hub.refuses = (subject) => subject.includes(".catchup.");
+  const program = bench.start({ session: SESSION });
+  await bench.run(10 * 60);
+  expect(bench.hears()).toEqual(["reviewer held", "presence-silent"]);
+  expect(bench.logged).toHaveLength(1);
+  bench.hub.refuses = () => false;
+  program.break();
+  program.comeBack();
+  await bench.run(10);
+  expect(bench.hears()).toEqual(["presence-answers"]);
+});
+
 describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS server", () => {
-  const server = natsServer(directory);
+  const refusing = `${sessionReplyPrefix(SESSION, tokenAnswerContextId(rightsTo("ACME"), SESSION))}.catchup.>`;
+  const server = natsServerWithConfig(
+    directory,
+    `no_auth_user: any
+authorization { users: [
+  { user: any, password: any }
+  { user: older, password: older, permissions: { subscribe: { deny: ${JSON.stringify(refusing)} } } }
+] }
+`
+  );
   let serviceConnection: NatsConnection;
   let service: StandInRoleService;
   const mails: RoleMail[] = [];
@@ -100,6 +126,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
     const logged: string[] = [];
     let present = rights;
     let failures = 0;
+    let user = "any";
     let signInHeld: Promise<void> | undefined;
     let changed = () => {};
     const signIn = async (): Promise<SignedIn> => {
@@ -109,7 +136,12 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
       }
       const stated = present;
       await signInHeld;
-      const connection = await connect({ servers: [server.url], reconnectTimeWait: 50 });
+      const connection = await connect({
+        servers: [server.url],
+        reconnectTimeWait: 50,
+        user,
+        pass: user,
+      });
       connections.push(connection);
       return {
         connection,
@@ -148,6 +180,9 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
       logged,
       connections,
       start,
+      signInToAnOlderHub: () => {
+        user = "older";
+      },
       holdSignIn: () => {
         const { promise, resolve } = Promise.withResolvers<void>();
         signInHeld = promise;
@@ -168,12 +203,34 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
 
   const count = (verb: string) => service.seen.filter((seen) => seen === verb).length;
 
+  test("a hub that refuses the heartbeat's answers costs no connection and no role", async () => {
+    const { said, logged, connections, start, signInToAnOlderHub } = await open(
+      rightsTo("ACME"),
+      faster(60)
+    );
+    signInToAnOlderHub();
+    start().want(REVIEWER);
+    await until("the role to be held", () => said.includes("reviewer held"));
+    service.store("first");
+    await until("the receipt", () => service.waiting() === 0);
+    await until("the word on the presence", () => said.includes("presence-silent"));
+    service.store("second");
+    await until("the second receipt", () => service.waiting() === 0);
+    expect(said).toEqual(["reviewer held", "first", "presence-silent", "second"]);
+    expect(count("heartbeat")).toBeGreaterThan(2);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain(refusing.replace(".>", ""));
+    expect(connections).toHaveLength(1);
+    expect(connections[0]?.stats().inMsgs).toBeGreaterThan(0);
+    expect(connections[0]?.isClosed()).toBe(false);
+  });
+
   test("a stored message comes by a push, and its receipt ends it", async () => {
     const { said, logged, start } = await open(rightsTo("ACME"));
     start().want(REVIEWER);
     await until("the role to be held", () => said.includes("reviewer held"));
-    service.store("reviewer", "ACME", "first");
-    await until("the message to end", () => service.waiting("reviewer", "ACME") === 0);
+    service.store("first");
+    await until("the message to end", () => service.waiting() === 0);
     expect(said).toEqual(["reviewer held", "first"]);
     expect(service.seen.slice(0, 2)).toEqual(["heartbeat", "claim"]);
     expect([service.faults, logged]).toEqual([[], []]);
@@ -184,10 +241,10 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
     start().want(REVIEWER);
     await until("the role to be held", () => said.includes("reviewer held"));
     await until("the first read", () => service.seen.includes("catchup"));
-    service.frame("reviewer", "ACME");
+    service.push("reviewer", "ACME", undefined, { "Nats-Stream": "ENVOY_NOTIFICATIONS" });
     service.push("reviewer", "ACME", 1n);
-    service.store("reviewer", "ACME", "first");
-    await until("the message to end", () => service.waiting("reviewer", "ACME") === 0);
+    service.store("first");
+    await until("the message to end", () => service.waiting() === 0);
     expect(service.seen.filter((verb) => verb === "catchup")).toHaveLength(2);
     expect(logged).toEqual([]);
   });
@@ -197,12 +254,12 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
     start().want(REVIEWER);
     await until("the role to be held", () => said.includes("reviewer held"));
     await until("the first read", () => service.seen.includes("catchup"));
-    service.seen.length = 0;
+    service.asked.length = 0;
     await connections[0]?.reconnect();
     await until("the claim on the new connection", () => service.seen.includes("claim"));
     expect(service.seen[0]).toBe("heartbeat");
-    service.store("reviewer", "ACME", "after the break");
-    await until("the message to end", () => service.waiting("reviewer", "ACME") === 0);
+    service.store("after the break");
+    await until("the message to end", () => service.waiting() === 0);
     expect(said).toEqual(["reviewer held", "after the break"]);
   });
 
@@ -210,11 +267,11 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
     const { said, connections, start, signInAgain } = await open(rightsTo("ACME"));
     start().want(REVIEWER);
     await until("the role to be held", () => said.includes("reviewer held"));
-    service.store("reviewer", "ACME", "hidden", "OPS");
-    service.store("reviewer", "ACME", "seen");
-    await until("the message that it may see", () => service.waiting("reviewer", "ACME") === 1);
+    service.store("hidden", { about: "OPS" });
+    service.store("seen");
+    await until("the message that it may see", () => service.waiting() === 1);
     signInAgain(rightsTo("ACME", "OPS"));
-    await until("the hidden one", () => service.waiting("reviewer", "ACME") === 0);
+    await until("the hidden one", () => service.waiting() === 0);
     expect(said).toEqual(["reviewer held", "seen", "hidden"]);
     expect(service.faults).toEqual([]);
     await until("the old connection to end", () => connections[0]?.isClosed() === true);
@@ -225,12 +282,12 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
     const { said, connections, start, signInAgain, holdSignIn } = await open(rightsTo("ACME"));
     start().want(REVIEWER);
     await until("the role to be held", () => said.includes("reviewer held"));
-    service.store("reviewer", "ACME", "hidden", "OPS");
+    service.store("hidden", { about: "OPS" });
     const letGo = holdSignIn();
     signInAgain(rightsTo("ACME", "DEV"));
     signInAgain(rightsTo("ACME", "OPS"));
     letGo();
-    await until("the hidden one", () => service.waiting("reviewer", "ACME") === 0);
+    await until("the hidden one", () => service.waiting() === 0);
     await until("the last connection alone", () => connections[1]?.isClosed() === true);
     expect(connections).toHaveLength(3);
   });
@@ -373,8 +430,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
     start().want(REVIEWER);
     await until("the role to be held", () => said.includes("reviewer held"));
     await connections[0]?.close();
-    service.store("reviewer", "ACME", "on the next one");
-    await until("the message to end", () => service.waiting("reviewer", "ACME") === 0);
+    service.store("on the next one");
+    await until("the message to end", () => service.waiting() === 0);
     expect(said).toEqual(["reviewer held", "on the next one"]);
   });
 });

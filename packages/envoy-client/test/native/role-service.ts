@@ -14,6 +14,8 @@ import {
   encodeRoleEndAnswer,
   encodeRoleLeaseRead,
   encodeRolePush,
+  type RoleClaimRequest,
+  type RoleLeaseHolder,
   type RoleMailCopy,
   roleServiceReplyPrefix,
   sessionLiveSubject,
@@ -21,103 +23,344 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { headers, type Msg, type NatsConnection } from "@nats-io/nats-core";
+import { type NativeClock, systemClock } from "../../src/native/clock";
 import { envelopeText } from "./envelope-text";
 
-interface Holder {
+const LIVE_MS = 300_000;
+
+export type Verb =
+  | "heartbeat"
+  | "end"
+  | "claim"
+  | "read"
+  | "catchup"
+  | "receipt"
+  | "refuse"
+  | "release";
+
+export interface Fault {
+  readonly request?: "lost" | { readonly lateBy: number };
+  readonly answer?:
+    | "lost"
+    | { readonly lateBy: number }
+    | { readonly raw: string }
+    | { readonly refusal: string };
+}
+
+export interface Holder {
   readonly session: string;
   readonly process: string;
   readonly epoch: bigint;
   context: string;
+  at: number;
+  released: boolean;
+  handedBack: boolean;
+}
+
+interface Stored {
+  readonly copy: RoleMailCopy;
+  readonly about: string;
 }
 
 interface Role {
+  readonly role: string;
+  readonly project: string;
   holder: Holder | undefined;
-  readonly mail: { readonly copy: RoleMailCopy; readonly project: string }[];
+  mail: Stored[];
+  gapAt: number | null;
+}
+
+export interface Asked {
+  readonly at: number;
+  readonly verb: Verb;
+  readonly role: string;
+  readonly text: string;
 }
 
 export class StandInRoleService {
-  readonly seen: string[] = [];
+  readonly asked: Asked[] = [];
   readonly faults: string[] = [];
+  readonly refused: string[] = [];
+  pageSize = 100;
+  instead: ((verb: Verb) => string | undefined) | undefined;
+  isSilentTo: (text: string) => boolean = () => false;
   readonly #connection: NatsConnection;
+  readonly #clock: NativeClock;
   readonly #roles = new Map<string, Role>();
+  readonly #beats = new Map<string, number>();
+  readonly #planned = new Map<Verb, Fault[]>();
   #epoch = 1_800_000_000_000_000n;
   #seq = 0n;
-  instead: ((verb: string) => string | "nothing" | undefined) | undefined;
 
-  constructor(connection: NatsConnection) {
+  constructor(connection: NatsConnection, clock: NativeClock = systemClock) {
     this.#connection = connection;
-    const answer = (message: Msg, serve: () => string) => {
-      const verb = message.subject.split(".")[3] ?? "";
-      this.seen.push(verb);
-      const raw = this.instead?.(verb) ?? serve();
-      if (raw !== "nothing") message.respond(raw);
-    };
+    this.#clock = clock;
     connection.subscribe("envoy.roles.v1.>", {
-      callback: (_error, message) => answer(message, () => this.#serve(message)),
+      callback: (_error, message) => this.#answer(message, message.subject.split(".")[3] as Verb),
     });
     connection.subscribe("envoy.catchup.v1.heartbeat.>", {
-      callback: (_error, message) =>
-        answer(message, () => {
-          const [session = "", context = ""] = message.subject.split(".").slice(5);
-          this.#replyIsUnder(message, `${sessionReplyPrefix(session, context)}.catchup.`);
-          const request = decodeHeartbeatRequest(message.data, session);
-          const presence = "end" in request ? "ended" : "stands";
-          if (presence === "ended") this.seen[this.seen.length - 1] = "end";
-          return encodeHeartbeatAnswer({ request_id: request.request_id, result: { presence } });
-        }),
+      callback: (_error, message) => this.#answer(message, "heartbeat"),
     });
   }
 
-  store(role: string, project: string, text: string, about = project): void {
+  get seen(): string[] {
+    return this.asked.map(({ verb }) => verb);
+  }
+
+  plan(verb: Verb, ...faults: readonly Fault[]): void {
+    this.#planned.set(verb, [...(this.#planned.get(verb) ?? []), ...faults]);
+  }
+
+  role(role: string, project = "ACME"): Role {
+    const key = `${project}/${role}`;
+    const known = this.#roles.get(key) ?? {
+      role,
+      project,
+      holder: undefined,
+      mail: [],
+      gapAt: null,
+    };
+    this.#roles.set(key, known);
+    return known;
+  }
+
+  store(
+    text: string,
+    options: {
+      readonly role?: string;
+      readonly project?: string;
+      readonly about?: string;
+      readonly body?: string;
+      readonly origin?: string;
+      readonly push?: boolean;
+    } = {}
+  ): void {
+    const role = this.role(options.role ?? "reviewer", options.project);
     this.#seq += 1n;
     const digest = this.#seq.toString(16).padStart(64, "0");
-    const { mail } = this.#role(role, project);
-    mail.push({
-      project: about,
+    role.mail.push({
+      about: options.about ?? role.project,
       copy: {
         copy: digest,
         seq: this.#seq,
-        first_at: 1,
+        first_at: Math.floor(this.#clock.now()),
         repeat: false,
         publication_digest: digest,
-        origin_subject: "envoy.roles.v1.send.session.ses_a.c",
-        origin_project: about,
-        body: envelopeText(text),
+        origin_subject: options.origin ?? "envoy.roles.v1.send.dispatch.dispatch",
+        origin_project: options.about ?? role.project,
+        body: options.body ?? envelopeText(text),
       },
     });
-    this.push(role, project);
+    if (options.push !== false) this.push(role.role, role.project);
   }
 
-  push(role: string, project: string, epoch = this.#role(role, project).holder?.epoch): void {
-    const { holder } = this.#role(role, project);
-    if (holder === undefined || epoch === undefined) return;
-    this.#connection.publish(
-      sessionLiveSubject(holder.session, holder.context),
-      encodeRolePush({ role, holder_epoch: Number(epoch) })
-    );
-  }
-
-  frame(role: string, project: string): void {
-    const { holder } = this.#role(role, project);
+  push(role: string, project = "ACME", epoch?: bigint, header?: Record<string, string>): void {
+    const { holder } = this.role(role, project);
     if (holder === undefined) return;
-    const header = headers();
-    header.set("Nats-Stream", "ENVOY_NOTIFICATIONS");
+    const made = headers();
+    for (const [name, value] of Object.entries(header ?? {})) made.set(name, value);
     this.#connection.publish(
       sessionLiveSubject(holder.session, holder.context),
-      encodeRolePush({ role, holder_epoch: Number(holder.epoch) }),
-      { headers: header }
+      encodeRolePush({ role, holder_epoch: Number(epoch ?? holder.epoch) }),
+      header === undefined ? {} : { headers: made }
     );
   }
 
-  waiting(role: string, project: string): number {
-    return this.#role(role, project).mail.length;
+  waiting(role = "reviewer", project = "ACME"): number {
+    return this.role(role, project).mail.length;
   }
 
-  #role(role: string, project: string): Role {
-    const key = `${project}/${role}`;
-    const known = this.#roles.get(key) ?? { holder: undefined, mail: [] };
-    this.#roles.set(key, known);
-    return known;
+  give(role: string, session: string, process = "other"): Holder {
+    this.#epoch += 1n;
+    const holder = {
+      session,
+      process,
+      epoch: this.#epoch,
+      context: "0".repeat(64),
+      at: this.#clock.now(),
+      released: false,
+      handedBack: false,
+    };
+    this.role(role).holder = holder;
+    this.#beats.set(session + process, Number.POSITIVE_INFINITY);
+    return holder;
+  }
+
+  loseLeases(): void {
+    for (const role of this.#roles.values()) role.holder = undefined;
+  }
+
+  isLive(session: string, process: string): boolean {
+    const at = this.#beats.get(session + process);
+    return at !== undefined && this.#clock.now() - at <= LIVE_MS;
+  }
+
+  beat(session: string, process: string): void {
+    this.#beats.set(session + process, this.#clock.now());
+  }
+
+  #answer(message: Msg, named: Verb): void {
+    const { verb, text, role } = this.#read(message, named);
+    this.asked.push({ at: this.#clock.now(), verb, role, text });
+    if (this.isSilentTo(text)) return;
+    const fault = this.#planned.get(verb)?.shift();
+    if (fault?.request === "lost") return;
+    const serve = () => {
+      const raw = this.#serve(message, verb);
+      const answer = fault?.answer;
+      if (answer === "lost") return;
+      let said = this.instead?.(verb) ?? raw;
+      if (answer !== undefined && "raw" in answer) said = answer.raw;
+      if (answer !== undefined && "refusal" in answer) said = refusalOf(message, answer.refusal);
+      if (answer !== undefined && "lateBy" in answer) {
+        this.#clock.setTimer(answer.lateBy, () => message.respond(said));
+      } else message.respond(said);
+    };
+    if (fault?.request === undefined) serve();
+    else this.#clock.setTimer(fault.request.lateBy, serve);
+  }
+
+  #read(message: Msg, named: Verb): { verb: Verb; text: string; role: string } {
+    if (named === "heartbeat") {
+      const { sid } = callerOf(message);
+      const request = decodeHeartbeatRequest(message.data, sid);
+      const verb = "end" in request ? "end" : "heartbeat";
+      return { verb, text: verb, role: "" };
+    }
+    const { role, ...rest } = readCall(named, message);
+    const words = [
+      rest.mode,
+      rest.previous_session_id === undefined ? undefined : `after ${rest.previous_session_id}`,
+      rest.if_epoch === undefined ? undefined : `seen ${rest.if_epoch}`,
+      rest.holder_epoch,
+      rest.after === undefined ? undefined : `after ${rest.after}`,
+      rest.copy === undefined ? undefined : `m${BigInt(`0x${rest.copy}`)}`,
+      rest.reason?.kind,
+    ].filter((word) => word !== undefined);
+    return { verb: named, role, text: [named, role, ...words].join(" ") };
+  }
+
+  #serve(message: Msg, verb: Verb): string {
+    const { sid, ctx } = callerOf(message);
+    if (verb === "heartbeat" || verb === "end") {
+      this.#replyIsUnder(message, `${sessionReplyPrefix(sid, ctx)}.catchup.`);
+      const request = decodeHeartbeatRequest(message.data, sid);
+      if ("end" in request) this.#beats.delete(sid + request.end);
+      else this.beat(sid, request.presence.client_instance_id);
+      const presence = "end" in request ? "ended" : "stands";
+      return encodeHeartbeatAnswer({ request_id: request.request_id, result: { presence } });
+    }
+    this.#replyIsUnder(message, `${roleServiceReplyPrefix("session", sid, ctx)}.`);
+    const rights = rightsOf(message, sid, ctx);
+    if (rights === undefined) {
+      this.faults.push(`${verb} states rights that are not those of its subject`);
+      return JSON.stringify({ protocol: 1, result: "unavailable", retry_after_ms: 60_000 });
+    }
+    const { role: name, project } = readCall(verb, message);
+    const role = this.role(name, project);
+    const maySee = (about: string) => rights.projects.includes(about);
+    if (verb === "claim") {
+      return encodeRoleClaimAnswer(
+        maySee(project)
+          ? this.#claim(role, decodeRoleClaimRequest(message.data), sid, ctx)
+          : { result: "refused", reason: "not_allowed" }
+      );
+    }
+    const { holder } = role;
+    if (verb === "read") {
+      if (!maySee(project) && (holder === undefined || holder.released || holder.session !== sid)) {
+        return encodeRoleLeaseRead({ result: "not_allowed" });
+      }
+      if (holder === undefined) return encodeRoleLeaseRead({ result: "no_lease" });
+      return encodeRoleLeaseRead({
+        result: "lease",
+        holder_epoch: holder.epoch,
+        holder: holder.released ? null : this.#shown(holder),
+      });
+    }
+    const { holder_epoch } = readCall(verb, message);
+    const isMine =
+      holder?.session === sid && holder.epoch === holder_epoch && holder.released === false;
+    if (verb === "catchup") {
+      if (!maySee(project)) return encodeRoleCatchupAnswer({ result: "not_allowed" });
+      if (!isMine) {
+        const result = holder === undefined ? "claim_again" : "superseded";
+        return encodeRoleCatchupAnswer({ result });
+      }
+      return this.#page(role, holder, decodeRoleCatchupRequest(message.data).after, maySee);
+    }
+    if (!isMine) {
+      return encodeRoleEndAnswer({ result: holder === undefined ? "claim_again" : "superseded" });
+    }
+    if (verb === "release") {
+      if (decodeRoleReleaseRequest(message.data).mode === "hand_back") holder.handedBack = true;
+      else holder.released = true;
+      holder.at = this.#clock.now();
+    } else {
+      const { copy } = readCall(verb, message);
+      const isThere = role.mail.some((stored) => stored.copy.copy === copy);
+      role.mail = role.mail.filter((stored) => stored.copy.copy !== copy);
+      if (verb === "refuse" && isThere)
+        this.refused.push(decodeRoleRefuseRequest(message.data).reason.kind);
+    }
+    return encodeRoleEndAnswer({ result: "done" });
+  }
+
+  #claim(role: Role, request: RoleClaimRequest, sid: string, ctx: string) {
+    const { holder } = role;
+    const process = request.client_instance_id;
+    const now = this.#clock.now();
+    const isFree =
+      holder === undefined || holder.released || (holder.handedBack && now - holder.at > LIVE_MS);
+    if (!isFree) {
+      const isSame = holder.session === sid && holder.process === process;
+      if (isSame && !holder.handedBack) {
+        holder.context = ctx;
+        return { result: "held", holder_epoch: holder.epoch } as const;
+      }
+      const isLast = holder.session === request.previous_session_id && holder.process === process;
+      const byForce =
+        request.mode === "hard" &&
+        (request.if_epoch === undefined || request.if_epoch === holder.epoch);
+      if (!isSame && !isLast && !byForce && this.isLive(holder.session, holder.process)) {
+        return { result: "refused", reason: "held_by_other", holder: this.#shown(holder) } as const;
+      }
+    }
+    this.#epoch += 1n;
+    role.holder = {
+      session: sid,
+      process,
+      epoch: this.#epoch,
+      context: ctx,
+      at: now,
+      released: false,
+      handedBack: false,
+    };
+    return { result: "held", holder_epoch: this.#epoch } as const;
+  }
+
+  #page(role: Role, holder: Holder, after: bigint, maySee: (about: string) => boolean): string {
+    const left = role.mail.filter(({ copy }) => copy.seq > after);
+    const looked = left.slice(0, this.pageSize);
+    return encodeRoleCatchupAnswer({
+      result: "page",
+      next: looked.at(-1)?.copy.seq ?? after,
+      more: left.length > looked.length,
+      gap_at: role.gapAt,
+      copies: looked
+        .filter(({ about }) => maySee(about))
+        .map(({ copy }) => ({ ...copy, repeat: copy.first_at < holder.at })),
+    });
+  }
+
+  #shown(holder: Holder): RoleLeaseHolder {
+    return {
+      session: holder.session,
+      client_instance_id: holder.process,
+      holder_state: this.isLive(holder.session, holder.process) ? "live" : "gone",
+      last_seen: null,
+      handed_back: holder.handedBack,
+    };
   }
 
   #replyIsUnder(message: Msg, prefix: string): void {
@@ -125,87 +368,55 @@ export class StandInRoleService {
       this.faults.push(`${message.subject} asks for its answer at ${message.reply}`);
     }
   }
+}
 
-  #rightsOf(message: Msg, session: string, context: string): CanonicalScope | undefined {
-    const authority = decodeRoleRequestAuthority(
-      message.headers?.get("Envoy-Role-Authority") ?? ""
-    );
-    if (!("scope" in authority)) return undefined;
-    return tokenAnswerContextId(authority.scope, session) === context ? authority.scope : undefined;
-  }
+function refusalOf(message: Msg, code: string): string {
+  const { request_id } = decodeHeartbeatRequest(message.data, callerOf(message).sid);
+  const refusal = code === "unavailable" ? { code, retry_after_ms: 60_000 } : { code };
+  return encodeHeartbeatAnswer({ request_id, refusal });
+}
 
-  #serve(message: Msg): string {
-    const [verb = "", , session = "", context = ""] = message.subject.split(".").slice(3);
-    this.#replyIsUnder(message, `${roleServiceReplyPrefix("session", session, context)}.`);
-    const rights = this.#rightsOf(message, session, context);
-    if (rights === undefined) {
-      this.faults.push(`${verb} states rights that are not those of its subject`);
-      return encodeRoleEndAnswer({ result: "unavailable", retry_after_ms: 60_000 });
+interface AnyCall {
+  readonly role: string;
+  readonly project: string;
+  readonly mode?: string;
+  readonly previous_session_id?: string;
+  readonly if_epoch?: bigint;
+  readonly holder_epoch?: bigint;
+  readonly after?: bigint;
+  readonly copy?: string;
+  readonly reason?: { readonly kind: string };
+}
+
+function readCall(verb: Verb, { data }: Msg): AnyCall {
+  switch (verb) {
+    case "claim":
+      return decodeRoleClaimRequest(data);
+    case "read": {
+      const request = decodeRoleLeaseReadRequest(data);
+      if (request === undefined) throw new Error("no read of a holder");
+      return request;
     }
-    const maySee = (project: string) => rights.projects.includes(project);
-    switch (verb) {
-      case "claim": {
-        const request = decodeRoleClaimRequest(message.data);
-        if (!maySee(request.project)) {
-          return encodeRoleClaimAnswer({ result: "refused", reason: "not_allowed" });
-        }
-        const role = this.#role(request.role, request.project);
-        if (role.holder?.process !== request.client_instance_id) {
-          this.#epoch += 1n;
-          role.holder = {
-            session,
-            process: request.client_instance_id,
-            epoch: this.#epoch,
-            context,
-          };
-        }
-        role.holder.context = context;
-        return encodeRoleClaimAnswer({ result: "held", holder_epoch: role.holder.epoch });
-      }
-      case "read": {
-        const request = decodeRoleLeaseReadRequest(message.data);
-        if (request === undefined) throw new Error("no read");
-        const { holder } = this.#role(request.role, request.project);
-        if (holder === undefined) return encodeRoleLeaseRead({ result: "no_lease" });
-        return encodeRoleLeaseRead({
-          result: "lease",
-          holder_epoch: holder.epoch,
-          holder: {
-            session: holder.session,
-            client_instance_id: holder.process,
-            holder_state: "live",
-            last_seen: null,
-            handed_back: false,
-          },
-        });
-      }
-      case "catchup": {
-        const request = decodeRoleCatchupRequest(message.data);
-        const { mail } = this.#role(request.role, request.project);
-        const after = mail.filter(({ copy }) => copy.seq > request.after);
-        return encodeRoleCatchupAnswer({
-          result: "page",
-          next: after.at(-1)?.copy.seq ?? request.after,
-          more: false,
-          gap_at: null,
-          copies: after.filter(({ project }) => maySee(project)).map(({ copy }) => copy),
-        });
-      }
-      case "release": {
-        const request = decodeRoleReleaseRequest(message.data);
-        this.#role(request.role, request.project).holder = undefined;
-        return encodeRoleEndAnswer({ result: "done" });
-      }
-      default: {
-        const request =
-          verb === "receipt"
-            ? decodeRoleReceiptRequest(message.data)
-            : decodeRoleRefuseRequest(message.data);
-        const { mail } = this.#role(request.role, request.project);
-        const index = mail.findIndex(({ copy }) => copy.copy === request.copy);
-        if (index !== -1) mail.splice(index, 1);
-        return encodeRoleEndAnswer({ result: "done" });
-      }
-    }
+    case "catchup":
+      return decodeRoleCatchupRequest(data);
+    case "receipt":
+      return decodeRoleReceiptRequest(data);
+    case "refuse":
+      return decodeRoleRefuseRequest(data);
+    case "release":
+      return decodeRoleReleaseRequest(data);
+    default:
+      throw new Error(`${verb} is no call of a role`);
   }
+}
+
+function callerOf({ subject }: Msg): { sid: string; ctx: string } {
+  const [sid = "", ctx = ""] = subject.split(".").slice(5);
+  return { sid, ctx };
+}
+
+function rightsOf(message: Msg, sid: string, ctx: string): CanonicalScope | undefined {
+  const authority = decodeRoleRequestAuthority(message.headers?.get("Envoy-Role-Authority") ?? "");
+  if (!("scope" in authority)) return undefined;
+  return tokenAnswerContextId(authority.scope, sid) === ctx ? authority.scope : undefined;
 }

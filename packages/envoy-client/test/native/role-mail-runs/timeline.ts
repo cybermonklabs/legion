@@ -11,12 +11,14 @@ interface Due {
 
 export class Timeline implements NativeClock {
   #now: number;
+  readonly #settleTurns: number;
   #order = 0;
   #size = 0;
   readonly #heap: Due[] = [];
 
-  constructor(start: number) {
+  constructor(start: number, settleTurns = 1) {
     this.#now = start;
+    this.#settleTurns = settleTurns;
   }
 
   now(): number {
@@ -38,6 +40,7 @@ export class Timeline implements NativeClock {
 
   async runUntil(end: number): Promise<void> {
     let atOnce = 0;
+    for (let turn = 0; turn < this.#settleTurns; turn += 1) await null;
     for (;;) {
       const first = this.#heap[0];
       if (first === undefined || this.#size === 0 || first.at > end) break;
@@ -47,7 +50,7 @@ export class Timeline implements NativeClock {
       if (atOnce > MOST_AT_ONCE) throw new Error(`the time stands still at ${first.at}`);
       this.#now = first.at;
       first.run();
-      await null;
+      for (let turn = 0; turn < this.#settleTurns; turn += 1) await null;
     }
     this.#now = end;
   }

@@ -327,9 +327,10 @@ function heldByOther(
       mail
     );
   }
+  const waiting = lease.claim?.why === "follows" ? lease.claim : free.claim;
   const nth = lease.row.length + 1;
   return change(
-    { ...free, claim: free.claim ?? { at: now + claimPause(nth, random), why: "follows" } },
+    { ...free, claim: waiting ?? { at: now + claimPause(nth, random), why: "follows" } },
     { kind: "pending" },
     mail
   );
