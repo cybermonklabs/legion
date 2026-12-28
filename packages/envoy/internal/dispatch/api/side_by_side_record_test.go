@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -445,4 +447,64 @@ func tourCallerName(as tourCaller) string {
 		return "the person " + as.Login
 	}
 	return "no credential"
+}
+
+// A step's Setup can give back what it changed in a cleanup of the step's subtest, so its write
+// lands after the step's request, once the subtest ends: the recorder records that write as a
+// replay after the request, in the step's name, so each side gets it at the same place.
+func TestTheRecorderReplaysAStepsCleanupWriteAfterItsRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `create table side_by_side_marks (id int primary key, mark text not null)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sidebyside.InstallChangeLog(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	var written bytes.Buffer
+	rec := &sideBySideRecording{world: sidebyside.World{Name: "writes"}, lines: json.NewEncoder(&written), database: database.Pool,
+		settle: func(*testing.T) {}}
+	if _, err := rec.logged.Next(ctx, rec.database); err != nil {
+		t.Fatal(err)
+	}
+	served := httptest.NewServer(rec.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := database.Pool.Exec(r.Context(), `insert into side_by_side_marks values (1, 'the request')`); err != nil {
+			t.Errorf("the request's write: %v", err)
+		}
+		w.WriteHeader(http.StatusCreated)
+	}), ""))
+	testcleanup.Add(t, served.Close)
+	t.Run("a step", func(t *testing.T) {
+		rec.drive(t, "POST /marks", "a step", true)
+		rec.setup("")
+		testcleanup.Add(t, func() {
+			if _, err := database.Pool.Exec(context.Background(), `insert into side_by_side_marks values (2, 'given back')`); err != nil {
+				t.Errorf("the step's cleanup write: %v", err)
+			}
+		})
+		rec.sends("the person alice")
+		response, err := served.Client().Post(served.URL+"/marks", "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+	})
+	rec.end(t)
+	var lines []sidebyside.Request
+	for decoder := json.NewDecoder(&written); decoder.More(); {
+		var line sidebyside.Request
+		if err := decoder.Decode(&line); err != nil {
+			t.Fatalf("decode a recorded line: %v", err)
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) != 2 || lines[0].Answer == nil || lines[0].Answer.Status != http.StatusCreated || len(lines[0].Replay) != 0 {
+		t.Fatalf("the recorder wrote %+v, want the step's request answered 201, then one replay", lines)
+	}
+	replay := lines[1]
+	if replay.Mount != "POST /marks" || replay.Step != "a step" || len(replay.Replay) != 1 ||
+		replay.Replay[0].Table != "side_by_side_marks" || !strings.Contains(string(replay.Replay[0].New), `"given back"`) {
+		t.Fatalf("the recorder's line after the request is %+v, want the step's replay of the cleanup's one row", replay)
+	}
 }
