@@ -2740,12 +2740,12 @@ A person can end the repeated line with an edit or move that writes the issue's 
   The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
   The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
   While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
-- **A head got no `CI settled` message.** The Envoy listener and the daemon each write a line
-  that says where the settlement stopped. Each line names the head and the generation, and the
-  publish line and the drop lines also name the snapshot, so a drop line matches the publish line
-  of the same settlement. Each line is written once for each record state or settlement while the
-  listener or the daemon runs, and again after a restart of it, or once the daemon has kept 4,096
-  dropped settlements since: each remembers in memory what it logged.
+- **A head's checks did not settle.** The Envoy listener writes a line that says where the
+  settlement stopped. Each line names the head and the generation, and the publish line also names
+  the snapshot. Each line is written once for each record state or settlement while the listener
+  runs, and again after a restart of it: the listener remembers in memory what it logged. The
+  daemon reads no checks settlement and sends no `CI settled` message. It reads the checks that
+  Dispatch's workflow snapshot records.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,
@@ -2767,33 +2767,6 @@ A person can end the repeated line with an edit or move that writes the issue's 
     as it does when the run is re-run.
   - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
   - The listener writes `checks settlement published` for each settlement it publishes.
-  - The daemon writes one line for each checks settlement it drops before it applies it:
-    `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the
-    field in `reason`, and the `sha`, `generation` and `snapshot` of the payload where each
-    reads), `workflow: a checks settlement was dropped: no pull request is recorded
-    for it` (only for a settlement the daemon applies with no stream position), `workflow: a checks
-    settlement stands for no head the record holds` (with `recorded_head` and `head_run_open`), and
-    `workflow: a checks settlement of the head was not applied` (with `classification`, `stale` or
-    `conflict`). The daemon gives up a
-    settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
-    its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
-    message in its database and writes the error line `intake: a message was given up`, with the
-    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
-    controller is registered, the `intake-gave-up` notice also counts it. A settlement delivered
-    again after it applied writes no line.
-
-  A published settlement with no new `CI settled` message, no drop line and no give-up line is one
-  of four things:
-
-  - The daemon applied it, and the line it would tell is the line it already told for that head,
-    so it tells nobody again. The earlier `CI settled` message of that head stands for it.
-
-  - The daemon applied it on a tree that lingers after its root left the workflow, where the
-    daemon tells nobody.
-
-  - The daemon applied it, and the role it would tell had no live session: the role message ends `outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold`, unless a project pause holds it for a role that pause stopped, when it waits for the role to come back.
-
-  - In every other case, it was lost between the listener and the daemon.
 
   No line at all for a finished head means that no event of that head reached the listener's
   record.
