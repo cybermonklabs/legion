@@ -249,7 +249,6 @@ var retiredDocumentRows = []documentRows{
 	{"document_blocks", `artifact_id = $1::uuid`},
 	documentBlockRefRows,
 	{"document_block_texts", `artifact_id = $1::uuid`},
-	{"document_block_spans", `artifact_id = $1::uuid`},
 	documentRefRows,
 }
 

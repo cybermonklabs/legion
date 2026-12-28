@@ -2,369 +2,326 @@ package refstest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"maps"
-	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Database is what the block-text helpers below need of a test's database: the store's pool
-// (store.Pool) has it, and so do a pgx pool and a pgx transaction. It is an interface since this
-// package imports nothing of Dispatch.
-type Database interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+// The history SeedBlockTexts writes: SeededDocuments documents of one project, each holding one list,
+// SeededList, of SeededItems items (SeededItem), over SeededVersions versions, and SeededEdit, the
+// later version EditSeededTexts writes.
+const (
+	SeededDocuments = 150
+	SeededItems     = 24
+	SeededVersions  = 6
+	SeededEdit      = SeededVersions + 1
+	SeededList      = "list"
+	SeededProject   = "BHP"
+
+	blockTexts      = "document_block_texts"
+	blockTextsKey   = blockTexts + "_pkey"
+	blockTextsReads = "document_block_history"
+)
+
+// SeededItem is the block id of item n, from 1, of a seeded document's list.
+func SeededItem(n int) string { return fmt.Sprintf("item-%03d", n) }
+
+// SeededDocument is one document SeedBlockTexts wrote: its id, its ref_key and its slug.
+type SeededDocument struct {
+	ID, RefKey, Slug string
 }
 
-// AsMainLeavesThem turns the block-text history of db into the shape main's build leaves it in, as
-// this release finds it when it is deployed: every text whole in document_block_texts and no row of
-// document_block_spans, no document owed a copy, since main's history was written before the
-// trigger that owes one existed, and the copy's row as migration 20261225063001 writes it over such
-// a table, its sweep to run. The writer of this build chooses which rows to write exactly as main's
-// does and only stores them otherwise, so a history this build wrote, with its spans removed, is
-// main's history of the same versions.
-func AsMainLeavesThem(t testing.TB, db Database) {
+// SeededWriter is the version that wrote the text item n holds at version at, or the deletion: version
+// 1 and SeededEdit write every item, each version between them a third of them, and SeededVersions
+// deletes every eighth, which SeededEdit brings back.
+func SeededWriter(n, at int) int {
+	for version := at; version > 1; version-- {
+		if version == SeededEdit || (n+version)%3 == 0 || seededDeletion(n, version) {
+			return version
+		}
+	}
+	return 1
+}
+
+func seededDeletion(n, version int) bool { return version == SeededVersions && n%8 == 0 }
+
+// Item is the text item n of d holds at version at, "" where that version holds no such item.
+func (d SeededDocument) Item(n, at int) string {
+	writer := SeededWriter(n, at)
+	if seededDeletion(n, writer) {
+		return ""
+	}
+	return fmt.Sprintf("Item %d of %s, as version %d écrit it.", n, d.Slug, writer)
+}
+
+// Kept are the items version at holds.
+func Kept(at int) []int {
+	var kept []int
+	for n := 1; n <= SeededItems; n++ {
+		if !seededDeletion(n, SeededWriter(n, at)) {
+			kept = append(kept, n)
+		}
+	}
+	return kept
+}
+
+// List is the text the list of d holds at version at, which writes it: its items' texts, one a line.
+// It is the version's Markdown too.
+func (d SeededDocument) List(at int) string {
+	var lines []string
+	for _, n := range Kept(at) {
+		lines = append(lines, d.Item(n, at))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// SeedBlockTexts writes into database a history of block texts large enough that the planner reads one
+// document of it through an index, analyzes it, and answers its documents in the order of their slugs.
+// It writes no row of document_blocks, which a test in its own file seeds where its read needs one.
+func SeedBlockTexts(t testing.TB, database *store.Store) []SeededDocument {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := db.Begin(ctx)
+	rows, err := database.Pool.Query(ctx, `
+		with project as (
+			insert into projects (key, name, default_assignee) values ($1, 'Block texts', 'alice') returning key
+		)
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		select key, 'history-' || lpad(n::text, 3, '0'), 'history-' || lpad(n::text, 3, '0'), 'doc', '{"kind":"user","id":"alice"}'
+		from project cross join generate_series(1, $2::int) n
+		returning id::text, ref_key, slug
+	`, SeededProject, SeededDocuments)
 	if err != nil {
-		t.Fatalf("begin turning the block texts into main's shape: %v", err)
+		t.Fatalf("seed the history's documents: %v", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[SeededDocument])
+	if err != nil {
+		t.Fatalf("seed the history's documents: %v", err)
+	}
+	slices.SortFunc(documents, func(a, b SeededDocument) int { return strings.Compare(a.Slug, b.Slug) })
+	writeSeededVersions(t, database, documents, 1, SeededVersions)
+	return documents
+}
+
+func writeSeededVersions(t testing.TB, database *store.Store, documents []SeededDocument, first, last int) {
+	t.Helper()
+	ctx := context.Background()
+	var ids, blocks []string
+	var numbers []int
+	var texts []*string
+	var written [][]any
+	at := time.Now()
+	for _, document := range documents {
+		write := func(block string, version int, text string) {
+			ids, blocks, numbers = append(ids, document.ID), append(blocks, block), append(numbers, version)
+			if text == "" {
+				texts = append(texts, nil)
+				return
+			}
+			texts = append(texts, &text)
+		}
+		for version := first; version <= last; version++ {
+			markdown := document.List(version)
+			row, err := versions.HeadForm.CopyRow(uuid.NewString(), document.ID, version, markdown,
+				`[{"kind":"user","id":"alice"}]`, false, at, 1, map[string]int{})
+			if err != nil {
+				t.Fatalf("make version %d of %s: %v", version, document.Slug, err)
+			}
+			written = append(written, row)
+			write(SeededList, version, markdown)
+			for n := 1; n <= SeededItems; n++ {
+				if SeededWriter(n, version) == version {
+					write(SeededItem(n), version, document.Item(n, version))
+				}
+			}
+		}
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin seeding the history: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{
-		`delete from document_block_spans`,
-		`delete from document_block_spans_owed`,
-		`update document_block_spans_copy c set
-			sweeping = e.held, cursor = null,
-			copied_at = case when e.held then null else now() end,
-			verifying = false, verify_artifact = null, verify_block = null, verify_version = null,
-			verified_at = case when e.held then null else now() end,
-			mismatches = 0
-		from (select exists (select 1 from document_block_texts) as held) e`,
-	} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("turn the block texts into main's shape (%s): %v", strings.Fields(statement)[0], err)
-		}
+	if err := versions.HeadForm.CopyVersions(ctx, tx, written); err != nil {
+		t.Fatalf("seed the history's versions: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into document_indexed_versions (artifact_id, version)
+		select distinct r.id, r.version from unnest($1::uuid[], $2::int[]) as r (id, version)
+	`, ids, numbers); err != nil {
+		t.Fatalf("seed the history's indexed versions: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into document_block_texts (artifact_id, block_id, version, text)
+		select * from unnest($1::uuid[], $2::text[], $3::int[], $4::text[])
+	`, ids, blocks, numbers, texts); err != nil {
+		t.Fatalf("seed the history's texts: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the block texts in main's shape: %v", err)
+		t.Fatalf("commit the seeded history: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
+		t.Fatalf("analyze the seeded history: %v", err)
 	}
 }
 
-// ContractFile is the text of the contract migration file name of store's testdata: C1,
-// block_texts_contract_1_drained.sql, its census query block_texts_contract_1_drained.census.sql,
-// or C2, block_texts_contract_2_drop.sql. The files are found beside this source file, so a test
-// of any package reads the same ones. A file that does not read fails t, naming it.
-func ContractFile(t testing.TB, name string) string {
-	t.Helper()
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("find the source of refstest to read the contract migrations beside it")
-	}
-	contract, err := os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "..", "..", "store", "testdata", name))
-	if err != nil {
-		t.Fatalf("read the contract migration %s: %v", name, err)
-	}
-	return string(contract)
+// BlockTextRead is one read of a block's past text that HoldBlockTextReads holds.
+type BlockTextRead struct {
+	Name string
+	// Read answers what it read. It sends one statement that names the history.
+	Read func(ctx context.Context, tx *explaintest.RecordedTx) (string, error)
+	// Want is the answer, in the seed's own words.
+	Want string
+	// Takes is each column of a history row that costs a read of the row's text, once for each time the
+	// statement takes it (TakeText and the two beside it), in any order.
+	Takes []string
+	// OfTheStore is a read of every document, whose plan no key of one document bounds.
+	OfTheStore bool
 }
 
-// ApplyContractFile runs the contract migration name (ContractFile) on db in a transaction of its
-// own, as a migration runs, and answers its error.
-func ApplyContractFile(t testing.TB, db Database, name string) error {
-	t.Helper()
-	contract := ContractFile(t, name)
-	ctx := context.Background()
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, contract); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+func TakeText(block string, version int) string    { return take("text", block, version) }
+func TakeDigest(block string, version int) string  { return take("text_sha256", block, version) }
+func TakeOpening(block string, version int) string { return take("opening", block, version) }
+
+func take(column, block string, version int) string {
+	return fmt.Sprintf("%s of %s@%d", column, block, version)
 }
 
-// ApplyContract runs the two contract migrations of the block texts on db, each in a transaction of
-// its own as a migration runs (ApplyContractFile): C1, block_texts_contract_1_drained.sql, and then
-// C2, block_texts_contract_2_drop.sql. Either one failing fails t, naming the file.
-func ApplyContract(t testing.TB, db Database) {
-	t.Helper()
-	for _, name := range []string{"block_texts_contract_1_drained.sql", "block_texts_contract_2_drop.sql"} {
-		if err := ApplyContractFile(t, db, name); err != nil {
-			t.Fatalf("apply the contract migration %s: %v", name, err)
-		}
-	}
-}
-
-// Hold gives each row of one version of a document its stored form, as refs.HoldTexts does:
-// beside each row, ids[i] with texts[i] (nil for a deletion), the id of the row whose text holds
-// it, empty where it is stored as its own text, and its start and length there in characters.
-// It is a plain func type, which a caller fills from refs.HoldTexts (blocktexttest.Hold), since
-// this package imports nothing of refs.
-type Hold func(ids []string, texts []*string) (heldIn []string, starts, lengths []int)
-
-// RequireSpansConsistent fails t for each row of document_block_spans that breaks the rule of the
-// block texts, read in one transaction, which a test runs where no batch of the writer or of the
-// copy is part way:
+// HoldBlockTextReads holds each read of reads, for a history whose newest version is latest, over a
+// history SeedBlockTexts wrote into database, which the caller may have added rows to:
 //
-//   - a held row whose holder is absent, held itself or records its block deleted;
-//   - a held row whose start and length pass the end of its holder's text;
-//   - a row of a version that no owed entry's rehold names that is not stored as the version's
-//     stored form stores it: hold over every row of the version, each with the text it reads as.
-//
-// It reads the spans alone: a row of a version that only document_block_texts holds, which the
-// copy has not reached, takes no part. A version holding a row of the first two kinds is not held
-// to its stored form, since that row reads as no text.
-func RequireSpansConsistent(t testing.TB, db Database, hold Hold) {
+//   - it answers what it wants, as the history was written, after SeededEdit wrote every block again,
+//     and from a database that pg_dump and pg_restore made of that;
+//   - its statement reads document_block_texts through its primary key alone, on the document, under
+//     each plan a prepared statement is held to, unless it is OfTheStore. The control is a read of the
+//     history by its text;
+//   - its statement takes the text, the digest and the opening of the history's rows it says and of no
+//     other, and none of them twice.
+func HoldBlockTextReads(t *testing.T, database *store.Store, documents []SeededDocument, reads func(latest int) []BlockTextRead) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the check of the block spans: %v", err)
+	statements := holdAnswers(t, database, "as first written", reads(SeededVersions), false)
+	keys := explaintest.NewIndexKeys(database.Pool)
+	control := explaintest.Statement{SQL: `select count(*) from ` + blockTextsReads + ` where text like '%écrit%'`}
+	for _, mode := range explaintest.PlanCacheModes {
+		for name, statement := range statements {
+			requireReadThroughItsKey(t, keys, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json"), name+" under "+mode)
+		}
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
+		explaintest.RequireControlFails(t, "a read of the history by its text under "+mode, "the control",
+			"a read through the key from a read of every document's texts", plan,
+			func(tb testing.TB) { requireReadThroughItsKey(tb, keys, plan, "the control") })
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	versions, broken := storedSpans(t, tx)
-	var owed bool
-	if err := tx.QueryRow(ctx, `select to_regclass('public.document_block_spans_owed') is not null`).Scan(&owed); err != nil {
-		t.Fatalf("read whether the copy's owed entries are there: %v", err)
-	}
-	reheld := map[versionKey]bool{}
-	if owed {
-		rows, err := tx.Query(ctx, `select artifact_id::text, rehold from document_block_spans_owed where rehold is not null`)
+	writeSeededVersions(t, database, documents, SeededEdit, SeededEdit)
+	holdAnswers(t, database, "after a later edit", reads(SeededEdit), false)
+	restored := storetest.Restore(t, database)
+	holdAnswers(t, restored, "from a restore", reads(SeededEdit), false)
+	recordTakes(t, restored)
+	holdAnswers(t, restored, "with its takes recorded", reads(SeededEdit), true)
+}
+
+func holdAnswers(t *testing.T, database *store.Store, phase string, reads []BlockTextRead, takes bool) map[string]explaintest.Statement {
+	t.Helper()
+	statements := make(map[string]explaintest.Statement, len(reads))
+	for _, read := range reads {
+		tx, err := database.Pool.Begin(t.Context())
 		if err != nil {
-			t.Fatalf("read the versions the copy names in rehold: %v", err)
+			t.Fatalf("begin %s: %v", read.Name, err)
 		}
-		keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[versionKey])
+		recorded := &explaintest.RecordedTx{Tx: tx}
+		answer, err := read.Read(t.Context(), recorded)
+		var taken string
+		if err == nil && takes {
+			err = tx.QueryRow(t.Context(), `select coalesce(current_setting('`+takenSetting+`', true), '')`).Scan(&taken)
+		}
+		_ = tx.Rollback(t.Context())
 		if err != nil {
-			t.Fatalf("read the versions the copy names in rehold: %v", err)
-		}
-		for _, key := range keys {
-			reheld[key] = true
-		}
-	}
-	for _, key := range slices.SortedFunc(maps.Keys(versions), compareVersionKeys) {
-		rows := versions[key]
-		if reheld[key] || slices.ContainsFunc(rows, func(row spanRow) bool { return row.heldIn != "" && row.reads == nil }) {
+			t.Errorf("%s, %s: %v", read.Name, phase, err)
 			continue
 		}
-		ids, texts := make([]string, len(rows)), make([]*string, len(rows))
-		for index, row := range rows {
-			ids[index], texts[index] = row.block, row.reads
+		if answer != read.Want {
+			t.Errorf("%s, %s, answers\n%s\nwant\n%s", read.Name, phase, answer, read.Want)
 		}
-		heldIn, starts, lengths := hold(ids, texts)
-		for index, row := range rows {
-			if row.heldIn == heldIn[index] && (row.heldIn == "" || row.start == starts[index] && row.length == lengths[index]) {
-				continue
-			}
-			broken = append(broken, fmt.Sprintf("%s %s@v%d is stored %s, its version's stored form stores it %s",
-				key.Artifact, row.block, key.Version, storage(row.heldIn, row.start, row.length), storage(heldIn[index], starts[index], lengths[index])))
+		if statement := recorded.Holding(t, blockTextsReads); !read.OfTheStore {
+			statements[read.Name] = statement
+		}
+		if !takes {
+			continue
+		}
+		got, want := strings.Split(strings.TrimSuffix(taken, "\n"), "\n"), slices.Sorted(slices.Values(read.Takes))
+		slices.Sort(got)
+		if len(want) == 0 {
+			want = []string{""}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s takes\n%s\nof the history, want\n%s", read.Name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	if len(broken) > 0 {
-		t.Errorf("document_block_spans breaks the rule of the block texts in %d rows:\n%s", len(broken), strings.Join(first(broken, 20), "\n"))
-	}
+	return statements
 }
 
-func storage(heldIn string, start, length int) string {
-	if heldIn == "" {
-		return "as its own text"
-	}
-	return fmt.Sprintf("in %s at %d+%d", heldIn, start, length)
-}
+const takenSetting = "block_texts.taken"
 
-type versionKey struct {
-	Artifact string
-	Version  int
-}
-
-func compareVersionKeys(a, b versionKey) int {
-	if byArtifact := strings.Compare(a.Artifact, b.Artifact); byArtifact != 0 {
-		return byArtifact
-	}
-	return a.Version - b.Version
-}
-
-type spanRow struct {
-	block         string
-	text          *string
-	heldIn        string
-	start, length int
-	reads         *string
-}
-
-func storedSpans(t testing.TB, tx pgx.Tx) (map[versionKey][]spanRow, []string) {
+// recordTakes puts a function that records each value taken in the place of the history's three
+// computed columns, over the view the migrations made, so what a statement takes of a row is what a
+// later definition of the view would have to compute for it.
+func recordTakes(t *testing.T, database *store.Store) {
 	t.Helper()
-	rows, err := tx.Query(context.Background(), `
-		select artifact_id::text, version, block_id, text, coalesce(held_in, ''), coalesce(start, 0), coalesce(length, 0)
-		from document_block_spans order by artifact_id, version, block_id`)
-	if err != nil {
-		t.Fatalf("read document_block_spans: %v", err)
-	}
-	versions := map[versionKey][]spanRow{}
-	for rows.Next() {
-		var key versionKey
-		var row spanRow
-		if err := rows.Scan(&key.Artifact, &key.Version, &row.block, &row.text, &row.heldIn, &row.start, &row.length); err != nil {
-			t.Fatalf("read document_block_spans: %v", err)
-		}
-		versions[key] = append(versions[key], row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read document_block_spans: %v", err)
-	}
-	var broken []string
-	for _, key := range slices.SortedFunc(maps.Keys(versions), compareVersionKeys) {
-		version := versions[key]
-		byID := make(map[string]int, len(version))
-		for index, row := range version {
-			byID[row.block] = index
-		}
-		runeStarts := map[string][]int{}
-		for index := range version {
-			row := &version[index]
-			if row.heldIn == "" {
-				row.reads = row.text
-				continue
-			}
-			at, found := byID[row.heldIn]
-			switch {
-			case !found:
-				broken = append(broken, fmt.Sprintf("%s %s@v%d is held in %s, which is absent", key.Artifact, row.block, key.Version, row.heldIn))
-				continue
-			case version[at].heldIn != "":
-				broken = append(broken, fmt.Sprintf("%s %s@v%d is held in %s, which is held in %s", key.Artifact, row.block, key.Version, row.heldIn, version[at].heldIn))
-				continue
-			case version[at].text == nil:
-				broken = append(broken, fmt.Sprintf("%s %s@v%d is held in %s, which records its block deleted", key.Artifact, row.block, key.Version, row.heldIn))
-				continue
-			}
-			holder := *version[at].text
-			starts, counted := runeStarts[row.heldIn]
-			if !counted {
-				for offset := range holder {
-					starts = append(starts, offset)
-				}
-				starts = append(starts, len(holder))
-				runeStarts[row.heldIn] = starts
-			}
-			if row.start+row.length > len(starts)-1 {
-				broken = append(broken, fmt.Sprintf("%s %s@v%d spans characters %d to %d of %s, whose text holds %d",
-					key.Artifact, row.block, key.Version, row.start, row.start+row.length, row.heldIn, len(starts)-1))
-				continue
-			}
-			row.reads = new(holder[starts[row.start]:starts[row.start+row.length]])
+	for _, statement := range []string{
+		`create function block_text_taken(what text, block text, version int, value text) returns text
+		language plpgsql stable strict as $$
+		begin
+			perform set_config('` + takenSetting + `',
+				coalesce(current_setting('` + takenSetting + `', true), '') || what || ' of ' || block || '@' || version || E'\n', true);
+			return value;
+		end $$`,
+		`alter view ` + blockTextsReads + ` rename to recorded_history`,
+		`create view ` + blockTextsReads + ` with (security_invoker = on) as
+		select artifact_id, block_id, version, present,
+		       block_text_taken('text', block_id, version, text) as text,
+		       block_text_taken('text_sha256', block_id, version, text_sha256) as text_sha256,
+		       block_text_taken('opening', block_id, version, opening) as opening
+		from recorded_history`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("record what a read takes of the history: %v\n%s", err, statement)
 		}
 	}
-	return versions, broken
 }
 
-// RequireEverySpanReadsAsTheOldTable fails t for each key of document_block_spans that
-// document_block_texts does not hold with the same text: the text the spans read the key as, as
-// the contract view's substr reads it, against the old table's text, byte for byte, and a deletion
-// against a deletion. It holds every key this build wrote to both tables, as it writes each key to
-// both, and it does not read the old table's keys the spans lack, which the copy has not reached.
-// It runs before the contract migration, which drops document_block_texts.
-func RequireEverySpanReadsAsTheOldTable(t testing.TB, db Database) {
+func requireReadThroughItsKey(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the comparison of the two tables: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	versions, differ := storedSpans(t, tx)
-	type oldKey struct {
-		versionKey
-		block string
-	}
-	rows, err := tx.Query(ctx, `select artifact_id::text, version, block_id, text from document_block_texts`)
-	if err != nil {
-		t.Fatalf("read document_block_texts: %v", err)
-	}
-	old := map[oldKey]*string{}
-	for rows.Next() {
-		var key oldKey
-		var text *string
-		if err := rows.Scan(&key.Artifact, &key.Version, &key.block, &text); err != nil {
-			t.Fatalf("read document_block_texts: %v", err)
-		}
-		old[key] = text
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read document_block_texts: %v", err)
-	}
-	for _, key := range slices.SortedFunc(maps.Keys(versions), compareVersionKeys) {
-		for _, row := range versions[key] {
-			if row.heldIn != "" && row.reads == nil {
-				continue
-			}
-			text, held := old[oldKey{key, row.block}]
-			switch {
-			case !held:
-				differ = append(differ, fmt.Sprintf("%s %s@v%d: the spans read %s, document_block_texts holds no row", key.Artifact, row.block, key.Version, quoted(row.reads)))
-			case (text == nil) != (row.reads == nil) || text != nil && *text != *row.reads:
-				differ = append(differ, fmt.Sprintf("%s %s@v%d: the spans read %s, document_block_texts holds %s", key.Artifact, row.block, key.Version, quoted(row.reads), quoted(text)))
-			}
+	keyed := func(scan, index, cond string) {
+		t.Helper()
+		if index != blockTextsKey || !explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, blockTextsKey)) {
+			t.Errorf("%s reads the history by %s on %q, not through %s on the document:\n%s",
+				subject, scan, cond, blockTextsKey, explaintest.Outline(t, plan))
 		}
 	}
-	if len(differ) > 0 {
-		t.Errorf("%d keys of document_block_spans read otherwise than document_block_texts:\n%s", len(differ), strings.Join(first(differ, 20), "\n"))
+	read := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation != blockTexts || node.Type == "Bitmap Heap Scan" {
+			continue
+		}
+		read++
+		keyed(node.String(), node.Index, node.IndexCond)
 	}
-}
-
-func quoted(text *string) string {
-	if text == nil {
-		return "a deletion"
+	for _, heap := range explaintest.BitmapHeapScans(t, plan, blockTexts) {
+		read++
+		for _, index := range heap.BitmapIndexScans {
+			keyed(index.String(), index.Index, index.IndexCond)
+		}
 	}
-	return strconv.Quote(*text)
-}
-
-// RequireEveryOldTextHasItsSpan fails t for each key of document_block_texts that
-// document_block_spans lacks: where this build wrote the whole history, or the copy has run to its
-// end, the spans hold every key the old table does.
-func RequireEveryOldTextHasItsSpan(t testing.TB, db Database) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the comparison of the two tables: %v", err)
+	if read == 0 {
+		t.Errorf("%s reads no %s:\n%s", subject, blockTexts, explaintest.Outline(t, plan))
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `
-		select o.artifact_id::text || ' ' || o.block_id || '@v' || o.version
-		from document_block_texts o
-		where not exists (
-			select 1 from document_block_spans s
-			where s.artifact_id = o.artifact_id and s.block_id = o.block_id and s.version = o.version
-		)
-		order by 1`)
-	if err != nil {
-		t.Fatalf("read the old texts the spans lack: %v", err)
-	}
-	missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the old texts the spans lack: %v", err)
-	}
-	if len(missing) > 0 {
-		t.Errorf("document_block_spans lacks %d keys of document_block_texts:\n%s", len(missing), strings.Join(first(missing, 20), "\n"))
-	}
-}
-
-func first(lines []string, n int) []string {
-	if len(lines) <= n {
-		return lines
-	}
-	return append(lines[:n:n], fmt.Sprintf("… and %d more", len(lines)-n))
 }

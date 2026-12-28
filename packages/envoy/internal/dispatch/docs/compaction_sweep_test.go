@@ -244,17 +244,10 @@ func requireOwed(t *testing.T, database *store.Store, what string, want ...strin
 	}
 }
 
-// Each run of the hourly sweep logs, on a line of its own, the documents whose rows it leaves as
-// stored because they do not fold at their fold point, with those rows and their bytes: those it
-// finds so (compactUnfoldable) and those it skips because the negative cache holds the same fold
-// point (knownUnfoldable). Its rows run in order over one fixture: a document whose rows do not
-// fold, built as TestACompactionSkipsAnUnfoldableLogUntilItChanges builds them, and one whose rows
-// fold. The first pass counts the one document, with its rows and bytes, and folds the other; a
-// second pass, which skips it without folding it again, counts it again with the same rows and
-// bytes; and once its rows are written again, the first holding the insert the later rows lean on,
-// so that they fold, a pass folds it and counts none. The negative cache knows the rows by their
-// fold point's row (its version and xmin), so the change writes every row again, as any rewrite of
-// a document's rows writes its fold point's.
+// Each run of the hourly sweep logs the documents whose rows it leaves as stored because they do not
+// fold, with those rows and their bytes: both those it finds so and those it skips because the
+// negative cache holds their fold point. The cache knows the rows by the fold point's version and
+// xmin, so the last case writes every row again to have them read.
 func TestTheCompactionSweepLogsTheDocumentsWhoseRowsDoNotFold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	itemsUnderTheBlockBound = 1_598
+	itemsUnderTheBlockBound = 1_998
 	blocksUnderTheBound     = itemsUnderTheBlockBound + 1
-	itemsOverTheBlockBound  = 1_600
+	itemsOverTheBlockBound  = 2_000
 	blocksOverTheBound      = itemsOverTheBlockBound + 1
 )
 

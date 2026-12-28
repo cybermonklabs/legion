@@ -77,7 +77,8 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 	return authors, nil
 }
 
-const firstVersionAuthorsStatement = `
+func firstVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []string) (map[string]model.Actor, error) {
+	rows, err := tx.Query(ctx, `
 		select first.block_id, v.authors
 		from (
 			select t.block_id, min(t.version) as version from document_block_history t
@@ -86,10 +87,7 @@ const firstVersionAuthorsStatement = `
 		) first
 		join artifact_versions v on v.artifact_id = $1::uuid and v.number = first.version
 		where case when jsonb_typeof(v.authors) = 'array' then jsonb_array_length(v.authors) end = 1
-	`
-
-func firstVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []string) (map[string]model.Actor, error) {
-	rows, err := tx.Query(ctx, firstVersionAuthorsStatement, artifactID, ids)
+	`, artifactID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the first versions of the blocks of %s: %w", artifactID, err)
 	}

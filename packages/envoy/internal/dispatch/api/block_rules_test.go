@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The rule of document_blocks and block_refs: the tables hold the blocks and the links of a
-// document's latest version and nothing of the versions before it. A version of notes.md drops a
-// list nested in a list item, whose paragraph holds a link, and a link of a paragraph it keeps;
-// document_blocks then holds exactly the blocks GET …/blocks lists for the version, none of the
-// dropped ones, and block_refs exactly the version's one link. The blocks route, GET
-// /api/v1/block-links and GET /api/v2/references answer the same, byte for byte, from a server
-// with no room open on the database storetest.Restore made of it, which holds the same rows.
+// document_blocks and block_refs hold the blocks and the links of a document's latest version and
+// nothing of the versions before it, which is what bounds them. A restore of the database answers
+// the routes that read them as the source does.
 func TestAVersionThatDropsABlockAndALinkDeletesTheirRows(t *testing.T) {
 	t.Parallel()
-	cases := storetest.RuleCases(t, "document_blocks", "block_refs")
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "RULE")
 	holdIt := ":::callout{#hold-it kind=\"note\" title=\"\"}\nHold it.\n:::"
@@ -66,23 +61,11 @@ func TestAVersionThatDropsABlockAndALinkDeletesTheirRows(t *testing.T) {
 		t.Fatalf("the second version keeps the nested paragraph %s, want it dropped: its blocks are %v", innerID, versionBlocks)
 	}
 	stored := documentBlockIDs(t, database, notes.ID)
-	for _, id := range dropped {
-		if slices.Contains(stored, id) {
-			t.Errorf("document_blocks still holds block %s, which the latest version dropped", id)
-		}
-	}
 	if !slices.Equal(stored, versionBlocks) {
-		t.Fatalf("document_blocks holds the blocks %v of notes.md, want exactly the latest version's %v", stored, versionBlocks)
+		t.Fatalf("document_blocks holds the blocks %v of notes.md, want exactly the latest version's %v: it dropped %v", stored, versionBlocks, dropped)
 	}
-	cases.Pass("document_blocks", storetest.CaseRule)
 	links := []ruleLink{{keptID, "mentions", "block", shipTarget}}
 	requireBlockRefs(t, database, notes.ID, "the latest version", links)
-	cases.Pass("block_refs", storetest.CaseRule)
-
-	logTableSizes(t, database, "block-rules", []tableSizeItem{
-		{"document_blocks", storetest.ItemRow}, {"document_blocks", storetest.ItemBlock},
-		{"block_refs", storetest.ItemRow}, {"block_refs", storetest.ItemLink},
-	})
 
 	reads := []string{
 		"/api/v1/artifacts/" + notes.ID + "/blocks",
@@ -106,8 +89,6 @@ func TestAVersionThatDropsABlockAndALinkDeletesTheirRows(t *testing.T) {
 			t.Fatalf("GET %s answers otherwise from the restore:\n%s\nwant\n%s", target, got, answers[index])
 		}
 	}
-	cases.Pass("document_blocks", storetest.CaseRestore)
-	cases.Pass("block_refs", storetest.CaseRestore)
 }
 
 func listedBlockIDs(t *testing.T, handler http.Handler, artifactID string) []string {
@@ -157,20 +138,4 @@ func ruleAnswer(t *testing.T, handler http.Handler, target string) string {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
 	return response.Body.String()
-}
-
-type tableSizeItem struct{ table, item string }
-
-func logTableSizes(t *testing.T, database *store.Store, fixture string, sizes []tableSizeItem) {
-	t.Helper()
-	for _, size := range sizes {
-		rows, bytes := storetest.MeasureTable(t, database, size.table)
-		items := rows
-		if size.item == storetest.ItemDocument {
-			if err := database.Pool.QueryRow(context.Background(), `select count(distinct artifact_id) from `+size.table).Scan(&items); err != nil {
-				t.Fatalf("count the documents of %s: %v", size.table, err)
-			}
-		}
-		storetest.LogTableSize(t, fixture, size.table, size.item, rows, items, bytes)
-	}
 }

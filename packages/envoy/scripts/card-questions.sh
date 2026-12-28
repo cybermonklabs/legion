@@ -153,7 +153,7 @@ case "$command" in
     python3 "$measure" verify --corpus "$corpus" --base "$server"
     stop_server
     pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c "select coalesce(json_agg(json_build_object('a', t.artifact_id, 'b', t.block_id, 't', t.text)), '[]')
-      from (select distinct on (artifact_id, block_id) artifact_id, block_id, text from document_block_texts
+      from (select distinct on (artifact_id, block_id) artifact_id, block_id, text from document_block_history
             order by artifact_id, block_id, version desc) t" >"${workdir}/blocks.json" 2>"${workdir}/blocks.err" ||
       { cat "${workdir}/blocks.err" >&2; unknown "the stored blocks could not be read"; }
     python3 "$measure" verify --corpus "$corpus" --blocks "${workdir}/blocks.json"

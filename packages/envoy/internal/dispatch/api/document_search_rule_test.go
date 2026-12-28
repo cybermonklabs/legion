@@ -14,16 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The rule of document_search: one row for each document, holding its latest version, however
-// many versions it has. A project document written in 30 versions, each holding a word of its own
-// that no other version holds, leaves one document_search row, at version 30. The keyword search
-// (keywords_only, whose document arm reads document_search at this build: searchDocumentKeywordLeg)
-// finds the word only the newest version holds and none that only an older one held, and a server
-// with no room open on the database storetest.Restore made of it answers each search the same and
-// holds the same row.
+// document_search holds one row for each document, of its latest version, however many versions it
+// has, which is what bounds it. So a keyword search finds the word only the newest version holds and
+// none that only an older one held, and a restore of the database answers the same.
 func TestDocumentSearchKeepsOneRowPerDocumentAcrossItsVersions(t *testing.T) {
 	t.Parallel()
-	cases := storetest.RuleCases(t, "document_search")
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "SRCH")
 	const versions = 30
@@ -57,10 +52,6 @@ func TestDocumentSearchKeepsOneRowPerDocumentAcrossItsVersions(t *testing.T) {
 			t.Fatalf("a keyword search for %q found the document: %v, want %v; it answered %s", search.word, found, search.found, answers[index])
 		}
 	}
-	cases.Pass("document_search", storetest.CaseRule)
-	logTableSizes(t, database, "document-search-rule", []tableSizeItem{
-		{"document_search", storetest.ItemRow}, {"document_search", storetest.ItemDocument},
-	})
 
 	restored := storetest.Restore(t, database)
 	restoredHandler, _, _ := newTestServer(t, testServerOptions{store: restored, settle: time.Hour})
@@ -70,7 +61,6 @@ func TestDocumentSearchKeepsOneRowPerDocumentAcrossItsVersions(t *testing.T) {
 			t.Fatalf("a keyword search for %q answers otherwise from the restore:\n%s\nwant\n%s", search.word, got, answers[index])
 		}
 	}
-	cases.Pass("document_search", storetest.CaseRestore)
 }
 
 func requireOneSearchRow(t *testing.T, database *store.Store, artifactID string, version int, stage string) {

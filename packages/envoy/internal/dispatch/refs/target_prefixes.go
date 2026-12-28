@@ -234,21 +234,11 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 			pins[index] = int64(id.Scope.Version)
 		}
 		args.values = append(args.values, pins)
-		query = `select p.n, t.block_id, t.text, ` + documentColumns("a") + `
+		visible := args.andVisible(who, "block", `a.ref_key || '#' || newest.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })
+		query = `select p.n, t.block_id, held.text, ` + documentColumns("a") + `
 			from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as p (document, prefix, pin, n)
 			join artifacts a on a.ref_key = p.document
-			cross join lateral (
-				select t.block_id, t.text
-				from (
-					select distinct on (b.block_id) b.block_id, b.text
-					from document_block_history b
-					where b.artifact_id = a.id and b.version <= p.pin and starts_with(lower(b.block_id), p.prefix)
-					order by b.block_id, b.version desc
-				) t
-				where t.text is not null` +
-			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
-				order by t.block_id limit ` + prefixLimit + `
-			) t
+			` + blocksAtVersionLateral("p.pin", "p.prefix", visible) + `
 			where exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = p.pin)
 			order by p.n, t.block_id`
 	}

@@ -5,10 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/pgclienttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -347,8 +343,11 @@ func (a *r3Answer) read(row pgx.CollectableRow) error {
 // (r3RouteQueries), at the first, the middle and the last cut, also go to each database through the
 // search route with as_of, and must answer there what they answer on A.
 //
-// The restore uses pgclienttest.Require's native clients. The two switches r3StrippedSwitch and
-// r3StoredRankSwitch make the test fail, naming the query and the cut.
+// The restore runs a pg_dump and a pg_restore of the server's major version or later, the two PATH
+// gives where both are, else the two of the newest /usr/lib/postgresql/<major>/bin that holds both,
+// and the test fails, naming each pair it tried and the server's version, where none gives both
+// (storetest.RequireClients). The two switches r3StrippedSwitch and r3StoredRankSwitch make it fail,
+// naming the query and the cut.
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()
@@ -356,11 +355,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
 	w := newR3World(t)
-	var serverVersionNum int
-	if err := w.database.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&serverVersionNum); err != nil {
-		t.Fatalf("read the server's version: %v", err)
-	}
-	tools := pgclienttest.Require(t, serverVersionNum)
+	clients := storetest.RequireClients(t, w.database)
 
 	for round := range r3Half {
 		w.writeRound(t, round)
@@ -386,7 +381,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
-	keywordless := r3Restore(t, tools, r3Dump(t, tools, w.database, "w", r3KeywordTables...))
+	keywordless := clients.Restore(t, clients.Dump(t, w.database, r3KeywordTables...))
 	copied := storetest.CopyOf(t, keywordless)
 	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
 	fillTextVersionsPast(t, a, last.cut)
@@ -404,7 +399,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		r3Strip(t, b)
 		r3Strip(t, w.database)
 	}
-	d := r3Open(t, r3Restore(t, tools, r3Dump(t, tools, b, "b")), "D")
+	d := r3Open(t, clients.Restore(t, clients.Dump(t, b)), "D")
 	built := time.Since(began)
 
 	databases := []r3Database{
@@ -797,24 +792,6 @@ func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof
 	return members
 }
 
-func r3Dump(t *testing.T, tools pgclienttest.Clients, database *store.Store, name string, excludedData ...string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name+".dump")
-	arguments := []string{"--format=custom", "--file=" + path}
-	for _, table := range excludedData {
-		arguments = append(arguments, "--exclude-table-data=public."+table)
-	}
-	r3RunTool(t, tools.Dump, database.Pool.Config().ConnString(), arguments...)
-	return path
-}
-
-func r3Restore(t *testing.T, tools pgclienttest.Clients, dump string) string {
-	t.Helper()
-	target := storetest.Empty(t)
-	r3RunTool(t, tools.Restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
-	return target
-}
-
 func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	t.Helper()
 	database, err := store.Open(t.Context(), databaseURL, store.WithDecorator(asof.Decorate))
@@ -824,24 +801,4 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = asOfReachMargin
 	return database
-}
-
-func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
-	t.Helper()
-	parsed, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatalf("%s: the database URL does not parse", tool)
-	}
-	environment := os.Environ()
-	if parsed.User != nil {
-		if password, set := parsed.User.Password(); set {
-			environment = append(environment, "PGPASSWORD="+password)
-		}
-		parsed.User = url.User(parsed.User.Username())
-	}
-	command := exec.CommandContext(t.Context(), tool, append([]string{"--dbname=" + parsed.String()}, arguments...)...)
-	command.Env = environment
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("%s of the database %s: %v\n%s", tool, strings.TrimPrefix(parsed.Path, "/"), err, output)
-	}
 }

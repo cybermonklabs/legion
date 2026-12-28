@@ -20,16 +20,15 @@ go_library(
 go_test(
     name = "decisionread_test",
     size = "small",
-    srcs = ["block_history_plans_test.go"],
+    srcs = ["block_text_reads_test.go"],
     embed = [":decisionread"],
     services = ["postgres"],
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/refs/blocktexttest",
         "//packages/envoy/internal/dispatch/refs/refstest",
-        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
     ],

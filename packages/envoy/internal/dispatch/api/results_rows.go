@@ -216,12 +216,12 @@ var fallbackMarkedVersionsSQL = `
 	)
 	select marked.ordinality, marked.check_version, marked.check_sha256,
 	       historical_text.text, current_text.text,
-	       case when historical_version.id is not null and coalesce(historical_text.text, '') = '' and not exists (
+	       case when historical_version.id is not null and coalesce(historical_text.opening, '') = '' and not exists (
 	           select 1 from document_indexed_versions indexed
 	           where indexed.artifact_id = marked.artifact and indexed.version = marked.check_version
 	       ) then ` + versions.TextOf("historical_version") + ` end,
 	       coalesce(` + versions.SchemaVersionOf("historical_version") + `, 0),
-	       case when current_version.id is not null and coalesce(current_text.text, '') = '' and not exists (
+	       case when current_version.id is not null and coalesce(current_text.opening, '') = '' and not exists (
 	           select 1 from document_indexed_versions indexed
 	           where indexed.artifact_id = marked.artifact and indexed.version = marked.version
 	       ) then ` + versions.TextOf("current_version") + ` end,
