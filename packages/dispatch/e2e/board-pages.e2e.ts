@@ -607,3 +607,45 @@ test("a Board card hands focus to its list while it is outside the mounted windo
   await page.evaluate(() => window.scrollTo(0, 0));
   await expect(card, "the card must take focus back when it returns").toBeFocused();
 });
+
+test("a Board card takes focus back after scrolling away while its move is pending", async ({
+  page,
+}) => {
+  await createProject({ key: "HELD", name: "Held Board move" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'HELD-' || n, 'HELD', n, 'Card ' || n,
+           case when n = 1 then 'todo' else 'in_progress' end,
+           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+      from generate_series(1, 45) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  let write: Route | undefined;
+  await page.route("**/api/v1/issues/HELD-1", async (route) => {
+    if (route.request().method() === "PATCH") write = route;
+    else await route.fallback();
+  });
+
+  await page.goto("/projects/HELD/issues");
+  const todo = page.getByRole("region", { name: "Todo", exact: true });
+  const progress = page.getByRole("region", { name: "In progress", exact: true });
+  const moved = progress.locator('[data-board-card="HELD-1"]');
+  await todo.locator('[data-board-card="HELD-1"]').focus();
+  await page.keyboard.press("Shift+L");
+  await expect.poll(() => write !== undefined).toBe(true);
+  await expect(moved).toBeFocused();
+  await expect(moved).toBeInViewport();
+
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(moved).toHaveCount(0);
+  await expect(progress.locator("[data-board-list]")).toBeFocused();
+  await expect(progress.locator('[data-board-card="HELD-45"]')).toBeInViewport();
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(moved).toBeInViewport();
+  await expect(moved, "the pending move's card must take focus back when it remounts").toBeFocused();
+  await write?.continue();
+});
