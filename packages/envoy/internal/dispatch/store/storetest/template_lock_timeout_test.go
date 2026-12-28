@@ -203,15 +203,10 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 	ctx := testwait.Context(t)
 	database, bounds := traceIndexBounds(t, Open(t))
 	end := time.Now().Add(2 * pgmigrate.IndexBuildLockTimeout)
-	rebuilds := store.RetiredIndexRebuildsForTest()
-	if len(rebuilds) == 0 {
-		t.Fatal("the retirement test has no indexes to rebuild")
-	}
 	for _, mode := range []string{"template", "unbounded template", "production"} {
-		for _, sql := range rebuilds {
-			if _, err := database.Pool.Exec(ctx, sql); err != nil {
-				t.Fatalf("%s: rebuild the retired index: %v", mode, err)
-			}
+		if _, err := database.Pool.Exec(ctx, `create index concurrently embeddings_cosine on public.embeddings
+			using hnsw (embedding vector_cosine_ops) where embedding is not null`); err != nil {
+			t.Fatalf("%s: rebuild the retired graph: %v", mode, err)
 		}
 		bounds.rows, bounds.err = nil, nil
 		lockTimeout, statementTimeout := pgmigrate.IndexBuildLockTimeout, pgmigrate.IndexBuildStatementTimeout
@@ -227,25 +222,22 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 			}
 			dropped, err = database.RetireIndexesOn(ctx, templateClock(end, bounded), lockTimeout, statementTimeout)
 		}
-		if err != nil || len(dropped) != len(rebuilds) {
-			t.Fatalf("%s: retirement dropped %q, %v; want %d drops and no error", mode, dropped, err, len(rebuilds))
+		if err != nil || !slices.Equal(dropped, []string{"public.embeddings_cosine"}) {
+			t.Fatalf("%s: retirement dropped %q, %v; want [public.embeddings_cosine] and no error", mode, dropped, err)
 		}
-		if bounds.err != nil || len(bounds.rows) != len(dropped) {
-			t.Fatalf("%s: read the retirement DROP: rows=%+v, read error %v; want %d drops", mode, bounds.rows, bounds.err, len(dropped))
+		if bounds.err != nil || len(bounds.rows) != 1 {
+			t.Fatalf("%s: read the retirement DROP: rows=%+v, read error %v; want one drop", mode, bounds.rows, bounds.err)
 		}
-		for _, row := range bounds.rows {
-			if !strings.HasPrefix(row.sql, "drop index concurrently") || row.lock != lockTimeout.Milliseconds() || row.statement != statementTimeout.Milliseconds() || row.transaction != 0 {
-				t.Errorf("%s: retirement ran under %+v; want DROP with lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=0ms",
-					mode, row, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
-			}
+		row := bounds.rows[0]
+		if !strings.HasPrefix(row.sql, "drop index concurrently") || row.lock != lockTimeout.Milliseconds() || row.statement != statementTimeout.Milliseconds() || row.transaction != 0 {
+			t.Errorf("%s: retirement ran under %+v; want DROP with lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=0ms",
+				mode, row, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
 		}
-		for _, name := range dropped {
-			var remaining *string
-			if err := database.Pool.QueryRow(ctx, "select to_regclass($1)::text", name).Scan(&remaining); err != nil || remaining != nil {
-				t.Errorf("%s: retired index %s still resolves to %v, %v", mode, name, remaining, err)
-			}
+		var remaining *string
+		if err := database.Pool.QueryRow(ctx, "select to_regclass('public.embeddings_cosine')::text").Scan(&remaining); err != nil || remaining != nil {
+			t.Errorf("%s: public.embeddings_cosine still resolves to %v, %v", mode, remaining, err)
 		}
-		t.Logf("%s: retirement read %+v", mode, bounds.rows)
+		t.Logf("%s: retirement read %+v", mode, row)
 	}
 }
 
