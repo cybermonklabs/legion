@@ -280,6 +280,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     artifactFailure,
     artifactMissing,
     artifactPending,
+    artifactReadKey,
     activeTab,
     artifactRoute,
     askId,
@@ -656,6 +657,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         artifact={artifactMissing ? undefined : routeDocument}
         artifactFailure={artifactFailure}
         artifactPending={artifactPending}
+        artifactReadKey={artifactReadKey}
         artifactRoute={artifactRoute}
         documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}

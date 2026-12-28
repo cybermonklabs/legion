@@ -355,7 +355,7 @@ async function readIssueMarginComments(
 }
 
 export function useMarginItems(
-  owner: MarginOwner | undefined,
+  shownOwner: MarginOwner | undefined,
   tab: MarginTab,
   visibleArtifact: Artifact | undefined,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
@@ -379,6 +379,7 @@ export function useMarginItems(
   } = {}
 ) {
   const queryClient = useQueryClient();
+  const owner = useOwnerRefused(shownOwner, newPage) ? undefined : shownOwner;
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const artifactId = visibleArtifact?.id;
   const readsOutlineComments = newPage && issueKey !== undefined;
@@ -395,7 +396,6 @@ export function useMarginItems(
         ? ["artifact", owner.artifactId, "comments"]
         : ["comments", undefined];
   const freshness = useNewIssuePageFreshness();
-  const ownerRefused = useOwnerRefused(owner, newPage);
   const comments = useQuery({
     enabled: readsComments,
     queryKey: commentsQueryKey,
@@ -410,7 +410,7 @@ export function useMarginItems(
     ...freshness,
   });
   const commentsReplaced = useErrorReplaces(commentsQueryKey)(comments);
-  const commentRows = ownerRefused || commentsReplaced ? undefined : comments.data;
+  const commentRows = commentsReplaced ? undefined : comments.data;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -432,14 +432,10 @@ export function useMarginItems(
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
     everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
     issueRead: asksRead?.issueRead ?? true,
-    ownerRefused,
     reached: (asksRead?.reached ?? false) || tab === "pinned",
   });
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
-  const pinnedMarkers = useMemo(
-    () => (ownerRefused ? [] : pinnedConversations(dismissed)),
-    [dismissed, ownerRefused]
-  );
+  const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
   const pinnedMessageIds = useMemo(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
     [pinnedMarkers]
@@ -602,8 +598,7 @@ export function useMarginItems(
   const decisionsRead = issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks");
   const decisionsView = useQuery({ ...decisionsRead, ...freshness });
   const decisionsReplaced = useErrorReplaces(decisionsRead.queryKey)(decisionsView);
-  const decisionEntries =
-    ownerRefused || decisionsReplaced ? undefined : decisionsView.data?.entries;
+  const decisionEntries = decisionsReplaced ? undefined : decisionsView.data?.entries;
   const specRefKey = visibleArtifact?.ref_key;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
@@ -735,7 +730,7 @@ export function useMarginItems(
     mutateItem,
     openAskCount,
     pendingActionIds,
-    pinned: pinnedIds.length === 0 || ownerRefused || pinnedReplaced ? [] : (pinned.data ?? []),
+    pinned: pinnedIds.length === 0 || pinnedReplaced ? [] : (pinned.data ?? []),
     pinnedConversations: pinnedCards,
     pinnedIds,
     resolvedThreads,

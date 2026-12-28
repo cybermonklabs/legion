@@ -11,7 +11,6 @@ import type { MarginOwner } from "./useMarginItems";
 export interface MarginAsksRead {
   readonly everyAskAtOnce: boolean;
   readonly issueRead: boolean;
-  readonly ownerRefused?: boolean;
   readonly reached: boolean;
 }
 
@@ -70,12 +69,8 @@ export function useAnsweredAsks(
   });
   const queryReplaced = useErrorReplaces(scoped?.queryKey ?? ["asks", undefined])(query);
   const everyReplaced = useErrorReplaces(reachedEvery?.queryKey ?? ["asks", undefined])(every);
-  const scopedAsks =
-    read.ownerRefused === true || queryReplaced ? NO_ASKS : (query.data ?? NO_ASKS);
-  const everyAsk =
-    reachedEvery === undefined || read.ownerRefused === true || everyReplaced
-      ? undefined
-      : every.data;
+  const scopedAsks = queryReplaced ? NO_ASKS : (query.data ?? NO_ASKS);
+  const everyAsk = reachedEvery === undefined || everyReplaced ? undefined : every.data;
   const all = useMemo(() => {
     if (everyAsk === undefined) return scopedAsks;
     const listed = new Set(scopedAsks.map((ask) => ask.id));

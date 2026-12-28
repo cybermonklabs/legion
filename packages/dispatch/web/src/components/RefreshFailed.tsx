@@ -1,7 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { QueryError } from "./QueryError";
+import { QueryError, retryOver } from "./QueryError";
 
 /** The parts of a page's query that its failed-refresh line reads. */
 export type PageRead = Pick<UseQueryResult, "error" | "fetchStatus" | "isError" | "refetch">;
@@ -22,7 +22,6 @@ export function RefreshFailed({
   const failed = reads.filter((read) => read.isError);
   const [first] = failed;
   if (first === undefined) return null;
-  const reading = failed.some((read) => read.fetchStatus !== "idle");
   return (
     <div className={className}>
       <QueryError
@@ -31,8 +30,7 @@ export function RefreshFailed({
         onRetry={() => {
           for (const read of failed) void read.refetch();
         }}
-        retryLabel={reading ? "Retrying…" : "Retry"}
-        retrying={reading}
+        {...retryOver(failed)}
       />
     </div>
   );

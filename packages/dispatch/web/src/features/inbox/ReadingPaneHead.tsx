@@ -33,6 +33,7 @@ import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, threadReferenceRoute } from "./list-row";
 import { gateLineState, gateLineWords } from "./RowMarks";
+import { artifactQueryOptions } from "./PaneDocument";
 import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -190,6 +191,7 @@ export function ReadingPaneHead({
         onReviewFailed={() => reviews?.failed(ask.id)}
         onReviewSent={() => reviews?.sent(ask.id)}
         onReviewed={() => onAnswered(ask.id)}
+        read={artifactQueryOptions(lead.id).queryKey}
         variant="header"
       />
     );

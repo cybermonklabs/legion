@@ -177,6 +177,7 @@ export function DocumentPage(): ReactNode {
         highlight={false}
         isClosed={false}
         onShowDiffChange={setShowDiff}
+        read={projectArtifactQuery(documentRoute).queryKey}
         showDiff={showDiff}
         showVersionPicker
         toolbar={artifact.data.kind === "doc" ? toolbar : undefined}

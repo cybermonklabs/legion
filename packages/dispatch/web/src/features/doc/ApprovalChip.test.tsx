@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import {
@@ -1258,6 +1259,51 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
 
 test("Approve that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Approve"));
+
+test("a late read after Approve leaves the Request changes that the reader has opened since, and its words", async () => {
+  jest.useFakeTimers();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const key = ["artifact", awaiting.id];
+  client.setQueryData(key, awaiting);
+  const read = spyOn(api, "getArtifact").mockRejectedValue(noAnswer());
+  const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
+  function HeaderChip(): ReactNode {
+    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+  }
+  const user = userOnFakeClock();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <NoTooltips>
+        <HeaderChip />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await tick(REQUEST_DEADLINE_MS + 1_000, 1_000);
+    expect(review).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const words = within(screen.getByRole("dialog")).getByRole("textbox");
+    await user.type(words, "One more point");
+
+    read.mockResolvedValue(awaiting);
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await tick(1_000, 100);
+    expect(words).toBeInTheDocument();
+    expect(words).toHaveValue("One more point");
+  } finally {
+    view.unmount();
+    client.clear();
+    review.mockRestore();
+    read.mockRestore();
+    realClock();
+  }
+});
 
 test.each([
   ["on an issue page", true, "Approved v3"],

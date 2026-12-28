@@ -142,3 +142,41 @@ test("a write is busy until its read answers, and at most as long as a request, 
   }
   expect(wrong).toEqual([]);
 });
+
+test("a write that Dispatch refused says so at once, though an earlier read of what it reads again is paused", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: 1, retryDelay: 1_000, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(KEY, "before");
+  const hook = renderHook(
+    () => {
+      useQuery({ queryFn: () => Promise.reject(noAnswer()), queryKey: KEY });
+      return useKeyedWrite({
+        inline: true,
+        label: () => "A thing",
+        method: "POST",
+        onSettled: () => client.invalidateQueries({ queryKey: KEY }),
+        write: () => Promise.reject(new ApiError(403, { error: "no" })),
+      });
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    await act(async () => void client.invalidateQueries({ queryKey: KEY }));
+    await act(async () => onlineManager.setOnline(false));
+    await tick(1_500, 100);
+    expect(client.getQueryState(KEY)?.fetchStatus).toBe("paused");
+    await act(async () => hook.result.current.mutate());
+    await tick(100, 20);
+    expect(hook.result.current.isPending).toBe(false);
+    expect(hook.result.current.error).toMatchObject({ status: 403 });
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
+});

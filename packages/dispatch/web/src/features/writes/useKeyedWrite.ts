@@ -28,8 +28,8 @@ import {
 import {
   type EndReadHold,
   holdBackReads,
+  notingReads,
   type ReadHold,
-  waitingForPausedReads,
 } from "../../api/query-client";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
@@ -40,7 +40,6 @@ import {
   stoppedWriteNote,
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
-import { WriteLanding } from "./write-landing";
 import {
   endingLeftOpen,
   isLive,
@@ -183,12 +182,12 @@ function madeNow(made: object): void {
   madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
-const landings = new WeakMap<MutationFunctionContext, WriteLanding>();
+const landingReads = new WeakMap<MutationFunctionContext, Set<Promise<void>>>();
 
-function landingOf(context: MutationFunctionContext): WriteLanding {
-  const landing = landings.get(context) ?? new WriteLanding(context.client);
-  landings.set(context, landing);
-  return landing;
+function noteLanding<T>(context: MutationFunctionContext, callback: () => T): T {
+  const reads = landingReads.get(context) ?? new Set<Promise<void>>();
+  landingReads.set(context, reads);
+  return notingReads(context.client, reads, callback);
 }
 
 export interface KeyedPress<TVariables> {
@@ -319,7 +318,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onKeptSuccess,
   onMutate,
   onSettled,
-  onSuccess: onLanded,
+  onSuccess,
   refreshesUnanswered,
   request,
   reread,
@@ -332,14 +331,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   TVariables,
   TContext
 > {
-  const onSuccess =
-    onLanded &&
-    ((
-      data: TData | null,
-      variables: TVariables,
-      result: TContext,
-      context: MutationFunctionContext
-    ) => landingOf(context).through(() => onLanded(data, variables, result, context)));
   const writes = useWrites();
   const ownKeys = useRef(new Set<string>());
   const held = useRef<readonly Press<TVariables>[]>([]);
@@ -421,34 +412,29 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       ((error, press, result, context) => onError(error, press.variables, result, context)),
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
     onSettled: async (data, error, press, result, context) => {
-      const settle = () =>
-        waitingForPausedReads(context.client, () =>
+      try {
+        if (
+          reread !== undefined &&
+          (error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded))
+        ) {
+          await noteLanding(context, () => reread(press.variables)).catch(() => undefined);
+        }
+        return await noteLanding(context, () =>
           onSettled?.(data, error, press.variables, result, context)
         );
-      const mayHaveLanded =
-        error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
-      const landing = mayHaveLanded ? landingOf(context) : undefined;
-      try {
-        if (landing === undefined) return await settle();
-        if (reread !== undefined) {
-          await landing
-            .through(() => waitingForPausedReads(context.client, () => reread(press.variables)))
-            .catch(() => undefined);
-        }
-        return await landing.through(settle);
       } finally {
-        const out = madeUnder.get(press)?.out ?? (() => undefined);
+        const made = madeUnder.get(press);
         madeUnder.delete(press);
-        if (landing === undefined) out();
-        else landing.end(out);
+        const refused = error !== null && !endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
+        const reads = refused ? undefined : landingReads.get(context);
+        if (reads === undefined || reads.size === 0) made?.out();
+        else void Promise.all(reads).then(made?.out);
       }
     },
     onSuccess:
       onSuccess &&
       ((data, press, result, context) =>
-        waitingForPausedReads(context.client, () =>
-          onSuccess(data, press.variables, result, context)
-        )),
+        noteLanding(context, () => onSuccess(data, press.variables, result, context))),
     ...(holds === undefined
       ? {}
       : {
@@ -463,7 +449,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
             context: MutationFunctionContext
           ) => {
             try {
-              return waitingForPausedReads(context.client, () =>
+              return noteLanding(context, () =>
                 onSuccess?.(data, press.variables, result, context)
               );
             } finally {

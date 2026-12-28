@@ -10,7 +10,7 @@ import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
@@ -147,7 +147,7 @@ export function ArchitectureSourcesSection(): ReactNode {
               if (sourcesReplaced) void sources.refetch();
               if (projectsReplaced) void projects.refetch();
             }}
-            retrying={sources.isFetching || projects.isFetching}
+            {...retryOver([sources, projects])}
           />
         </div>
       ) : null}

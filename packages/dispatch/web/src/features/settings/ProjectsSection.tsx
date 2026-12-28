@@ -25,7 +25,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
@@ -116,7 +116,7 @@ export function ProjectsSection(): ReactNode {
           <QueryError
             message="Couldn't load projects."
             onRetry={() => void projects.refetch()}
-            retrying={projects.isFetching}
+            {...retryOver([projects])}
           />
         </div>
       ) : null}

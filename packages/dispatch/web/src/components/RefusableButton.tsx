@@ -25,6 +25,24 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
   "secondary-compact": `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
 };
 
+/** What a control that refuses its press wears, and the words that say why, drawn beside it. */
+export function useRefusal(refusal: string | null): {
+  readonly props: { readonly "aria-describedby"?: string; readonly title?: string };
+  readonly words: ReactNode;
+} {
+  const tooltips = useTooltips();
+  const id = useId();
+  if (refusal === null) return { props: {}, words: null };
+  return {
+    props: { "aria-describedby": id, ...(tooltips ? { title: refusal } : {}) },
+    words: (
+      <span className="sr-only" id={id}>
+        {refusal}
+      </span>
+    ),
+  };
+}
+
 export function RefusableButton({
   busy,
   children,
@@ -55,8 +73,8 @@ export function RefusableButton({
   readonly wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
-  const ownReasonId = useId();
-  const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
+  const { props: reason, words } = useRefusal(refusalShownBy === undefined ? refusal : null);
+  const reasonId = refusal === null ? undefined : (refusalShownBy ?? reason["aria-describedby"]);
   const description = [reasonId, describedBy].filter((id) => id !== undefined).join(" ");
   return (
     <>
@@ -88,11 +106,7 @@ export function RefusableButton({
       >
         {busy ?? children}
       </button>
-      {refusal === null || refusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownReasonId}>
-          {refusal}
-        </span>
-      )}
+      {words}
     </>
   );
 }

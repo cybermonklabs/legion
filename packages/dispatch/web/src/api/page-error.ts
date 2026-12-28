@@ -1,4 +1,5 @@
 import {
+  hashKey,
   notifyManager,
   type QueryClient,
   type QueryKey,
@@ -9,7 +10,7 @@ import {
 import { useCallback, useSyncExternalStore } from "react";
 
 import { isReadRefusal } from "./client";
-import { refusalStands } from "./query-client";
+import { endedUnanswered, refusalStands } from "./query-client";
 
 /**
  * Whether the error of the read of `queryKey` takes the place of what a page draws from it: where
@@ -44,6 +45,21 @@ export function useErrorReplaces(queryKey: QueryKey) {
 
 /** `refusalStands` for the read of `queryKey`, drawn again when a refusal comes to stand or ends. */
 export function useRefusalStands(queryKey: QueryKey): boolean {
+  return useReadState((client) => refusalStands(client, queryKey));
+}
+
+/**
+ * Whether what the read of `queryKey` holds may be old, because its last read ended with no answer.
+ * A write that names no version of what it acts on is refused meanwhile.
+ */
+export function useMayBeOld(queryKey: QueryKey | undefined): boolean {
+  return useReadState((client) => {
+    const query = queryKey && client.getQueryCache().get(hashKey(queryKey));
+    return query !== undefined && endedUnanswered(query);
+  });
+}
+
+function useReadState(state: (client: QueryClient) => boolean): boolean {
   const client = useQueryClient();
   const subscribe = useCallback(
     (changed: () => void) => {
@@ -55,5 +71,5 @@ export function useRefusalStands(queryKey: QueryKey): boolean {
     },
     [client]
   );
-  return useSyncExternalStore(subscribe, () => refusalStands(client, queryKey));
+  return useSyncExternalStore(subscribe, () => state(client));
 }

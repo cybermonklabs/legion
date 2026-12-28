@@ -1176,6 +1176,8 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
+if (typeof window !== "undefined") window.addEventListener("popstate", () => armed?.end());
+
 function armPress(
   control: Element,
   {
@@ -1384,7 +1386,6 @@ function armPress(
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("keyup", onKeyUp, true);
     document.removeEventListener("focusin", onFocus, true);
-    window.removeEventListener("popstate", end);
     held.stop();
     if (armed === press) armed = null;
   };
@@ -1486,7 +1487,6 @@ function armPress(
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("keyup", onKeyUp, true);
   document.addEventListener("focusin", onFocus, true);
-  window.addEventListener("popstate", end);
   const focused = document.activeElement;
   if (focused !== null && focused !== document.body) noteFocused(focused);
   read();

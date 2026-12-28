@@ -47,6 +47,7 @@ export function AgentArtifactPage(): ReactNode {
       <ArtifactHeader
         artifact={artifact.data}
         highlight={false}
+        read={agentArtifactQuery(route.session, route.slug).queryKey}
         showVersionPicker
         version={route.version}
       >

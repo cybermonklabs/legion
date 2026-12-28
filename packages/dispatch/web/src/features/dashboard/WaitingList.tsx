@@ -1,6 +1,7 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
+import { issueQuery } from "../../api/queries";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { pageHairBorder } from "../../theme/classes";
 import {
@@ -99,7 +100,11 @@ function StaleItem({
       </span>
       {}
       <div className="contents" {...authorText}>
-        <ApprovalChip artifact={document} variant="header" />
+        <ApprovalChip
+          artifact={document}
+          read={issueQuery(issue.key).queryKey}
+          variant="header"
+        />
       </div>
     </div>
   );

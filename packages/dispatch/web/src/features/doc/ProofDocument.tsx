@@ -46,7 +46,7 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -1545,7 +1545,7 @@ export function ProofDocument({
           error={versionQuery.error}
           message={`Could not load version ${version} of ${artifact.name}.`}
           onRetry={() => void versionQuery.refetch()}
-          retrying={versionQuery.isFetching}
+          {...retryOver([versionQuery])}
         />
       ) : versionQuery.isPending ? (
         <p>Loading version…</p>

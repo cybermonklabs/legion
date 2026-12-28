@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -55,6 +56,7 @@ export function ArtifactHeader({
   nameTiming,
   isClosed = false,
   onShowDiffChange,
+  read,
   showDiff = false,
   showVersionPicker,
   toolbar,
@@ -66,6 +68,8 @@ export function ArtifactHeader({
   nameTiming?: string | undefined;
   isClosed?: boolean;
   onShowDiffChange?(next: boolean): void;
+  /** The key of the read that `artifact` came from. */
+  read: QueryKey;
   showDiff?: boolean;
   showVersionPicker: boolean;
   toolbar?: DocumentToolbar;
@@ -162,7 +166,7 @@ export function ArtifactHeader({
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
               {}
-              <ApprovalChip artifact={artifact} key={artifact.id} variant="header" />
+              <ApprovalChip artifact={artifact} key={artifact.id} read={read} variant="header" />
             </div>
           )}
         </div>

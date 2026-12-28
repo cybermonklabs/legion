@@ -3,7 +3,7 @@ import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } 
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
+import { issueQuery, type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails, StatusGlyph } from "../../components/list/status";
@@ -643,6 +643,7 @@ export function IssueMarginPanel({
               actions={!approvalWaits}
               entries={approvalEntries}
               primaryArtifactId={issue.primary_artifact_id}
+              read={issueQuery(issue.key, true).queryKey}
               reasons
               size="compact"
               testId="issue-details-approval-steps"

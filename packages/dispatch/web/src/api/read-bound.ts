@@ -9,7 +9,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import { holdHandOff, pressWriteOut, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
-import { awaitsAnswer, nextAnswer } from "./query-client";
+import { untilAnswered } from "./query-client";
 
 export function unsettledReason(deadlineMs: number): string {
   return onlineManager.isOnline() ? requestTimeoutMessage(deadlineMs) : NETWORK_ERROR_MESSAGE;
@@ -110,10 +110,11 @@ async function holdRead(
   try {
     await holds.wait(hash, row, read);
   } finally {
-    const query = client.getQueryCache().get(hash);
-    if (query !== undefined && awaitsAnswer(query)) {
-      void nextAnswer(client, query).then(pressWriteOut(press));
-    }
+    const out = pressWriteOut(press);
+    void read
+      .catch(() => undefined)
+      .then(() => untilAnswered(client, hash))
+      .then(out);
     answered();
   }
 }

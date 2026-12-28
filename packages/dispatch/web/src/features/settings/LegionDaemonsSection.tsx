@@ -7,7 +7,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { LegionSetting } from "../../api/types";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
@@ -206,7 +206,7 @@ export function LegionDaemonsSection(): ReactNode {
           <QueryError
             message="Couldn't load the Legion daemons."
             onRetry={legion.retry}
-            retrying={legion.isFetching}
+            {...retryOver(legion.reads)}
           />
         </div>
       ) : null}

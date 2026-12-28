@@ -319,9 +319,14 @@ test("New project hands the focus on when Dispatch refuses the refresh after it"
     const create = await screen.findByRole("button", { name: "New project" });
     await user.type(screen.getByLabelText("Key"), "WEB");
     await user.type(screen.getByLabelText("Name"), "Web");
-    view.listProjects.mockRejectedValue(new ApiError(403, { error: "no" }));
+    const read = Promise.withResolvers<Project[]>();
+    view.listProjects.mockReturnValue(read.promise);
     act(() => create.focus());
     await user.keyboard("{Enter}");
+    await waitFor(() => expect(view.listProjects).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => read.reject(new ApiError(403, { error: "no" })));
     await screen.findByText("Couldn't load projects.");
     await afterFrameAndTasks();
     expect(create).not.toBeInTheDocument();
@@ -550,11 +555,16 @@ test.each([
       await afterFrameAndTasks();
       expectKept("the projects", pressed, press);
 
-      listProjects.mockRejectedValue(new ApiError(403, { error: "no" }));
+      const refused = Promise.withResolvers<Project[]>();
+      listProjects.mockReturnValue(refused.promise);
       await user.clear(box);
       await user.type(box, "acme/widgets");
       act(() => pressed.focus());
       await user.keyboard("{Enter}");
+      await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(3));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      await act(async () => refused.reject(new ApiError(403, { error: "no" })));
       await waitFor(() => expect(pressed).not.toBeInTheDocument());
       await afterFrameAndTasks();
       expect(screen.getByRole("main")).toHaveFocus();

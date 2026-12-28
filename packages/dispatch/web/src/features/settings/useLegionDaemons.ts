@@ -9,7 +9,6 @@ export interface LegionDaemons {
   readonly daemons: readonly LegionSetting[] | undefined;
   readonly projects: readonly Project[] | undefined;
   readonly isPending: boolean;
-  readonly isFetching: boolean;
   readonly reads: readonly PageRead[];
   /** Whether the error of a read takes the list's place (`useErrorReplaces`). */
   readonly replaced: boolean;
@@ -36,7 +35,6 @@ export function useLegionDaemons(): LegionDaemons {
           .flatMap((setting) => (setting.data == null ? [] : [setting.data]))
           .sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0))
       : undefined,
-    isFetching: reads.some((read) => read.isFetching),
     isPending,
     projects: ready ? projects.data : undefined,
     reads,

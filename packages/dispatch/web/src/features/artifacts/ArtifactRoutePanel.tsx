@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -18,6 +19,7 @@ export function ArtifactRoutePanel({
   artifact,
   artifactFailure,
   artifactPending,
+  artifactReadKey,
   artifactRoute,
   children,
   documentHasWords,
@@ -33,6 +35,7 @@ export function ArtifactRoutePanel({
   artifact: Artifact | undefined;
   artifactFailure: { error: unknown; isFetching: boolean; refetch: () => unknown } | undefined;
   artifactPending: boolean;
+  artifactReadKey: QueryKey;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
   children: ReactNode;
   documentHasWords?: boolean;
@@ -103,6 +106,7 @@ export function ArtifactRoutePanel({
                     : undefined
                 }
                 onShowDiffChange={onShowDiffChange}
+                read={artifactReadKey}
                 showDiff={showDiff}
                 showVersionPicker
                 toolbar={artifact.kind === "doc" ? toolbar : undefined}

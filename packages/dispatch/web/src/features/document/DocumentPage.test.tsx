@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useEffect } from "react";
 import { Link, MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -21,6 +21,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactReview, GraphEdge, Subscriber, Version } from "../../api/types";
+import { pressArmed } from "../../components/focus-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
@@ -798,20 +799,27 @@ test("Approve keeps the focus it handed on, and the page, when a live event's re
   }
 });
 
-let goToInbox: () => void = () => undefined;
+let pressLiveAtLeaving: boolean | undefined;
 
-function InboxShortcut(): ReactNode {
+function WaysToInbox(): ReactNode {
   const navigate = useNavigate();
-  goToInbox = () => navigate("/inbox");
+  const leave = useCallback(() => {
+    pressLiveAtLeaving = pressArmed();
+    navigate("/inbox");
+  }, [navigate]);
   useKeymap("global", [
     {
       effect: "moves the reader",
       id: "to-inbox",
       keys: "x",
       label: "Go to the Inbox",
-      run: goToInbox,
+      run: leave,
     },
   ]);
+  useEffect(() => {
+    window.addEventListener("popstate", leave);
+    return () => window.removeEventListener("popstate", leave);
+  }, [leave]);
   return null;
 }
 
@@ -826,7 +834,7 @@ async function approveWithNoAnswer(user: UserEvent, settle = afterFrameAndTasks)
   const page = openDocument(
     awaiting,
     <KeymapProvider>
-      <InboxShortcut />
+      <WaysToInbox />
     </KeymapProvider>
   );
   const header = within(await screen.findByTestId("artifact-header"));
@@ -912,11 +920,7 @@ test.each([
   ["a shortcut", (user: UserEvent) => user.keyboard("x")],
   [
     "the browser's Back",
-    async () =>
-      act(async () => {
-        window.dispatchEvent(new PopStateEvent("popstate"));
-        goToInbox();
-      }),
+    async () => act(async () => void window.dispatchEvent(new PopStateEvent("popstate"))),
   ],
 ] as const)(
   "nothing moves the focus of a reader who leaves the page by %s while Approve's read has no answer",
@@ -924,8 +928,10 @@ test.each([
     const user = userEvent.setup();
     const page = await approveWithNoAnswer(user);
     try {
+      expect(pressArmed()).toBe(true);
       await leave(user);
       await screen.findByRole("button", { name: "Inbox row 1" });
+      expect(pressLiveAtLeaving).toBe(false);
       await afterFrameAndTasks();
       await afterFrameAndTasks();
       expect(page.approve).not.toBeInTheDocument();

@@ -454,9 +454,14 @@ test("Add source keeps the focus, and its form, through its own refresh that get
 
     await pickFromLabelled(user, "Source project", "CORE · Core");
     await user.type(screen.getByLabelText("Source repository"), "legion/arch");
-    list.mockRejectedValue(new ApiError(403, { error: "no" }));
+    const refused = Promise.withResolvers<ArchitectureSource[]>();
+    list.mockReturnValue(refused.promise);
     act(() => add.focus());
     await user.keyboard("{Enter}");
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => refused.reject(new ApiError(403, { error: "no" })));
     await screen.findByText("Couldn't load architecture sources.");
     await afterFrameAndTasks();
     expect(add).not.toBeInTheDocument();

@@ -2,10 +2,12 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
+import { useMayBeOld } from "../../api/page-error";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { useRefusal } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -51,6 +53,8 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   failed: "Could not send your approval.",
   late: stillSendingText("approval", "recorded"),
   made: "recorded",
+  newer:
+    "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
   what: "your approval",
 } as const);
 
@@ -250,6 +254,13 @@ export function ApprovalRequestReview({
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
+  const mayBeOld = useMayBeOld(artifactQueryOptions(artifact.id).queryKey);
+  const requested = documents.find(({ document }) => document.artifact_id === artifact.id)?.document;
+  const drawnVersion = versionsNewestFirst(artifact.versions)[0]?.number;
+  const refused = mayBeOld && requested !== undefined && requested.version !== drawnVersion;
+  const { props: refusalProps, words: refusalWords } = useRefusal(
+    refused ? APPROVAL_REQUEST_WORDS.newer : null
+  );
   return (
     <>
       <ul
@@ -273,7 +284,8 @@ export function ApprovalRequestReview({
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
           ref={approveButton}
-          {...heldPress(pending, () =>
+          {...refusalProps}
+          {...heldPress(pending || refused, () =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
@@ -290,6 +302,7 @@ export function ApprovalRequestReview({
           {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
         </button>
       ) : null}
+      {refusalWords}
       {approve.late === undefined ? null : (
         <LateStatus
           className="basis-full"

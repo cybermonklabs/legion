@@ -9967,7 +9967,9 @@ test("a question's document lost and read again leaves the column where the read
     fireEvent.wheel(editor.root);
     scroller.scrollTop = 240;
 
-    reads.getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
+    reads.getArtifact.mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "The document cannot be loaded" })
+    );
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });

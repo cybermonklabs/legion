@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import { ApiError } from "../../api/client";
 import type { AskRead } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { framesByHand } from "../issue-page/outline-fixtures";
@@ -65,7 +66,7 @@ async function deferredQuote() {
   let reads = 0;
   const load = async () => {
     reads += 1;
-    if (reads === 1) throw new Error("Thread unavailable");
+    if (reads === 1) throw new ApiError(404, { error: "Thread unavailable" });
     return recovery.promise;
   };
   const drawn = (control: "shown" | "removed" | "disabled" | "hidden" = "shown") => (

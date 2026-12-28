@@ -236,8 +236,13 @@ test("Save Legion daemon hands the focus on when Dispatch refuses the refresh af
   const save = section.getByRole("button", { name: "Save Legion daemon" });
   act(() => save.focus());
   const getLegionDaemon = api.getLegionDaemon as unknown as Mock<typeof api.getLegionDaemon>;
-  getLegionDaemon.mockRejectedValue(new ApiError(403, { error: "no" }));
+  const refused = Promise.withResolvers<LegionSetting>();
+  getLegionDaemon.mockReturnValue(refused.promise);
   await user.keyboard("{Enter}");
+  await waitFor(() => expect(putLegionDaemon).toHaveBeenCalledTimes(1));
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  await act(async () => refused.reject(new ApiError(403, { error: "no" })));
   await section.findByText("Couldn't load the Legion daemons.");
   await afterFrameAndTasks();
   expect(save).not.toBeInTheDocument();
