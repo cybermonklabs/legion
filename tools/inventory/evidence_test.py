@@ -209,7 +209,8 @@ class DeclaredSkipTests(unittest.TestCase):
         rows = {(row["test"], row["import_path"]): row for row in evidence.read_declared_skips(DATABASE_SKIPS)}
         timing = rows[("TestPrioritiesReadTimeOnTheClock", "github.com/sjawhar/envoy/internal/dispatch/api")]
         self.assertEqual(timing["configuration"], ["DISPATCH_BENCH_TIMING"])
-        self.assertEqual(timing["line"], 12)
+        self.assertIn('"TestPrioritiesReadTimeOnTheClock"',
+                      DATABASE_SKIPS.read_text().split("\n")[timing["line"] - 1])
         counted = rows[("TestCountedWorkOfOneWalkOfTheList", "github.com/sjawhar/envoy/internal/dispatch/api")]
         self.assertEqual(counted["configuration"], ["DISPATCH_COUNTED_WALK"])
 
