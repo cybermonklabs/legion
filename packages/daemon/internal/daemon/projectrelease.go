@@ -245,7 +245,13 @@ func (r *projectReleaser) continueRelease(ctx context.Context, release store.Pro
 	if err != nil {
 		return api.ProjectReleaseResponse{}, err
 	}
-	r.run = &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, result: view.Result, heldRefused: newRefusals()}
+	left, err := releaseLeftOver(release)
+	if err != nil {
+		r.log.Error("project release: the continued release's stored result does not decode, so it keeps none of the acts it left a Sandbox over",
+			"release", release.ID, "error", err)
+		left = releaseLeft{}
+	}
+	r.run = &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, result: view.Result, heldRefused: newRefusals(), left: left.ops, leftAll: left.all}
 	go r.release(r.run)
 	return view, nil
 }
