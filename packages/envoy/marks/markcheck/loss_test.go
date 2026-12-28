@@ -193,16 +193,18 @@ func (c *rigCase) cannotRead(member int, at key) {
 	c.cluster.AwaitStreamStored(c.t, "$G", at.store, 3, summary.LastSeq)
 }
 
-func (c *rigCase) found(member int, at key, canRead bool) bus.StreamValue {
+func (c *rigCase) found(member int, at key, canRead bool) (stored bus.StreamValue) {
 	c.t.Helper()
 	conn := c.connectTo(c.cluster.URLs()[member], adminName)
 	defer conn.Close()
-	return testwait.Until(c.t, fmt.Sprintf("%s answers a look (it can read the value: %t)", c.cluster.Name(member), canRead), func() (bus.StreamValue, bool) {
+	testwait.Eventually(c.t, fmt.Sprintf("%s answers a look (it can read the value: %t)", c.cluster.Name(member), canRead), func() bool {
 		ctx, cancel := c.context()
 		defer cancel()
-		stored, err := bus.DirectValue(ctx, bus.JetStreamAPI{Requests: conn}, at.store, at.subject())
-		return stored, err == nil && (stored.Seq != 0) == canRead
+		var err error
+		stored, err = bus.DirectValue(ctx, bus.JetStreamAPI{Requests: conn}, at.store, at.subject())
+		return err == nil && (stored.Seq != 0) == canRead
 	})
+	return stored
 }
 
 func (f *fanout) unreadable() int {
@@ -435,9 +437,8 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	require.NotNil(t, before.Data)
 	c.found(bad, at, false)
 	isMark := at != completeKey(ownerA)
-	isEnded := isMark && !isOwners
 	reached, ends := func() {}, func() {}
-	if isEnded {
+	if isMark {
 		reached, ends = c.hold("owner-2 ends a1")
 	}
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) {
@@ -451,12 +452,12 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	c.outlastsTheHold()
 	c.keepsRoles("a1")
 	c.owner.hasNoRoom.Store(false)
-	if isEnded {
-		reached()
-	} else {
+	if !isMark {
 		c.passes(3)
-	}
-	if isMark {
+	} else {
+		if !isOwners {
+			reached()
+		}
 		testwait.Eventually(t, "the agent whose mark nobody can read is started", func() bool { return first.begun() == 1 })
 	}
 	require.Equal(t, before, c.found(good, at, true), "nothing is written over the value")

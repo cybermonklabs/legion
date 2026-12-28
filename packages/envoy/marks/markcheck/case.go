@@ -122,12 +122,14 @@ func (c *rigCase) stands(session string) {
 	})
 }
 
-func (c *rigCase) ended(session string) native.Mark {
+func (c *rigCase) ended(session string) (mark native.Mark) {
 	c.t.Helper()
-	return testwait.Until(c.t, "the mark of "+session+" has ended", func() (native.Mark, bool) {
-		standing, mark := c.standing(c.agents[session].said.owner, session)
-		return mark, standing == marks.Ended
+	testwait.Eventually(c.t, "the mark of "+session+" has ended", func() bool {
+		var standing marks.Standing
+		standing, mark = c.standing(c.agents[session].said.owner, session)
+		return standing == marks.Ended
 	})
+	return mark
 }
 
 func (c *rigCase) runs(session string) {
