@@ -917,7 +917,17 @@ fn main() {
                 edits.push(format!("DURING THE RUN: {}", world.edit(&mut r)));
             }
             RACING.store(false, std::sync::atomic::Ordering::Relaxed);
-            let o = child.wait_with_output().unwrap();
+            // The deadline of `with`: a run that never ends is a finding with its seed and step, not a hang of prop.
+            let id = child.id();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(child.wait_with_output().unwrap()));
+            let (o, hung) = match rx.recv_timeout(Duration::from_secs(120)) {
+                Ok(o) => (o, false),
+                Err(_) => {
+                    let _ = Command::new("kill").arg("-9").arg(id.to_string()).status();
+                    (rx.recv().unwrap(), true)
+                }
+            };
             if all_run {
                 world.tool(&["withdraw", "--store", sd.to_str().unwrap(), "--on"], &mut side, 0);
             }
@@ -925,6 +935,9 @@ fn main() {
             let why = said.lines().find(|l| l.contains("incremental:") || l.contains("panicked")).unwrap_or("");
             let short: String = why.chars().filter(|c| !c.is_ascii_digit()).take(70).collect();
             tally(format!("edited while it ran: exit {:?} {short}", o.status.code()));
+            if hung {
+                side.push(format!("the engine hung in a run with edits (seed {seed} step {step}): killed after 120 s; {why}"));
+            }
             // Each panic counts, under the name of whose it is: one in plug.rs or in model.rs, its library, is the
             // plug-in's. A race in which the plug-in died tested little, and an engine panic after it must not hide.
             for l in said.lines().filter(|l| l.contains("panicked at")) {
