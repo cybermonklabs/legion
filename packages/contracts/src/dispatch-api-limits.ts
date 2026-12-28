@@ -53,6 +53,7 @@ export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
+  issueMessage: "/api/v1/issues/{key}/messages/{id}",
   issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
   live: "/api/v1/agents/{session_id}/messages",
