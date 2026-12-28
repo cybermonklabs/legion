@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "humadoc",
     srcs = [
+        "against.go",
         "humadoc.go",
         "join.go",
         "places.go",
@@ -22,6 +23,7 @@ go_test(
     name = "humadoc_test",
     size = "small",
     srcs = [
+        "against_test.go",
         "humadoc_test.go",
         "join_test.go",
     ],

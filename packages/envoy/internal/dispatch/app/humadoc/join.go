@@ -54,11 +54,8 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(part.Schemas)) {
 		if held := schemas.member(name); held != nil {
-			for _, difference := range routing.ClientShapeDiff(held.value, part.Schemas[name]) {
-				pointer, _, _ := strings.Cut(difference, ":")
-				if !slices.Contains(places, name+pointer) {
-					refused = append(refused, fmt.Sprintf("both parts hold the schema %s, and they differ at %s%s", name, name, difference))
-				}
+			for _, difference := range unlisted(name, held.value, part.Schemas[name], places) {
+				refused = append(refused, fmt.Sprintf("both parts hold the schema %s, and they differ at %s", name, difference))
 			}
 		}
 		schemas.set(name, part.Schemas[name])
@@ -79,6 +76,18 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 	}
 	joined.WriteByte('\n')
 	return joined.Bytes(), nil
+}
+
+// unlisted names each difference that a client reads between two schemas of name, but for one at a
+// place that places lists.
+func unlisted(name string, a, b []byte, places []string) []string {
+	var differences []string
+	for _, difference := range routing.ClientShapeDiff(a, b) {
+		if pointer, _, _ := strings.Cut(difference, ":"); !slices.Contains(places, name+pointer) {
+			differences = append(differences, name+difference)
+		}
+	}
+	return differences
 }
 
 // object is a JSON object whose members keep their order and their values' bytes, since encoding a
