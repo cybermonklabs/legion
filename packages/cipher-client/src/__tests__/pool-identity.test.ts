@@ -100,11 +100,16 @@ async function externalCredential(): Promise<string> {
   return path;
 }
 
-async function poolAt(sts: string, iam: string, fetchImpl?: typeof fetch) {
+async function poolAt(
+  sts: string,
+  iam: string,
+  fetchImpl?: typeof fetch,
+  serviceAccount = SERVICE_ACCOUNT
+) {
   return poolIdentity({
     subject: projectedToken(await externalCredential(), "AGENT_SECRETS_MACHINE_TOKEN_FILE"),
     audience: POOL_AUDIENCE,
-    serviceAccount: SERVICE_ACCOUNT,
+    serviceAccount,
     tokenAudience: CLIENT_ID,
     securityTokenServiceUrl: `${sts}/v1/token`,
     iamCredentialsUrl: iam,
@@ -251,7 +256,7 @@ test("generateIdToken refusing is an error naming it, its status and its code", 
   const iam = stubService(() => ({ status: 403, body: reason }));
   const refusal = await refusalOf(async () => (await poolAt(sts.url, iam.url)).read());
   expect(refusal?.message).toBe(
-    `mint this machine's identity token at ${iam.url}/v1/projects/-/serviceAccounts/${SERVICE_ACCOUNT}:generateIdToken: HTTP 403 PERMISSION_DENIED`
+    `mint this machine's identity token at ${iam.url}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken: HTTP 403 PERMISSION_DENIED`
   );
   expect(Bun.inspect(refusal)).not.toContain(FEDERATED_TOKEN);
   expect(refusal?.message).not.toContain(FEDERATED_TOKEN);
@@ -262,8 +267,29 @@ test("generateIdToken answering no token is an error naming it", async () => {
   const iam = stubService(() => ({ body: {} }));
   const refusal = await refusalOf(async () => (await poolAt(sts.url, iam.url)).read());
   expect(refusal?.message).toBe(
-    `generateIdToken at ${iam.url}/v1/projects/-/serviceAccounts/${SERVICE_ACCOUNT}:generateIdToken answered no token`
+    `generateIdToken at ${iam.url}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken answered no token`
   );
+});
+
+// The token client prints the source's error whole while it retries a trade (`TradeRetryingError`),
+// and the account may hold a secret pasted into AGENT_SECRETS_POOL_ACCOUNT: the mint's URL names
+// it by its variable, though the call itself is made on the account as written.
+test("an IAM Credentials refusal names the pool's account by its variable, never as written", async () => {
+  const account = fixtureSecret("account");
+  const sts = stubService(federating);
+  const iam = stubService(() => ({ status: 404, body: '{"error":{"status":"NOT_FOUND"}}' }));
+  const refusal = await refusalOf(async () =>
+    (await poolAt(sts.url, iam.url, undefined, account)).read()
+  );
+  expect(Bun.inspect(refusal).toLowerCase(), "the refusal quotes the account").not.toContain(
+    account.toLowerCase()
+  );
+  expect(refusal?.message).toBe(
+    `mint this machine's identity token at ${iam.url}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken: HTTP 404 NOT_FOUND`
+  );
+  expect(iam.posted.map((one) => one.path)).toEqual([
+    `/v1/projects/-/serviceAccounts/${account}:generateIdToken`,
+  ]);
 });
 
 test("an answer that is not JSON is named without its text, which could be a token", async () => {
@@ -322,7 +348,7 @@ test("a service that does not answer is named by the class of the failure, with 
   const sts = stubService(federating);
   const lost = await refusalOf(async () => (await poolAt(sts.url, "http://127.0.0.1:1")).read());
   expect(lost?.message).toBe(
-    `mint this machine's identity token at http://127.0.0.1:1/v1/projects/-/serviceAccounts/${SERVICE_ACCOUNT}:generateIdToken: no answer: ECONNREFUSED`
+    `mint this machine's identity token at http://127.0.0.1:1/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken: no answer: ECONNREFUSED`
   );
   expect(lost?.cause).toBeUndefined();
 });
@@ -359,8 +385,28 @@ const POOL_MACHINE = {
 // If this test fails because it is brittle, delete it.
 test("AGENT_SECRETS_MACHINE_IDENTITY=pool with its four variables is the pool source", () => {
   expect(machineIdentity(POOL_MACHINE)?.describe()).toBe(
-    `a Google identity token for ${CLIENT_ID} minted through the workload identity pool ${POOL_AUDIENCE} as ${SERVICE_ACCOUNT}`
+    `a Google identity token for the audience ${MACHINE_AUDIENCE_VAR} names minted through the workload identity pool ${POOL_AUDIENCE_VAR} names as the account ${POOL_ACCOUNT_VAR} names`
   );
+  // Control: an audience that is a clean URL is named as written.
+  expect(
+    machineIdentity({
+      ...POOL_MACHINE,
+      [MACHINE_AUDIENCE_VAR]: "https://audience.example",
+    })?.describe()
+  ).toBe(
+    `a Google identity token for https://audience.example minted through the workload identity pool ${POOL_AUDIENCE_VAR} names as the account ${POOL_ACCOUNT_VAR} names`
+  );
+});
+
+test("a pool identity's words quote none of its three settings that may hold a secret", () => {
+  // The token client prints `describe()` whole while it retries a trade (`TradeRetryingError`), so
+  // a secret pasted into any of these variables would be printed.
+  for (const name of [MACHINE_AUDIENCE_VAR, POOL_AUDIENCE_VAR, POOL_ACCOUNT_VAR]) {
+    const pasted = fixtureSecret("pasted");
+    const named = machineIdentity({ ...POOL_MACHINE, [name]: pasted })?.describe() ?? "";
+    expect(named.toLowerCase(), `describe quotes ${name}`).not.toContain(pasted.toLowerCase());
+    expect(named, name).toContain(`${name} names`);
+  }
 });
 
 test("AGENT_SECRETS_MACHINE_IDENTITY=pool with any of its four variables missing is refused naming it", () => {
@@ -459,7 +505,7 @@ test("with generateIdToken refusing, a person's trade fails naming it and the br
   const refusal = await stoppedAtFirstRetry(sts.url, iam.url, broker.url);
   expect(refusal).toBeInstanceOf(TradeRetryingError);
   expect(refusal?.message).toContain(
-    `mint this machine's identity token at ${iam.url}/v1/projects/-/serviceAccounts/${SERVICE_ACCOUNT}:generateIdToken: HTTP 403`
+    `mint this machine's identity token at ${iam.url}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken: HTTP 403`
   );
   expect(sts.posted).toHaveLength(1);
   expect(broker.trades).toHaveLength(0);

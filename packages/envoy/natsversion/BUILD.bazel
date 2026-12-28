@@ -18,6 +18,7 @@ go_test(
     name = "natsversion_test",
     size = "small",
     srcs = [
+        "hubbuild_members_test.go",
         "hubbuild_test.go",
         "hubrule_testbuild_test.go",
         "hubrule_untagged_test.go",
