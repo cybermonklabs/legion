@@ -88,7 +88,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", ServingGeneration: issue.Generation,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			}
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion",
 				Tree: issue.Tree, Issue: key, Role: tc.role, State: supervise.StateReady, Generation: 1,
-				Session: "ses-worker", SessionFile: "/tmp/worker.jsonl", ServingGeneration: issue.Generation}, "")
+				Session: "ses-worker", SessionFile: "/tmp/worker.jsonl", ServingGeneration: issue.Generation})
 			if err != nil {
 				t.Fatal(err)
 			}
