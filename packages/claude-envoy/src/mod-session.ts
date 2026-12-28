@@ -11,6 +11,7 @@ import {
   type ModEffort,
   type ModEvent,
   type ModSessionState,
+  type ModStatusMessage,
   type ModUnreadMessage,
   type ModWithdrawal,
   RECOVERY_MARKER_PREFIX,
@@ -62,6 +63,8 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly dispatchMessageId?: string
   }): Promise<void>
+  /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
+  showStatus(text: string): Promise<void>
   deliver(input: {
     readonly text: string
     readonly messageId: string
@@ -70,6 +73,7 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    readonly waits?: () => void
   }): Promise<string | undefined>
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
   fork(prompt: string): Promise<string>
@@ -271,7 +275,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   const written = async (
-    message: ModUnreadMessage,
+    message: ModUnreadMessage | ModStatusMessage,
     content: readonly ModContentBlock[],
     eventId: string | undefined,
   ): Promise<ModCallResults["session.message"]> =>
@@ -340,7 +344,13 @@ export function modSession(options: ModSessionOptions): ModSession {
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
-    async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered }) {
+    async showStatus(text) {
+      const answer = await written({ kind: "status", text }, [{ type: "text", text }], undefined)
+      if (answer.deny !== undefined) {
+        throw new Error(`the session refused the status line: ${answer.deny}`)
+      }
+    },
+    async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered, waits }) {
       let answer: ModCallResults["session.message"]
       try {
         answer = await written(
@@ -384,6 +394,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         failed(refusal)
         return undefined
       }
+      if (answer.as === "prompt" && answer.waits === true) waits?.()
       return answer.as === "row" ? answer.uuid : undefined
     },
     appendedRow,

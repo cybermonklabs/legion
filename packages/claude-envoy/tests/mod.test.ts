@@ -45,6 +45,7 @@ import {
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  type ModAppendOrigin,
   type ModCallResults,
   type ModEvent,
   type ModEventsBody,
@@ -500,6 +501,21 @@ function message(
   })
 }
 
+function status(text: string): Promise<ModCallResults["session.message"]> {
+  const { server } = started()
+  return server.request("session.message", {
+    content: [{ text, type: "text" }],
+    message: { kind: "status", text },
+  })
+}
+
+/** Sends a card after what came before it, and checks that its prompt is the first one since `sent`. */
+async function nextPromptIsCard(sent: number, text: string, turnId: string): Promise<void> {
+  expect(await message(text)).toEqual({ as: "prompt" })
+  await turn(turnId, 1)
+  expect(submits.slice(sent)).toEqual([{ asUser: false, text }])
+}
+
 async function turn(turnId: string, requests: number, inside?: () => Promise<void>): Promise<void> {
   const { engine, turnStart, turnComplete } = started()
   await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
@@ -712,6 +728,23 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   await turn("turn-after-person", 1)
 })
 
+test("a status line to an idle session is a row, and no prompt goes out for it", async () => {
+  const sent = submits.length
+  const stored = appends.length
+  const line = "envoy:\n  notice: Envoy inbound unavailable\n  error: The operation timed out."
+
+  expect(await status(line)).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
+  expect(appends[stored]).toEqual({ text: line, uuid: appendedRow(stored + 1) })
+  expect((await rowReported(appendedRow(stored + 1))).wrote).toBe("message")
+  await nextPromptIsCard(sent, "the first card after an idle status line", "turn-after-status")
+})
+test("a status line stored after a turn's last request is quoted by no prompt", async () => {
+  const sent = submits.length
+  await turn("turn-status-unread", 2, async () => {
+    expect((await status("envoy:\n  notice: Envoy inbound restored")).as).toBe("row")
+  })
+  await nextPromptIsCard(sent, "the first card after an unread status line", "turn-after-unread")
+})
 test("a subagent's turn inside the main turn is none of the main turn's", async () => {
   const { appended, engine, turnStart, turnComplete } = started()
   const sent = submits.length
@@ -1952,4 +1985,45 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
         `a frame names the Dispatch attempt 1 of message ${messageId}, which this session has already delivered; it arrives as a card`,
     ),
   )
+})
+
+test("the row by which a prompt of this plugin enters a turn names its Dispatch message, and a line with the same words from elsewhere does not", async () => {
+  const { appended, engine, turnComplete, turnStart } = started()
+  const turnId = "turn-of-an-entered-row"
+  const held = Promise.withResolvers<void>()
+  holdNextPrompt = held
+  const words = "Not that file, as I said."
+  const written = message(words, undefined, "person")
+  await until("the submit to be in flight", () => holdNextPrompt === undefined)
+  const row = async (uuid: string, origin: ModAppendOrigin) => {
+    await appended(
+      engine,
+      {
+        door: "delivery",
+        origin,
+        uuid,
+        message: {
+          type: "user",
+          content: [{ type: "text", text: `The user sent a new message:\n${words}` }],
+        },
+      },
+      async (e) => ({ message: e.message, uuid: e.uuid }),
+    )
+    return await rowReported(uuid)
+  }
+  try {
+    expect((await row("typed-row", { kind: "composer" })).dispatchMessageId).toBeUndefined()
+    expect(
+      await row("entered-row", { kind: "plugin", name: MOD_PLUGIN_NAME, asUser: true }),
+    ).toMatchObject({ dispatchMessageId: MESSAGE, wrote: "message" })
+  } finally {
+    held.resolve()
+    await written
+    await turnStart(engine, { text: words, turnId }, async (e) => ({ turnId: e.turnId }))
+    await turnComplete(
+      engine,
+      { answer: "", durationMs: 1, isAborted: false, reason: "answer", turnId },
+      async (e) => ({ text: e.answer }),
+    )
+  }
 })

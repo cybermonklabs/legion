@@ -743,9 +743,12 @@ of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix; and the
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there. A `gcp:NatsHub` user with
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
+under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
+the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
+allow entry reaches. A `gcp:NatsHub` user with
 `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
@@ -929,12 +932,13 @@ less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
 that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
-`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ` and `$SYS.REQ.SERVER.*.KICK`, and
-subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's account asks for it with the
-CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth service admits only while the
-row reads `held`, into the system account `$SYS`, whatever the server's step, and the auth service
-answers no other grant in `$SYS`. `packages/envoy/natscensus` reads every declared server's
-connections and accounts through it, with the two `PING` requests alone.
+`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ`, `$SYS.REQ.SERVER.PING.JSZ` and
+`$SYS.REQ.SERVER.*.KICK`, and subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's
+account asks for it with the CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth
+service admits only while the row reads `held`, into the system account `$SYS`, whatever the
+server's step, and the auth service answers no other grant in `$SYS`. `packages/envoy/natscensus`
+reads every declared server's connections and accounts through it, with two of the three `PING`
+requests, `CONNZ` and `ACCOUNTZ`.
 
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
 a subject nothing else uses, so the probe only shows whether the hub admits a connection.

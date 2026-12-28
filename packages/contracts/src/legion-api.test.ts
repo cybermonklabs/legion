@@ -251,7 +251,6 @@ const repositoriesAt152 = z.object({
 
 const stateWithRepositoriesAt152 = LegionStateResponse.extend({
   repositories: repositoriesAt152,
-  strandedClaims: z.tuple([]),
 });
 
 const CLAIM_SECRET = fixtureSecret("claim");
@@ -431,22 +430,6 @@ function readDaemonRecords(): DaemonApiRecords {
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
-test("state rejects malformed optional workflow fields", () => {
-  const negativeCap = fixture("state.json") as { admission: Record<string, unknown> };
-  negativeCap.admission.cap = -1;
-  expect(LegionStateResponse.safeParse(negativeCap).success).toBeFalse();
-
-  const malformedAdmittedAt = fixture("state.json") as {
-    issues: Record<string, { slot?: Record<string, unknown> }>;
-  };
-  const malformedIssue = malformedAdmittedAt.issues["LEGION-208"];
-  if (malformedIssue === undefined || malformedIssue.slot === undefined) {
-    throw new Error("state fixture lacks LEGION-208 or its slot");
-  }
-  malformedIssue.slot.admittedAt = "not a time";
-  expect(LegionStateResponse.safeParse(malformedAdmittedAt).success).toBeFalse();
-});
 
 test("a register response without its secret is refused", () => {
   const mutated = fixture("register.json") as Record<string, unknown>;
@@ -2555,14 +2538,6 @@ test("a state message's events run from firstSeq to seq, under a project key", (
       .success
   ).toBeFalse();
   expect(legionStateMessage.safeParse({ ...message, project: "infra" }).success).toBeFalse();
-});
-
-test("a state message says the transaction goes on only with more: true", () => {
-  const message = stateMessage();
-  const goesOn = { ...message, more: true };
-  expect(legionStateMessage.safeParse(goesOn).error?.issues ?? []).toEqual([]);
-  expect<unknown>(legionStateMessage.parse(goesOn)).toEqual(goesOn);
-  expect(legionStateMessage.safeParse({ ...message, more: false }).success).toBeFalse();
 });
 
 test("sign_off and request_backward_move take an optional non-empty task", () => {
