@@ -466,6 +466,16 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	}
 	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), requeueRestoreWait)
 	defer cancel()
+	if ctx.Err() != nil {
+		// Another listener can have the session by now, and can have changed the filter since config was read.
+		current, readErr := s.info(restore, name)
+		if readErr != nil {
+			return nil, errors.Join(namedOn(ctx, s.client.Connection(), err), readErr)
+		}
+		ackWait := config.AckWait
+		config = current.Config
+		config.AckWait = ackWait
+	}
 	restored, restoreErr := s.upsert(restore, name, config, "update")
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
 		return nil, err

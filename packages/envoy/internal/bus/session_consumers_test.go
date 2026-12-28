@@ -929,6 +929,64 @@ func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {
 	requireAckWait(t, consumers, session, consumers.ackWait)
 }
 
+func TestARestartThatOutlivesItsRelayKeepsATopicAnotherListenerAdded(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"fixed", "fresh"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var owner *Client
+			var consumers *SessionConsumers
+			var options []ConnectOption
+			if mode == "fresh" {
+				owner, consumers, _ = freshSessionConsumersOnStream(t)
+				options = append(options, WithConsumerNames(consumernames.ModeFresh))
+			} else {
+				owner, consumers = sessionConsumersOnStream(t)
+			}
+			other, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t, options...)...)
+			if err != nil {
+				t.Fatalf("connect the other listener's session consumers: %v", err)
+			}
+			t.Cleanup(other.Close)
+			other.ackWait = consumers.ackWait
+			ctx := testwait.Context(t)
+			session := "ses_topic_added_" + mode
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			wider := append(slices.Clone(filters), "notifications.github.example.repository.pr.1")
+			created, err := consumers.Ensure(ctx, session, filters, 0)
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			held := publishStored(t, owner, filters[0], "held")
+			pull := pullSessionNamed(t, consumers, session, created.Name)
+			requireNext(t, pull, held, "the message stored for the session")
+			pull.Stop()
+			waitForAckPending(t, consumers, session, 1)
+
+			relay, end := context.WithCancel(ctx)
+			defer end()
+			var added error
+			consumers.SetRequeueHold(func(relay context.Context) error {
+				added = other.UpdateFilter(ctx, session, wider)
+				end()
+				return context.Cause(relay)
+			})
+			start, err := consumers.RestartAtFloor(relay, session, filters)
+			if added != nil {
+				t.Fatalf("the other listener's topic: %v", added)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("RestartAtFloor of a relay that ended between its two updates = %+v, %v; want its caller's cancellation", start, err)
+			}
+			want := SessionConsumerFilters(SessionOwnSubjects(session), wider)
+			if got := consumerInfo(t, other, session).Config.FilterSubjects; !slices.Equal(got, want) {
+				t.Errorf("after the ended relay's second update the consumer filters on %v, want the other listener's %v", got, want)
+			}
+			requireAckWait(t, other, session, consumers.ackWait)
+		})
+	}
+}
+
 func TestARestartKeepsNoConsumerThatDeliveredPastTheStreamsEnd(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
