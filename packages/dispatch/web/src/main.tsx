@@ -14,6 +14,7 @@ import {
   installChunkFailureRecovery,
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
+import { startTab } from "./features/writes/restart-copies";
 import { observeBrowserTimings } from "./lib/browser-timings";
 import { observeFirstLoadPresses } from "./lib/first-load";
 import { observeResourceReads } from "./lib/read-observation";
@@ -49,7 +50,7 @@ if (rumConfig !== undefined) {
   loadRum(rumConfig);
 }
 
-createRoot(root).render(
+void startTab().then(() => createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
@@ -62,4 +63,4 @@ createRoot(root).render(
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>
-);
+));

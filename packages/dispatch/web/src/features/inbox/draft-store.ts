@@ -2,6 +2,7 @@ import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore }
 
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../threads/quote-reply";
+import { copiesFor, removeCopy, saveCopy, takeCopy } from "../writes/restart-copies";
 import {
   entryNames,
   pageStorage,
@@ -149,7 +150,8 @@ export function draftStore<D>(
     if (keptTotal - before + text.length > STORE_KEPT_UNITS) return "store full";
     if (storage === undefined || saved === undefined) return "refused";
     try {
-      storage.setItem(
+      saveCopy(
+        storage,
         entry,
         JSON.stringify({
           ...kind.fields?.(draft),
@@ -172,7 +174,7 @@ export function draftStore<D>(
       const entry = `${prefix}${key}`;
       const saved = readEntry(storage, entry);
       if (saved !== undefined && (!keptDraftShape(saved) || saved.login === owner)) {
-        removeEntry(storage, entry);
+        removeCopy(storage, entry);
       }
     }
     if (units === undefined) return;
@@ -240,6 +242,26 @@ export function draftStore<D>(
     }
   };
 
+  const recover = async (login: string) => {
+    if (storage === undefined || storage !== pageStorage()) return;
+    for (const copy of await copiesFor(login, prefix)) {
+      const kept = copy.value;
+      if (copy.occupied || !keptDraftShape(kept)) continue;
+      const key = copy.name.slice(prefix.length);
+      await takeCopy(copy, () => {
+        if (owner !== login || ended || drafts.has(key) || storage.getItem(copy.name) !== null) {
+          return false;
+        }
+        const draft = kind.parse(kept.text, kept);
+        if (draft === undefined || kind.isEmpty(draft)) return false;
+        if (write(key, draft, kept.text) !== undefined) return false;
+        drafts.set(key, draft);
+        tell(key);
+        return true;
+      });
+    }
+  };
+
   function useSelected<T>(key: string, select: (draft: D) => T): T {
     const subscribeToKey = useCallback((listener: () => void) => subscribe(key, listener), [key]);
     return useSyncExternalStore(subscribeToKey, () => select(read(key)));
@@ -266,7 +288,7 @@ export function draftStore<D>(
     ended = false;
     forget();
     if (storage !== undefined) {
-      for (const entry of entryNames(storage, prefix)) removeEntry(storage, entry);
+      for (const entry of entryNames(storage, prefix)) removeCopy(storage, entry);
     }
   };
 
@@ -292,11 +314,12 @@ export function draftStore<D>(
       const next = update(current);
       if (kind.same(current, next)) return;
       if (kind.isEmpty(next)) {
-        removeEntry(storage, entry);
+        removeCopy(storage, entry);
         return;
       }
       try {
-        storage.setItem(
+        saveCopy(
+          storage,
           entry,
           JSON.stringify({ ...kept, ...kind.fields?.(next), text: kind.kept(next) })
         );
@@ -308,6 +331,7 @@ export function draftStore<D>(
       ended = false;
       owner = login;
       load(login);
+      void recover(login).catch(() => noteNotKept(prefix, "refused"));
     },
     signedOut: (login) => {
       if (login === owner) {
@@ -318,7 +342,7 @@ export function draftStore<D>(
       for (const entry of entryNames(storage, prefix)) {
         const kept = readEntry(storage, entry);
         if (typeof kept === "object" && kept !== null && Reflect.get(kept, "login") === login) {
-          removeEntry(storage, entry);
+          removeCopy(storage, entry);
         }
       }
     },
