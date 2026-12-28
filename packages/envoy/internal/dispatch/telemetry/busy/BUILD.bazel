@@ -1,0 +1,13 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+[
+    sh_test(
+        name = "busy_%d_test" % number,
+        size = "large",
+        srcs = ["busy.sh"],
+    )
+    for number in [
+        1,
+        2,
+    ]
+]
