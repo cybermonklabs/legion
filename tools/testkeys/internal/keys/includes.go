@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -125,13 +126,72 @@ func newCompiler(bin *golist.Binary) (*compiler, error) {
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("%s does not list its include directories: %w", command[0], err)
 	}
+	named, err := flagDirs(command[1:])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", command[0], err)
+	}
 	c := &compiler{bin: bin}
 	for line := range strings.SplitSeq(stderr.String(), "\n") {
-		if dir, ok := strings.CutPrefix(line, " "); ok && filepath.IsAbs(dir) {
+		if dir, ok := strings.CutPrefix(line, " "); ok && filepath.IsAbs(dir) && !named[filepath.Clean(dir)] {
 			c.system = append(c.system, filepath.Clean(dir))
 		}
 	}
 	return c, nil
+}
+
+// flagDirs are the directories that include flags in the compiler's own command name. The compiler
+// lists them among its include directories, and they are the build's choice, not the system's: a
+// header there joins the key with its bytes as one outside every such directory does. A flag that
+// names a directory this cannot read off the command (a response file, a prefix, a directory under
+// the sysroot) is refused, since what it adds would be taken for the system's.
+func flagDirs(args []string) (map[string]bool, error) {
+	named := map[string]bool{}
+	flags := []string{"-I", "-isystem", "-idirafter", "-iquote", "--include-directory-after", "--include-directory"}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case strings.HasPrefix(arg, "@"):
+			return nil, fmt.Errorf("its command reads flags from %s", arg)
+		case strings.HasPrefix(arg, "-iprefix"), strings.HasPrefix(arg, "-iwithprefix"):
+			return nil, fmt.Errorf("its command gives an include directory by a prefix, %s", arg)
+		case strings.HasPrefix(arg, "-Wp,"):
+			more, err := flagDirs(strings.Split(strings.TrimPrefix(arg, "-Wp,"), ","))
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(named, more)
+			continue
+		case arg == "-Xpreprocessor" && i+1 < len(args):
+			i++
+			more, err := flagDirs(args[i : i+1])
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(named, more)
+			continue
+		}
+		for _, flag := range flags {
+			rest, ok := strings.CutPrefix(arg, flag)
+			if !ok {
+				continue
+			}
+			if strings.HasPrefix(flag, "--") {
+				rest = strings.TrimPrefix(rest, "=")
+			}
+			if rest == "" && i+1 < len(args) {
+				i++
+				rest = args[i]
+			}
+			if strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "$SYSROOT") {
+				return nil, fmt.Errorf("its command gives an include directory under the sysroot, %s", rest)
+			}
+			if rest != "" {
+				named[filepath.Clean(rest)] = true
+			}
+			break
+		}
+	}
+	return named, nil
 }
 
 func (r *run) reads(ctx context.Context, c *compiler, pkg *golist.Package, file string) ([]string, error) {

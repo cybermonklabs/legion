@@ -939,10 +939,15 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 		files map[string]string
 		gone  string
 		path  bool
+		cc    string
 	}{
-		"named by an absolute path": {cgo(`#include "` + header + `"`), "includes " + header + ", which testkeys cannot read", false},
-		"after a vertical tab":      {cgo("#\vinclude \"" + header + "\""), "includes " + header + ", which testkeys cannot read", false},
-		"found through CPATH":       {cgo("#include <value.h>"), "includes value.h, which the compiler does not find", true},
+		"named by an absolute path": {cgo(`#include "` + header + `"`), "includes " + header + ", which testkeys cannot read", false, ""},
+		"after a vertical tab":      {cgo("#\vinclude \"" + header + "\""), "includes " + header + ", which testkeys cannot read", false, ""},
+		"found through CPATH":       {cgo("#include <value.h>"), "includes value.h, which the compiler does not find", true, ""},
+		// The compiler lists the directories of these flags with its own, and they are the
+		// build's choice, not the system's.
+		"found through an -I flag of CC":       {cgo("#include <value.h>"), "includes value.h, which the compiler does not find", false, "gcc -I " + shared},
+		"found through an -isystem flag of CC": {cgo("#include <value.h>"), "includes value.h, which the compiler does not find", false, "gcc -isystem" + shared},
 	} {
 		t.Run(name, func(t *testing.T) {
 			define := func(value string) {
@@ -957,6 +962,9 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 			checkout.set("CGO_ENABLED", "1")
 			if c.path {
 				t.Setenv("CPATH", shared)
+			}
+			if c.cc != "" {
+				checkout.set("CC", c.cc)
 			}
 			e := engine()
 			e.NeedGraph = false
@@ -1311,6 +1319,33 @@ func TestTwoListsOfHeadersAreNeverOneName(t *testing.T) {
 	// them is not, unless each file names the ones it reads.
 	if compiledKey(pkg, "/mod/one.c", []string{"/outside/a.h"}) == compiledKey(pkg, "/mod/one.c", []string{"/outside/b.h"}) {
 		t.Error("a file that reads another header outside the module has the same key")
+	}
+}
+
+// The compiler lists the directories of the include flags in its own command with the system's.
+// Each spelling of such a flag names a directory that is not the system's, and a spelling whose
+// directory cannot be read off the command is refused.
+func TestEveryIncludeFlagOfTheCompilersCommandNamesADirectoryThatIsNotTheSystems(t *testing.T) {
+	t.Parallel()
+	for command, want := range map[string]string{
+		"-I/a -I b/":                         "/a b",
+		"-isystem /a -isystem/b":             "/a /b",
+		"-idirafter /a -iquote/b":            "/a /b",
+		"--include-directory=/a":             "/a",
+		"--include-directory-after /a":       "/a",
+		"-Wp,-I,/a -Wp,-isystem/b":           "/a /b",
+		"-Xpreprocessor -I/a":                "/a",
+		"-O2 -m64 --target=x86_64-linux-gnu": "",
+	} {
+		named, err := flagDirs(strings.Fields(command))
+		if got := strings.Join(slices.Sorted(maps.Keys(named)), " "); err != nil || got != want {
+			t.Errorf("%s names %q (%v), want %q", command, got, err, want)
+		}
+	}
+	for _, command := range []string{"@flags", "-iprefix /a -iwithprefix b", "-isystem =/usr/include", "-I$SYSROOT/a", "-Wp,@flags"} {
+		if _, err := flagDirs(strings.Fields(command)); err == nil {
+			t.Errorf("%s is read as naming its directories, want a refusal", command)
+		}
 	}
 }
 
