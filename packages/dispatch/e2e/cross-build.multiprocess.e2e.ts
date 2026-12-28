@@ -3099,6 +3099,7 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
   const typedWhileDeleted = "The old page keeps typing";
   const typed = `Already open ${randomUUID()}`;
   const queued = `Queued by the open page ${randomUUID()}`;
+  let refreshes: HeldRequests | undefined;
   try {
     await setDocumentDeleteFlag("a", "off");
     await setHandshake("passthrough");
@@ -3135,9 +3136,31 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
       throw new Error("the open-flag control needs a writable original socket to send its edit");
     }
     if (openFlagControl) await page.evaluate(() => window.__earlierDocumentSends?.hold());
+    const issueKey = document.path.split("/")[2] ?? "";
+    const heldWhileDeleted: string[] = [];
+    let isDeleted = false;
+    refreshes = await holdRequests(
+      page,
+      "GET",
+      new RegExp(
+        `^https?://[^/]+/api/v[12]/(?:issues/${issueKey}(?:/artifacts(?:/[^/?]+)?)?|` +
+          `artifacts/${document.id}(?:/(?:text|blocks))?)(?:\\?|$)`,
+        "u"
+      ),
+      (request) => {
+        const path = new URL(request.url()).pathname;
+        if (isDeleted && /^\/api\/v[12]\/artifacts\//u.test(path)) {
+          heldWhileDeleted.push(path);
+        }
+        return true;
+      }
+    );
     await deleteWrittenDocument(onA, document.id);
+    isDeleted = true;
     if (scope === "read-write") await typeAtEnd(page, typedWhileDeleted);
+    isDeleted = false;
     await restoreWrittenDocument(onA, document.id);
+    note("held document reads while deleted", JSON.stringify(heldWhileDeleted));
     if (openFlagControl) {
       const delivered = await page.evaluate(() => window.__earlierDocumentSends?.release());
       if (delivered === undefined || delivered === 0) {
@@ -3216,6 +3239,9 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
     if (missing.length > 0) unknown(missing.join("; "));
 
     await context.setOffline(true);
+    note("held editor refreshes", String(refreshes.count()));
+    await refreshes.release();
+    refreshes = undefined;
     await ageEarlierPageReads(page);
     const returnedAt = Date.now();
     end();
@@ -3240,10 +3266,14 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
     expectEarlierPage(named);
     if (missing.length > 0) unknown(missing.join("; "));
   } finally {
-    await context.close();
-    if (openFlagControl) await setSafeDeleteSwitches("a", {});
-    await setDocumentDeleteFlag("a", "off");
-    await setHandshake("eager");
+    try {
+      await refreshes?.release();
+    } finally {
+      await context.close();
+      if (openFlagControl) await setSafeDeleteSwitches("a", {});
+      await setDocumentDeleteFlag("a", "off");
+      await setHandshake("eager");
+    }
   }
 });
 
