@@ -3,7 +3,7 @@
 2026-12-28T10:00:03.0003039Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
 2026-12-28T10:00:04.0004052Z ##[endgroup]
 2026-12-28T10:00:05.0005065Z GitHub refused the call: status 429, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none
-2026-12-28T10:00:06.0006078Z github-rate-refusal class=unclassified credential=app-key:repo-settings-github-app-key answer=1 words=GitHub refused the call: status 429, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none
+2026-12-28T10:00:06.0006078Z github-rate-refusal class=unclassified credential=app-key:repo-settings-github-app-key answer=1
 2026-12-28T10:00:07.0007091Z GitHub refused the call: status 403, x-ratelimit-remaining: 0, retry-after: none, x-github-request-id: 0D1E:2B3C:4A5F:6E7D:8C9B
 2026-12-28T10:00:08.0008104Z github-rate-refusal class=primary credential=app-key:repo-settings-github-app-key request=0D1E:2B3C:4A5F:6E7D:8C9B answer=2
 2026-12-28T10:00:09.0009117Z GitHub refused the call: status 429, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: 0F1A:2B3C:4D5E:6F7A:8B9C: Resource not accessible by integration
@@ -17,7 +17,7 @@
 2026-12-28T10:00:17.0017221Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
 2026-12-28T10:00:18.0018234Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
 2026-12-28T10:00:19.0019247Z if [ -e "$marks" ]; then
-2026-12-28T10:00:20.0020260Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:20.0020260Z   : || state=lost
 2026-12-28T10:00:21.0021273Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
 2026-12-28T10:00:22.0022286Z fi
 2026-12-28T10:00:23.0023299Z if [ -e "$marks.lost" ]; then
@@ -28,15 +28,10 @@
 2026-12-28T10:00:28.0028364Z   state=lost
 2026-12-28T10:00:29.0029377Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
 2026-12-28T10:00:30.0030390Z fi
-2026-12-28T10:00:31.0031403Z { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
-2026-12-28T10:00:32.0032416Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
-2026-12-28T10:00:33.0033429Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
-2026-12-28T10:00:34.0034442Z ##[endgroup]
-2026-12-28T10:00:35.0035455Z github-rate-refusal class=unclassified credential=app-key:repo-settings-github-app-key answer=1 words=GitHub refused the call: status 429, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none
-2026-12-28T10:00:36.0036468Z github-rate-refusal class=primary credential=app-key:repo-settings-github-app-key request=0D1E:2B3C:4A5F:6E7D:8C9B answer=2
-2026-12-28T10:00:37.0037481Z github-rate-refusal class=unclassified credential=app-key:repo-settings-github-app-key request=0F1A:2B3C:4D5E:6F7A:8B9C answer=3
-2026-12-28T10:00:38.0038494Z github-rate-refusal class=secondary credential=app-key:staging-github-app-key request=1A2B:3C4D:5E6F:7A8B:9C0D answer=4
-2026-12-28T10:00:39.0039507Z ##[group]Run true
-2026-12-28T10:00:40.0040520Z true
-2026-12-28T10:00:41.0041533Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
-2026-12-28T10:00:42.0042546Z ##[endgroup]
+2026-12-28T10:00:31.0031403Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:32.0032416Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:33.0033429Z ##[endgroup]
+2026-12-28T10:00:34.0034442Z ##[group]Run true
+2026-12-28T10:00:35.0035455Z true
+2026-12-28T10:00:36.0036468Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:37.0037481Z ##[endgroup]

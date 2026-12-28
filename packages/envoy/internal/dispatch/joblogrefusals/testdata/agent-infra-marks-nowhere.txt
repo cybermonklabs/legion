@@ -8,7 +8,7 @@
 2026-12-28T10:00:08.0008104Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
 2026-12-28T10:00:09.0009117Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
 2026-12-28T10:00:10.0010130Z if [ -e "$marks" ]; then
-2026-12-28T10:00:11.0011143Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:11.0011143Z   : || state=lost
 2026-12-28T10:00:12.0012156Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
 2026-12-28T10:00:13.0013169Z fi
 2026-12-28T10:00:14.0014182Z if [ -e "$marks.lost" ]; then
@@ -19,12 +19,10 @@
 2026-12-28T10:00:19.0019247Z   state=lost
 2026-12-28T10:00:20.0020260Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
 2026-12-28T10:00:21.0021273Z fi
-2026-12-28T10:00:22.0022286Z { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
-2026-12-28T10:00:23.0023299Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
-2026-12-28T10:00:24.0024312Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
-2026-12-28T10:00:25.0025325Z ##[endgroup]
-2026-12-28T10:00:26.0026338Z github-rate-refusal lost=marks
-2026-12-28T10:00:27.0027351Z ##[group]Run true
-2026-12-28T10:00:28.0028364Z true
-2026-12-28T10:00:29.0029377Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
-2026-12-28T10:00:30.0030390Z ##[endgroup]
+2026-12-28T10:00:22.0022286Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:23.0023299Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:24.0024312Z ##[endgroup]
+2026-12-28T10:00:25.0025325Z ##[group]Run true
+2026-12-28T10:00:26.0026338Z true
+2026-12-28T10:00:27.0027351Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:28.0028364Z ##[endgroup]
