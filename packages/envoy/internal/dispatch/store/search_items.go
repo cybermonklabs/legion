@@ -123,7 +123,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		select c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
-		       search_text(c.body),
+		       search_text(c.body || ' ' || coalesce(c.answers::text, '')),
 		       coalesce(c.search, ''::tsvector)::text
 		  from comments c
 		  left join issues i on i.key = c.issue_key
