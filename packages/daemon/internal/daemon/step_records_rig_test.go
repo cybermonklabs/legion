@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -702,6 +703,16 @@ func (r *stepRecordsRig) token(role claim.Role) claim.Token {
 func (r *stepRecordsRig) tokenOf(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
+	if role != claim.RoleArchitect {
+		for _, step := range r.cfg.Projects[r.cfg.Project].RunsByDefault() {
+			if step.Role == string(role) {
+				task := dispatch.WorkflowTask{ID: step.Role, Role: step.Role, Agent: step.Key}
+				agent := taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{TaskKey: importedTaskKey(task), Definition: task})
+				token, err = claim.AgentToken(r.project, issue, claim.Agent(agent))
+				break
+			}
+		}
+	}
 	if err != nil {
 		r.t.Fatal(err)
 	}
