@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/registry.go b/packages/envoy/internal/dispatch/platform/routing/registry.go
+index 82f3245..cefa1b2 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/registry.go
++++ b/packages/envoy/internal/dispatch/platform/routing/registry.go
+@@ -117,7 +117,6 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
+ 	components := r.Map()
+ 	for _, name := range slices.Sorted(maps.Keys(components)) {
+ 		schema := components[name]
+-		listNullInEnums(schema)
+ 		built := r.TypeFromRef(SchemaPrefix + name)
+ 		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
+ 			continue

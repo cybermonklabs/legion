@@ -1,0 +1,3 @@
+no-null-rule api TestTheRegistryKeepsTodaysSchemas
+no-enum-rule api TestTheRegistryKeepsTodaysSchemas
+held-to-nothing api TestAMovedTypeIsHeldToEveryDifference

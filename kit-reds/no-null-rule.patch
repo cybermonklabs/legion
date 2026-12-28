@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/registry.go b/packages/envoy/internal/dispatch/platform/routing/registry.go
+index 82f3245..1568b36 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/registry.go
++++ b/packages/envoy/internal/dispatch/platform/routing/registry.go
+@@ -126,7 +126,6 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
+ 		if proxy, ok := proxies.Load(built); ok {
+ 			of = proxy.(proxied).of
+ 		}
+-		allowNulls(schema, built)
+ 		if requestOnly[of] {
+ 			schema.Required = taggedRequired(built)
+ 		}
