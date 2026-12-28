@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -124,6 +125,9 @@ type Deps struct {
 	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
 	// direct message or a broadcast's copy and settles its attempt.
 	Intents model.RelayFunc
+	// RelayWork owns the complete relay closures of event batches and the intent pass.
+	// Nil gives a constructed outbox its own owner.
+	RelayWork *duty.Work
 	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
 	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
 	// Their statements carry the relay mark (store.OnRelayPool), so they run on that store's relay
@@ -415,7 +419,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	chains := planChains(events)
 
 	changed := deps.Publisher.ConnectionChanged()
-	window := deps.Publisher.WindowUntil(hold.Deadline)
+	window := bus.SenderWithin(ctx, deps.Publisher.WindowUntil(hold.Deadline))
 	result.started = time.Now()
 	settled := map[string]struct{}{}
 	var recordErr error
@@ -463,7 +467,16 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			outcomes = append(outcomes, deferPastWindow(owned)...)
 		}
 		if done.released && !result.fenced && ctx.Err() == nil {
-			slog.Error("dispatch outbox: NATS is unreachable, so the batch's released events wait for the next scan")
+			relayStopped, connectionFailed := false, false
+			for _, event := range events {
+				for _, send := range event.sends {
+					relayStopped = relayStopped || errors.Is(send.err, errRelayStopped)
+					connectionFailed = connectionFailed || errors.Is(send.err, bus.ErrUnavailable) || errors.Is(send.err, bus.ErrNotAcknowledged)
+				}
+			}
+			if !relayStopped || connectionFailed {
+				slog.Error("dispatch outbox: NATS is unreachable, so the batch's released events wait for the next scan")
+			}
 		}
 		if result.fenced {
 			slog.Error("dispatch outbox: a send met the publisher hold's deadline, so the batch is left unrecorded",

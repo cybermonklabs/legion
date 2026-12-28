@@ -63,9 +63,9 @@ func (state *startupState) startDelivery() *intakeJoin {
 		if repair != nil {
 			reconcile.WithCIRepair(repair)
 		}
-		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
+		runner.startJobOn(&state.publisherProducers, jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
-	runner.startJob(jobDeployFanOut, func() {
+	runner.startJobOn(&state.nonGitHubBodies, jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	})
 	if hasIntakes {

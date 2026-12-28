@@ -39,7 +39,7 @@ func relayIntentDestination(
 		return failedAnswer(errIntentFenced)
 	}
 	answer := make(chan error, 1)
-	go func() {
+	if !deps.RelayWork.Go(func() {
 		if hold != nil && !time.Now().Before(hold.Deadline()) {
 			turn.Release(false)
 			answer <- errIntentFenced
@@ -66,7 +66,17 @@ func relayIntentDestination(
 		// Another sender holds the attempt's claim after a lapse; retry on back-off without
 		// treating it as a NATS failure.
 		answer <- intentRetryError{text: "delivery intent attempt is held by another sender"}
-	}()
+	}) {
+		turn.Release(false)
+		switch {
+		case ctx.Err() != nil:
+			answer <- ctx.Err()
+		case hold != nil && !time.Now().Before(hold.Deadline()):
+			answer <- errIntentFenced
+		default:
+			answer <- errRelayStopped
+		}
+	}
 	return answer
 }
 

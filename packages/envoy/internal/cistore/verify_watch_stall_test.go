@@ -185,7 +185,7 @@ func (c *observeDoneCtx) Done() <-chan struct{} {
 
 const (
 	natsGoModule            = "github.com/nats-io/nats.go"
-	natsGoVersion           = "v1.56.1-0.20261214110948-3817e088bf1f"
+	natsGoVersion           = "github.com/cybermonklabs/nats.go v1.56.1-0.20261228120842-b846e2bf4633"
 	natsFirstHeartbeatCheck = 10 * time.Second
 )
 

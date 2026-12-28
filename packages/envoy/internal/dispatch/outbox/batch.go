@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -606,6 +607,9 @@ func planChains(events []*batchEvent) []*chain {
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
+	if deps.Intents != nil && deps.RelayWork == nil {
+		deps.RelayWork = &duty.Work{}
+	}
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
@@ -815,6 +819,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.state = lost
 			send.connection = errors.Is(err, bus.ErrUnavailable)
 			stopped = true
+		case errors.Is(err, errRelayStopped):
+			send.state, stopped = unsent, true
 		case lostToContextEnd(ctx, err):
 			send.state = lost
 		default:
@@ -910,6 +916,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 	}
+	handed.wait()
 }
 
 // forwardUnanswered reports whether a role forward NATS took is left unanswered rather than

@@ -113,7 +113,7 @@ func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T,
 	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
 	}
-	return watchedBy(j, ctx, clientOwning(j.conn), call)
+	return watchedBy(j, transportContext(ctx, j.conn), clientOwning(j.conn), call)
 }
 
 func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call func() (T, error)) (T, error) {
@@ -187,7 +187,7 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
 		return Reconnecting(err)
 	}
-	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
+	if status, answered := readStatusWithin(ctx, conn); answered && !connectingStatus(status) {
 		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err}
@@ -224,7 +224,7 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) 
 }
 
 func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOpt) (T, error)) (T, error) {
-	ctx := requestContext(opts)
+	ctx := transportContext(requestContext(opts), j.conn)
 	if ctx.Done() != nil && ctx.Err() == nil {
 		opts = slices.Clone(opts)
 		for i, opt := range opts {
@@ -338,7 +338,7 @@ func endedUnsent(ctx context.Context, conn *nats.Conn) error {
 	if conn == nil {
 		return ctx.Err()
 	}
-	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); !answered || reconnecting {
+	if status, answered := readStatusWithin(ctx, conn); !answered || connectingStatus(status) {
 		return reconnectWaitEnded(ctx)
 	}
 	return ctx.Err()
@@ -348,7 +348,7 @@ func awaitConnected(ctx context.Context, conn *nats.Conn) error {
 	if conn == nil {
 		return nil
 	}
-	err, answered := readWithin(ctx, func() error { return waitWhileConnecting(ctx, conn) })
+	err, answered := readWithin(ctx, conn, func() error { return waitWhileConnecting(ctx, conn) })
 	if !answered {
 		return reconnectWaitEnded(ctx)
 	}
@@ -357,12 +357,27 @@ func awaitConnected(ctx context.Context, conn *nats.Conn) error {
 
 func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 	var rechecks clock.Clock
-	for connecting(conn) {
+	for {
+		status, answered := readStatusWithin(ctx, conn)
+		if !answered {
+			return reconnectWaitEnded(ctx)
+		}
+		if !connectingStatus(status) {
+			return nil
+		}
 		if ctx.Err() != nil {
 			return reconnectWaitEnded(ctx)
 		}
-		changed := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
-		if !connecting(conn) {
+		changed, err := conn.StatusChangedWithContext(ctx, nats.CONNECTED, nats.CLOSED)
+		if err != nil {
+			return reconnectWaitEnded(ctx)
+		}
+		status, answered = readStatusWithin(ctx, conn)
+		if !answered {
+			conn.RemoveStatusListener(changed)
+			return reconnectWaitEnded(ctx)
+		}
+		if !connectingStatus(status) {
 			conn.RemoveStatusListener(changed)
 			return nil
 		}
@@ -381,16 +396,60 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 		recheck.Stop()
 		conn.RemoveStatusListener(changed)
 	}
-	return nil
 }
 
-func readWithin[T any](ctx context.Context, read func() T) (value T, answered bool) {
+func readStatusWithin(ctx context.Context, conn *nats.Conn) (nats.Status, bool) {
+	began := time.Now()
+	status, err := conn.StatusWithContext(ctx)
+	if err == nil {
+		return status, true
+	}
+	if ctx.Err() == nil {
+		return status, false
+	}
+	floor := began.Add(time.Duration(readFloor.Load()))
+	if !time.Now().Before(floor) {
+		return status, false
+	}
+	retry, cancel := context.WithDeadline(context.WithoutCancel(ctx), floor)
+	defer cancel()
+	status, err = conn.StatusWithContext(retry)
+	return status, err == nil
+}
+
+func statusChangedWithin(ctx context.Context, conn *nats.Conn, statuses ...nats.Status) (chan nats.Status, bool) {
+	began := time.Now()
+	ch, err := conn.StatusChangedWithContext(ctx, statuses...)
+	if err == nil {
+		return ch, true
+	}
+	if ctx.Err() == nil {
+		return nil, false
+	}
+	floor := began.Add(time.Duration(readFloor.Load()))
+	if !time.Now().Before(floor) {
+		return nil, false
+	}
+	retry, cancel := context.WithDeadline(context.WithoutCancel(ctx), floor)
+	defer cancel()
+	ch, err = conn.StatusChangedWithContext(retry, statuses...)
+	return ch, err == nil
+}
+
+func readWithin[T any](ctx context.Context, conn *nats.Conn, read func() T) (value T, answered bool) {
 	if ctx.Done() == nil {
 		return read(), true
 	}
 	began := time.Now()
 	answer := make(chan T, 1)
-	go func() { answer <- read() }()
+	reading := retainRequest(ctx, conn)
+	if reading.refused {
+		return value, false
+	}
+	go func() {
+		defer reading.returned()
+		answer <- read()
+	}()
 	select {
 	case value = <-answer:
 		return value, true
@@ -417,16 +476,27 @@ var readFloor atomic.Int64
 
 func init() { readFloor.Store(int64(ConnLockWait)) }
 
-func endReplies(sub *nats.Subscription, replied bool) {
+func endReplies(ctx context.Context, conn *nats.Conn, sub *nats.Subscription, replied bool) {
 	if replied {
 		_ = sub.Unsubscribe()
 		return
 	}
-	go func() { _ = sub.Unsubscribe() }()
+	unsubscribing := retainRequest(ctx, conn)
+	if unsubscribing.refused {
+		return
+	}
+	go func() {
+		defer unsubscribing.returned()
+		_ = sub.Unsubscribe()
+	}()
 }
 
 func connecting(conn *nats.Conn) bool {
-	switch conn.Status() {
+	return connectingStatus(conn.Status())
+}
+
+func connectingStatus(status nats.Status) bool {
+	switch status {
 	case nats.CONNECTED, nats.DRAINING_SUBS, nats.DRAINING_PUBS, nats.CLOSED:
 		return false
 	default:

@@ -104,7 +104,7 @@ func (c *sessionCredential) presentedToken() (string, time.Time) {
 func (c *sessionCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
-	_ = c.run(ctx, c.onToken(nc))
+	_ = c.run(ctx, c.onToken(keeperReconnect{ctx: ctx, conn: nc}))
 }
 
 type reconnector interface {

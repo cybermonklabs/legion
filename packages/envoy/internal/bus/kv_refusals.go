@@ -10,8 +10,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
-	return refusedBy(kv.owner, subjects, call)
+func refusedOn[T any](ctx context.Context, kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
+	return refusedBy(ctx, kv.owner, kv.Conn(), subjects, call)
 }
 
 func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (*KeyWatcher, error) {
@@ -25,8 +25,8 @@ func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch f
 		return keyWatcher(kv.watchWithin(ctx, watch))
 	}
 	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
-	held := func() (*KeyWatcher, error) { return keyWatcher(kv.watchWithin(ctx, watch)) }
-	watcher, err := refusedByRecord(kv.owner, denied, held, func(watcher *KeyWatcher) { kv.retireWatcher(watcher) })
+	held := func(context.Context) (*KeyWatcher, error) { return keyWatcher(kv.watchWithin(ctx, watch)) }
+	watcher, err := refusedByRecord(ctx, kv.owner, kv.Conn(), denied, held, func(retained context.Context, watcher *KeyWatcher) { kv.retireWatcher(retained, watcher) })
 	if err == nil && kv.owner.hasBucketRefusalLog.Load() {
 		kv.owner.clearBucketRefusals([]string{create.prefix})
 	}
@@ -126,7 +126,7 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 				return err
 			},
 			func(readCtx context.Context) (bool, error) {
-				return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+				return refusedOn(readCtx, kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
 					found := false
 					for name := range lister.Name() {
