@@ -279,7 +279,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case err == nil:
 		p.seenSynced = true
 		p.recordRead(projects, "")
-	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+	case !p.seenSynced && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		}
