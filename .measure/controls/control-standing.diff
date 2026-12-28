@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/results_standing_facts.go	2026-12-28 11:23:43.786896607 +0000
++++ b/packages/envoy/internal/dispatch/api/results_standing_facts.go	2026-12-28 11:25:28.245809672 +0000
+@@ -35,6 +35,9 @@
+ }
+ 
+ func (f *standingFacts) hidingViewer(ctx context.Context) (model.Viewer, bool, error) {
++	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
++		return model.Viewer{}, false, nil
++	}
+ 	viewer, err := f.server.requestViewer(ctx)
+ 	return viewer, err == nil && !viewerSeesEveryRow(viewer), err
+ }

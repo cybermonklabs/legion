@@ -103,6 +103,7 @@ func TestMain(m *testing.M) {
 	}
 	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
 	observeSnapshotOnceBegan = recordSnapshotOnceBegan
+	lostReaderObserver = recordLostReader
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
@@ -113,6 +114,11 @@ func TestMain(m *testing.M) {
 	if refused := refusedUndeclaredRules(); len(refused) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
 			strings.Join(refused, "\n\t"))
+		code = max(code, 1)
+	}
+	if lost := askedWithNoReader(); len(lost) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: this run built answers with no reader (viewerFrom), so a lost reader would read as one who sees nothing:\n\t%s\n",
+			strings.Join(lost, "\n\t"))
 		code = max(code, 1)
 	}
 	if late := snapshotsOnceBegan(); len(late) > 0 {

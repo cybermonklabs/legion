@@ -35,9 +35,6 @@ type standingFacts struct {
 }
 
 func (f *standingFacts) hidingViewer(ctx context.Context) (model.Viewer, bool, error) {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
-		return model.Viewer{}, false, nil
-	}
 	viewer, err := f.server.requestViewer(ctx)
 	return viewer, err == nil && !viewerSeesEveryRow(viewer), err
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,6 +170,7 @@ func TestAReadThatLostItsReaderShowsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
+	nobody := context.WithValue(t.Context(), expectsLostReader{}, new(atomic.Pointer[string]))
 	for what, read := range map[string]func(context.Context) error{
 		"the rows of the timeline": func(ctx context.Context) error {
 			_, err := served.readDeliveryPopulation(ctx, settings, now.Add(-time.Hour), now, nil, true)
@@ -186,15 +188,19 @@ func TestAReadThatLostItsReaderShowsNothing(t *testing.T) {
 			_, err := served.readIssue(ctx, model.Actor{}, issue, false, everyIssueReadPart)
 			return err
 		},
+		"the merges that hold a close to its checks": func(ctx context.Context) error {
+			_, err := served.closeHeads(ctx, served.deps.Store.Pool, issue, nil)
+			return err
+		},
 	} {
-		if err := read(t.Context()); !errors.Is(err, errNoRequestViewer) {
+		if err := read(nobody); !errors.Is(err, errNoRequestViewer) {
 			t.Errorf("%s, read for nobody, answers %v, want %v", what, err, errNoRequestViewer)
 		}
 		if err := read(deliveryReaderContext(t, served)); err != nil {
 			t.Errorf("read %s for alice: %v", what, err)
 		}
 	}
-	if !hidesPriorities(t.Context()) || hidesPriorities(deliveryReaderContext(t, served)) {
+	if !hidesPriorities(nobody) || hidesPriorities(deliveryReaderContext(t, served)) {
 		t.Error("an issue's priorities are shown to nobody, or hidden from alice")
 	}
 }
