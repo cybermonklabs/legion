@@ -36,24 +36,19 @@ func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) blockLinkDocuments(ctx context.Context, caller model.Actor, raws [2]string, notFound apicode.Code) ([2]model.GraphNode, error) {
-	var (
-		documents [2]model.GraphNode
-		named     [2]text.Ref
-		invalid   [2]error
-	)
+	var documents [2]model.GraphNode
 	for index, param := range [2]string{"from", "to"} {
-		named[index], invalid[index] = s.blockLinksReference(param, strings.TrimSpace(raws[index]))
-	}
-	for index, ref := range named {
-		if invalid[index] != nil {
-			return documents, invalid[index]
+		raw := strings.TrimSpace(raws[index])
+		ref, err := s.blockLinksReference(param, raw)
+		if err != nil {
+			return documents, err
 		}
 		document, found, err := documentAtAddress(ctx, s.deps.Store.Pool, caller.Reader(), text.TargetID(ref))
 		if err != nil {
 			return documents, err
 		}
 		if !found {
-			return documents, errorf(notFound, "no document %s", strings.TrimSpace(raws[index]))
+			return documents, errorf(notFound, "no document %s", raw)
 		}
 		documents[index] = document
 	}
