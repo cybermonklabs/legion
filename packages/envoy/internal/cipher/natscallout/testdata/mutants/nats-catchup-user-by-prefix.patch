@@ -5,10 +5,10 @@
 # must fail: TestTheConnectUserCheckTakesTheServiceUsers
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
-@@ -52,6 +52,9 @@
- func IsServiceUser(user string) bool {
+@@ -58,6 +58,9 @@
  	switch user {
- 	case ServiceUser, StepDownUser, CaptureReadUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
+ 	case ServiceUser, StepDownUser, CaptureReadUser, AuditDrillUser, AuditDrillControlUser,
+ 		CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
 +		return true
 +	}
 +	if strings.HasPrefix(user, "catchup") {
