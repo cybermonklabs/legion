@@ -320,6 +320,17 @@ func (t *OfferedTracker) storedAfterMatching(seq uint64, matches func(string) bo
 	return selected
 }
 
+func (t *OfferedTracker) lastMatching(filters []string) uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, m := range slices.Backward(t.stored) {
+		if slices.ContainsFunc(filters, func(filter string) bool { return subjectMatches(filter, m.Subject) }) {
+			return m.StreamSeq
+		}
+	}
+	return 0
+}
+
 // LastObservedSeq is the stream sequence of the last stored message recorded, 0 before the first.
 func (t *OfferedTracker) LastObservedSeq() uint64 {
 	t.mu.Lock()

@@ -398,8 +398,16 @@ func (r *profileServiceReaders) Drain(ctx context.Context) error {
 	if r.closed {
 		return errors.New("profile services: the readers were drained after they closed")
 	}
-	if _, bounded := ctx.Deadline(); !bounded {
+	deadline, bounded := ctx.Deadline()
+	if !bounded {
 		return errors.New("profile services: a drain runs under the caller's deadline")
+	}
+	end, err := r.work.lastStored(ctx, time.Until(deadline))
+	if err != nil {
+		return fmt.Errorf("profile services: %w", err)
+	}
+	if err := r.work.tracker.DrainTo(ctx, end); err != nil {
+		return fmt.Errorf("profile services: %w", err)
 	}
 	records := make([]profileServiceRecord, 0, len(r.ids))
 	var failures error
@@ -416,7 +424,7 @@ func (r *profileServiceReaders) Drain(ctx context.Context) error {
 				err = fmt.Errorf("profile services: %w", err)
 			}
 		} else {
-			record, err = r.drain(ctx, reader)
+			record, err = r.drain(ctx, reader, r.work.tracker.lastMatching(reader.filters))
 		}
 		reader.mu.Unlock()
 		if record.Info != nil {
@@ -427,13 +435,15 @@ func (r *profileServiceReaders) Drain(ctx context.Context) error {
 	return errors.Join(failures, r.record(ctx, "drained", records))
 }
 
-func (r *profileServiceReaders) drain(ctx context.Context, reader *profileServiceReader) (profileServiceRecord, error) {
+// nats-server acknowledges a stored message before it adds the message to a consumer's pending
+// count, so a drain is done once the reader was delivered last, the last stored message of its filter.
+func (r *profileServiceReaders) drain(ctx context.Context, reader *profileServiceReader, last uint64) (profileServiceRecord, error) {
 	for {
 		record, err := r.read(ctx, reader)
 		if err != nil {
 			return record, fmt.Errorf("profile services: %w", err)
 		}
-		if record.Info.NumPending == 0 && record.Info.NumAckPending == 0 {
+		if record.Info.Delivered.Stream >= last && record.Info.NumPending == 0 && record.Info.NumAckPending == 0 {
 			return record, nil
 		}
 		var fetched int
@@ -450,8 +460,8 @@ func (r *profileServiceReaders) drain(ctx context.Context, reader *profileServic
 			continue
 		}
 		if err := workloadSleep(ctx, profileServiceDrainPause); err != nil {
-			return record, fmt.Errorf("profile services: %s still holds %d pending and %d unacknowledged messages: %w",
-				reader.name, record.Info.NumPending, record.Info.NumAckPending, err)
+			return record, fmt.Errorf("profile services: %s was delivered message %d of %d and still holds %d pending and %d unacknowledged messages: %w",
+				reader.name, record.Info.Delivered.Stream, last, record.Info.NumPending, record.Info.NumAckPending, err)
 		}
 	}
 }

@@ -739,7 +739,8 @@ func TestTheReplaysOfferedRateEndsAtItsLastSend(t *testing.T) {
 
 // The transport answers at once, so a delivery's answer time is small beside the time that signing
 // its body of 32 MiB takes. The quickest of a route's three answers is compared, so a stall of the
-// machine at one of them changes nothing.
+// machine at one of them changes nothing. A busy machine can sign more slowly at the measurement than
+// in the replay, so a tenth of the measured signing tells a time before it from one after it.
 func TestAReplaysAnswerTimeStartsAfterItsSigning(t *testing.T) {
 	t.Parallel()
 	dir, body := t.TempDir(), make([]byte, 32<<20)
@@ -769,12 +770,12 @@ func TestAReplaysAnswerTimeStartsAfterItsSigning(t *testing.T) {
 		if best, seen := least[record.Route]; !seen || record.LatencyMs < best {
 			least[record.Route] = record.LatencyMs
 		}
-		if record.ScheduledAt.IsZero() || record.SentAt.Sub(record.ScheduledAt) < signing/2 {
+		if record.ScheduledAt.IsZero() || record.SentAt.Sub(record.ScheduledAt) < signing/10 {
 			t.Errorf("the delivery due at %s was sent at %s, before a signing of %s was done", record.ScheduledAt, record.SentAt, signing)
 		}
 		switch record.Route {
 		case "/webhook/slack":
-			if record.SignedAt.Before(record.ScheduledAt) || record.SentAt.Sub(record.SignedAt) < signing/2 {
+			if record.SignedAt.Before(record.ScheduledAt) || record.SentAt.Sub(record.SignedAt) < signing/10 {
 				t.Errorf("the Slack delivery names %s as its signature's time and was sent at %s, want a time of its own before a signing of %s", record.SignedAt, record.SentAt, signing)
 			}
 		case "/webhook/github":

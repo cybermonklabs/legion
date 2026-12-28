@@ -4613,10 +4613,10 @@ func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 	interval := registrationInterval(profile.Axes.LiveSessions.Value, profile.Axes.RegistrationsPerS.Value)
 	for id := range sessionCount {
 		schedule.Sessions = append(schedule.Sessions, ProfileSession{ID: id, Topics: 2, RegistrationInterval: interval})
-		schedule.Registrations = append(schedule.Registrations, ProfileRegistration{At: schedule.Duration * time.Duration(2*id+1) / (2 * sessionCount), Session: id, Topics: 2})
+		schedule.Registrations = append(schedule.Registrations, ProfileRegistration{At: schedule.Duration * time.Duration(2*id+1) / (3 * sessionCount), Session: id, Topics: 2})
 	}
 	for i := range messageCount {
-		schedule.Messages = append(schedule.Messages, ProfileMessage{At: schedule.Duration * time.Duration(2*i+1) / (2 * messageCount), Family: "agent",
+		schedule.Messages = append(schedule.Messages, ProfileMessage{At: schedule.Duration * time.Duration(2*i+1) / (3 * messageCount), Family: "agent",
 			Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{i % sessionCount}}}})
 	}
 	schedule, err = resolvePhysicalSchedule(schedule)
@@ -7980,6 +7980,7 @@ func TestASettleLetsASessionThatIsOwedAMessageRegisterAsThePluginDoes(t *testing
 					t.Fatal(err)
 				}
 				took := time.Since(began)
+				synctest.Wait()
 				counts := (DeliveryAccounting{}).CountStorageToReceipt(w.tracker.StoredAfter(0), w.ledger, driver.Transcripts())
 				if took < row.ends || took > row.ends+200*time.Millisecond || counts.Lost != row.lost || counts.Delivered != 1-row.lost {
 					t.Errorf("the settle ended after %s with %d delivered and %d lost, want %d lost after %s", took, counts.Delivered, counts.Lost, row.lost, row.ends)

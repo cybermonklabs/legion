@@ -142,7 +142,9 @@ func (r profileServicesRig) stored(t *testing.T, subject string) StoredMessage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return StoredMessage{StreamSeq: ack.Sequence, Subject: message.Subject, StoredAt: message.Time}
+	stored := StoredMessage{StreamSeq: ack.Sequence, Subject: message.Subject, StoredAt: message.Time}
+	r.work.tracker.recordStored(stored, nil, "")
+	return stored
 }
 
 func TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas(t *testing.T) {
@@ -588,6 +590,40 @@ func findRecordedReader(t *testing.T, readers []recordedProfileServiceReader, ro
 	}
 	t.Fatalf("no recorded reader for role %s replica %d in %+v", role, replica, readers)
 	return recordedProfileServiceReader{}
+}
+
+// nats-server acknowledges a stored message first and adds it to a consumer's pending count later.
+func TestAReadersDrainWaitsForTheLastStoredMessageOfItsFilter(t *testing.T) {
+	t.Parallel()
+	rig := newProfileServicesRig(t)
+	schedule := profileServicesSchedule(1)
+	rig.baseline(t, schedule)
+	readers, err := rig.work.prepareProfileServices(rig.ctx, schedule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = readers.Close(rig.ctx) }()
+	const subject = "notifications.legion.wake"
+	last := rig.stored(t, "notifications.github.acme.repo.push").StreamSeq + 1
+	rig.work.tracker.recordStored(StoredMessage{StreamSeq: last, Subject: subject, StoredAt: time.Now().UTC()}, nil, "")
+	name := readers.readers[len(schedule.resolved.profile.serviceRoles)-1].name
+	reads := 0
+	if _, err := rig.work.conn.Subscribe("$JS.API.CONSUMER.INFO."+bus.Stream+"."+name, func(*nats.Msg) {
+		if reads++; reads == 2 {
+			_ = rig.work.conn.Publish(subject, []byte("{}"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.work.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := readers.Drain(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if info := rig.info(t, name); info.Delivered.Stream != last || info.AckFloor.Stream != last {
+		t.Errorf("the drain ended with %s delivered message %d and acknowledged through %d, want %d, the last stored message of its filter", name, info.Delivered.Stream, info.AckFloor.Stream, last)
+	}
 }
 
 func TestProfileServicesAbsentRealDurablesOnBeforeCountersBuilds(t *testing.T) {
