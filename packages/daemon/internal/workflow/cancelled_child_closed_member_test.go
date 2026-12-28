@@ -140,6 +140,47 @@ func TestACancelledChildsCutPassesThroughAClosedMemberToTheOpenOneBeneath(t *tes
 		t.Run("no stop is written", func(t *testing.T) { requireNoStopWritten(t, pool) })
 	})
 
+	t.Run("TREE's probe, with no Dispatch copy of the members beneath the child", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		waitingParent(t, pool)
+		seedMirrorChild(t, pool, cwChild, record.DoneStatus, cwParent)
+		cwSeedLocalChild(t, pool, cwChild, phase.Implementing)
+		cwSeedLocalChild(t, pool, cwOtherChild, phase.Implementing)
+		child, closed := cwChild, ccmClosed
+		seedAt(t, pool, record.Issue{Key: ccmClosed, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: cwParent, Parent: &child, Project: "LEGION", Title: "closed member", Phase: phase.Done, Generation: 1,
+			Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "W", LastDispatchSeq: 1}, phase.Done)
+		seedAt(t, pool, record.Issue{Key: ccmOpen, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: cwParent, Parent: &closed, Project: "LEGION", Title: "open member", Phase: phase.Implementing, Generation: 1,
+			Status: "in_progress", DispatchStatus: "in_progress", Rank: "X", LastDispatchSeq: 1}, phase.Implementing)
+		for _, key := range []string{cwChild, ccmClosed, ccmOpen, cwOtherChild} {
+			seedWorkingClaim(t, pool, key, cwParent)
+		}
+		if before := superviseRequests(t, pool, "issue_close"); len(before) != 0 {
+			t.Fatalf("premise: issue_close requests %v before the cancellation, want none", before)
+		}
+
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		apply("cancelled-close", cancelledChildClose(2))
+
+		cut := superviseRequests(t, pool, "issue_close")
+		t.Logf("issue_close requests after the cancelled close: %v", cut)
+		if cut[cwChild+"/implementer"] == 0 {
+			t.Errorf("control: the cancelled child %s's implementer was not cut: %v", cwChild, cut)
+		}
+		if cut[cwOtherChild+"/implementer"] != 0 {
+			t.Errorf("control: the sibling %s, not beneath the child, was cut: %v", cwOtherChild, cut)
+		}
+		if cut[ccmClosed+"/implementer"] != 0 {
+			t.Errorf("the closed member %s beneath the cancelled child had its implementer cut: %v", ccmClosed, cut)
+		}
+		if got := cut[ccmOpen+"/implementer"]; got != 1 {
+			t.Errorf("the open member %s beneath the closed one had its implementer cut %d times, want once: %v", ccmOpen, got, cut)
+		}
+		requireNoStopWritten(t, pool)
+	})
+
 	t.Run("the cancellation, then the open member's own stop notice", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
