@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -258,9 +259,12 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	r.board.place(unbound, "todo", root, false)
 	r.board.place(unlabelledBound, "todo", root, false)
 	r.board.listing()
+	r.board.feed(root, 2)
+	r.store(r.issueUpdated(root, "in_progress", 2).with(map[string]any{"changed": []string{"title"}}))
 
 	rootRead, childRead, unrelatedRead := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	unlabelledBoundRead := make(chan struct{}, 1)
+	childHistoryRead, childStartConfirmed := make(chan struct{}, 1), make(chan struct{}, 1)
 	signal := func(read chan struct{}) {
 		select {
 		case read <- struct{}{}:
@@ -268,10 +272,12 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 		}
 	}
 	var mu sync.Mutex
-	var team string
+	var team, launchBindingID string
 	var observedChildSlot bool
 	childPath := "/api/v2/issues/" + child
 	unrelatedPath := "/api/v2/issues/" + unrelated
+	childHistoryPath := "/api/v1/issues/" + child + "/events"
+	childLaunchPath := childPath + "/runs/" + run + "/launches/1"
 	definition := dispatch.WorkflowTask{ID: taskID, BlockID: block, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
 	plan := &dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default", Tasks: []dispatch.WorkflowTask{definition}}
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
@@ -295,6 +301,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			snapshot := dispatch.WorkflowSnapshot{
 				Issue: child, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
 				Open: true, Status: r.board.statusOf(child), Labeled: true,
+				Approval: dispatch.WorkflowApprovalBasis{Required: true, Approved: false},
 				Parent:    &dispatch.WorkflowTaskReference{Issue: root, TaskKey: parentTask},
 				Admission: dispatch.WorkflowAdmission{Eligible: true}, Plan: plan,
 			}
@@ -303,6 +310,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			}
 			if team != "" {
 				snapshot.Revision++
+				task.ReadinessRevision++
 				task.Attempt, task.TeamRun, task.Ready, task.LaunchReady = run, team, false, true
 				snapshot.Attempts = []dispatch.WorkflowAttempt{
 					{ID: run, Task: taskID, TaskKey: block, TeamRun: team, TeamProject: r.cfg.Project, PlanID: planID, Definition: definition, Current: true},
@@ -336,6 +344,10 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 				Tasks: []dispatch.WorkflowTaskSlot{{ID: taskID, Key: block, Role: "implementer", ReadinessRevision: 2, Ready: true}},
 			}
 			signal(unrelatedRead)
+		case req.Method == http.MethodGet && req.URL.Path == childHistoryPath && req.URL.Query().Get("after") == "2" && r.board.statusOf(child) == "in_progress":
+			r.board.ServeHTTP(w, req)
+			signal(childHistoryRead)
+			return true
 		case req.Method == http.MethodPost && req.URL.Path == childPath+"/tasks/"+block+"/take":
 			var take struct {
 				Team      string `json:"team_run"`
@@ -348,10 +360,37 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 				w.WriteHeader(http.StatusBadRequest)
 				return true
 			}
+			if team == "" {
+				r.board.mu.Lock()
+				r.board.appendEvent(child, report.TaskChangedEvent, map[string]string{"kind": "session", "id": dispatch.DaemonSession(child)}, func() map[string]any {
+					return map[string]any{"task": taskID}
+				})
+				r.board.mu.Unlock()
+			}
 			team = take.Team
-			answer = map[string]any{"task": block, "attempt": run, "team_run": team}
-		case req.Method == http.MethodPut && req.URL.Path == childPath+"/runs/"+run+"/launches/1" && team != "":
-			answer = map[string]any{"placement": map[string]any{"workspace": "issue", "place_key": child, "repository": liveRepo, "revision": head}}
+			answer = dispatch.TaskGrant{Task: block, Attempt: run, TeamRun: team}
+		case req.Method == http.MethodPut && req.URL.Path == childLaunchPath && team != "":
+			var binding report.Binding
+			if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun != team ||
+				binding.BindingID == "" || launchBindingID != "" && launchBindingID != binding.BindingID ||
+				binding.ReadinessRevision != 3 || binding.Repository != liveRepo || binding.PullRequest != 0 ||
+				binding.Revision != "" && binding.Revision != head || req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
+				t.Errorf("child launch binding %+v, route %q, decode error %v", binding, req.URL.RawQuery, err)
+				w.WriteHeader(http.StatusConflict)
+				return true
+			}
+			launchBindingID = binding.BindingID
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
+				Workspace: "issue", PlaceKey: child, Repository: liveRepo, Revision: head,
+			}}); err != nil {
+				t.Errorf("write the confirmed child launch: %v", err)
+				return true
+			}
+			if binding.Revision == head {
+				signal(childStartConfirmed)
+			}
+			return true
 		case req.Method == http.MethodPost && req.URL.Path == unrelatedPath+"/tasks/"+block+"/take":
 			t.Errorf("the daemon tried to take a task of unrelated unlabeled root %s", unrelated)
 			w.WriteHeader(http.StatusBadRequest)
@@ -377,6 +416,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	for _, pair := range []struct{ key, parent string }{{child, root}, {waitingChild, closedRoot}} {
 		r.board.place(pair.key, "todo", pair.parent, true)
 		r.board.sequence(pair.key, "A1", 2)
+		r.board.feed(pair.key, 2)
 		changed := r.issueUpdated(pair.key, "todo", 2).with(map[string]any{
 			"labels": []string{"legion"}, "parent": pair.parent, "changed": []string{"title"},
 		})
@@ -387,13 +427,27 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	testwait.Eventually(t, "Dispatch to accept the child's in_progress status", func() bool {
 		return r.board.wrote(child, "in_progress")
 	})
-	changed := r.issueUpdated(child, "in_progress", 3).with(map[string]any{"labels": []string{"legion"}, "parent": root})
-	r.store(changed)
-	r.publish(changed)
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the child history after revision 2", "the event read must include Dispatch's promotion at revision 3", childHistoryRead)
+	var promotedID int64
+	var promoted json.RawMessage
+	r.board.mu.Lock()
+	for id, raw := range r.board.events[child] {
+		if liveEventSeq(t, child, raw) == 3 {
+			promotedID, promoted = id, raw
+			break
+		}
+	}
+	r.board.mu.Unlock()
+	if promotedID == 0 {
+		t.Fatal("the board did not record the child's promotion at revision 3")
+	}
+	subject := dispatchSubject(child, "issue.updated")
+	r.publishEnvelope(subject, dispatchEnvelope(subject, promotedID, promoted))
 	unrelatedChanged := r.issueUpdated(unrelated, "in_progress", 2).with(map[string]any{"labels": []string{}})
 	r.store(unrelatedChanged)
 	r.publish(unrelatedChanged)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the unrelated root's current workflow read", "the refusal control must reach reconciliation", unrelatedRead)
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the child launch confirmation for its pinned commit", "the supervisor must confirm the same placement before starting a process", childStartConfirmed)
 	testwait.Eventually(t, "the confirmed child task to start its implementer", func() bool {
 		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 			return call.Method == "Spawn" && call.Spec.Issue == child && call.Spec.Role == claim.RoleImplementer

@@ -358,16 +358,18 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 	if err != nil {
 		return err
 	}
+	definition := attempt.Definition
+	unselectedPlan := slot.Key == "@plan" && source.Plan == nil &&
+		definition.Role != "implementer" && definition.Type != "implementation"
 	facts := taskgraph.Issue{
 		Runnable: source.Open,
 		Stopped:  local.StoppedBy != "" || dispatch.Parked(local.Status) || dispatch.Parked(team.Status) || !team.Open || !team.Labeled,
 		Admitted: local.Admitted && holdsOwnPlan(team, w.dispatchProject, attempt.TeamRun),
-		Approved: slot.LaunchReady,
 		Selected: true,
 		TeamRun:  attempt.TeamRun,
 		Slots: []taskgraph.Slot{{
-			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: attempt.Definition.Role, Type: attempt.Definition.Type,
-			LaunchReady: attempt.Report == nil && (slot.LaunchReady || slot.Key == "@plan" && source.Plan == nil),
+			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
+			LaunchReady: attempt.Report == nil && (slot.LaunchReady || unselectedPlan),
 		}},
 	}
 	for _, action := range taskgraph.Decide(facts) {

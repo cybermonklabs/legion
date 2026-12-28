@@ -14,7 +14,7 @@ func TestIndependentStartsUseCurrentSlots(t *testing.T) {
 		{Key: "T", Role: "tester", TeamRun: "our-team", Attempt: "attempt-at-old-input"},
 		{Key: "R", Role: "reviewer", TeamRun: "another-team", Attempt: "another-attempt", LaunchReady: true},
 	}
-	got := Decide(Issue{Runnable: true, Admitted: true, Approved: true, Selected: true, TeamRun: "our-team", Slots: slots})
+	got := Decide(Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "our-team", Slots: slots})
 	want := []Action{{Kind: Launch, Task: "A"}, {Kind: Launch, Task: "B"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decisions = %+v, want starts for A and B only", got)
@@ -77,7 +77,7 @@ func TestGeneratedRolesUseTheirCanonicalSlots(t *testing.T) {
 		{Key: "retro-for-A", Role: "retro", Ready: true},
 		{Key: "production-after-A", Role: "tester"},
 	}
-	got := Decide(Issue{Runnable: true, Admitted: true, Approved: true, Selected: true, Slots: slots})
+	got := Decide(Issue{Runnable: true, Admitted: true, Selected: true, Slots: slots})
 	want := []Action{{Kind: Launch, Task: "merger-for-A"}, {Kind: Launch, Task: "retro-for-A"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("generated decisions = %+v, want starts for the canonical merger and retro only", got)

@@ -79,3 +79,32 @@ func TestAnAdmissionSlotAloneStartsNoTaskAndNeitherDoesAStop(t *testing.T) {
 		})
 	}
 }
+
+func TestTheNativeSchedulerUsesDispatchReadinessForEachImplementation(t *testing.T) {
+	t.Parallel()
+	const team = "team-run-ours"
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: "LEGION-208", Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+		Approval: dispatch.WorkflowApprovalBasis{Required: true, Approved: false},
+		Plan: &dispatch.WorkflowPlan{ID: "selected", Tasks: []dispatch.WorkflowTask{
+			{ID: "first", Role: "implementer", Type: "implementation"},
+			{ID: "held", Role: "implementer", Type: "implementation"},
+			{ID: "needs-approval", Role: "implementer", Type: "implementation"},
+			{ID: "held-needs-approval", Role: "implementer", Type: "implementation"},
+		}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "first", Key: "first", Ready: true},
+			{ID: "held", Key: "held", TeamRun: team, Attempt: "attempt-1", LaunchReady: true},
+			{ID: "needs-approval", Key: "needs-approval"},
+			{ID: "held-needs-approval", Key: "held-needs-approval", TeamRun: team, Attempt: "attempt-2"},
+		},
+	}
+	facts, _, _ := taskGraphInputs(snapshot, taskIssueFacts{admitted: true, generation: 1}, team, time.Time{})
+	want := []taskgraph.Action{
+		{Kind: taskgraph.Launch, Task: "first"},
+		{Kind: taskgraph.Launch, Task: "held", Attempt: "attempt-1"},
+	}
+	if got := taskgraph.Decide(facts); !slices.Equal(got, want) {
+		t.Fatalf("while an unrelated draft awaits approval, native actions are %+v, want %+v", got, want)
+	}
+}

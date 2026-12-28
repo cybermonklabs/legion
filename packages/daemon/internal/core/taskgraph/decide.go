@@ -25,7 +25,6 @@ type Issue struct {
 	Stopped           bool
 	Closed            bool
 	Admitted          bool
-	Approved          bool
 	Selected          bool
 	DefaultBlocked    bool
 	TeamRun           string
@@ -42,7 +41,6 @@ type TaskSettlement struct {
 type Slot struct {
 	Key         string
 	Role        string
-	Type        string
 	TeamRun     string
 	Attempt     string
 	Ready       bool
@@ -70,8 +68,7 @@ func Decide(issue Issue) []Action {
 			}
 			continue
 		}
-		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) ||
-			!issue.Approved && (slot.Role == "implementer" || slot.Type == "implementation") {
+		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) {
 			continue
 		}
 		if slot.Ready || own && slot.LaunchReady {
