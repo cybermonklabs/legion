@@ -179,8 +179,8 @@ Four kinds of write that deliver to sessions keep their own recovery point besid
 a broadcast's repeat answers at once and sends what it owes behind the answer.
 A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice`, `ask_waiting_on` and `people`, and only when that answer was a 2xx.
 A session's comment keeps `joined_thread`, the thread the write made it follow, in its recovery point, so its replay names that thread even where the first answer was lost.
-Neither send route takes a body `idempotency_key` any more.
 A Legion daemon's notice (`POST /api/v2/issues/{key}/notice-comments`) keeps a comment's recovery point too, so its repeat answers the comment it made; a notice delivers to nobody, so it leaves no delivery owed.
+Neither send route takes a body `idempotency_key` any more.
 
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
 A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the stored artifact and version without write advice if the answer is unavailable.
