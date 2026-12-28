@@ -56,14 +56,17 @@ The three share one module, which pins their dependency versions, and one image;
   The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
   A viewer that sees every row omits project and conversation predicates, but every source must still exist.
 
-- The reads of the reference graph rest on five things that Dispatch's writes hold, and one state alone breaks one of them.
+- The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
-  A document of an issue is made in the issue's project, and a document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
+  A document of an issue is made in the issue's project, so whoever may read the issue may read its documents and their blocks.
+  A document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
   Only a lens, a finding, a risk, a constraint and an interaction can be reserved for their author.
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
-  A change that breaks one of the five first gives each read of `internal/dispatch/refs` a rule for the state it adds.
-  That state is a comment with no issue and no document, a direct post or a carried post to a role: each read holds it to the rule of its conversation (`access.CommentClause`), and its blocks resolve to no node.
+  A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
+  A comment with no issue and no document, a direct post or a carried post to a role, breaks one of these rules: each read holds it to the rule of its conversation (`access.CommentClause`), and its blocks resolve to no node.
+  The reads guard no other state that breaks one of these rules.
+  A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
@@ -260,6 +263,7 @@ The three share one module, which pins their dependency versions, and one image;
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
   It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
   Its one NATS configuration scanner, `PrepareConf`, which the broker also links through `internal/cipher/config`, accepts only the forms the renders and the bundled chart write and refuses everything else, and resolves in memory only the includes and variables its caller allows, so nats-server's parser reads no file and no environment variable.
+  `staticcensus` reads a rendered `auth.conf` through it with nothing allowed.
   The declared-graph digest reads rendered configuration through it with nothing allowed, and excludes only the declaration's closed per-stack crossing kinds.
   `infra/core`'s closed-limit check reads generated hub configuration through it with the chart's `auth.conf` include and its three route and server-name variables allowed.
 
@@ -280,9 +284,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
-- The provider's layout-step invoke reads the hub's ConfigMap and StatefulSet on previews and updates, with an explicit kubeconfig.
-  A writer hold does not stop that read, so a deploy during a pause still learns its step; only the census refuses a reading under another caller's hold.
-  The separate census gate starts no external work during preview and checks a fresh reading on every update.
+- The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
 
@@ -291,6 +293,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.
   Marked reads verify signatures and the shared floor for every admitted role: a listed reader, Google operator or Kubernetes operator.
   A census read against an older broker fails closed as `hold_unreadable`.
+  The hold row is the census's only evidence of a pause: it reads no ConfigMap and no pod of the hub, and no hold excuses a server that the hub's StatefulSet declares from answering.
   `natsholdwire` defines those additive read and no-row responses and snapshot header constants without importing broker or infrastructure code, and effective phase metadata never replaces the stored signed fields.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
@@ -354,6 +357,9 @@ The three share one module, which pins their dependency versions, and one image;
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
 
+- The two readers of the kept lanes, `NextKeptMessage` and `NewestKeptPosition`, answer by the rule of the notification stream's end readers: not found or zero only where the leader lists no such message, and `bus.ErrUnreadableSubject` for a listed one that cannot be read twice.
+  `NextKeptMessage` steps from one kept message of any role to the next, because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.
+
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and the listener's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
   The relay writes two headers of its own on each frame, never a stored message's: `Envoy-Subject`, the session's agent subject for a copy on its own form, since every deployed client takes a frame as its own only there, and `Envoy-Scope-Subject`, the subject the copy's projects are read from where that is not the shown subject: the form, or a trusted origin that is a form, an agent subject, or a role subject or kept role lane that names a project.
@@ -405,13 +411,15 @@ The three share one module, which pins their dependency versions, and one image;
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
-  Three gates decide who gets a private record, each in its own process: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry names the same projects, and a relay socket by the token that opened it.
-  While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again.
-  One function answers all three for a record on a private subject; for a public one each keeps its own rule, since an edge passes only its sessions' own projects and holds no list of private ones.
-  A registration that the session's recorded key or proof allows, and whose token leaves out a project that the entry or an edge's admission names, narrows both once, before its topics are judged, so neither a refusal nor a failure leaves the access of an earlier token in place, whatever the consumer's filter still matches.
-  An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes whose roles include `worker` write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
+
+- Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry names the same projects, and a relay socket by the token that opened it.
+  While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again.
+  One function answers all three for a record on a private subject; for a public one each keeps its own rule, since an edge passes only its sessions' own projects and holds no list of private ones.
+  A registration that the session's recorded key or proof allows, and whose token leaves out a project that the entry or an edge's admission names, narrows both once, before its topics are judged, so no later refusal or failure leaves the access of an earlier token in place, whatever the consumer's filter still matches.
+  If the narrowing itself fails, the registration is answered 503, and the entry keeps the earlier projects until a retry narrows it.
+  An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
@@ -433,6 +441,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers and whatever its builder holds.
   Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` both stream barriers.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
+  `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
+  In each block it reads, it refuses a key or a form that `infra/core` does not write, since nats-server reads more forms than the census does and one passed over could hide a publisher.
+  A key the render gains there is added to the census too.
   `natsgrant.DeniedFamilies` computes from the two which families every grant but a writer's refuses, for a check outside this repository.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
 
@@ -453,6 +464,7 @@ The three share one module, which pins their dependency versions, and one image;
   An aggregate listener durable filters on the narrow private record family because the declared stream subjects hold it, and acknowledges private-prefixed copies with no fan-out.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
+  So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
@@ -475,9 +487,12 @@ The three share one module, which pins their dependency versions, and one image;
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
-  Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
-  Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
-  Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
+  The order of Dispatch's subjects is held by depguard: `checks/subject-order/depguard.yml` names, for each subject, the subjects whose packages it may not import, and refuses every subject to each other folder of `internal/dispatch`, a new one too, but the folders that it excepts because they still import one.
+  Each subject's rule comes with the pull request that makes its imports hold, so the file holds only rules that pass.
+  The same file holds the wire families' rule, under which a family imports only the standard library and `dispatchwire` and never `net/http`, and lib's rules: lib imports no pgx and no `net/http`, and from the Envoy module only its own packages and what lib's note depends on outside Dispatch.
+  Lib's rule also denies each Dispatch directory's own import-path prefix and allows lib's packages by longer exact lines, so it holds lib to its own packages without relying on the Envoy module's path.
+  The independent evaluation, `internal/dispatch/evals/independent`, may import nothing of the Envoy module but its own package, so it shares none of the code that it evaluates.
+  The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.

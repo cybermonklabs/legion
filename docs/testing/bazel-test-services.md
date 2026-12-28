@@ -98,17 +98,19 @@ SeaweedFS test stores leave volume preallocation off: reserving each collection'
 `-volume.max=0` derives the volume count from available space; without preallocation, SeaweedFS also subtracts the unused capacity of existing writable volumes.
 The logical volume-size limit therefore still affects admission even when allocated blocks are small.
 Despite its `MB` suffix, `-master.volumeSizeLimitMB=128` means `128 * 1,048,576` bytes (128 MiB).
-That gives headroom above `files.MaxObjectSize` (25 MiB) and `TestS3AgainstAnS3CompatibleServer`'s double write while keeping enough volume slots on small memory filesystems.
-Keep `one-collection.sh`'s checks before and after writes so a limit that forces automatic growth fails the test.
+That gives headroom above `files.MaxObjectSize` (25 MiB) while keeping enough volume slots on small memory filesystems.
+A second `Put` of the same bytes, as `TestS3AgainstAnS3CompatibleServer` makes, finds the stored object with a `HEAD` request and stores no second object.
+Keep `one-collection.sh`'s checks before and after writes so a limit that makes a write grow a volume fails the test.
+The checks catch that growth and a collection outside the expected ones; they do not catch every growth the master starts on its own.
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
-`clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
-`clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+`clickhouse_claims`, `clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
+`clickhouse_before_private_records`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
-A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepStore`.
+A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`.
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
 The `clickhouse` service starts empty and each test applies its migrations.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.

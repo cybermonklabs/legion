@@ -1022,6 +1022,7 @@ export function MentionComposer({
     outlineReason
   );
   const { heldFieldset, landed } = createHeldSend({
+    client: queryClient,
     clearDraft,
     finishingRetry,
     formRef,
