@@ -26,15 +26,19 @@ export function activityPageOptions<T extends { receipt: Receipt }>(
     enabled,
     meta: { readRole },
     initialPageParam: null as Cursor | null,
-    queryFn: (context) =>
-      readActivity(
+    queryFn: (context) => {
+      // Load more is a press. A refetch reads every loaded page again with its page parameter, so
+      // those pages take the page's role, or `refresh` once the answer is stale.
+      const fetchMore = context.client.getQueryState(context.queryKey)?.fetchMeta?.fetchMore;
+      return readActivity(
         path,
         schema,
         selection,
         context.signal,
         { ...query, ...context.pageParam },
-        readTag(context, { window: tagWindow }, context.pageParam === null ? undefined : "press")
-      ),
+        readTag(context, { window: tagWindow }, fetchMore ? "press" : undefined)
+      );
+    },
     getNextPageParam: (value): Cursor | null => {
       const cursor = page(value).next;
       return cursor === null ? null : { cursor, generation: value.receipt.generation };

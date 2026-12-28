@@ -142,6 +142,36 @@ test.each([
 });
 
 test.each([
+  { age: "30 s old", wait: 30_000, role: "refresh" },
+  { age: "fresh", wait: 0, role: "first" },
+] as const)("a refetch of two loaded pages that are $age tags both pages $role", async (row) => {
+  const requests: { cursor: string | null; tag: ReadTag | null }[] = [];
+  const fetch = replaceFetch(async (input, init) => {
+    const cursor = new URL(String(input), "https://example.test").searchParams.get("cursor");
+    requests.push({ cursor, tag: parseReadTag(new Headers(init?.headers).get(readHeader)) });
+    return Response.json(cursor === null ? first : second);
+  });
+  const { client, observer } = fixture();
+  try {
+    setSystemTime(new Date(receipt.publishedAt));
+    await observer.refetch();
+    await observer.fetchNextPage();
+    requests.length = 0;
+    setSystemTime(new Date(Date.now() + row.wait));
+    expect((await observer.refetch()).isSuccess).toBe(true);
+    const refetched = { ...tag, role: row.role };
+    expect(requests).toEqual([
+      { cursor: null, tag: refetched },
+      { cursor: "after-alpha", tag: refetched },
+    ]);
+  } finally {
+    setSystemTime();
+    client.clear();
+    fetch.mockRestore();
+  }
+});
+
+test.each([
   {
     name: "malformed rows",
     body: { ...second, records: { rows: [42], next: null } },
