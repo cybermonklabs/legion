@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The worker image carries gopls v0.25.0 in place of v0.23.0. A session's Go diagnostics can now
+  also report a type whose value and pointer forms are both used as errors, an unexported struct
+  field that nothing uses, and three more ways to modernize code.
+time: 2026-12-28T12:21:09Z
+custom:
+  Issue: INFRA-7486

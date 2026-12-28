@@ -8,7 +8,7 @@ _NOTICE_PINS = {
     "BUN_VERSION": "1.4.4",
     "GH_STACK_TOOL": "github:github/gh-stack@0.3.0",
     "GH_TOOL": "gh@2.98.0",
-    "GOPLS_VERSION": "0.23.0",
+    "GOPLS_VERSION": "0.25.0",
     "GO_VERSION": "1.27.3",
     "JJ_TOOL": "github:sjawhar/jj@0.48.0-sami.20261222-110855",
     "KUBECTL_VERSION": "1.35.9",
@@ -80,7 +80,7 @@ def _worker_notice_sources_impl(ctx):
         ]),
         (("golang/tools", "gopls/v" + pins["GOPLS_VERSION"]), [
             ("LICENSE", "gopls-LICENSE", "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"),
-            ("gopls/go.mod", "gopls-go.mod", "e8ab710ab2c8907a9bc0c1430830831f055848c7d055bf3892f8c4be31650df9"),
+            ("gopls/go.mod", "gopls-go.mod", "ef79fd3d52a93399349ed3c34ac732b24ef17dc2c09fb34521d3c90ae2fd7d91"),
         ]),
         (("jdx/mise", pins["MISE_VERSION"]), [
             ("Cargo.lock", "mise-Cargo.lock", "c175ee27283056f3e70debc71a3aca6a9d8b7729948d1ffa2947e58d4a1fa9c3"),
