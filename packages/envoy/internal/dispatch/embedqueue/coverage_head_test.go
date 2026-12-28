@@ -30,7 +30,7 @@ func headCoverageWorker(t *testing.T, db *store.Store, wake <-chan struct{}) fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases, err := upkeep.ReserveLeases(callers)
+	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
 	if err != nil {
 		t.Fatal(err)
 	}

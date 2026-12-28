@@ -1,3 +1,5 @@
+//go:build multiprocess
+
 package main
 
 import (
@@ -11,8 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-// The schema has none of the kept triggers, so only the worker's search upkeep can enqueue what the
-// API process writes.
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	database := storetest.WithCoverageClock(t, storetest.Open(t))
@@ -38,7 +39,7 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	api.createProject(t, "SPLIT", "Split roles")
 	key, _ := api.createIssueIn(t, "SPLIT", "An issue the API process writes", "Its specification.")
 	comment := api.mention(t, key, "A comment the API process writes.")
-	const vectors = `(select count(*) from embeddings where embedding is not null and ((kind = 'issue' and id = $1) or (kind = 'comment_block' and starts_with(id, $2))))`
+	const vectors = `(select count(*) from embeddings where embedding is not null and ((kind = 'issue' and id = $1) or (kind = 'comment_block' and split_part(id, '#', 1) = $2)))`
 	marks := `(select count(*) from search_upkeep_marks where source = any($1))`
 	if !upkeepSQLBool(t, database, `select `+marks+` > 0`, upkeep.OwnSources) {
 		t.Error("no mark of the API process's writes waits for a worker")
@@ -46,7 +47,7 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	assertUpkeepRoutes(t, database, upkeepCoverageSource(t), api)
 
 	worker = start("worker")
-	upkeepWaitFor(t, database, "the new worker to embed the issue and the comment", `select `+vectors+` = 2`, key, comment)
+	upkeepWaitFor(t, database, "the new worker to embed the issue and the comment", `select `+vectors+` = 2`, key, "comment/"+comment)
 	upkeepWaitFor(t, database, "the new worker to apply every mark", `select `+marks+` = 0`, upkeep.OwnSources)
 	assertUpkeepRoutes(t, database, upkeepCoverageSource(t), api)
 	for _, line := range []string{embeddingQueueLaunchLine, queueHoldLine} {

@@ -2756,8 +2756,12 @@ func (r *workerAloneRig) seedMaintenance() {
 }
 
 func (r *workerAloneRig) seedRegistry() {
-	r.exec(`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)`, store.OwnerLockProtocol)
+	r.exec(`with stale as (
+			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
+			returning instance
+		)
+		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
 
 func (r *workerAloneRig) checkRegistry() {

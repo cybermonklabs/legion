@@ -33,10 +33,6 @@ func rollback(ctx context.Context, tx pgx.Tx) {
 // renewal.
 func LeaseCallers() []string { return []string{"search upkeep", "search upkeep hold renewal"} }
 
-func ReserveLeases(callers *store.LeaseCallers) (*store.RawLeasePool, error) {
-	return callers.ForAll(LeaseCallers()...)
-}
-
 // Leases is what the search upkeep takes, renews and works under its hold through.
 type Leases interface {
 	duty.Holds

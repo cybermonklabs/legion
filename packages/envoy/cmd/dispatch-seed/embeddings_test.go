@@ -106,7 +106,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 
 			callers, err := db.Pool.Leases()
 			seedRequire(t, err)
-			leases, err := upkeep.ReserveLeases(callers)
+			leases, err := callers.ForAll(upkeep.LeaseCallers()...)
 			seedRequire(t, err)
 			done := make(chan struct{})
 			go func() {

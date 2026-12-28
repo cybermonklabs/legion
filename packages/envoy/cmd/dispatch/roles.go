@@ -209,9 +209,9 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 		case jobKeywordFill:
 			leases.keywordFill, err = callers.ForAll(job.callers...)
 		case jobEmbeddingQueue:
-			leases.embeddingQueue, err = embedqueue.ReserveLeases(callers)
+			leases.embeddingQueue, err = callers.ForAll(job.callers...)
 		case jobSearchUpkeep:
-			leases.upkeep, err = upkeep.ReserveLeases(callers)
+			leases.upkeep, err = callers.ForAll(job.callers...)
 		case jobPushSender:
 			leases.pushSender, err = callers.ForAll(job.callers...)
 		case jobDeliveryIntakes:

@@ -540,9 +540,10 @@
 //
 //   - 30 min, upkeep.WholeInputTimeout: each statement of the activation's counts fill (upkeep's
 //     fillCounts), and the deadline of embedqueue's upkeep recount with its repairs
-//     (recountUpkeep), which each process runs about once a day. Both read search upkeep's whole
-//     input tables. No process embeds until an activation has ended, and a fill that is cut starts
-//     the activation over, so the bound is far above the time that the fill is expected to take.
+//     (recountUpkeep), which each process of the worker role runs about once a day. Both read search
+//     upkeep's whole input tables. No process embeds until an activation has ended, and a fill that
+//     is cut starts the activation over, so the bound is far above the time that the fill is expected
+//     to take.
 //   - 10 min, textTreeDropStatementTimeout: the guarded drop of a detached partition of text_trees
 //     (store/text_tree_partitions.go, guardedDropTextTreePartition), whose time is the unlink of
 //     its files.

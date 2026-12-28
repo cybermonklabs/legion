@@ -161,8 +161,7 @@ func (c Config) releaseBound() time.Duration {
 
 // Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
 // (the server is listening and cmd/dispatch's joinRegistry admitted it); it neither writes
-// during migrations nor takes a hold in a refused process. A hold rather than a pass lease
-// keeps the writing process the same one whose answer reads the fill watches.
+// during migrations nor takes a hold in a refused process.
 //
 // A standby tries immediately, on cfg.Released (dispatch_duty_holds) and at standbyRetry
 // by default. The holder runs a pass immediately and on cfg.Events (dispatch_events). Each pass
@@ -187,7 +186,7 @@ func (c Config) releaseBound() time.Duration {
 //
 // The fill logs hold changes, pauses, log resets and cut bodies; it reports catch-up progress
 // at most every progressEvery and reports reach, lag and events behind at most every
-// caughtUpEvery. ReserveLeases names its work connection (fillCaller) and distinct renewal
+// caughtUpEvery. LeaseCallers names its work connection (fillCaller) and distinct renewal
 // connection (fillRenewalCaller).
 //
 // On cancellation the batch in flight commits or rolls back, then the holder releases its hold

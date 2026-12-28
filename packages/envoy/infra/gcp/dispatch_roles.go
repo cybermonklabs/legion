@@ -226,7 +226,7 @@ func leaseCallersFor(mask roles.Set) int {
 		count += 3
 	}
 	if mask.Has(roles.Worker) {
-		count += 44
+		count += 48
 	}
 	return count
 }

@@ -286,7 +286,7 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases, err := upkeep.ReserveLeases(callers)
+	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
 	if err != nil {
 		t.Fatal(err)
 	}

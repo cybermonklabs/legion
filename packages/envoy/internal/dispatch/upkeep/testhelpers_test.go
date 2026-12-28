@@ -189,7 +189,7 @@ func (f *fixture) start(t *testing.T, logger *slog.Logger) {
 	t.Helper()
 	callers, err := f.Pool.Leases()
 	must(t, err)
-	leases, err := upkeep.ReserveLeases(callers)
+	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
 	must(t, err)
 	cfg := upkeep.Config{Leases: leases, Logger: logger}
 	ctx, cancel := context.WithCancel(t.Context())

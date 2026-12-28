@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -31,10 +30,6 @@ func (d Deps) releaseBound() time.Duration {
 // LeaseCallers returns the names that boot reserves for the embedding queue: its hold's statements
 // and the hold's renewal.
 func LeaseCallers() []string { return []string{"embedding queue", "embedding queue hold renewal"} }
-
-func ReserveLeases(callers *store.LeaseCallers) (*store.RawLeasePool, error) {
-	return callers.ForAll(LeaseCallers()...)
-}
 
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
