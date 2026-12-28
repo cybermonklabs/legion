@@ -135,6 +135,34 @@ const inboxRoot = "_INBOX_envoy."
 // 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
 const RoleChainIdentityMaxBytes = 1972
 
+// The endpoints that the listener serves for Dispatch alone, each <service>_<verb> of its request
+// subject (DispatchEndpointSubject). Generated from ENVOY_DISPATCH_ENDPOINTS.
+const (
+	DispatchEndpointInterestsList      = "interests_list"
+	DispatchEndpointInterestsUnfollow  = "interests_unfollow"
+	DispatchEndpointSendsResolve       = "sends_resolve"
+	DispatchEndpointSessionsSuccessors = "sessions_successors"
+	DispatchEndpointSessionsRoles      = "sessions_roles"
+)
+
+// dispatchEndpoints is every endpoint, in ENVOY_DISPATCH_ENDPOINTS's order.
+var dispatchEndpoints = []string{DispatchEndpointInterestsList, DispatchEndpointInterestsUnfollow, DispatchEndpointSendsResolve, DispatchEndpointSessionsSuccessors, DispatchEndpointSessionsRoles}
+
+// dispatchEndpointPrefixes is each endpoint's request subject up to the identity. Generated from
+// dispatchEndpointPrefix.
+var dispatchEndpointPrefixes = map[string]string{
+	DispatchEndpointInterestsList:      "envoy.interests.v1.list.dispatch.",
+	DispatchEndpointInterestsUnfollow:  "envoy.interests.v1.unfollow.dispatch.",
+	DispatchEndpointSendsResolve:       "envoy.sends.v1.resolve.dispatch.",
+	DispatchEndpointSessionsSuccessors: "envoy.sessions.v1.successors.dispatch.",
+	DispatchEndpointSessionsRoles:      "envoy.sessions.v1.roles.dispatch.",
+}
+
+// DispatchIdentityMaxBytes is the most bytes a Dispatch's identity holds: the longest name JetStream
+// gives a consumer, since the identity is the machine id as its listener's durable spells it.
+// Generated from ENVOY_DISPATCH_IDENTITY_MAX_BYTES.
+const DispatchIdentityMaxBytes = 255
+
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
 // AGENT_INPUT_VERSION.

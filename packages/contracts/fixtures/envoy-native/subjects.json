@@ -413,6 +413,39 @@
         "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
       ],
       "want": "_INBOX_envoy.listener.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["interests_list", "example-dispatch"],
+      "want": "envoy.interests.v1.list.dispatch.example-dispatch"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["interests_unfollow", "example-dispatch"],
+      "want": "envoy.interests.v1.unfollow.dispatch.example-dispatch"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", "example-dispatch"],
+      "want": "envoy.sends.v1.resolve.dispatch.example-dispatch"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sessions_successors", "example-dispatch"],
+      "want": "envoy.sessions.v1.successors.dispatch.example-dispatch"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sessions_roles", "host%2Eexample"],
+      "want": "envoy.sessions.v1.roles.dispatch.host%2Eexample"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": [
+        "sends_resolve",
+        "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
+      ],
+      "want": "envoy.sends.v1.resolve.dispatch.iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
     }
   ],
   "refused": [
@@ -902,6 +935,37 @@
     {
       "fn": "dispatchAgentSubject",
       "args": ["PRIV", ">"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", ""]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", "host.example"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", "*"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", ">"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", "host 1"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_release", "example-dispatch"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": [
+        "sends_resolve",
+        "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
+      ]
     }
   ],
   "parsers": [
