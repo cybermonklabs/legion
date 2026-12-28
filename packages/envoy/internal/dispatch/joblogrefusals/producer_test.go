@@ -88,7 +88,9 @@ func runProducer(t *testing.T, c refusalCase, temp string, requests ...string) p
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(standInGH), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	route, status, words, answer := "repos/example/widgets", c.status, c.line, ""
+	// gh's words are the row's line, one line of the log a line of gh's stderr (gh api prints a
+	// GraphQL answer's errors refused with a 403 one message a line).
+	route, status, words, answer := "repos/example/widgets", c.status, strings.ReplaceAll(c.line, `\n`, "\n"), ""
 	switch c.status {
 	case "200":
 		// GraphQL answers its errors with a 200; gh api prints the answer on stdout and its errors'
@@ -221,8 +223,11 @@ func receiptCount(t *testing.T, root string) string {
 // record. One refused answer is one record whatever its prints. Mutants: m-R3c (gh-read.sh reads
 // Retry-After before remaining 0): the row remaining 0 with Retry-After marks secondary; fails.
 // m-M1 (the header line split at every colon): the mark names request=1D2C; fails. m-TOPLEVELp
-// (gh-read.sh reads a documented message among a GraphQL answer's error messages): the answer whose
-// errors hold a RATE_LIMITED entry beside a FORBIDDEN entry is not marked; fails.
+// (gh-read.sh reads a documented message among a GraphQL answer's error messages, as gh api and
+// gh's own commands print them): the 403 answers whose first error is a FORBIDDEN entry and whose
+// later error names a limit are not marked; fails. m-SIXp (the SAML enforcement message dropped
+// from gh-read.sh's six): saml_enforcement is marked unclassified; fails. m-429p (gh-read.sh reads
+// a documented message on a 429 too): the 429 rows are not marked; fails.
 func TestGhReadsPrintsOfOneRefusedAnswerScanAsOneRecord(t *testing.T) {
 	ran := 0
 	for _, c := range refusalCases(t) {
