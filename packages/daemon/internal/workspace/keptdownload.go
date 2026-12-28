@@ -116,18 +116,18 @@ func unindexedPack(clone string) (string, error) {
 	return found, nil
 }
 
-func fillFromKeptDownload(ctx context.Context, run Runner, request FetchRequest, staging, cache string, listing remoteListing) (bool, error) {
+func fillFromKeptDownload(ctx context.Context, run Runner, request FetchRequest, staging, cache string, listing remoteListing) (string, error) {
 	kept := keptDownload(cache)
 	tip, err := os.ReadFile(filepath.Join(kept, keptTipFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, rolefile.RemoveTree(kept)
+		return "", rolefile.RemoveTree(kept)
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	drop := func(why string) (bool, error) {
+	drop := func(why string) (string, error) {
 		request.Log(fmt.Sprintf("dropped the download kept at %s: %s", kept, why))
-		return false, rolefile.RemoveTree(kept)
+		return "", rolefile.RemoveTree(kept)
 	}
 	ref, id, _ := strings.Cut(strings.TrimSpace(string(tip)), " ")
 	if ref != listing.Head {
@@ -149,40 +149,40 @@ func fillFromKeptDownload(ctx context.Context, run Runner, request FetchRequest,
 		return drop(err.Error())
 	}
 	if err := recordDownloadTip(staging, ref, id); err != nil {
-		return false, err
+		return "", err
 	}
 	packDir := filepath.Join(staging, "objects", "pack")
 	pack := filepath.Join(packDir, "pack-"+name+".pack")
 	if err := os.Rename(filepath.Join(kept, keptPackFile), pack); err != nil {
-		return false, err
+		return "", err
 	}
 	if err := rolefile.RemoveTree(kept); err != nil {
-		return false, err
+		return "", err
 	}
 	started := request.Clock.Now()
 	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + staging, "index-pack", pack})
 	result, err := runCommandTimeout(ctx, run, argv, isolatedGitConfig, staging, CacheIndexTimeout)
 	if _, failed := checkedResult(argv, result, err); failed != nil {
 		if err == nil && result.TimedOut {
-			return false, cutByBound{fmt.Errorf("index the download kept at %s: %w", kept, failed)}
+			return "", cutByBound{fmt.Errorf("index the download kept at %s: %w", kept, failed)}
 		}
 		if ctx.Err() != nil {
-			return false, fmt.Errorf("index the download kept at %s: %w", kept, failed)
+			return "", fmt.Errorf("index the download kept at %s: %w", kept, failed)
 		}
 		request.Log(fmt.Sprintf("dropped the download kept at %s: git could not index it: %s", kept, flatLine(failed)))
-		return false, removePackFiles(packDir, name)
+		return "", removePackFiles(packDir, name)
 	}
 	for _, args := range [][]string{{"update-ref", ref, id}, {"symbolic-ref", "HEAD", ref}} {
 		if _, err := CacheGit(ctx, run, staging, args...); err != nil {
 			if ctx.Err() != nil {
-				return false, err
+				return "", err
 			}
 			request.Log(fmt.Sprintf("dropped the download kept at %s: it does not hold %s's tip %s: %s", kept, ref, id, flatLine(err)))
-			return false, removePackFiles(packDir, name)
+			return "", removePackFiles(packDir, name)
 		}
 	}
 	request.Log(fmt.Sprintf("indexed the %d bytes of pack kept at %s in %s; the fill fetches only what GitHub added since %s", size, kept, request.Clock.Now().Sub(started).Round(time.Second), id))
-	return true, nil
+	return id, nil
 }
 
 func completePack(path string, newHash func() hash.Hash) (string, int64, error) {

@@ -7,7 +7,10 @@ body: >-
   (`CacheIndexTimeout`), then fetches only what GitHub added since. Before, a large repository at
   a small CPU limit downloaded its whole pack again on each try and never became ready: one cache
   of an 8.4 GiB repository was cut 56 times. A kept pack of another branch, one git cannot index,
-  or one without the kept commit is dropped, and the fill downloads the branch again.
+  or one without the kept commit is dropped, and the fill downloads the branch again. When the
+  default branch no longer reaches the kept commit (a force-push between the fills), the cache
+  repacks the clone before it serves it, so it serves no history the force-push dropped. Before a
+  rollback to a release without this change, remove `<repo>.git.download` beside the cache.
 time: 2026-12-28T19:38:10Z
 custom:
     Issue: LINUX-2221

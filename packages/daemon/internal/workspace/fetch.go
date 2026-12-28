@@ -52,6 +52,7 @@ type FetchRequest struct {
 	Log           func(line string)
 	Clock         Clock
 	Bound         time.Duration
+	Resumed       func(tip string)
 }
 
 type CacheStream struct {
@@ -329,14 +330,17 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	if err := cacheConfiguration(ctx, run, staging); err != nil {
 		return err
 	}
-	filled, err := fillFromKeptDownload(ctx, run, request, staging, cache, *listing)
+	resumed, err := fillFromKeptDownload(ctx, run, request, staging, cache, *listing)
 	if err != nil {
 		keep = errors.Is(err, errCutByBound) || ctx.Err() != nil
 		return err
 	}
-	if filled {
+	if resumed != "" {
 		if err := landClone(staging, cache); err != nil {
 			return err
+		}
+		if request.Resumed != nil {
+			request.Resumed(resumed)
 		}
 		if err := refreshCache(ctx, run, request, cache, *listing, held, request.Clock.Now().Add(request.bound())); err != nil {
 			return err
