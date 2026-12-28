@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer)
 	signedIn := signInWithIssuer(t, issuer, flow)
 	person := w.server.deps.Identity.(identity.CookieIdentity)
 	rule := identity.DomainRule{Domain: domain}
-	person.Membership.SignIn, person.Membership.Rule = flow, rule
+	person.Membership.SignIn, person.Membership.Rule = &hookedFlow{CodeFlow: flow}, rule
 	if err := rule.WriteSignIn(ctx, person.Membership.People, commandWitnessAlice, signedIn.Claims.Subject, signedIn.RefreshToken, signedIn.Claims.Name); err != nil {
 		t.Fatalf("fixture: record issuer sign-in: %v", err)
 	}
@@ -74,14 +75,16 @@ func signInWithIssuer(t *testing.T, issuer *oidctest.Issuer, flow *oidc.CodeFlow
 	return signedIn
 }
 
-type refreshAfter struct {
-	identity.Refresher
-	before func()
+type hookedFlow struct {
+	*oidc.CodeFlow
+	beforeRefresh atomic.Pointer[func()]
 }
 
-func (r refreshAfter) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {
-	r.before()
-	return r.Refresher.Refresh(ctx, refreshToken)
+func (f *hookedFlow) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {
+	if before := f.beforeRefresh.Swap(nil); before != nil {
+		(*before)()
+	}
+	return f.CodeFlow.Refresh(ctx, refreshToken)
 }
 
 func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
@@ -209,15 +212,15 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			}
 			whileSigningInAgain := func(act func() error) error {
 				t.Helper()
-				flow := person.Membership.SignIn.(*oidc.CodeFlow)
+				flow := person.Membership.SignIn.(*hookedFlow)
 				issuer.RevokeGrants()
-				again := signInWithIssuer(t, issuer, flow)
-				person.Membership.SignIn = refreshAfter{flow, func() {
+				again := signInWithIssuer(t, issuer, flow.CodeFlow)
+				signInAgain := func() {
 					if err := person.Membership.Rule.WriteSignIn(ctx, person.Membership.People, session.Login, again.Claims.Subject, again.RefreshToken, again.Claims.Name); err != nil {
 						t.Errorf("fixture: record the newer sign-in: %v", err)
 					}
-				}}
-				defer func() { person.Membership.SignIn = flow }()
+				}
+				flow.beforeRefresh.Store(&signInAgain)
 				return act()
 			}
 			if tc.outage == "claim" {
