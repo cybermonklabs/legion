@@ -231,7 +231,7 @@ const DirectSendReceiptWait = 750 * time.Millisecond
 
 const receiptAnswerMargin = time.Second
 
-const acceptWaitDescription = "The session says in Prefer: wait=<whole seconds> how long it still waits for the answer. " +
+const acceptWaitDescription = "The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
 	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
 	"and accepts nothing by the record after it. "
 
