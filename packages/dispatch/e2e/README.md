@@ -1200,12 +1200,14 @@ Their head comments name each step, and `e2e/nesting-layout.ts` holds their read
 Both specs run only in `chromium-layout`.
 `bazel test //packages/dispatch:e2e_layout` runs every layout shard with the declared Chromium,
 PostgreSQL and contracts in a copy of the test inputs. A shard's copy holds the two specs' import
-closure (`:e2e_layout_closure`, as for the spec groups above) and, beside it, only what the stack
-and the harness read by path (`run-server.sh` and its files, the migrations, `e2e/shard-weights.json`,
-the pmdoc fixtures), the configs Bun and Playwright read, and the contracts, proof-editor and
-test-fixtures packages whole, since the closure does not walk into workspace packages. A read of
-any other source file fails in the copy; declare it in `_LAYOUT_DATA` in `BUILD.bazel`, or in
-`e2e/browser-reads.bzl` if a module of the closure opens it. The shards keep their own row records,
+closure (`:e2e_layout_closure`, as for the spec groups above) and, beside it, the files the stack
+and the harness open by path (`run-server.sh` and its files, `e2e/shard-weights.json`, the pmdoc
+`fixtures.json` and `schema/blocks.json`), the whole migrations directory, which the reset scans,
+the configs Bun and Playwright read, and the contracts, proof-editor and test-fixtures packages
+whole, since the closure does not walk into workspace packages. Opening any other source file
+fails in the copy, and a directory scan sees only the declared files of that directory. Declare a
+new by-path read in `_LAYOUT_DATA` in `BUILD.bazel`, or in `e2e/browser-reads.bzl` if a module of
+the closure opens it. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 Each shard starts at most five server stacks, and no more stacks than the selected rows need.
 Bazel prepares one PostgreSQL template for all the shards. Each stack runs a private copy of it.

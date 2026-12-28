@@ -699,6 +699,7 @@ exports_files(
         "testdata/fixtures.json",
     ],
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
     ],
 )
@@ -758,19 +759,6 @@ filegroup(
         "testdata/fixtures.json",
         "testdata/plan-with-pull-request.md",
         "testdata/span-escape.json",
-        "testdata/task-form-live.json",
-        "testdata/task-form-near.json",
-        "testdata/task-form-paste.json",
-    ],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# keep
-# What web/src/__tests__/pmdoc-fixtures.ts reads by path for packages/dispatch's layout shards.
-filegroup(
-    name = "reads_dispatch_harness",
-    srcs = [
-        "testdata/fixtures.json",
         "testdata/task-form-live.json",
         "testdata/task-form-near.json",
         "testdata/task-form-paste.json",
