@@ -19,6 +19,12 @@
         "string"
       ]
     },
+    "billing_owner_email": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "blocked_by": {
       "items": {
         "type": "string"
