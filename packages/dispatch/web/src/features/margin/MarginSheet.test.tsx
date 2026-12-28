@@ -122,7 +122,8 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           value: "comments",
         },
       }}
-    />
+    />,
+    { wrapper: MemoryRouter }
   );
 
   try {
@@ -236,7 +237,8 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           tab: { set: () => {}, value: "comments" },
         }}
       />
-    </QueryClientProvider>
+    </QueryClientProvider>,
+    { wrapper: MemoryRouter }
   );
 
   try {
@@ -552,7 +554,8 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
           }}
         />
       </KeymapProvider>
-    </QueryClientProvider>
+    </QueryClientProvider>,
+    { wrapper: MemoryRouter }
   );
 
   try {

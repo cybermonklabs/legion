@@ -5,7 +5,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
 import { borderTransparent, pageInkText } from "../../theme/shell-classes";
 import { useTextareaHistory } from "../conversation/textarea-history";
-import { TitleEditButton } from "../issue/TitleEditButton";
+import { TitleEditButton, titleEditHover } from "../issue/TitleEditButton";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -103,7 +103,7 @@ export function IssueTitleRow({
       <h1
         aria-hidden={editing ? true : undefined}
         aria-labelledby={headingId}
-        className={`${box} grid ${borderTransparent} ${editing ? "invisible" : isClosed ? "" : "cursor-text"}`}
+        className={`${box} relative grid ${borderTransparent} ${editing ? "invisible" : isClosed ? "" : titleEditHover}`}
         onClick={isClosed ? undefined : openEdit}
         ref={heading}
         {...authorText}

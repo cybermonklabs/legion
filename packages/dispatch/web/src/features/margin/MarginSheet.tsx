@@ -195,6 +195,7 @@ export function MarginSheet({
   const drawerOpen = marginDrawer?.open === true;
   const sheetDragOrigin = useRef<number | undefined>(undefined);
   const sheetDragMoved = useRef(false);
+  const reviewToggle = useRef<HTMLButtonElement>(null);
   const reviewOpen = sheet.expanded && compactSheet;
   const restoreReview = useMarginDialogReturn(
     reviewOpen,
@@ -246,17 +247,27 @@ export function MarginSheet({
     restoreFocusTo: restoreThread,
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
-  useFootInset(
-    dialog.containerRef,
-    compactSheet && owner !== undefined && !sheet.expanded,
-    "page",
-    "--review-panel-inset"
-  );
-  const modalSheet = compactSheet && sheet.expanded;
+  const hasReviewBar = compactSheet && owner !== undefined;
+  useFootInset(dialog.containerRef, hasReviewBar && !reviewOpen, "page");
+  useLayoutEffect(() => {
+    const button = reviewToggle.current;
+    if (!hasReviewBar || button === null) return;
+    const root = document.documentElement;
+    const publish = () => {
+      root.style.setProperty("--review-panel-inset", `${button.offsetHeight}px`);
+    };
+    publish();
+    const sizes = new ResizeObserver(publish);
+    sizes.observe(button);
+    return () => {
+      sizes.disconnect();
+      root.style.removeProperty("--review-panel-inset");
+    };
+  }, [hasReviewBar]);
   useLayoutEffect(() => {
     const root = document.documentElement;
     const element = dialog.containerRef.current;
-    if (!modalSheet || element === null) return;
+    if (!reviewOpen || element === null) return;
     const publish = () => {
       const height = Math.round(element.getBoundingClientRect().height);
       root.style.setProperty("--margin-sheet-height", `${height}px`);
@@ -268,7 +279,7 @@ export function MarginSheet({
       sizes.disconnect();
       root.style.removeProperty("--margin-sheet-height");
     };
-  }, [dialog.containerRef, modalSheet]);
+  }, [dialog.containerRef, reviewOpen]);
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
@@ -350,6 +361,7 @@ export function MarginSheet({
                 sheetDragMoved.current = true;
                 sheet.toggle(event.clientY < origin);
               }}
+              ref={reviewToggle}
               type="button"
             >
               <span>Review ({openAskCount})</span>

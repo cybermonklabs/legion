@@ -79,7 +79,7 @@ import {
 import { SubscribedAgents } from "./SubscribedAgents";
 import { IssueSidebarGroups } from "./sidebar/IssueSidebarGroups";
 import { PARENT_ERROR_ID } from "./sidebar/WhereItSitsGroup";
-import { TitleEditButton } from "./TitleEditButton";
+import { TitleEditButton, titleEditHover } from "./TitleEditButton";
 import { useSidebarBlockedBy } from "./useIssueBlockedBy";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
@@ -680,11 +680,7 @@ export function IssueHeader({
               {/* biome-ignore lint/a11y/useKeyWithClickEvents: The title's native button handles keyboard activation. */}
               <h1
                 aria-labelledby={titleId}
-                className={`grid min-w-0 flex-1 rounded-md px-1 text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface} ${
-                  isClosed
-                    ? ""
-                    : "cursor-text hover:outline hover:outline-1 hover:outline-line-strong"
-                }`}
+                className={`relative grid min-w-0 flex-1 rounded-md px-1 text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface} ${isClosed ? "" : titleEditHover}`}
                 {...{ elementtiming: "issue-page-content" }}
                 onClick={isClosed ? undefined : () => setEditingTitle(true)}
               >
@@ -696,7 +692,7 @@ export function IssueHeader({
                     heading={titleId}
                     ref={(node) => {
                       if (node === null || !returningTitleFocus.current) return;
-                      node.focus();
+                      node.focus({ preventScroll: true });
                       returningTitleFocus.current = false;
                     }}
                   />

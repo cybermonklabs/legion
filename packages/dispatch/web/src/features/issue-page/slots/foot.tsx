@@ -42,7 +42,7 @@ const FootContents = memo(function FootContents({
       )}
       {threads ? null : (
         <div
-          className="sticky bottom-[var(--review-panel-inset,0px)] z-[15] order-1 mx-auto mt-auto mb-[var(--review-panel-inset,0px)] w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
+          className="sticky bottom-[var(--review-panel-inset,0px)] order-1 mx-auto mt-auto mb-[var(--review-panel-inset,0px)] w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
           ref={wrapper}
         >
           <IssueComposer
