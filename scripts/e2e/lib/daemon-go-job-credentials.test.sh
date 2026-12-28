@@ -17,7 +17,7 @@ repo=$work/repo
 bin=$work/bin
 mkdir -p "$bin" "$repo/scripts/e2e/lib" "$repo/scripts/e2e/docs" "$repo/.github/scripts" "$repo/bazel/tools/prepush-strace"
 cp "$root/scripts/e2e/daemon-go-job.sh" "$root/scripts/e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
-cp "$lib/daemon-go-job-bazel.py" "$lib/daemon-go-ci-only-report.jq" "$repo/scripts/e2e/lib/"
+cp "$lib/daemon-go-job-bazel.py" "$lib/daemon-go-job-run.sh" "$lib/daemon-go-ci-only-report.jq" "$repo/scripts/e2e/lib/"
 printf 'exit 0\n' >"$repo/scripts/e2e/step.sh"
 # shellcheck disable=SC2016 # The backticks are Markdown's code marks.
 printf 'Tools: `bash`\nCases: `a-case`\n' >"$repo/scripts/e2e/docs/step.md"
@@ -66,9 +66,12 @@ cat >"$bin/envoy" <<'BASH'
 settings=$(jq '.worker.bucket = .bucket' "$LEGION_BUILD_JOB_SETTINGS") && printf '%s\n' "$settings" >"$LEGION_BUILD_JOB_SETTINGS"
 echo '[]'
 BASH
+printf '#!/usr/bin/env bash\necho go1.0\n' >"$bin/go"
+printf '#!/usr/bin/env bash\necho x86_64\n' >"$bin/uname"
 chmod +x "$bin"/*
 export GCLOUD_CALLS=$work/gcloud-calls
 
+nats=(--no-nats)
 client() {
   local worker=$1 bucket=${2:-example-shared}
   jq -n --arg bucket "$bucket" --argjson worker "$worker" '{bucket: $bucket, labelDomain: "example.test", managerKubeconfig: "none",
@@ -77,7 +80,7 @@ client() {
   rm -rf -- "$work/out"
   status=0
   PATH="$bin:$PATH" TMPDIR="$work" LEGION_BUILD_JOB_SETTINGS="$work/settings.json" \
-    bash "$repo/scripts/e2e/daemon-go-job.sh" --no-nats --ref HEAD --step script:scripts/e2e/step.sh \
+    bash "$repo/scripts/e2e/daemon-go-job.sh" "${nats[@]}" --ref HEAD --step script:scripts/e2e/step.sh \
     --session s --session-title "${title-t}" --out "$work/out" >"$work/client.log" 2>&1 || status=$?
 }
 submit() {
@@ -115,6 +118,26 @@ refused 'an account for the shared bucket, written with a line break' "$same" $'
 refused 'an account for the shared bucket, written with a slash' "$same" example-shared/
 refused 'an account that is a line break' '{"cluster": "worker-a", "bucket": "example-worker", "account": "\n"}'
 refused 'an account without a bucket for the worker' '{"cluster": "worker-a", "account": "stager@example.test"}'
+
+stamp_script=$repo/packages/envoy/scripts/nats-server-stamp.sh
+mkdir -p "${stamp_script%/*}" "$repo/bazel/go"
+touch "$repo/packages/envoy/go.mod" "$repo/packages/envoy/go.sum" "$stamp_script"
+chmod +x "$stamp_script"
+nats=()
+declare -A nats_objects=()
+stamped() {
+  printf '#!/usr/bin/env bash\n# %s\n' "$2" >"$stamp_script"
+  echo "$3" >"$repo/bazel/go/nats_server_stamp.bzl"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm "$1"
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  submit "$1" "$worker"
+  nats_objects[$(jq -r .nats_server.object "$work/out/config.json")]=1
+}
+stamped 'a nats-server stamp' script value
+stamped 'another stamp value' script other-value
+stamped 'another stamp script' other-script other-value
+check 'the tested tree: each nats-server stamp names a shared nats-server of its own' "$(is "${#nats_objects[@]}" 3)"
 
 mkdir -p "$work/tested/scripts/e2e" "$work/step/artifacts"
 # shellcheck disable=SC2016 # The step's own shell expands this.
