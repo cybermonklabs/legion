@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -142,11 +143,14 @@ func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []path
 	return at, events
 }
 
-// backOn requires that the host, whose connection number from had the path before a change, is refused
-// with that connection's token and is then back on path by itself.
-func (h *pathHost) backOn(t *testing.T, path string, from int) int {
+// backOn requires that the host, whose connection number from had the path before a change asked for at
+// asked, is refused with that connection's token and is then back on path by itself within one minute.
+func (h *pathHost) backOn(t *testing.T, path string, from int, asked time.Time) int {
 	t.Helper()
 	at, events := h.admittedOn(t, path, from)
+	if took := time.Since(asked); took > time.Minute {
+		t.Errorf("the host was back on %s %s after the change, want one minute at most", path, took)
+	}
 	if !slices.ContainsFunc(events[from:at], func(e pathHostEvent) bool { return e.Event == "refused" && e.Trade == events[from].Trade }) {
 		t.Errorf("the host came back on %s and was never refused with its token from before the change: %+v", path, events[from:at+1])
 	}
@@ -184,10 +188,12 @@ func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
 	if status != http.StatusOK || answer["path"] != "native" {
 		t.Fatalf("the move of %s = %d %v, want 200 with native", keeping.name, status, answer)
 	}
+	asked := time.Now()
 	s.moved(t, session.name, pathAsked{Transfer: moveID(2), From: "legacy", To: "native"})
-	there := host.backOn(t, "native", first)
+	there := host.backOn(t, "native", first, asked)
+	asked = time.Now()
 	s.moved(t, session.name, pathAsked{Transfer: moveID(3), From: "native", To: "legacy"})
-	host.backOn(t, "legacy", there)
+	host.backOn(t, "legacy", there, asked)
 
 	control.await(t, "a third refusal of the token that its host keeps", func(events []pathHostEvent) int {
 		refusals := 0
