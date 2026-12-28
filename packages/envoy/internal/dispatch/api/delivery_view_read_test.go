@@ -60,7 +60,7 @@ func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 	}
 	requests := database
 	if !database.Pool.IsRequest() {
-		requests = storetest.Request(t, database)
+		requests = storetest.RequestAsReleased(t, database)
 	}
 	served := directServer(Deps{Store: requests, System: database})
 	hub := newDeliveryHub(served, t.Context(), now)

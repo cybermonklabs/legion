@@ -246,9 +246,14 @@ func (g *StatementGate) Arm(match func(pgx.TraceQueryStartData) bool, at func(co
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.match, g.at = match, at
+	g.held, g.rollingBack, g.rolledBack = nil, false, make(chan error, 1)
 }
 
-func (g *StatementGate) RolledBack() <-chan error { return g.rolledBack }
+func (g *StatementGate) RolledBack() <-chan error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.rolledBack
+}
 
 func (g *StatementGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	g.mu.Lock()
@@ -268,12 +273,12 @@ func (g *StatementGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, dat
 
 func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	g.mu.Lock()
-	ended := conn == g.held && g.rollingBack
+	ended, rolledBack := conn == g.held && g.rollingBack, g.rolledBack
 	if ended {
 		g.held, g.rollingBack = nil, false
 	}
 	g.mu.Unlock()
 	if ended {
-		g.rolledBack <- data.Err
+		rolledBack <- data.Err
 	}
 }

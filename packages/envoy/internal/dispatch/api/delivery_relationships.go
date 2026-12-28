@@ -183,23 +183,6 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 	if earlier != nil {
 		*earlier = project(*earlier)
 	}
-	if len(pop.unownedP0) > 0 {
-		unownedKeys := make([]string, len(pop.unownedP0))
-		for i, issue := range pop.unownedP0 {
-			unownedKeys[i] = issue.Key
-		}
-		seen, err := seenIssueKeys(ctx, q, unownedKeys)
-		if err != nil {
-			return err
-		}
-		allowed := make(map[string]bool, len(seen))
-		for _, key := range seen {
-			allowed[key] = true
-		}
-		pop.unownedP0 = slices.DeleteFunc(pop.unownedP0, func(issue delivery.UnownedIssue) bool {
-			return !allowed[issue.Key]
-		})
-	}
 	return nil
 }
 

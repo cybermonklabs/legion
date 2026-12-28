@@ -1,14 +1,9 @@
 package api
 
 import (
-	"context"
 	"maps"
 	"net/http"
-	"slices"
-	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -19,9 +14,8 @@ func TestLiveDeliveryUnownedP0KeepsVisibleChildrenOfHiddenP0Parents(t *testing.T
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice", "bob")
 	clock := clocktest.New(noonToday())
-	gate := storetest.NewStatementGate()
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, tracer: gate, clock: clock, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		store: database, clock: clock, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	hub := rig.hubOnClock(clock)
 	createTestProject(t, rig.handler, "OPEN", "VAULT")
@@ -58,29 +52,6 @@ func TestLiveDeliveryUnownedP0KeepsVisibleChildrenOfHiddenP0Parents(t *testing.T
 			hub.settleConnected(t)
 			hub.settlePastQuiet(t)
 		}
-	}
-
-	client := rig.dialBuild(t, "dev", asUser("bob"))
-	for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures} {
-		gate.Arm(func(query pgx.TraceQueryStartData) bool {
-			if len(query.Args) == 0 || !strings.Contains(query.SQL, "with ordinality k(key, ordinality)") {
-				return false
-			}
-			keys, _ := query.Args[0].([]string)
-			return slices.Contains(keys, hiddenDirect)
-		}, func(_ context.Context, conn *pgx.Conn) { _ = conn.Close(context.Background()) })
-		mark := hub.mark()
-		client.send(t, deliverySubscribe(kind, presetView(kind, 14, "")))
-		hub.waitFor(t, mark, "the "+kind+" whose filter fails to end", func(note deliveryHubNote) bool {
-			return note.what == "recompute end" && strings.HasPrefix(note.view, kind+"|")
-		})
-		sendMarker(t, client)
-		hub.clock.Advance(deliveryLiveRetry)
-		if got := unownedP0Keys(t, snapshotPastFreshness(t, client, "the "+kind+" read again").Body, kind); !maps.Equal(got, visible) {
-			t.Errorf("once its filter answers, bob's %s lists unowned P0 issues %v, want %v", kind, got, visible)
-		}
-		client.next(t, "the verdict after "+kind)
-		hub.settlePastQuiet(t)
 	}
 }
 

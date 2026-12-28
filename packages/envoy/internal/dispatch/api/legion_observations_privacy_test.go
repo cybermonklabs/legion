@@ -107,7 +107,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 			got[index] = item.Field + " " + string(item.Value)
 		}
 		want := []string{
-			fmt.Sprintf(`admission {"cap":2,"active":[%[1]q],"waiting":[%[1]q],"blocked":[{"issue":%[1]q}],"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}}}`, seen),
+			fmt.Sprintf(`admission {"cap":2,"active":[%[1]q],"waiting":[%[1]q],"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}}}`, seen),
 			fmt.Sprintf(`admission {"cap":2,"active":[%q]}`, seen),
 			`settings {"marker":"a setting"}`, `phase "testing"`, `phase null`, `tree null`, fmt.Sprintf(`tree %q`, seen), `tree null`, `slot 1`,
 			`waiting_on null`, fmt.Sprintf(`waiting_on {"kind":"ask","ask":%q}`, seenAsk), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
