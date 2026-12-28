@@ -27,6 +27,10 @@ var knownServers = map[string]lateWrites{
 		streamCleanups: []string{"(*fileStore).Delete", "(*stream).stop"},
 		savesAtOnce:    true,
 	},
+	"2.15.3": {
+		consumerSave:   "(*consumerFileStore).writeState",
+		streamCleanups: []string{"(*fileStore).Delete"},
+	},
 	"2.15.4": {
 		consumerSave:   "(*consumerFileStore).writeState",
 		streamCleanups: []string{"(*fileStore).Delete"},
