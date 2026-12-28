@@ -987,7 +987,7 @@ func fixedSearchProblems(route string, cut asof.Cut, world *asOfWorld, read asOf
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut))
 	}
 	absent := absentPointers(answer.header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := asof.ValidAbsent(route, absent); err != nil {
+	if err := asof.ValidAbsent(route, declaredAbsent(route), absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	doc, err := decodeAsOfBody(answer.body)
