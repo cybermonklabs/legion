@@ -63,6 +63,16 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			keys[summary.Key] = struct{}{}
 		}
 		fact := intake.ListedIssue(summary)
+		if records[fact.Key] == nil && fact.LabelledTriageRoot() {
+			handover, handed, err := w.listedPersonHandover(ctx, fact)
+			if err != nil {
+				return err
+			}
+			if handed {
+				candidates = append(candidates, handover)
+			}
+			continue
+		}
 		if !fact.AdmissionBound() {
 			if records[fact.Key] != nil {
 				standing = append(standing, fact)
@@ -284,4 +294,16 @@ func (w *workflowRuntime) readAdmittedTask(issue string) {
 
 func (w *workflowRuntime) productionCheckRole() string {
 	return string(w.engine.ProductionCheckRole())
+}
+
+func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, bool, error) {
+	setter, err := w.labelSetter(ctx, fact.Key)
+	if w.leftOutOfListing(fact.Key, err) {
+		return fact, false, nil
+	}
+	if err != nil {
+		return fact, false, fmt.Errorf("prepare who set the label of %s for admission: %w", fact.Key, err)
+	}
+	fact.LabelSetter = setter
+	return fact, fact.LabelSetByPerson(), nil
 }

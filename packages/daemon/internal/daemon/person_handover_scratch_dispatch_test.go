@@ -1367,12 +1367,18 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 
 func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
+	held := &outboxHold{}
 	r := newPersonHandoverRig(t, 1)
+	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
 
 	booted := r.create(asPerson, "Nightly rotation configured offline", nil)
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
 	r.onTheBus(booted.Key, r.newestEvent(booted.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq }))
 	t.Logf("the person labelled %s at Dispatch's sequence %d, and its event was on the bus, before the daemon's first boot", booted.Key, labelled.LastSeq)
+	unlabelled := r.create(asPerson, "Invoice footer wording", nil)
+	waiting := r.create(asPerson, "Search index warmup budget", nil)
+	held.hold(waiting.Key, record.OutboxKindDispatchStatus)
+	r.addLabel(waiting.Key, asPerson, "legion")
 
 	r.boot()
 	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {
@@ -1400,6 +1406,11 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	testwait.Eventually(t, "the outbox to finish the handover row of "+booted.Key, func() bool {
 		return len(r.personHandoverRows(booted.Key)) == 0
 	})
+	r.notQueued(unlabelled.Key, "triage", 0)
+	if lines, rows := r.personHandoverLogLines(waiting.Key, "listing"), r.personHandoverRows(waiting.Key); lines != 1 || len(rows) != 1 {
+		t.Fatalf("the first boot logged %d queues of %s from its listing and left %d handover rows on it; want one of each, the row held: %+v", lines, waiting.Key, len(rows), rows)
+	}
+	t.Logf("the first boot's listing queued nothing on %s, a triage root nobody labelled, and queued %s once, its row held", unlabelled.Key, waiting.Key)
 
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
@@ -1422,6 +1433,13 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	if todos != 1 {
 		t.Fatalf("Dispatch holds %d todo writes of the daemon's on %s; want the first boot's one", todos, booted.Key)
 	}
+	if lines, rows := r.personHandoverLogLines(waiting.Key, "listing"), r.personHandoverRows(waiting.Key); lines != 1 || len(rows) != 1 {
+		t.Fatalf("across two boots the daemon logged %d queues of %s from its listing and holds %d handover rows on it; want the first boot's one of each, the row still held: %+v; its log:\n%s",
+			lines, waiting.Key, len(rows), rows, r.logs.String())
+	}
+	held.release(waiting.Key)
+	r.queuedByThePerson(waiting.Key, "listing", 1)
+	r.notQueued(unlabelled.Key, "triage", 0)
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
 
