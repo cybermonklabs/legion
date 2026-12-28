@@ -8,7 +8,7 @@ metadata:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: drive
-    theorem.dev/omp-session: __OMP_SESSION__
+    loadtest-billing-label: __OMP_SESSION__
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: __DRIVE_DEADLINE__
@@ -18,7 +18,7 @@ spec:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
         dispatch-loadtest/role: drive
-        theorem.dev/omp-session: __OMP_SESSION__
+        loadtest-billing-label: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:

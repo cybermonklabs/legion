@@ -35,7 +35,7 @@ export function listenerBinary(env: NodeJS.ProcessEnv = process.env): string {
   if (given === "") {
     throw new Error(
       `${githubEventsVariable}=1 needs ${listenerBinVariable}: the envoy-listener built from this ` +
-        "head (packages/envoy/cmd/listener) in a builds-linux Job. The harness builds no listener."
+        "head (packages/envoy/cmd/listener) in a Linux build Job. The harness builds no listener."
     );
   }
   const binary = isAbsolute(given) ? given : resolve(given);
