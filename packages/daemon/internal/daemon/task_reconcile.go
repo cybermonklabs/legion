@@ -625,6 +625,11 @@ func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source stri
 			return q.work.engine.KeepClosedCheckFailure(ctx, tx, failed)
 		})}
 	}
+	if issue, ok := fact.(intake.DispatchIssue); ok {
+		if err := q.work.catchUpPendingOwnWrite(ctx, issue); err != nil {
+			return err
+		}
+	}
 	_, err := intake.ApplyFact(ctx, q.work.pool, source, intake.DispatchEventID(id), fact, handlers...)
 	return err
 }
@@ -805,6 +810,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	resume := change.Resumed && !parked
 	if !snapshot.Open || !stop && !resume {
 		return false, nil
+	}
+	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return false, err
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
 		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {

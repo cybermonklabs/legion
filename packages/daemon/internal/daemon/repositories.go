@@ -1730,28 +1730,12 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
 	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
-	var recorded *record.Issue
-	var pending *intake.OwnWritePending
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if recorded, err = w.records.Issue(ctx, tx, issue.Key); err != nil {
-			return err
-		}
-		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
-		return err
-	}); err != nil {
-		return issue, fmt.Errorf("read the record of %s: %w", issue.Key, err)
+	if err := w.catchUpPendingOwnWrite(ctx, issue); err != nil {
+		return issue, err
 	}
-	if pending != nil {
-		if err := w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
-			return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
-		}); err != nil {
-			return issue, err
-		}
-		var err error
-		if recorded, err = w.recordOf(ctx, issue.Key); err != nil {
-			return issue, err
-		}
+	recorded, err := w.recordOf(ctx, issue.Key)
+	if err != nil {
+		return issue, err
 	}
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
