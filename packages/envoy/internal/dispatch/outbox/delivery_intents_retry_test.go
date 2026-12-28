@@ -402,7 +402,8 @@ func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 // TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough: attempt 1 names the role's former
 // holder and failed for the moment, and the Retry's attempt cannot reach the new one. The relay
 // sends attempt 1 no more while the Retry is pending, so the former holder's copy goes out rather
-// than wait for it, under its event's own key.
+// than wait for it, under its event's own key. Once the Retry has failed for good, the relay sends
+// attempt 1 again, and the listener keeps the mention for the role's new holder.
 func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T) {
 	t.Parallel()
 	const role, former, holder = "r-moved", "s-former-holder", "s-new-holder"
@@ -440,6 +441,26 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 	}
 	if copies := countOfCopies(listener.lanes.of(former), envelopeKey(created)); copies != 1 {
 		t.Errorf("%s's subject holds %d copies of the comment's event (%+v), want 1", former, copies, listener.lanes.of(former))
+	}
+
+	listener.answer(former, answersStored)
+	ageIntent(t, rig.database, second.ID, model.IntentMaxRetryAge)
+	dueIntent(t, rig.database, second.ID)
+	awaitFiring(t, timers, "the Retry given up", func() bool {
+		return intentByID(t, rig.database, second.ID).State == model.IntentFailed
+	})
+	dueIntent(t, rig.database, first.ID)
+	awaitFiring(t, timers, "attempt 1 settled once the Retry was given up", func() bool {
+		return intentByID(t, rig.database, first.ID).State != model.IntentPending
+	})
+	if settled := intentByID(t, rig.database, first.ID); settled.State != model.IntentKept {
+		t.Errorf("attempt 1's intent reads %+v, want it kept for %s", settled, holder)
+	}
+	if lane := listener.lanes.of(holder); countOfCopies(lane, sendOf(first.DedupeID)) != 1 {
+		t.Errorf("%s's subject holds %+v, want attempt 1's mention once", holder, lane)
+	}
+	if lane := listener.lanes.of(former); countOfCopies(lane, sendOf(first.DedupeID)) != 0 {
+		t.Errorf("%s's subject holds %+v, want the comment's copy alone", former, lane)
 	}
 }
 
