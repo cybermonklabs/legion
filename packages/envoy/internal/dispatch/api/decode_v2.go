@@ -165,27 +165,78 @@ func (route apiRoute) decoded() bool {
 	return route.columns && !route.OfINFRA979
 }
 
+type v2DecoderKey struct {
+	pattern     string
+	queryType   reflect.Type
+	bodyType    reflect.Type
+	bodyKind    bodyKind
+	optional    bool
+	textChecked bool
+	list        listBounds
+	bodyLimit   routeBodyLimit
+	noSession   bool
+	sensitive   bool
+}
+
 type v2Decoder struct {
-	route apiRoute
+	v2DecoderKey
+	arms  map[string]reflect.Type
 	query v2QuerySchema
 }
 
+var (
+	v2DecodersMu sync.Mutex
+	v2Decoders   = map[v2DecoderKey][]*v2Decoder{}
+)
+
+func cachedV2Decoder(key v2DecoderKey, body requestBody) (*v2Decoder, error) {
+	v2DecodersMu.Lock()
+	defer v2DecodersMu.Unlock()
+	for _, decoder := range v2Decoders[key] {
+		if maps.EqualFunc(decoder.arms, body.Arms, func(typ reflect.Type, arm any) bool {
+			return typ == reflect.TypeOf(arm)
+		}) {
+			return decoder, nil
+		}
+	}
+	decoder, err := buildV2Decoder(key, body)
+	if err != nil {
+		return nil, err
+	}
+	v2Decoders[key] = append(v2Decoders[key], decoder)
+	return decoder, nil
+}
+
 func newV2Decoder(route apiRoute) (*v2Decoder, error) {
-	query, err := compileV2Query(route.Query)
+	return cachedV2Decoder(v2DecoderKey{
+		pattern: route.Pattern, queryType: reflect.TypeOf(route.Query),
+		bodyType: reflect.TypeOf(route.Body.Type), bodyKind: route.Body.Kind,
+		optional: route.Body.Optional, textChecked: route.Body.TextChecked,
+		list: route.List, bodyLimit: route.bodyLimit(),
+		noSession: route.NoSession, sensitive: route.Body.Sensitive,
+	}, route.Body)
+}
+
+func buildV2Decoder(key v2DecoderKey, body requestBody) (*v2Decoder, error) {
+	query, err := v2QuerySchemaFor(key.queryType)
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
-	if _, pages := query.field("limit"); pages && !route.List.Whole && route.List != (listBounds{}) &&
-		(route.List.Default < 1 || route.List.Max < route.List.Default) {
-		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", route.List)
+	if _, pages := query.field("limit"); pages && !key.list.Whole && key.list != (listBounds{}) &&
+		(key.list.Default < 1 || key.list.Max < key.list.Default) {
+		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.list)
 	}
-	if err := checkV2Body(route.Body); err != nil {
+	if err := checkV2Body(body); err != nil {
 		return nil, fmt.Errorf("its Body: %w", err)
 	}
-	if route.BodyLimit.TooLarge == nil {
-		route.BodyLimit = route.bodyLimit()
+	var arms map[string]reflect.Type
+	if len(body.Arms) > 0 {
+		arms = make(map[string]reflect.Type, len(body.Arms))
+		for name, arm := range body.Arms {
+			arms[name] = reflect.TypeOf(arm)
+		}
 	}
-	return &v2Decoder{route: route, query: query}, nil
+	return &v2Decoder{v2DecoderKey: key, arms: arms, query: query}, nil
 }
 
 func mustV2Decoder(route apiRoute) *v2Decoder {
@@ -246,7 +297,7 @@ func (s *server) readV2Query(decoder *v2Decoder, handler http.HandlerFunc) http.
 }
 
 func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
-	switch decoder.route.Body.Kind {
+	switch decoder.bodyKind {
 	case bodyJSON, bodyStateUnion, bodyKindUnion:
 	default:
 		return handler
@@ -266,7 +317,7 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 }
 
 func (s *server) readV2Upload(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
-	if decoder.route.Body.Kind != bodyUpload {
+	if decoder.bodyKind != bodyUpload {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -317,27 +368,26 @@ var (
 	filterParts   = reflect.TypeFor[queryFilterParts]()
 )
 
-func compileV2Query(query any) (v2QuerySchema, error) {
-	if query == nil {
+var v2QuerySchemas sync.Map // reflect.Type -> func() (v2QuerySchema, error)
+
+func v2QuerySchemaFor(typ reflect.Type) (v2QuerySchema, error) {
+	if typ == nil {
 		return v2QuerySchema{}, nil
 	}
-	typ := reflect.TypeOf(query)
-	if read, ok := compiledQueries.Load(typ); ok {
-		return read.(compiledQuery).schema, read.(compiledQuery).err
+	schema, ok := v2QuerySchemas.Load(typ)
+	if !ok {
+		schema, _ = v2QuerySchemas.LoadOrStore(typ, sync.OnceValues(func() (v2QuerySchema, error) {
+			return buildV2Query(typ)
+		}))
 	}
-	schema, err := compileV2QueryType(typ)
-	read, _ := compiledQueries.LoadOrStore(typ, compiledQuery{schema: schema, err: err})
-	return read.(compiledQuery).schema, read.(compiledQuery).err
+	return schema.(func() (v2QuerySchema, error))()
 }
 
-var compiledQueries sync.Map
-
-type compiledQuery struct {
-	schema v2QuerySchema
-	err    error
+func compileV2Query(query any) (v2QuerySchema, error) {
+	return v2QuerySchemaFor(reflect.TypeOf(query))
 }
 
-func compileV2QueryType(typ reflect.Type) (v2QuerySchema, error) {
+func buildV2Query(typ reflect.Type) (v2QuerySchema, error) {
 	if typ.Kind() != reflect.Struct {
 		return v2QuerySchema{}, fmt.Errorf("%s is no struct: a query is a zero value of a struct whose fields carry query tags", typ)
 	}
@@ -537,9 +587,9 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		return r, errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(given)) {
-		if _, declared := d.query.field(key); !declared && (key != "session" || d.route.NoSession) {
+		if _, declared := d.query.field(key); !declared && (key != "session" || d.noSession) {
 			keys := d.query.declared()
-			if d.route.NoSession {
+			if d.noSession {
 				keys = slices.DeleteFunc(keys, func(key string) bool { return key == "session" })
 			}
 			return r, &queryKeyUnknownError{key: key, declared: keys}
@@ -556,7 +606,7 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		value := reflect.New(d.query.typ).Elem()
 		for _, field := range d.query.fields {
 			values, present := given[field.key]
-			accepted, err := field.decode(values, present, value.FieldByIndex(field.index), d.route.List)
+			accepted, err := field.decode(values, present, value.FieldByIndex(field.index), d.list)
 			if err != nil {
 				return r, err
 			}
@@ -564,7 +614,7 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 				decoded.values[field.key] = accepted
 			}
 		}
-		if err := d.query.holdIncludedPage(value, decoded.values, d.route.List); err != nil {
+		if err := d.query.holdIncludedPage(value, decoded.values, d.list); err != nil {
 			return r, err
 		}
 		decoded.query = value.Interface()
@@ -763,11 +813,10 @@ func checkV2Body(body requestBody) error {
 
 func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 	decoded := heldV2Request(r)
-	body := d.route.Body
-	if body.Sensitive {
+	if d.sensitive {
 		return r, nil
 	}
-	switch body.Kind {
+	switch d.bodyKind {
 	case bodyJSON, bodyStateUnion, bodyKindUnion:
 		if err := d.readJSON(r, decoded); err != nil {
 			return r, err
@@ -796,7 +845,7 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if err != nil {
 		return err
 	}
-	read, err := decodeV2Body(&d.route, r, data)
+	read, err := d.decodeBody(r, data)
 	if err != nil {
 		return err
 	}
@@ -805,7 +854,7 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 }
 
 func (d *v2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
-	if d.route.Body.Optional && r.ContentLength == 0 {
+	if d.optional && r.ContentLength == 0 {
 		return nil, nil
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
@@ -814,7 +863,7 @@ func (d *v2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
 		}
 		return nil, refusal
 	}
-	return readBounded(r, d.route.BodyLimit)
+	return readBounded(r, d.bodyLimit)
 }
 
 func keepJSONBody(r *http.Request, decoded, read *v2Request, data []byte) {
@@ -832,24 +881,22 @@ func withJSONBody(r *http.Request, read *v2Request, data []byte) *http.Request {
 	return withDecodedV2(r, decoded)
 }
 
-func decodeV2Body(route *apiRoute, path pathValues, data []byte) (*v2Request, error) {
-	body := route.Body
+func (d *v2Decoder) decodeBody(path pathValues, data []byte) (*v2Request, error) {
 	decoded := &v2Request{bodyRead: true}
-	if body.Optional && len(data) == 0 {
-		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
+	if d.optional && len(data) == 0 {
+		decoded.body = reflect.Zero(d.bodyType).Interface()
 		return decoded, nil
 	}
-	limit := route.BodyLimit
-	if int64(len(data)) > limit.Bytes {
-		return nil, limit.TooLarge
+	if int64(len(data)) > d.bodyLimit.Bytes {
+		return nil, d.bodyLimit.TooLarge
 	}
-	typ, err := armOf(route, path, data)
+	typ, err := d.armOf(path, data)
 	if err != nil {
 		return nil, err
 	}
 	value := reflect.New(typ)
-	read, err := decodeJSONValue(bytes.NewReader(data), value.Interface(), limit.TooLarge)
-	if err == nil && !body.TextChecked {
+	read, err := decodeJSONValue(bytes.NewReader(data), value.Interface(), d.bodyLimit.TooLarge)
+	if err == nil && !d.textChecked {
 		if refusal := unstorableJSON("", read); refusal != nil {
 			err = refusal
 		}
@@ -879,25 +926,24 @@ type bodyInputRefusal struct {
 func (e *bodyInputRefusal) Error() string { return e.refusal.Error() }
 func (e *bodyInputRefusal) Unwrap() error { return e.refusal }
 
-func armOf(route *apiRoute, path pathValues, data []byte) (reflect.Type, error) {
-	body := route.Body
-	if body.Kind != bodyStateUnion && body.Kind != bodyKindUnion {
-		return reflect.TypeOf(body.Type), nil
+func (d *v2Decoder) armOf(path pathValues, data []byte) (reflect.Type, error) {
+	if d.bodyKind != bodyStateUnion && d.bodyKind != bodyKindUnion {
+		return d.bodyType, nil
 	}
 	if !json.Valid(data) {
 		return nil, errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
-	arms := slices.Sorted(maps.Keys(body.Arms))
-	if body.Kind == bodyStateUnion {
+	arms := slices.Sorted(maps.Keys(d.arms))
+	if d.bodyKind == bodyStateUnion {
 		var head struct {
 			State *string `json:"state"`
 		}
-		if json.Unmarshal(data, &head) != nil || head.State == nil || body.Arms[*head.State] == nil {
+		if json.Unmarshal(data, &head) != nil || head.State == nil || d.arms[*head.State] == nil {
 			return nil, &bodyInputRefusal{input: "state", refusal: errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))}
 		}
-		return reflect.TypeOf(body.Arms[*head.State]), nil
+		return d.arms[*head.State], nil
 	}
-	kind, named := path.PathValue("kind"), patternNames(route.Pattern, "kind")
+	kind, named := path.PathValue("kind"), patternNames(d.pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -906,10 +952,10 @@ func armOf(route *apiRoute, path pathValues, data []byte) (reflect.Type, error) 
 			kind = *head.Kind
 		}
 	}
-	if body.Arms[kind] == nil {
+	if d.arms[kind] == nil {
 		return nil, &bodyInputRefusal{input: "kind", refusal: errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))}
 	}
-	return reflect.TypeOf(body.Arms[kind]), nil
+	return d.arms[kind], nil
 }
 
 func patternNames(pattern, name string) bool {
@@ -941,7 +987,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 	if contentType != "multipart/form-data" {
 		return d.readJSON(r, decoded)
 	}
-	limit := d.route.BodyLimit
+	limit := d.bodyLimit
 	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit.Bytes)
 	reader, err := r.MultipartReader()
 	if err != nil {
@@ -966,12 +1012,11 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
 		}
 	}()
-	typ := reflect.TypeOf(d.route.Body.Type)
-	body, err := decodeUploadForm(typ, form.Value)
+	body, err := decodeUploadForm(d.bodyType, form.Value)
 	if err != nil {
 		return err
 	}
-	declared := membersDeclaredBy(typ)
+	declared := membersDeclaredBy(d.bodyType)
 	var ignored []string
 	for name := range form.Value {
 		if _, ok := declared[name]; !ok {
@@ -1073,7 +1118,7 @@ func undecodableRoutes(routes []apiRoute) []string {
 				faults = append(faults, name+": "+err.Error())
 				continue
 			}
-			for _, fault := range decoder.authorityFaults() {
+			for _, fault := range decoder.authorityFaults(route) {
 				faults = append(faults, name+": "+fault)
 			}
 		case len(route.Authorities) > 0:

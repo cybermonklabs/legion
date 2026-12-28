@@ -312,7 +312,7 @@ func (*server) judgeV2Body(_ context.Context, _ queryer, _ ruleCaller, step *rul
 	step.decoded = &v2Request{}
 	switch step.route.Body.Kind {
 	case bodyJSON, bodyStateUnion, bodyKindUnion:
-		decoded, err := decodeV2Body(step.route, step.path, body)
+		decoded, err := mustV2Decoder(*step.route).decodeBody(step.path, body)
 		if err != nil {
 			return layerJudgement{inputRefusal: err}, nil
 		}
@@ -368,7 +368,7 @@ func (*server) judgeV2Upload(_ context.Context, _ queryer, _ ruleCaller, step *r
 		step.decoded = decoded
 		return layerJudgement{inputRefusal: err}, nil
 	}
-	decoded, err := decodeV2Body(step.route, step.path, body)
+	decoded, err := mustV2Decoder(*step.route).decodeBody(step.path, body)
 	if err != nil {
 		return layerJudgement{inputRefusal: err}, nil
 	}

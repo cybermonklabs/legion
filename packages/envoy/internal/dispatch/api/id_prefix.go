@@ -144,7 +144,7 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller rule
 	if route.IDs == nil {
 		return true, nil
 	}
-	names := wildcardNames(route.Pattern)
+	names := patternWildcards(route.Pattern)
 	resolved := make(stepPath, len(names))
 	for _, name := range names {
 		resolved[name] = step.path.PathValue(name)

@@ -192,7 +192,7 @@ func stepBodyMembers(route *apiRoute, path pathValues, data []byte) (map[string]
 	case bodyJSON, bodyUpload:
 		return membersDeclaredBy(reflect.TypeOf(route.Body.Type)), true
 	}
-	typ, err := armOf(route, path, data)
+	typ, err := mustV2Decoder(*route).armOf(path, data)
 	if err != nil {
 		return nil, false
 	}

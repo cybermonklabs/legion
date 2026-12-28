@@ -91,7 +91,7 @@ type ruleStep struct {
 
 func (step *ruleStep) send(standIn, value string) {
 	filled := stepPath{}
-	for _, name := range wildcardNames(step.route.Pattern) {
+	for _, name := range patternWildcards(step.route.Pattern) {
 		filled[name] = strings.ReplaceAll(step.path.PathValue(name), standIn, value)
 	}
 	step.path, step.sentPath = filled, strings.ReplaceAll(step.sentPath, standIn, value)

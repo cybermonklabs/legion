@@ -184,7 +184,7 @@ func (s *server) delegatedWriteRefusal(ctx context.Context, q queryer, covers, s
 			return nil, nil, nil, err
 		}
 	}
-	if decoded, decodeErr = decodeV2Body(route, path, data); decodeErr != nil {
+	if decoded, decodeErr = mustV2Decoder(*route).decodeBody(path, data); decodeErr != nil {
 		return nil, nil, decodeErr, nil
 	}
 	delivery, refusal = s.delegatedTargetRefusal(ctx, q, covers, subject, route, path, decoded.body)

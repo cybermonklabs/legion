@@ -394,7 +394,7 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			arm, err := armOf(route, stepPath{}, encoded)
+			arm, err := mustV2Decoder(*route).armOf(stepPath{}, encoded)
 			if err != nil {
 				t.Fatalf("%s %s %s: %v", action.Action, row.Method, row.Pattern, err)
 			}

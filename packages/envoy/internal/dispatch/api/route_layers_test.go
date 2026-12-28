@@ -187,7 +187,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 			if route.Caller.Kind == callerFollower {
 				body, err := json.Marshal(actorInput{Actor: caller.names})
 				if err == nil {
-					decoded, err = decodeV2Body(&route, values, body)
+					decoded, err = mustV2Decoder(route).decodeBody(values, body)
 				}
 				if err != nil {
 					t.Fatalf("%s, %s: decode the body the request sends: %v", name, caller.name, err)
