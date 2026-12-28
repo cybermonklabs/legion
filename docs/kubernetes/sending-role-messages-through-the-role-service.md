@@ -5,6 +5,9 @@ Without the key, both go to the Envoy listener.
 The state topic, the worker topic and a direct message to a session go to the listener either way.
 The daemon never tries the other side after a call that failed.
 
+A text of some hundred KiB that is mostly quotes, backslashes or line breaks is too large for the role service, although the listener delivers it: the request escapes each of them once more, and so reaches the limit of 1 MiB sooner.
+Such a message ends undelivered, as one above the listener's own limit does.
+
 ## The order on a stack
 
 1. Run the auth service on a release that gives a daemon its three rights to the role service, and that knows the daemon's consumer of stored notices, `legion-go-<PROJECT>-kept`.
@@ -64,7 +67,7 @@ It names the fault, how many roles wait and the oldest of them, and closes once 
 | --- | --- |
 | `role_send_forbidden_caller` | The daemon's row in `ENVOY_ROLE_TRUSTED_SCOPES`, which is missing or states another scope. If the row is right, the releases of the daemon and of the role service do not fit |
 | `role_send_topic_not_in_project` | The releases of the daemon, the role service and the listener, which do not fit. Read the role service's log line `role send` of that message. Leave the row alone: it cannot cause this case, and with a second project in it the role service does not start |
-| `role_send_unreadable_request` | The releases of the daemon, the role service and the listener, which do not fit. The role service's log line `role send` of that message says who refused it |
+| `role_send_unreadable_request` | The releases of the daemon, the role service and the listener, which do not fit. Read the role service's log line `role send refused` or `role send` of that message: its reason is `listener_refused` where a listener refused it, and `invalid_request` where the service did |
 
 ## The way back
 

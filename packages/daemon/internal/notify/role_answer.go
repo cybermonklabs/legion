@@ -66,7 +66,7 @@ func RoleServiceError(topic string, code int, text string) error {
 	switch code {
 	case http.StatusBadRequest:
 		return refusedPublish{fmt.Errorf("%w: %w", err, &SetupError{Fault: FaultRequest, Role: strings.TrimPrefix(topic, RoleTopicPrefix),
-			Fix: "the role service or a listener cannot read a message of this daemon, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send` of this message, which says who refused it"})}
+			Fix: "the role service or a listener cannot read a message of this daemon, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send refused` or `role send` of this message, whose reason is `listener_refused` where a listener refused it and `invalid_request` where the service did"})}
 	case http.StatusForbidden, http.StatusConflict:
 		return refusedPublish{err}
 	}
