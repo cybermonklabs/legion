@@ -14,8 +14,6 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { connect, type JetStreamManager, type NatsConnection } from "nats";
-import { createConsumerDelivery, deliverSubject } from "../consumer-delivery";
-import type { ConsumerDeliverySnapshot, ConsumerGapNotice } from "../consumer-delivery";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -23,6 +21,8 @@ import {
   natsServer,
   useNatsServerDirectory,
 } from "../../test/nats-server";
+import type { ConsumerDeliverySnapshot, ConsumerGapNotice } from "../consumer-delivery";
+import { createConsumerDelivery, deliverSubject } from "../consumer-delivery";
 
 const SESSION = "ses_gap_purge_test";
 const STREAM = "GAP_PURGE_TEST";
@@ -31,9 +31,7 @@ const SUBJECT = "gap.purge.>";
 const directory = useNatsServerDirectory();
 const server = natsServer(directory);
 
-const canRun =
-  !!process.env["TESTNATS_SERVER_2_10_29"] ||
-  !!Bun.which("docker");
+const canRun = !!process.env.TESTNATS_SERVER_2_10_29 || !!Bun.which("docker");
 
 describe.skipIf(!canRun)("retention gap after real JetStream purge", () => {
   let nc: NatsConnection;
@@ -131,13 +129,13 @@ describe.skipIf(!canRun)("retention gap after real JetStream purge", () => {
 
     // Gap told: retention_gap
     expect(gaps).toHaveLength(1);
-    expect(gaps[0]!.kind).toBe("retention_gap");
-    expect(gaps[0]!.message).toContain("may be missing");
+    expect(gaps[0]?.kind).toBe("retention_gap");
+    expect(gaps[0]?.message).toContain("may be missing");
     expect(delivery.snapshot().gap_pending).toBe(true);
     expect(delivery.snapshot().gap_floor).toBeUndefined(); // not set until host ack
 
     // Host ack: sets gap_floor but gap_pending survives
-    resolvers[0]!.resolve();
+    resolvers[0]?.resolve();
     await Promise.resolve();
     const floor = consumerStart - 1; // 8
     expect(delivery.snapshot().gap_floor).toBe(floor);
@@ -173,7 +171,7 @@ describe.skipIf(!canRun)("retention gap after real JetStream purge", () => {
       consumer_start: consumerStart,
     });
     expect(r1Gaps).toHaveLength(1);
-    expect(r1Gaps[0]!.kind).toBe("retention_gap");
+    expect(r1Gaps[0]?.kind).toBe("retention_gap");
 
     // --- Confirm display, then restart: gap NOT retold ---
     delivery.gapDisplayed();
@@ -269,7 +267,7 @@ describe.skipIf(!canRun)("retention gap after real JetStream purge", () => {
 
     // Gap told: floor = consumerStart - 1 = 5
     expect(gaps).toHaveLength(1);
-    expect(gaps[0]!.kind).toBe("retention_gap");
+    expect(gaps[0]?.kind).toBe("retention_gap");
     expect(delivery.snapshot().gap_floor).toBe(consumerStart - 1);
   });
 
