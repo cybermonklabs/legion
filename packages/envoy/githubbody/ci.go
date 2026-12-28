@@ -138,9 +138,11 @@ type WorkflowRun struct {
 }
 
 // StatusEvent is a status delivery's copy: GitHub sends a commit status's own fields at the top of
-// its body, and its state stands in a status's copy subject for an action.
+// its body, and its state stands in a status's copy subject for an action. Its id is kept as sent,
+// as the repository's is: the intake reads a status's ids as contracts.GithubStatusEventObservation
+// reads a body's, of a JSON value of any type.
 type StatusEvent struct {
-	ID          Member[int64]            `json:"id"`
+	ID          Member[json.RawMessage]  `json:"id"`
 	SHA         Member[string]           `json:"sha"`
 	Context     Member[string]           `json:"context"`
 	State       Member[string]           `json:"state"`
@@ -180,10 +182,10 @@ type RunRepository struct {
 // StatusRepository is the repository of a status delivery: its owner and name are read where its
 // full name names none.
 type StatusRepository struct {
-	ID       Member[int64]  `json:"id"`
-	FullName Member[string] `json:"full_name"`
-	Name     Member[string] `json:"name"`
-	Owner    Member[Login]  `json:"owner"`
+	ID       Member[json.RawMessage] `json:"id"`
+	FullName Member[string]          `json:"full_name"`
+	Name     Member[string]          `json:"name"`
+	Owner    Member[Login]           `json:"owner"`
 }
 
 // Login is a GitHub account named by its login.

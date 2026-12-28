@@ -630,11 +630,13 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 }
 
 // GithubStatusFieldsObservation maps the fields of a status delivery that a reader decoded itself
-// as GithubStatusEventObservation maps its body: obs holds the status's own fields, and the
-// repository is named by fullName, or by ownerLogin and name where fullName names none. It reads no
-// branch, sender or repository id, so those facts are left empty.
-func GithubStatusFieldsObservation(fullName, ownerLogin, name string, obs StatusObservation) (StatusObservation, bool) {
+// as GithubStatusEventObservation maps its body: obs holds the status's own text fields, id is its
+// id as JSON decodes into an any (nil where the body has none), and the repository is named by
+// fullName, or by ownerLogin and name where fullName names none. It reads no branch, sender or
+// repository id, so those facts are left empty.
+func GithubStatusFieldsObservation(fullName, ownerLogin, name string, id any, obs StatusObservation) (StatusObservation, bool) {
 	obs.Owner, obs.Repo = githubRepoNamed(fullName, ownerLogin, name)
+	obs.ID = numberString(id)
 	obs.Webhook = true
 	return normalizeStatus(obs)
 }
@@ -864,7 +866,10 @@ func githubWorkflowFilename(body map[string]any) string {
 }
 
 func nestedNumberString(body map[string]any, keys ...string) string {
-	v := nested(body, keys...)
+	return numberString(nested(body, keys...))
+}
+
+func numberString(v any) string {
 	if v == nil {
 		return ""
 	}
