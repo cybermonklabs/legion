@@ -234,9 +234,6 @@ func unmountedWrites(routes []apiRoute, mounted map[string]bool) []string {
 	return missing
 }
 
-// A raise of the fence of a project Dispatch does not hold never reaches the raise's handler: the
-// daemon of that key answers 403 PROJECT_SCOPE, as the read of its scope's project finds no row,
-// and a person whom sight lets through (viewerSeesEveryRow) 403 FENCE_WRITER.
 func TestARaiseOfAMissingProjectsFenceNeverReachesItsHandler(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
