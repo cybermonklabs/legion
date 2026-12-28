@@ -234,8 +234,9 @@
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
-// it holds the migration key's session advisory lock on an owned connection through the
-// statement and separate version insert, then closes it. Both admitted statements are idempotent,
+// it holds the migration key's session advisory lock on a connection of its own through the
+// statement and separate version insert, then frees the key and resets the connection back into
+// the pool, or closes it after a failure. Both admitted statements are idempotent,
 // so a successful statement whose version record failed can safely run again.
 // The broker also applies marked statements outside a transaction. It commits each contiguous
 // transactional batch before the next concurrent statement, then records that statement's version
@@ -421,6 +422,9 @@
 // cache to avoid SQLSTATE 26000 on the next query. This prevents a migration's session SET, such
 // as a statement_timeout override, from affecting later pool callers. A connection whose reset
 // fails is closed instead of reused. Dispatch's path that applies a non-transactional migration
-// closes its owned connection without returning it to the pool, so that path needs no session
-// reset; Dispatch's vacuum after a baseline gives its connection back through this reset.
+// does the same after a step that succeeded: it releases the advisory key, calls [ResetSession],
+// which also ends the settings [Locking.PinSession] left on the session, and returns the
+// connection to the pool, or closes it where the reset fails. After a step that failed, it closes
+// the connection without a reset. Dispatch's vacuum after a baseline gives its connection back
+// through this reset.
 package pgmigrate

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -164,8 +165,9 @@ func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *
 		t.Fatalf("retry rebuilt the index or failed to record version: oid %d -> %d, version %d", oid, retriedOID, schemaVersion(t, store))
 	}
 	// Every connection that took the key gives it back, the failed attempt's included: the two
-	// transactional sites unlock before they release, and the concurrent build's owned connection
-	// unlocks before it closes (freeKeyThenClose), so the key is free the moment migrate returns.
+	// transactional sites unlock before they release, and the concurrent build's connection unlocks
+	// before it closes after the failed attempt (freeKeyThenClose) and before its reset and release
+	// after the retry (freeKeyThenRelease), so the key is free the moment migrate returns.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Fatalf("migration lock leaked: %d advisory locks on the key after migrate returned", held)
 	}
@@ -397,10 +399,10 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 // migration is transactional or a concurrent build, a concurrent build that gives up at its lock
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
 // step frees the key with pg_advisory_unlock before it returns (unlockSessionKey,
-// freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
-// which pgx's Close does not wait for. Where a build frees the key by its close alone, the
-// concurrent-build row finds the key still held at migrate's return in 13 of 300 runs in the pod
-// (-count=300, no -race), so one green run does not show that the unlock is there.
+// freeKeyThenClose, freeKeyThenRelease). A close alone frees it only once Postgres has ended the
+// connection's backend, which pgx's Close does not wait for. Where a build frees the key by its
+// close alone, the concurrent-build row finds the key still held at migrate's return in 13 of 300
+// runs in the pod (-count=300, no -race), so one green run does not show that the unlock is there.
 //
 // Each row reads pg_locks on a connection of its own, opened before migrate starts, the moment
 // migrate returns, and fails naming each session that still holds the key, beside the sessions the
@@ -1241,4 +1243,259 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	if versionRecords != 1 {
 		t.Errorf("schema_migrations holds %d records of version %d, want 1", versionRecords, pending.Version)
 	}
+}
+
+// thingsKindBuild is thingsBase's 0001 and a concurrent build on its table, the build last.
+var thingsKindBuild = fstest.MapFS{
+	"migrations/0001_things.up.sql":      thingsBase["migrations/0001_things.up.sql"],
+	"migrations/0002_things_kind.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
+}
+
+// nextCallerAfterTheBuild migrates a store whose pool holds one connection (poolOf(1)) over
+// thingsKindBuild, 0001 already recorded, and takes the pool's connection the moment the build's
+// step gives it back, before the runner's next step, the version table's grant, can take it. The
+// build's step pauses after its statement (afterNonTransactionalStatement) until the test's own
+// caller waits in Pool.Acquire behind it, and the pool hands a released connection to the caller
+// that has waited longest. It fails unless that caller got the backend the build ran on, and got
+// it as the next acquire after the build's own: the pool counts one acquire, the caller's, between
+// the pause and the take. The test releases the connection, after which migrate goes on, and
+// receives migrate's result from migrated.
+func nextCallerAfterTheBuild(t *testing.T) (store *Store, next *pgxpool.Conn, migrated <-chan error) {
+	t.Helper()
+	ctx := context.Background()
+	store = openIsolatedStoreWithPool(t, poolOf(1))
+	if err := store.migrate(ctx, thingsBase); err != nil {
+		t.Fatalf("migrate to 0001: %v", err)
+	}
+	paused := make(chan uint32, 1)
+	resume := make(chan struct{})
+	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+		paused <- conn.PgConn().PID()
+		select {
+		case <-resume:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	// A runner left paused by a failure of the test returns once the test ends.
+	running, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	done := make(chan error, 1)
+	go func() { done <- store.migrate(running, thingsKindBuild) }()
+	buildPid := testwait.Receive(t, "the build's statement to return", paused)
+	acquiresBefore := store.Pool.Stat().AcquireCount()
+	type taken struct {
+		conn *pgxpool.Conn
+		err  error
+	}
+	asking := make(chan struct{})
+	took := make(chan taken, 1)
+	go func() {
+		close(asking)
+		conn, err := store.Pool.Acquire(running)
+		took <- taken{conn, err}
+	}()
+	<-asking
+	close(resume)
+	got := testwait.Receive(t, "the test's caller to take the pool's connection after the build", took)
+	if got.err != nil {
+		t.Fatalf("take the pool's connection after the build: %v", got.err)
+	}
+	t.Cleanup(got.conn.Release)
+	if pid := got.conn.Conn().PgConn().PID(); pid != buildPid {
+		t.Fatalf("the caller after the build got backend %d, not the build's %d: the build's step did not give its connection back to the pool", pid, buildPid)
+	}
+	if acquires := store.Pool.Stat().AcquireCount() - acquiresBefore; acquires != 1 {
+		t.Fatalf("the pool counted %d acquires from the build's pause to the test's take, want 1, the test's own: another step took the connection first, so the test reads it after that step's reset and proves nothing", acquires)
+	}
+	return store, got.conn, done
+}
+
+// sessionState is what readSession reads of a session: the settings the runner pins
+// (Locking.PinSession), the ones the pool's connections take from their connection options
+// (sessionSettings), and the number of statements prepared on the server.
+type sessionState struct {
+	lockTimeout, statementTimeout, searchPath, role      string
+	standardStrings, backslashQuote, clientEncoding, jit string
+	isolation                                            string
+	prepared                                             int
+}
+
+// readSession reads conn's session in the simple protocol, so the read prepares no statement of
+// its own.
+func readSession(t *testing.T, ctx context.Context, conn *pgx.Conn) sessionState {
+	t.Helper()
+	var s sessionState
+	if err := conn.QueryRow(ctx, `select current_setting('lock_timeout'), current_setting('statement_timeout'),
+		current_setting('search_path'), current_setting('role'), current_setting('standard_conforming_strings'),
+		current_setting('backslash_quote'), current_setting('client_encoding'), current_setting('jit'),
+		current_setting('default_transaction_isolation'), (select count(*) from pg_prepared_statements)`,
+		pgx.QueryExecModeSimpleProtocol).Scan(&s.lockTimeout, &s.statementTimeout, &s.searchPath, &s.role,
+		&s.standardStrings, &s.backslashQuote, &s.clientEncoding, &s.jit, &s.isolation, &s.prepared); err != nil {
+		t.Fatalf("read the session's settings: %v", err)
+	}
+	return s
+}
+
+// A non-transactional step that succeeded gives its connection back to the pool with the session a
+// new connection has (freeKeyThenRelease's pgmigrate.ResetSession). The step pinned its session
+// (Locking.PinSession), lock_timeout at the runner's Timeout among the settings, which the build
+// gives back on return, and the statements it sent in pgx's cache mode are prepared on the server.
+// A migration's own text cannot leave more there: the runner admits one CREATE or DROP INDEX
+// CONCURRENTLY in a marked file, and Postgres rolls back what an index expression's stored code
+// sets during the build (index_build). The test takes that connection as the pool's next caller
+// (nextCallerAfterTheBuild) and reads it against a connection of its own that the pool never gave
+// out. The control pins a connection of its own as the step does and reads it, which shows the
+// pin leaves a lock_timeout and prepared statements that a new connection lacks, so the row proves
+// the reset cleared them.
+//
+// Control: drop the pgmigrate.ResetSession call from freeKeyThenRelease, so the connection goes
+// back as the unlock leaves it, and this fails: the next caller reads lock_timeout 5s and the
+// step's prepared statements.
+func TestANonTransactionalStepGivesItsConnectionBackWithTheSessionANewConnectionHas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, next, migrated := nextCallerAfterTheBuild(t)
+	got := readSession(t, ctx, next.Conn())
+	next.Release()
+	want := readSession(t, ctx, connectForTest(t, ctx, store))
+	if got != want {
+		t.Errorf("the pool's next caller after the build reads %+v; want %+v, what a new connection reads: the build's step gave its connection back with its session as the step left it", got, want)
+	}
+	if err := testwait.Receive(t, "migrate to return", migrated); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	control := connectForTest(t, ctx, store)
+	if err := store.locking.PinSession(ctx, control); err != nil {
+		t.Fatalf("control: pin a connection of the test's own: %v", err)
+	}
+	if pinned := readSession(t, ctx, control); pinned.lockTimeout == want.lockTimeout || pinned.prepared == want.prepared {
+		t.Fatalf("control: a pinned connection reads lock_timeout %q and %d prepared statements, a new one %q and %d: the pin leaves nothing a new connection lacks, so the row proves nothing", pinned.lockTimeout, pinned.prepared, want.lockTimeout, want.prepared)
+	}
+}
+
+// A non-transactional step that succeeded frees the migration key before its connection goes back
+// to the pool (freeKeyThenRelease frees it, then resets, then releases), so the caller the pool
+// gives that connection to next holds no advisory lock, and another session can take the key
+// while that caller holds the connection. TestMigrateFreesTheMigrationKeyBeforeItReturns reads the
+// key only once migrate has returned, after the version table's grant, the runner's last step, has
+// taken and freed the key again, so it cannot tell when the build's step let go of it.
+//
+// Control: release the connection before the unlock, then free the key and reset on the
+// connection the pool has already given out, and this fails: the next caller's read of its own
+// session's advisory locks collides with the step's unlock on the same connection ("conn busy"),
+// or finds the key held.
+func TestANonTransactionalStepFreesTheKeyBeforeItsConnectionGoesBackToThePool(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, next, migrated := nextCallerAfterTheBuild(t)
+	var held int
+	if err := next.QueryRow(ctx, "select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()",
+		pgx.QueryExecModeSimpleProtocol).Scan(&held); err != nil {
+		t.Errorf("read the advisory locks of the session the pool gave out after the build: %v", err)
+	} else if held != 0 {
+		t.Errorf("the session the pool gave out after the build holds %d advisory locks; want none: the build's step gave its connection back before it freed the migration key", held)
+	}
+	other := connectForTest(t, ctx, store)
+	var took bool
+	if err := other.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, migrationLockKey).Scan(&took); err != nil {
+		t.Fatalf("try for the migration key on a session of the test's own: %v", err)
+	}
+	if took {
+		if _, err := other.Exec(ctx, "select pg_advisory_unlock($1)", pgx.QueryExecModeExec, migrationLockKey); err != nil {
+			t.Fatalf("free the migration key the test's own session took: %v", err)
+		}
+	} else {
+		t.Errorf("a session of the test's own could not take the migration key %d while the pool's next caller held the build's connection: the key was still held", migrationLockKey)
+	}
+	next.Release()
+	if err := testwait.Receive(t, "migrate to return", migrated); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+}
+
+// A non-transactional step whose reset fails after it freed its key closes its connection rather
+// than giving it back (freeKeyThenRelease), and keeps the result the step had: the build and its
+// version record stand, and migrate succeeds. DISCARD ALL drops the session's temporary tables, so
+// it waits for a temporary table whose lock another session holds, and the test cancels it there
+// (pg_cancel_backend). That fails DISCARD ALL and leaves the connection open and idle, with the
+// temporary table, a connection the pool would give out as it stands. Another session's temporary
+// table is out of the test role's reach (its schema grants nothing), so the build's session makes
+// its temporary table a child of things (afterNonTransactionalStatement), and the test's LOCK TABLE
+// things takes that child's lock too, as LOCK TABLE does for each inheritance child.
+//
+// Control: give the connection back to the pool where the reset fails, rather than closing it, and
+// this fails: the pool's one connection after migrate is the build's own backend.
+func TestANonTransactionalStepWhoseResetFailsClosesItsConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openIsolatedStoreWithPool(t, poolOf(1))
+	if err := store.migrate(ctx, thingsBase); err != nil {
+		t.Fatalf("migrate to 0001: %v", err)
+	}
+	blocker := connectForTest(t, ctx, store)
+	watcher := connectForTest(t, ctx, store)
+	type built struct {
+		pid  int32
+		lock pgx.Tx
+		err  error
+	}
+	builds := make(chan built, 1)
+	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+		var b built
+		defer func() { builds <- b }()
+		if b.err = conn.QueryRow(ctx, "select pg_backend_pid()", pgx.QueryExecModeSimpleProtocol).Scan(&b.pid); b.err != nil {
+			return b.err
+		}
+		if _, err := conn.Exec(ctx, "create temporary table reset_blocker () inherits (things)"); err != nil {
+			b.err = fmt.Errorf("give the build's session a temporary child of things: %w", err)
+			return b.err
+		}
+		b.lock, b.err = blocker.Begin(ctx)
+		if b.err == nil {
+			_, b.err = b.lock.Exec(ctx, "lock table things in access share mode")
+		}
+		return b.err
+	}
+	running, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	migrated := make(chan error, 1)
+	go func() { migrated <- store.migrate(running, thingsKindBuild) }()
+	build := testwait.Receive(t, "the build's statement to return", builds)
+	if build.err != nil {
+		t.Fatalf("hold the lock of the build's temporary table: %v", build.err)
+	}
+	testwait.Until(t, fmt.Sprintf("backend %d's DISCARD ALL to wait for the lock on its temporary table", build.pid), func() (bool, bool) {
+		var waiting bool
+		if err := watcher.QueryRow(ctx, `select count(*) > 0 from pg_stat_activity
+			where pid = $1 and wait_event_type = 'Lock' and query = 'discard all'`, build.pid).Scan(&waiting); err != nil {
+			t.Fatalf("read what backend %d waits for: %v", build.pid, err)
+		}
+		return waiting, waiting
+	})
+	var cancelled bool
+	if err := watcher.QueryRow(ctx, "select pg_cancel_backend($1)", build.pid).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel backend %d's DISCARD ALL = %t, %v; want true", build.pid, cancelled, err)
+	}
+	if err := build.lock.Rollback(ctx); err != nil {
+		t.Fatalf("end the lock on the build's temporary table: %v", err)
+	}
+	if err := testwait.Receive(t, "migrate to return", migrated); err != nil {
+		t.Fatalf("migrate = %v, want nil: a reset that fails after the step's key was freed leaves the step's result as it was", err)
+	}
+	if got := schemaVersion(t, store); got != 2 {
+		t.Errorf("schema version after migrate = %d, want 2: the build's version record did not stand", got)
+	}
+	if _, valid, found := indexValidity(t, store, "things_kind"); !found || !valid {
+		t.Errorf("things_kind found %t, valid %t; want a valid index", found, valid)
+	}
+	var pid int32
+	if err := store.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the pool's connection: %v", err)
+	}
+	if pid == build.pid {
+		t.Fatalf("the pool gave out backend %d, the build's, whose reset failed: the step gave the connection back instead of closing it", pid)
+	}
+	waitForGoneBackend(t, store, build.pid, "the build's connection, whose reset failed, stayed open")
 }
