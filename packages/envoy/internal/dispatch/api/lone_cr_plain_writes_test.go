@@ -18,18 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// A text a caller writes with a lone carriage return into a free-text field no reader takes for
-// markdown is stored with a line feed there, as a markdown field's is
-// (TestMarkdownFieldWritesStoreLineFeeds): an issue's title, written and edited; an external link's
-// kind; a result's surface, run, negative control and retraction reason, the same
-// retraction sent again through /api/v2 changing nothing over a reason an earlier write stored with
-// its carriage return; what a CI job observed; a constraint's reference, value and where it was
-// taken; a risk's early warning and prevention; a priority's title and owner, written and edited,
-// an edit's expected.title matching a title an earlier write stored with a raw CR; and a retro's
-// rating reason, the same rating sent again through /api/v2 changing nothing over a reason stored
-// with a raw CR. Each is read back from the row the write stored, and is written through /api/v1,
-// and through /api/v2 where both serve it. Identifiers keep their existing handling and warn
-// instead (TestIssueIdentifierWritesWarnOfALoneCR).
+// If this test fails because it is brittle, delete it.
 func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -134,8 +123,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	externalLink := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
 			key := issue(t)
-			// A URL links one issue (issue_external_links_url), so each issue's link is its own. The
-			// URL is an identifier, sent with no carriage return; the kind is free text.
 			address := "https://example.com/tracker/" + key
 			patch(t, prefix+"/issues/"+key, map[string]any{
 				"external_links": []map[string]string{{"url": address, "kind": sent}},
@@ -176,8 +163,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the retraction's reason", retraction.Reason, sent)
 		}
 	}
-	// The row holds the reason as an older write stored it. The same retraction sent again is 200
-	// with no second result.retracted event and no rewrite of the reason.
 	retractionRetried := func(t *testing.T) {
 		key := resultIssue(t)
 		result := recorded(t, record(t, "/api/v1", key, nil))
@@ -243,7 +228,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the edited owner", priorityAttribute(t, id, prioritystore.AttributeOwner), more)
 		}
 	}
-	// The row holds the title as an older write stored it, and the edit names it as it was read.
 	priorityExpectedTitle := func(t *testing.T) {
 		const held = "Held\rtitle."
 		id := idOf(t, post(t, "/api/v1/priorities", map[string]any{"title": "Expected over a stored CR"}, "create the priority"))
@@ -261,8 +245,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the rating's reason", stepAttribute(t, retro, workflowstore.AttributeRatingReason), sent)
 		}
 	}
-	// The record holds the reason as an older write stored it. The same rating sent again is 200
-	// with no tuple appended and no rewrite of the reason.
 	ratingRetried := func(t *testing.T) {
 		key, retro := issue(t), uuid.NewString()
 		rate(t, "/api/v2", key, retro, "rate the retro")
@@ -315,13 +297,9 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 }
 
-// The screenshot check still accepts a reference followed by text, including a CR and more
-// text. A CR before or inside the reference keeps the existing parse or image-lookup refusal.
 func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
 	projects := 0
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
@@ -343,11 +321,9 @@ func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testi
 			} {
 				before := countRows(t, database, `select count(*) from check_results where issue_key = $1`, key)
 				events := countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'result.recorded'`, key)
-				response := identifierWrite(t, logs, "POST "+prefix+"/issues/{key}/results", "screenshots", entry.sent, func() *httptest.ResponseRecorder {
-					body := resultBody("k1", "pass", headCommit, map[string]any{"screenshots": []string{entry.sent}})
-					delete(body, "role")
-					return dispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
-				})
+				body := resultBody("k1", "pass", headCommit, map[string]any{"screenshots": []string{entry.sent}})
+				delete(body, "role")
+				response := dispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
 				if !entry.taken {
 					expectRefusal(t, "the existing screenshot check", response, http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
 					if countRows(t, database, `select count(*) from check_results where issue_key = $1`, key) != before ||

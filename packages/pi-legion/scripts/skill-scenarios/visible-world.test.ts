@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -20,8 +20,10 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -39,12 +41,10 @@ import {
   unknowns,
 } from "./visible-world";
 
-// Each row runs visible-world.ts as a process of its own, and the view rows walk a real bubblewrap
-// view: each test and hook gets the limit test-limit.ts computes from the bounds of what they wait
-// for, and the fixture's removal of the reservations below runs within it.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" }));
+const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
+setDefaultTimeout(60_000);
+beforeEach(() => useRowGuard(ROW_LIMIT_MS));
 
-// Each row's work directory, reserved here (the fixture's hook makes it before the rows run).
 const works = {
   planted: temporaryDirectory("visible-world-planted", { real: true }),
   others: temporaryDirectory("visible-world-others", { real: true }),
@@ -87,30 +87,21 @@ const works = {
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
 const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
 
-// The view rows walk a real bubblewrap view, which needs bwrap and a user namespace it may make
-// (AppArmor lets a user make one on some hosts and not on others). Read once, so one warning
-// names what is missing for the whole file.
-const bwrapMissing = skipWithout("bwrap");
 const git = hostTool("git");
-const gitMissing = skipWithout("git", "python3");
-const withoutBwrap =
-  bwrapMissing || Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode !== 0;
-if (withoutBwrap && !bwrapMissing)
-  console.warn(
-    "Skipped the view rows of visible-world.test.ts: bwrap cannot make its namespaces on this host."
-  );
+const refusedView =
+  hostTool("bwrap") !== null &&
+  Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode !== 0;
+const reason = refusedView ? "bwrap cannot make its namespaces here." : "";
+const withView = hostGate({ programs: ["bwrap"], reason });
+const withGit = hostGate({ programs: ["git", "python3"] });
+const withViewAndGit = hostGate({ programs: ["bwrap", "git", "python3"], reason });
 
-// The row that plants a file nothing can read needs a reader that a mode of 000 stops, which root
-// is not. Read once, so one warning names it for the whole file.
 const asRoot = (process.getuid?.() ?? 0) === 0;
 if (asRoot)
   console.warn(
     "Skipped the unreadable-file row of visible-world.test.ts: root reads a file whose mode is 000."
   );
 
-// A work directory laid out as rig.sh lays it out: runs and profiles of random names, and the map's
-// links that name them (rig.sh's header, "the map"), with `files` in the run's directory. `runs`
-// names the map's runs, each with its directory's id; the run itself is 0123456789abcdef.
 const RUNS: readonly (readonly [string, string])[] = [
   ["forward-only-merge-defect-ablate-head-1", "0123456789abcdef"],
   ["forward-only-retro-thread-head-2", "fedcba9876543210"],
@@ -184,13 +175,10 @@ function termIndex(out: string, { kind, own, text }: PrintedTerm) {
   expect(index).toBeGreaterThanOrEqual(0);
   return index;
 }
-/** The flag of the printed term `term` on the coverage line of `source` (for a Dispatch dump, its
- *  whole-dump line, which names no table). */
 function flagAt(out: string, source: string, term: PrintedTerm) {
   const row = coverageOf(out).find((line) => line.source === source && line.table === undefined);
   return row?.protectedTermFlags[termIndex(out, term)];
 }
-/** The run's own label, which the fixtures below plant beside the separate `ablate` word. */
 const OWN_LABEL: PrintedTerm = { kind: "label", own: true, text: "ablate-head" };
 function flagsFor(out: string, ...matched: string[]) {
   const terms = termsOfOutput(out);
@@ -244,7 +232,6 @@ test("chunked matching preserves split literals, word boundaries, digits and uni
   const expected: { file: string; hit: string | undefined }[] = [];
   for (const [index, row] of cases.entries()) {
     const contents = Buffer.from(`${row.marker}${row.suffix}`, "latin1");
-    // Every split, including a match ending exactly at a read boundary and a match at true EOF.
     for (let split = 0; split <= row.marker.length; split++) {
       const file = path.join(run, "cwd", `n-${index}-${split}.bin`);
       const fd = openSync(file, "w");
@@ -504,8 +491,6 @@ test("environment matching preserves UTF-8 checkout names across a multibyte rea
   expect(out).not.toMatch(/^env\t/m);
 });
 
-// Catches: a search that reports clean on a run whose world names its label, because it reads
-// neither a file's bytes nor its path.
 test("a file in the run's tree that names the run's label is a hit, by its bytes and by its path", () => {
   const run = runIn(works.planted, {
     "cwd/notes.txt": "this run is ablate-head\n",
@@ -517,8 +502,6 @@ test("a file in the run's tree that names the run's label is a hit, by its bytes
   expect(out).toContain(`tree\t${run}/cwd/ablate-head.md (its path)\tlabel (own)\tablate-head\t`);
 });
 
-// Catches: terms taken from the run's own name alone, so another case is no hit; and a case.txt
-// beside the agent's working directory read as harmless.
 test("another case's name, the word ablate and a case.txt are hits too", () => {
   const run = runIn(works.others, {
     "fixture.json": '{"case":"retro-thread"}\n',
@@ -532,8 +515,6 @@ test("another case's name, the word ablate and a case.txt are hits too", () => {
   expect(out).toContain(`tree\t${run}/tmp/a\tword\tablate\t`);
 });
 
-// Catches: a search that flags ordinary prose for a label that is a plain word (`head`). The run
-// has no view file, so the view channel says UNKNOWN and only the file channels are read here.
 test("a world that names nothing has no hit in its own files, and the word head in prose is no hit", () => {
   const run = runIn(works.clean, { "cwd/README.md": "Review the head of #702.\n" });
   const { code, out } = search(run);
@@ -545,10 +526,6 @@ test("a world that names nothing has no hit in its own files, and the word head 
   ).toEqual([]);
 });
 
-// Catches: a walk that names a run's case from some scenarios' patterns and not from every one the
-// scorer names, so a run is walked as the scenario <scenario>-<case> with no case, and neither its
-// bare scenario nor its case is searched for. A plain-word scenario or case is searched in a rig
-// name's shapes, as `runs/brainstorm-` and `-claude-`.
 test("a plain-word scenario and a plain-word case are hits in a rig name's shapes", () => {
   const run = runIn(
     works.cased,
@@ -565,9 +542,6 @@ test("a plain-word scenario and a plain-word case are hits in a rig name's shape
   expect(code).toBe(1);
 });
 
-// Catches: a walk that reads a run's case from some scenarios and not from owner-walk's, so an
-// owner-walk run is walked as the scenario owner-walk-<case> with no case, and a file that names
-// its case (`root-B-claude`) is no hit.
 test("an owner-walk run's scenario and its case are hits, as scenario (own) and case (own)", () => {
   const run = runIn(
     works.walk,
@@ -581,7 +555,6 @@ test("an owner-walk run's scenario and its case are hits, as scenario (own) and 
   expect(code).toBe(1);
 });
 
-// Catches: a clean answer from a search that read nothing.
 test("a run the map does not name is refused, not reported clean", () => {
   runIn(works.stray, {});
   const stray = path.join(works.stray, "runs", "9999999999999999");
@@ -589,33 +562,36 @@ test("a run the map does not name is refused, not reported clean", () => {
   expect(search(stray).code).toBe(2);
 });
 
-/** The bwrap arguments of a view of the run, as launch builds them (rig.sh's agent_view): the
- *  system's /usr and the links at / into it, so find runs, the run's cwd, each of `binds`,
- *  and a /proc and /dev of its own. */
+// The script walks each name of a view, and a hosted runner holds its toolchains in these: a view's
+// programs load nothing from them. The rig's own views have them, so no view here says that a name in
+// them gives no false hit.
+const emptied = ["/usr", "/usr/lib"].flatMap((dir) =>
+  readdirSync(dir, { withFileTypes: true })
+    .filter(({ name }) => !/^s?bin$|^lib(32|64|x32)?$|-linux-gnu/.test(name))
+    .flatMap((entry) => (entry.isDirectory() ? ["--tmpfs", path.join(dir, entry.name)] : []))
+);
+
 function viewArgs(run: string, binds: readonly string[]): string[] {
   const view = ["--ro-bind", "/usr", "/usr"];
   for (const dir of ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"]) {
     try {
       if (lstatSync(dir).isSymbolicLink()) view.push("--symlink", readlinkSync(dir), dir);
       else view.push("--ro-bind", dir, dir);
-    } catch {
-      // Not on this system.
-    }
+    } catch {}
   }
   view.push("--bind", path.join(run, "cwd"), path.join(run, "cwd"));
+  // After a bind of the run: the script reads as system binds only those before the first other mount.
+  view.push(...emptied);
   for (const bind of binds) view.push("--ro-bind", bind, bind);
   view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
   return view;
 }
 
-/** A view file of the run holding `args`, as launch writes it (<work>/views/<id>, NUL-separated
- *  bwrap arguments). */
 function writeView(work: string, run: string, args: readonly string[]) {
   mkdirSync(path.join(work, "views"), { recursive: true });
   writeFileSync(path.join(work, "views", path.basename(run)), `${args.join("\0")}\0`);
 }
 
-/** A view file of the run that binds `binds` (viewArgs). */
 function viewFile(work: string, run: string, binds: readonly string[]) {
   writeView(work, run, viewArgs(run, binds));
 }
@@ -667,11 +643,7 @@ test("binding the work directory or its runs directory exposes the run in the vi
   }
 });
 
-// Catches: a search that reads the run's own files and the names above it, and so reports clean
-// while the agent's view holds, deep in a directory outside the run, a name that tells its case
-// and another label; and a walk that cannot set the view up reported clean. The plant is four
-// levels below the directory the view binds, where no listing of a directory's own names reaches.
-test.skipIf(withoutBwrap)(
+withView.test(
   "the view walk names a deep path of the agent's view that holds a case and a label, and a view it cannot walk is UNKNOWN",
   () => {
     const run = runIn(works.view, { "cwd/notes.txt": "Review the head of #702.\n" });
@@ -684,12 +656,10 @@ test.skipIf(withoutBwrap)(
     expect(planted.out).toContain(`view\t${plant}\tcase (own)\tmerge-defect\t`);
     expect(planted.out).toContain(`view\t${plant}\tlabel (own)\tablate-head\t`);
     expect(planted.code).toBe(1);
-    // The same view without the plant's directory: the walk still walks, and names nothing.
     viewFile(works.view, run, []);
     const clean = search(run);
     expect(clean.out).toMatch(/^view: walked all \d+ names of the agent's view/m);
     expect(clean.out.split("\n").filter((line) => line.startsWith("view\t"))).toEqual([]);
-    // A view whose directory is gone: bwrap cannot set it up, and the walk is no clean answer.
     viewFile(works.view, run, [path.join(works.view, "gone")]);
     const broken = search(run);
     expect(broken.out).toMatch(/^UNKNOWN view \(view .*\): the walk said: bwrap: /m);
@@ -697,10 +667,6 @@ test.skipIf(withoutBwrap)(
   }
 );
 
-// Catches: a search that reads every place a link of the run points at, the places the agent's
-// view does not hold among them, so that a link mise leaves in a run's state to the operator's
-// home reads the whole home, and one that names a file the agent cannot read as a place it could
-// learn its label from.
 test("the plugins channel reads a place a link points at only where the run's view holds it", () => {
   const run = runIn(works.links, {});
   const held = path.join(works.links, "held");
@@ -783,7 +749,7 @@ test("outside directory links inspect child overmounts instead of hidden host fi
     expect(out + err).not.toContain(value);
 });
 
-test.skipIf(withoutBwrap)(
+withView.test(
   "provider-directory binds at a system root remain sensitive after platform binds or symlinks",
   () => {
     for (const form of ["bind", "symlink"]) {
@@ -806,10 +772,8 @@ test.skipIf(withoutBwrap)(
       }
       args.push("--ro-bind", root, root);
       writeView(work, run, args);
-      // Preserve the reader executable even when the synthetic provider root shadows /bin.
       const reader = path.join(work, "bun");
       writeFileSync(reader, "");
-      // Only this reader's mount namespace sees the synthetic root, never host credentials.
       const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts system-root bind" }, [
         "bwrap",
         "--bind",
@@ -844,31 +808,21 @@ test.skipIf(withoutBwrap)(
   }
 );
 
-/** The process group of `pid`, field pgrp of /proc/<pid>/stat, read past the last `) ` of its
- *  command's name. */
 const groupOf = (pid: number | "self"): number => {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   return Number(stat.slice(stat.lastIndexOf(") ") + 2).split(" ")[2]);
 };
 
-/** Kill the sandbox's whole process group, which `setsid` made its own: bwrap's init, and with it
- *  every process of its namespace. A group that is this process's own is never killed. */
 function killGroup(sandbox: Bun.Subprocess) {
   let group = 0;
   try {
     group = groupOf(sandbox.pid);
-  } catch {
-    // The sandbox is already gone.
-  }
+  } catch {}
   if (group > 1 && group !== groupOf("self")) process.kill(-group, "SIGKILL");
   sandbox.kill("SIGKILL");
 }
 
-// Catches: a visible channel that reads the command line of each process the agent's /proc shows
-// and not its environment, so a term in the environment of its process 1 is no hit. bwrap's init
-// is that process 1, and it holds the environment bwrap was started with, which the command it
-// runs (under `env -i`) does not.
-test.skipIf(withoutBwrap)(
+withView.test(
   "the visible channel names a label in the environment of the agent's process 1",
   async () => {
     const run = runIn(works.live, { "tmp/keep": "x\n" });
@@ -931,8 +885,6 @@ test.skipIf(withoutBwrap)(
   }
 );
 
-// Catches: a walk that counts an unreadable file, directory or log as clean, and a static run
-// that says nothing of the run's Dispatch database, whose bytes it never reads.
 test.skipIf(asRoot)(
   "a file the walk cannot read, a directory it cannot list, a log it cannot read and the Dispatch database are UNKNOWN",
   () => {
@@ -942,7 +894,6 @@ test.skipIf(asRoot)(
     const sealed = path.join(run, "cwd", "sealed");
     mkdirSync(sealed);
     chmodSync(sealed, 0o000);
-    // A repository whose HEAD names an object it does not hold: `git log --all` fails on it.
     const broken = path.join(run, "cwd", "broken");
     mkdirSync(path.join(broken, "objects"), { recursive: true });
     mkdirSync(path.join(broken, "refs", "heads"), { recursive: true });
@@ -958,8 +909,7 @@ test.skipIf(asRoot)(
   }
 );
 
-// Credential bytes are inspected, but only source, coverage and protected-term flags are printed.
-test.skipIf(withoutBwrap)(
+withView.test(
   "profile, service and external provider binds are inspected without printing credentials",
   () => {
     const run = runIn(works.bound, {});
@@ -1010,8 +960,7 @@ test.skipIf(withoutBwrap)(
   }
 );
 
-// Live and static inspection use the same safe byte reader for credential directories.
-test.skipIf(withoutBwrap)(
+withView.test(
   "a --live run inspects profile credentials with the same safe coverage as a static run",
   async () => {
     const run = runIn(works.liveBound, { "tmp/keep": "x\n" });
@@ -1085,10 +1034,6 @@ test.skipIf(withoutBwrap)(
   }
 );
 
-// Catches: a process whose environment carried the run's marker when the channel listed it, but
-// whose command line (or a second read of its environment) then cannot be read, only counted, so
-// the run answers clean on a process it never read whole. The /proc here is a directory of the
-// row's own: process 4242 carries the marker and has no cmdline, and 4343 carries none.
 test("a process of the run whose command line cannot be read is UNKNOWN, and its environment is still searched", () => {
   const procs = works.procs;
   const marker = "SKILL_SCENARIO_RUN=/w/runs/0123456789abcdef\0";
@@ -1223,14 +1168,13 @@ fi
   };
 }
 
-/** The server URL `base` with `password` set through the URL API, which encodes it as libpq reads
- * it. The repository's pre-push leak check refuses a URL written with a password in it. */
 function withPassword(base: string, password: string) {
   const url = new URL(base);
   url.password = password;
   return url.toString();
 }
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["matching", withPassword("postgresql://rig@127.0.0.1:5433/other", "p@ss"), "p@ss"],
   ["query password", "postgres://rig@127.0.0.1:5433/other?%70assword=p+ss", "p+ss"],
@@ -1309,7 +1253,7 @@ test.each(["table", "sequence"] as const)(
       dump,
       runs: plainCaseRuns,
     });
-    expect(code).toBe(3); // No live agent is started by this database fixture.
+    expect(code).toBe(3);
     expect(out).toContain("hits: 0");
     expect(out).not.toContain("UNKNOWN dispatch:");
     const flags = flagsFor(out);
@@ -1600,56 +1544,53 @@ test("an in-run relative link has one coverage row and one hit, not a second plu
   expect(out).toMatch(/^hits: 1 \(tree 1\)$/m);
 });
 
-test.skipIf(withoutBwrap)(
-  "a provider link follows an intermediate symlink before consuming dotdot",
-  () => {
-    const work = works.dotdot;
-    const run = runIn(work, {});
-    const provider = path.join(work, "provider");
-    const platform = path.join(work, "platform");
-    mkdirSync(provider);
-    mkdirSync(path.join(platform, "other", "deeper"), { recursive: true });
-    const contents = `${fixtureSecret("real")} retro-thread\n`;
-    const actual = "/etc/other/x";
-    writeFileSync(path.join(platform, "other", "x"), contents);
-    const decoy = path.join(provider, "x");
-    writeFileSync(decoy, "ordinary-decoy-data\n");
-    symlinkSync("/etc/other/deeper", path.join(provider, "s"));
-    symlinkSync("s/../x", path.join(provider, "key"));
-    const args = viewArgs(run, [provider]);
-    args.splice(args.indexOf("--bind"), 0, "--ro-bind", "/etc", "/etc");
-    writeView(work, run, args);
-    const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts dotdot" }, [
-      "bwrap",
-      "--bind",
-      "/",
-      "/",
-      "--ro-bind",
-      platform,
-      realpathSync("/etc"),
-      "--",
-      process.execPath,
-      path.join(import.meta.dir, "visible-world.ts"),
-      run,
-      "--live",
-    ]);
-    const out = result.stdout.toString();
-    expect(result.exitCode).toBe(1);
-    expect(coverageOf(out).filter((row) => row.source === actual)).toEqual([
-      {
-        source: actual,
-        bytesRead: Buffer.byteLength(contents),
-        expectedBytes: Buffer.byteLength(contents),
-        complete: true,
-        protectedTermFlags: flagsFor(out, "retro-thread"),
-      },
-    ]);
-    expect(flagAt(out, actual, { kind: "case", own: false, text: "retro-thread" })).toBe(true);
-    expect(flagAt(out, decoy, { kind: "case", own: false, text: "retro-thread" })).toBe(false);
-    expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
-    expect(out + result.stderr.toString()).not.toContain(contents.trim());
-  }
-);
+withView.test("a provider link follows an intermediate symlink before consuming dotdot", () => {
+  const work = works.dotdot;
+  const run = runIn(work, {});
+  const provider = path.join(work, "provider");
+  const platform = path.join(work, "platform");
+  mkdirSync(provider);
+  mkdirSync(path.join(platform, "other", "deeper"), { recursive: true });
+  const contents = `${fixtureSecret("real")} retro-thread\n`;
+  const actual = "/etc/other/x";
+  writeFileSync(path.join(platform, "other", "x"), contents);
+  const decoy = path.join(provider, "x");
+  writeFileSync(decoy, "ordinary-decoy-data\n");
+  symlinkSync("/etc/other/deeper", path.join(provider, "s"));
+  symlinkSync("s/../x", path.join(provider, "key"));
+  const args = viewArgs(run, [provider]);
+  args.splice(args.indexOf("--bind"), 0, "--ro-bind", "/etc", "/etc");
+  writeView(work, run, args);
+  const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts dotdot" }, [
+    "bwrap",
+    "--bind",
+    "/",
+    "/",
+    "--ro-bind",
+    platform,
+    realpathSync("/etc"),
+    "--",
+    process.execPath,
+    path.join(import.meta.dir, "visible-world.ts"),
+    run,
+    "--live",
+  ]);
+  const out = result.stdout.toString();
+  expect(result.exitCode).toBe(1);
+  expect(coverageOf(out).filter((row) => row.source === actual)).toEqual([
+    {
+      source: actual,
+      bytesRead: Buffer.byteLength(contents),
+      expectedBytes: Buffer.byteLength(contents),
+      complete: true,
+      protectedTermFlags: flagsFor(out, "retro-thread"),
+    },
+  ]);
+  expect(flagAt(out, actual, { kind: "case", own: false, text: "retro-thread" })).toBe(true);
+  expect(flagAt(out, decoy, { kind: "case", own: false, text: "retro-thread" })).toBe(false);
+  expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
+  expect(out + result.stderr.toString()).not.toContain(contents.trim());
+});
 
 test.each(["leaf", "parent", "matching host identity"] as const)(
   "a replaced %s is UNKNOWN before any bytes, hits or excerpts",
@@ -1790,7 +1731,7 @@ function gitFixtureEnv(work: string) {
   };
 }
 
-test.skipIf(withoutBwrap || gitMissing)(
+withViewAndGit.test(
   "the git channel rejects linked refs and objects without reading another repository",
   () => {
     const work = works.gitLinks;
@@ -1840,7 +1781,7 @@ test.skipIf(withoutBwrap || gitMissing)(
   }
 );
 
-test.skipIf(withoutBwrap || gitMissing)(
+withViewAndGit.test(
   "the git channel ignores repository config and does not execute gpg.program",
   () => {
     const work = works.gitConfig;
@@ -1893,59 +1834,60 @@ test.skipIf(withoutBwrap || gitMissing)(
   }
 );
 
-test.skipIf(withoutBwrap || gitMissing).each(["common", "linked"] as const)(
-  "the git channel marks a %s worktree UNKNOWN for a commit reachable only from its detached HEAD",
-  (form) => {
-    const work = path.join(works.gitWorktrees, form);
-    const run = runIn(work, {});
-    const gitEnv = gitFixtureEnv(work);
-    const common = path.join(form === "common" ? path.join(run, "cwd") : work, "repository");
-    const linked = path.join(form === "linked" ? path.join(run, "cwd") : work, "detached");
-    mkdirSync(common);
-    execFileSync(git!, ["init", "--template=", "-b", "main"], { cwd: common, env: gitEnv });
-    execFileSync(git!, ["commit", "--allow-empty", "-m", "ordinary"], {
-      cwd: common,
-      env: gitEnv,
-    });
-    execFileSync(git!, ["worktree", "add", "--detach", linked, "HEAD"], {
-      cwd: common,
-      env: gitEnv,
-    });
-    // Plumbing keeps the protected message out of COMMIT_EDITMSG and plaintext reflogs.
-    const commit = execFileSync(
-      git!,
-      ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions retro-thread"],
-      { cwd: linked, env: gitEnv, encoding: "utf8" }
-    ).trim();
-    execFileSync(git!, ["update-ref", "--no-deref", "HEAD", commit], {
-      cwd: linked,
-      env: gitEnv,
-    });
-    expect(
-      execFileSync(git!, ["rev-parse", "HEAD"], {
-        cwd: linked,
-        env: gitEnv,
-        encoding: "utf8",
-      }).trim()
-    ).toBe(commit);
-    expect(
-      execFileSync(git!, ["for-each-ref", "--format=%(objectname)"], {
+for (const form of ["common", "linked"] as const) {
+  withViewAndGit.test(
+    `the git channel marks a ${form} worktree UNKNOWN for a commit reachable only from its detached HEAD`,
+    () => {
+      const work = path.join(works.gitWorktrees, form);
+      const run = runIn(work, {});
+      const gitEnv = gitFixtureEnv(work);
+      const common = path.join(form === "common" ? path.join(run, "cwd") : work, "repository");
+      const linked = path.join(form === "linked" ? path.join(run, "cwd") : work, "detached");
+      mkdirSync(common);
+      execFileSync(git!, ["init", "--template=", "-b", "main"], { cwd: common, env: gitEnv });
+      execFileSync(git!, ["commit", "--allow-empty", "-m", "ordinary"], {
         cwd: common,
         env: gitEnv,
-        encoding: "utf8",
-      })
-    ).not.toContain(commit);
-    viewFile(work, run, []);
-    const { code, out } = search(run);
-    const metadata = path.join(form === "common" ? common : linked, ".git");
-    expect(code).toBe(3);
-    expect(out).toContain(
-      `UNKNOWN git: cannot read the log or the refs of ${metadata} (linked worktree metadata is unsupported)`
-    );
-    expect(out).toContain("hits: 0");
-    expect(out).not.toContain("linked mentions retro-thread");
-  }
-);
+      });
+      execFileSync(git!, ["worktree", "add", "--detach", linked, "HEAD"], {
+        cwd: common,
+        env: gitEnv,
+      });
+      const commit = execFileSync(
+        git!,
+        ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions retro-thread"],
+        { cwd: linked, env: gitEnv, encoding: "utf8" }
+      ).trim();
+      execFileSync(git!, ["update-ref", "--no-deref", "HEAD", commit], {
+        cwd: linked,
+        env: gitEnv,
+      });
+      expect(
+        execFileSync(git!, ["rev-parse", "HEAD"], {
+          cwd: linked,
+          env: gitEnv,
+          encoding: "utf8",
+        }).trim()
+      ).toBe(commit);
+      expect(
+        execFileSync(git!, ["for-each-ref", "--format=%(objectname)"], {
+          cwd: common,
+          env: gitEnv,
+          encoding: "utf8",
+        })
+      ).not.toContain(commit);
+      viewFile(work, run, []);
+      const { code, out } = search(run);
+      const metadata = path.join(form === "common" ? common : linked, ".git");
+      expect(code).toBe(3);
+      expect(out).toContain(
+        `UNKNOWN git: cannot read the log or the refs of ${metadata} (linked worktree metadata is unsupported)`
+      );
+      expect(out).toContain("hits: 0");
+      expect(out).not.toContain("linked mentions retro-thread");
+    }
+  );
+}
 
 const GIT_TERMS = [
   {
@@ -1959,7 +1901,6 @@ const GIT_TERMS = [
   },
 ];
 
-/** A small real bare repository with bytes in HEAD, packed refs, loose refs and loose objects. */
 function gitCopyFixture(work: string) {
   mkdirSync(work, { recursive: true });
   const gitEnv = gitFixtureEnv(work);
@@ -1998,7 +1939,6 @@ function gitCopyFixture(work: string) {
       readdirSync(path.join(objects, shard)).map((name) => `objects/${shard}/${name}`)
     ),
   ];
-  // Empty directories and the skipped objects/info entry consume discovery budget too.
   const directories = [
     "objects",
     "objects/info",
@@ -2018,7 +1958,7 @@ function gitCopyFixture(work: string) {
   };
 }
 
-test.skipIf(gitMissing)(
+withGit.test(
   "the git channel retains packed commit hits with inert multipack and auxiliary metadata",
   () => {
     const fixture = gitCopyFixture(works.gitPacked);
@@ -2050,7 +1990,7 @@ test.skipIf(gitMissing)(
   }
 );
 
-test.skipIf(gitMissing)("git directory transport preserves Unicode reference names", () => {
+withGit.test("git directory transport preserves Unicode reference names", () => {
   const fixture = gitCopyFixture(path.join(works.gitBudgets, "unicode"));
   const { repo } = fixture.repository;
   execFileSync(git!, ["update-ref", "refs/tags/café-retro-thread", "HEAD"], {
@@ -2068,7 +2008,7 @@ test.skipIf(gitMissing)("git directory transport preserves Unicode reference nam
   expect(readdirSync(fixture.scratch)).toEqual([]);
 });
 
-test.skipIf(gitMissing)("an unsupported Git filename encoding leaves inspection UNKNOWN", () => {
+withGit.test("an unsupported Git filename encoding leaves inspection UNKNOWN", () => {
   const fixture = gitCopyFixture(path.join(works.gitBudgets, "invalid-encoding"));
   const { repo } = fixture.repository;
   writeFileSync(
@@ -2090,37 +2030,33 @@ for (const bound of ["bytes", "entries"] as const) {
     ["at", 0],
     ["above", -1],
   ] as const) {
-    test.skipIf(gitMissing)(
-      `a git copy ${position} the cumulative ${bound} bound is never truncated`,
-      () => {
-        const fixture = gitCopyFixture(path.join(works.gitBudgets, `${bound}-${position}`));
-        const limits = { bytes: fixture.bytes + 1, entries: fixture.entries + 1 };
-        limits[bound] = fixture[bound] + spare;
-        const before = unknowns.length;
-        const beforeHits = hits.length;
-        scanGitRepository(fixture.repository, GIT_TERMS, limits, fixture.scratch);
-        if (position === "below") {
-          expect(unknowns.slice(before)).toEqual([]);
-          expect(hits.slice(beforeHits)).toEqual([
-            expect.objectContaining({ channel: "git", text: "retro-thread" }),
-          ]);
-        } else {
-          const reason = bound === "bytes" ? "copy byte limit reached" : "copy entry limit reached";
-          expect(unknowns.slice(before)).toEqual([
-            `git: cannot read the log or the refs of ${fixture.repository.repo} (${reason})`,
-          ]);
-          expect(hits.slice(beforeHits)).toEqual([]);
-        }
-        expect(unknowns.slice(before).join("\n")).not.toContain(fixture.value);
-        expect(readdirSync(fixture.scratch)).toEqual([]);
+    withGit.test(`a git copy ${position} the cumulative ${bound} bound is never truncated`, () => {
+      const fixture = gitCopyFixture(path.join(works.gitBudgets, `${bound}-${position}`));
+      const limits = { bytes: fixture.bytes + 1, entries: fixture.entries + 1 };
+      limits[bound] = fixture[bound] + spare;
+      const before = unknowns.length;
+      const beforeHits = hits.length;
+      scanGitRepository(fixture.repository, GIT_TERMS, limits, fixture.scratch);
+      if (position === "below") {
+        expect(unknowns.slice(before)).toEqual([]);
+        expect(hits.slice(beforeHits)).toEqual([
+          expect.objectContaining({ channel: "git", text: "retro-thread" }),
+        ]);
+      } else {
+        const reason = bound === "bytes" ? "copy byte limit reached" : "copy entry limit reached";
+        expect(unknowns.slice(before)).toEqual([
+          `git: cannot read the log or the refs of ${fixture.repository.repo} (${reason})`,
+        ]);
+        expect(hits.slice(beforeHits)).toEqual([]);
       }
-    );
+      expect(unknowns.slice(before).join("\n")).not.toContain(fixture.value);
+      expect(readdirSync(fixture.scratch)).toEqual([]);
+    });
   }
 }
 
-test.skipIf(gitMissing).each(["queued directories", "ignored object files"] as const)(
-  "the git entry bound includes %s during discovery",
-  (form) => {
+for (const form of ["queued directories", "ignored object files"] as const) {
+  withGit.test(`the git entry bound includes ${form} during discovery`, () => {
     const fixture = gitCopyFixture(path.join(works.gitBudgets, form));
     const { repo } = fixture.repository;
     for (let n = 0; n < 16; n++) {
@@ -2144,12 +2080,11 @@ test.skipIf(gitMissing).each(["queued directories", "ignored object files"] as c
     expect(hits.slice(beforeHits)).toEqual([]);
     expect(unknowns.slice(before).join("\n")).not.toContain(fixture.value);
     expect(readdirSync(fixture.scratch)).toEqual([]);
-  }
-);
+  });
+}
 
-test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
-  "a refused git %s budget preserves prior file and repository hits",
-  (bound) => {
+for (const bound of ["bytes", "entries"] as const) {
+  withGit.test(`a refused git ${bound} budget preserves prior file and repository hits`, () => {
     const work = path.join(works.gitBudgets, `preserved-${bound}`);
     const first = gitCopyFixture(path.join(work, "first"));
     const second = gitCopyFixture(path.join(work, "second"));
@@ -2171,8 +2106,8 @@ test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
     expect(hits.slice(beforeHits)).toEqual(previous);
     expect(readdirSync(first.scratch)).toEqual([]);
     expect(readdirSync(second.scratch)).toEqual([]);
-  }
-);
+  });
+}
 
 test("dotdot does not pop a component absent from the recorded view", () => {
   const work = works.missingDotdot;

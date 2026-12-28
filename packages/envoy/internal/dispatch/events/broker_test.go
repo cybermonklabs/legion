@@ -50,15 +50,6 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 	}
 }
 
-// Quiet and Notify answer different questions, and the difference is the whole point of Quiet:
-// an agent's comment, document or ask wakes nobody (Notify false) but is the activity a session
-// following `notifications.dispatch.issue.<KEY>.>` subscribed for, so it is not quiet.
-//
-// An issue.updated whose changed names resolved_priority or priority_from alone is the event a
-// write to another issue appends on each issue whose resolved priority, or the issue it comes
-// from, it moved (dispatch://INFRA-5793/spec#b-j-events): quiet whoever wrote it, in the typed
-// payload the append holds and in the map the outbox decodes. A changed that also names another
-// field, or names none, is an ordinary edit.
 func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
@@ -93,9 +84,6 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			}},
 			quiet: true,
 		},
-		// The outbox asks Quiet of the event it scanned out of Postgres, whose payload JSON
-		// decoded into a map (outbox/publisher.go, scanPendingEvents): one event is quiet
-		// whichever shape its payload reached Quiet in.
 		{
 			name: "that targeted message as the outbox scanned it",
 			event: model.Event{Type: "message.created", Actor: person, Payload: map[string]any{
@@ -138,8 +126,6 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": true}}},
 			quiet: false,
 		},
-		// A check state a release that withheld check.state_changed stored before the settler
-		// started is quiet; a change of a check's state is not.
 		{
 			name:  "a check state of the backlog",
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
@@ -151,13 +137,13 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: true,
 		},
 		{
-			name:  "a change of a check's state",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1"}},
+			name:  "a change of a check's state to no result, with no quiet mark",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Check: new("k1"), State: new("no"), Reason: "no_result"}},
 			quiet: false,
 		},
 		{
 			name:  "that change as the outbox scanned it",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1"}},
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
 			quiet: false,
 		},
 	}
@@ -193,7 +179,6 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			if got := Quiet(tc.event); got != tc.quiet {
 				t.Fatalf("Quiet(%s by %s) = %t, want %t", tc.event.Type, tc.event.Actor.Kind, got, tc.quiet)
 			}
-			// Notify is unchanged by the split: it is quiet, a child event, or a person's.
 			wantNotify := !tc.quiet && tc.event.Actor.Kind == "user"
 			if got := broker.Notify(tc.event); got != wantNotify {
 				t.Fatalf("Notify(%s by %s) = %t, want %t", tc.event.Type, tc.event.Actor.Kind, got, wantNotify)
@@ -202,12 +187,6 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	}
 }
 
-// On a closed issue, a document's delete rewrites each ask the close withdrew to document_deleted,
-// and its restore rewrites each back to withdrawn, each with an ask.resolved by the person who
-// deleted or restored it, marked quiet (model.AskEventPayload.Quiet): the ask was closed and stays
-// closed. That event is quiet and wakes nobody, in the typed payload the append holds and in the
-// map the outbox decodes. The same resolution not marked quiet is a person's close of an open ask,
-// which wakes the route.
 func TestAQuietAskResolutionWakesNobody(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
@@ -343,9 +322,6 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}},
 			want:  "ownerless event requires session target",
 		},
-		// The priority path is told by its payload, so a priority.updated whose payload is any
-		// other shape is every other ownerless event, and a priority payload is held to its type
-		// and to naming its priority.
 		{
 			name:  "priority type without the priority payload",
 			event: model.Event{Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "ship-the-daemon"}},
@@ -407,10 +383,6 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 	}
 }
 
-// A priority belongs to no project, issue or document, so its write's event is ownerless: the row
-// names no owner, takes sequence 0, takes no owner lock, locks no owner row and advances no
-// last_seq, and is quiet, so a person's write of one wakes nobody. The three are queued on one
-// write phase's batch, as a write phase appends its events (QueueAppend).
 func TestAppendWritesAPriorityEventWithNoOwnerAndNoWake(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -534,10 +506,6 @@ func TestChildAndParentPatchesCompleteWithoutDeadlock(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed parent and child: %v", err)
 	}
-	// The deadline bounds only the two patches, started once the database is provisioned and
-	// seeded. It is a ceiling on a hang, not a measure of speed, so it is the test binary's
-	// (testwait.Context): an inverted lock order ends in Postgres's deadlock error, and a patch
-	// that waits on the other for good never ends.
 	ctx := testwait.Context(t)
 	broker := NewBroker()
 	childEvent := model.Event{
@@ -617,15 +585,11 @@ func appendEvent(t *testing.T, database *store.Store, broker *Broker, event mode
 	return event
 }
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEager.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.MainEager(m))
 }
 
-// statementLog records the text of every statement a pool's connections send, a pipeline's one by
-// one (pgx.QueryTracer and pgx.BatchTracer).
 type statementLog struct {
 	mu         sync.Mutex
 	statements []string
@@ -653,7 +617,6 @@ func (l *statementLog) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatc
 
 func (l *statementLog) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// count is how many statements sent from since on contain text.
 func (l *statementLog) count(since int, text string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -672,10 +635,6 @@ func (l *statementLog) mark() int {
 	return len(l.statements)
 }
 
-// The owner row's lock is what allocates the per-owner event sequence, so weakening it to
-// `for no key update` - which it is, so a foreign-key child insert never waits on it - has to
-// leave that allocation exactly as strict. Concurrent appends on one owner must still produce
-// a dense, gapless, duplicate-free run, and leave last_seq at its end.
 func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -768,8 +727,6 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 	}
 }
 
-// seedEventOwners creates one of every kind of event owner: project PP, issues PP-1 and PP-2,
-// and an unlinked artifact of PP, whose id it returns.
 func seedEventOwners(t *testing.T, database *store.Store) string {
 	t.Helper()
 	ctx := context.Background()
@@ -799,12 +756,8 @@ func issueUpdated(key string) model.Event {
 	}
 }
 
-// A write on one issue must never wait for an open write on another: Append locks only its
-// owner's row (Broker.Append). The second write here must commit while the first is still open,
-// and its own backend must never queue behind a lock the first holds.
+//nolint:paralleltest // the second write must commit within its 5 s deadline, and load could hold a correct write past it.
 func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
-	// Not parallel: the second write must commit within its 5 s deadline, and load could hold a
-	// correct write past it.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedEventOwners(t, database)
@@ -820,13 +773,9 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 		t.Fatalf("append on PP-1: %v", err)
 	}
 
-	// The deadline is a ceiling on a hang, not a measure of speed: a write that waits for the
-	// open one waits until that one ends, which is only after this test gives up on it.
 	const writeDeadline = 5 * time.Second
 	writeCtx, cancel := context.WithTimeout(ctx, writeDeadline)
 	defer cancel()
-	// The second write runs on one connection it holds for its whole transaction, so every lock
-	// Append takes is taken on that backend and the watch below sees each of them.
 	backends := make(chan uint32, 1)
 	written := make(chan error, 1)
 	var second model.Event
@@ -846,19 +795,6 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 		written <- tx.Commit(writeCtx)
 	}()
 
-	// What says the two writes wait for each other is PP-2's own backend queued behind a lock
-	// PP-1's open write holds, directly or behind an earlier waiter
-	// (storetest.WaitForQueuedBehind). A count of every backend of this database waiting on any
-	// lock answers a different question, and storetest.CountLockWaits' own callers pass a
-	// statement pattern for that reason: with the pattern "%" it also reports a waiter neither
-	// write made - an autovacuum worker, or any other backend of this cloned database - and
-	// fails on it, which is what took this test red on main at 4ca6415a8. That the counted
-	// waiter was not PP-2 waiting on PP-1 is certain rather than likely: the count was only
-	// read out after PP-2's write had committed, and PP-2 cannot commit while PP-1's write
-	// holds a lock it waits on. The watch samples every 2 ms, finer than the 10 ms ticker it
-	// replaces but not continuous, and runs until the write answers, so a write that queued and
-	// then got through before the deadline is caught; its own ceiling is above the write's, so
-	// the write's answer, not the watch, is what ends it.
 	pid := <-backends
 	answer, answered := storetest.WaitForQueuedBehind(t, open, pid, written)
 	if !answered {
@@ -880,11 +816,6 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 	}
 }
 
-// One owner's events must commit in id order, and its sequence with them: a reader of one
-// issue's (or document's, or project's) events compares them by id and by seq, and the outbox
-// publishes them to the owner's subject in id order. With no database-wide lock, that order
-// rests on the owner row alone: a second write on the owner must wait for the first to commit,
-// and only then draw its id.
 func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -904,7 +835,6 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 		}},
 	} {
 		t.Run(owner.name, func(t *testing.T) {
-			// A ceiling on a hang, not a measure of speed: the test binary's (testwait.Context).
 			ctx := testwait.Context(t)
 			open, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -946,10 +876,6 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 	}
 }
 
-// The safe horizon's proof (horizon.go) needs nextval to hand event ids out in time order across
-// every backend, which holds only while events_id_seq caches one value: with a larger cache each
-// backend draws from a block of its own, a later write can hold a lower id, and a reader capped at
-// the horizon could pass an id that is still open and never read it.
 func TestEventIDSequenceCachesOneValue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

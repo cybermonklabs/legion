@@ -13,9 +13,6 @@
         }
       ]
     },
-    "maintenance": {
-      "type": "string"
-    },
     "pause": {
       "enum": [
         "running",
@@ -32,8 +29,7 @@
     "boot_done",
     "pause",
     "rounds",
-    "last_round",
-    "maintenance"
+    "last_round"
   ],
   "type": "object"
 }

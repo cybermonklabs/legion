@@ -3,11 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -103,12 +100,7 @@ func forwardMergeTestServer(t *testing.T, githubURL string, worker *conflicts.Cl
 		conflictWorker: worker,
 	}
 	if withApp {
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			t.Fatalf("generate fixture key: %v", err)
-		}
-		pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-		opts.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
+		opts.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}
 	}
 	handler, _, _ := newTestServer(t, opts)
 	return handler
@@ -155,8 +147,8 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			mu.Lock()
 			gotReq = req
 			mu.Unlock()
-			if !resultCommitSHA.MatchString(req.Base) {
-				http.Error(w, "base is not a full commit SHA (40 lowercase hex digits)", http.StatusBadRequest)
+			if !commitid.Valid(req.Base) {
+				http.Error(w, "base is not a whole commit id", http.StatusBadRequest)
 				return
 			}
 			if len(req.Pairs) != 1 {
@@ -266,7 +258,6 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			if attempt == 1 {
 				return nil, context.DeadlineExceeded
 			}
-			// A faulty retry would receive a clean answer on attempt 2+.
 			pair := conflicts.ForwardMergePair{From: approvedFrom, To: newTo}
 			if len(req.Pairs) > 0 {
 				pair = req.Pairs[0]
@@ -429,24 +420,12 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 	})
 }
 
-// TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase reads real commits through the
-// route and a real conflict worker. base_merges_only is true for a two-parent merge of the base
-// whatever tree it records: a clean merge, a merge that resolves a conflict at s5, which p11 and
-// the base both edit, and a merge that adds a file neither parent has. It is false for an
-// ordinary commit. forward_merge_only is true for the clean merge alone. The route's fake GitHub
-// serves acme/widgets, so the worker in front of the real one asks it about the origin fixture's
-// repository.
 func TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
-	// s.txt as testdata/origin.sh writes it, with line 5 replaced: p11 sets it to "s5 priority",
-	// and p14 leaves s.txt alone.
 	s5 := func(line string) string { return "s1\ns2\ns3\ns4\n" + line + "\ns6\ns7\ns8\ns9\n" }
 	base := o.Commit(t, work, o.SHA("main"), "the base edits s5", map[string]string{"s.txt": s5("s5 base")})
-	// mergeBase merges base into from, from first, writing files over from's tree or, with clean,
-	// over the tree a clean merge of the two writes. It leaves work at the merge, so the next
-	// checkout meets no change of its own.
 	mergeBase := func(from string, clean bool, files map[string]string) string {
 		o.Git(t, work, "checkout", "--quiet", "--detach", from)
 		if clean {
@@ -507,7 +486,6 @@ func TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase(t *testing.T) 
 			if response.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 			}
-			// BaseMergesOnly is a pointer so an answer that leaves base_merges_only out fails.
 			var got struct {
 				Read             bool     `json:"read"`
 				ForwardMergeOnly bool     `json:"forward_merge_only"`
@@ -547,7 +525,6 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBo
 				baseSHA: base, mintedToken: token,
 			})
 			prefix := diagnostic + ": " + strings.Repeat(token+" ", tc.echoes)
-			// Earlier complete echoes shrink; the last echo is incomplete at the raw read bound.
 			lastStart := 512 + len(token) - tc.clippedBytes
 			body := prefix + strings.Repeat("x", lastStart-len(prefix)) + token
 			var workerCalls atomic.Int32

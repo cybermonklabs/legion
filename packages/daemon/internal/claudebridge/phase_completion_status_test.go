@@ -2,9 +2,8 @@ package claudebridge
 
 import "testing"
 
-// A late interrupt can arrive after the stop request timed out. The recorded successful result
-// still names aborted_streaming and must not certify a completed phase assignment.
 func TestInterruptedResultNeverReportsCompleted(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay interrupt-race-success.jsonl")
 	r.open()

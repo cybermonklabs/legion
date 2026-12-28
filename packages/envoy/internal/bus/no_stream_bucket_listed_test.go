@@ -12,12 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// bucketListedStreams is the jetstream context a bucket handle reads its stream through
-// (kv.streams), which answers only the first STREAM.INFO read of the bucket's stream after the
-// handle's first put with "stream not found", as a member that lags behind the meta leader's
-// assignment answers. The puts still reach the test's own server through countedLegacy, and one
-// server answers every other read, so no member really lags. It records each event and each
-// STREAM.NAMES answer in the order they happen.
 type bucketListedStreams struct {
 	jetstream.JetStream
 	counted *countedLegacy
@@ -28,9 +22,6 @@ type bucketListedStreams struct {
 	names   []listedStreamNames
 }
 
-// listedStreamNames is one STREAM.NAMES answer as the server gave it: the names it listed, in
-// order, and the lister's error. It hands that answer on as nats.go's lister does: every name on a
-// channel that then closes, and the error once the names are spent.
 type listedStreamNames struct {
 	names []string
 	err   error
@@ -70,8 +61,6 @@ func (s *bucketListedStreams) Stream(ctx context.Context, stream string) (jetstr
 }
 
 func (s *bucketListedStreams) StreamNames(ctx context.Context, opts ...jetstream.StreamListOpt) jetstream.StreamNameLister {
-	// The listing is the server's own: nats.go sends the subject-filtered STREAM.NAMES request, and
-	// this hands on every name the embedded server listed, and the lister's error, unchanged.
 	lister := s.JetStream.StreamNames(ctx, opts...)
 	var answer listedStreamNames
 	for name := range lister.Name() {
@@ -85,22 +74,11 @@ func (s *bucketListedStreams) StreamNames(ctx context.Context, opts ...jetstream
 	return answer
 }
 
-// A bucket write whose first send draws "no response from stream", and whose read of the bucket's
-// stream after it answers "stream not found", is sent again and stored once while the meta
-// leader's STREAM.NAMES read, filtered by the bucket's subjects, still lists the stream
-// (streamGone, streamAssigned). keyUnserved moves the bucket's stream off the key, so the server
-// answers the first put no-stream and stores nothing, and that put's hook moves the stream back;
-// bucketListedStreams answers the STREAM.INFO read after it with not found, which sends the bucket
-// path to its assignment read; and the server's own STREAM.NAMES listing, which names the bucket's
-// stream and not the account's other stream, must let the put be sent again and store it once, at
-// the revision after the stream's last.
 func TestABucketWriteRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T) {
 	t.Parallel()
 	kv, counted, js, config := countedBucket(t, "envoy_no_stream_listed_test")
 	ctx := rowWait(t)
 	stream := "KV_" + config.Bucket
-	// A stream of the same account outside $KV.<bucket>.>: a listing that is not filtered by the
-	// bucket's subjects names it too.
 	other := &nats.StreamConfig{Name: "envoy_no_stream_listed_other", Subjects: []string{"envoy.no_stream_listed.other"}, Storage: nats.MemoryStorage}
 	if _, err := js.AddStream(other, nats.Context(ctx)); err != nil {
 		t.Fatalf("create the account's other stream: %v", err)

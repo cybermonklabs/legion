@@ -10,10 +10,8 @@ import { AgentRegistryPoller } from "../features/refs/agent-registry";
 import { realClock, tick } from "./fake-clock";
 import { statesOf } from "./registry-states";
 
-/** The moment a registry page (`page`) opens: where it sets the fake clock. */
 export const NOW = Date.parse("2026-12-06T12:00:00Z");
 
-/** A live session the listener lists, last heard 3 minutes before `NOW`, with `overrides`. */
 export function session(sessionId: string, overrides: Partial<Agent> = {}): Agent {
   return {
     capabilities: ["steer"],
@@ -31,7 +29,6 @@ export function session(sessionId: string, overrides: Partial<Agent> = {}): Agen
   };
 }
 
-/** A states read the page sent: when, in milliseconds after `NOW`, and what it named. */
 export interface StatesRead {
   readonly at: number;
   readonly roles: readonly string[];
@@ -44,15 +41,6 @@ function Navigator(): ReactNode {
   return null;
 }
 
-/**
- * A page at `/issues/CORE-1` under the shell's poller (`AgentRegistryPoller`), in browser mode
- * on a fake clock set at `NOW`, with both registry reads spied and answered over the listener
- * `listed()` gives at each read: `reads` holds each states read and `fullReads` each read of the
- * full list, by when it was sent. `show` draws `children` in the page and lets the reads it
- * starts land, `navigate` moves the page's route, and `end` puts back everything the page set.
- * The preload imports TanStack before happy-dom, so TanStack defaults to server mode and
- * schedules no poll: the page needs browser mode and a fake clock to run the poller's interval.
- */
 export function page(listed: () => readonly Agent[]) {
   const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);

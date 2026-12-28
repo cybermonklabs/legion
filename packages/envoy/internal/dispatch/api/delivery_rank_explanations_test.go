@@ -75,7 +75,6 @@ func TestDeliveryRankOrderHidesPrivateDoneBoundaries(t *testing.T) {
 			n := rig.issue(t, brokerTestProject, "Readable prerequisite", nil)
 			path := "/api/" + version + "/delivery-rank"
 			request := deliveryRankOrderRequest{Issues: []string{n}}
-			// Save the whole answer before the private done issues exist, except its snapshot time.
 			body := func() map[string]any {
 				t.Helper()
 				response := rig.send(t, scopedToken, http.MethodPost, path, request)

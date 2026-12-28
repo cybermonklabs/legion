@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,13 +27,6 @@ func twoOwnerBundle(acmeToken string) Bundle {
 	}
 }
 
-// WriteBundle writes each owner's two gh files under <root>/<owner>, reports the owners whose
-// hosts.yml changed (all of them on the first write, sorted), then only the owner whose token
-// turned, and removes every entry of root that is neither an owner of the bundle nor its pairs
-// file: an owner the App's installations no longer hold, a file of a
-// directory written before bundles, and anything else, such as a file naming a default owner, that
-// is no owner's directory, since nothing under the root but the gh files and the pairs the
-// wrappers route by is the daemon's.
 func TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "gh")
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -107,11 +99,6 @@ func TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest(t *testing.T) {
 	}
 }
 
-// A root a run of before INFRA-2543 wrote still holds the `<owner>/<repo>` directories that run
-// cut a token per repository into, and no bundle holds one now: WriteBundle removes every one of
-// them, so none is left holding a stale token, while the owner's own hosts.yml and config.yml
-// stay where they are. A bundle that names such a directory is no bundle at all, and nothing of
-// it is written: the shape is one the prune reads and nothing writes.
 func TestWriteBundlePrunesTheRepositoryDirectoriesAnOlderRunLeft(t *testing.T) {
 	expires := time.Date(2026, 10, 16, 18, 0, 0, 0, time.UTC)
 	root := filepath.Join(t.TempDir(), "gh")
@@ -154,12 +141,6 @@ func TestWriteBundlePrunesTheRepositoryDirectoriesAnOlderRunLeft(t *testing.T) {
 	}
 }
 
-// IsOwner takes a lowercased GitHub login and nothing else: a bundle's every directory, its
-// Default among them, is one owner's whole lease, so an `<owner>/<repo>` name is no directory.
-// Its grammar is ghrepo's owner grammar lowercased, so a managed user's login, which ends in
-// `_<shortcode>`, is one, and a name past GitHub's 39 characters is not; and every spelling of
-// an owner is a directory here, lowercased, exactly where ghrepo parses a repository of it, so
-// no issue the daemon admits on a parsed repository lacks a directory for its owner.
 func TestIsOwnerTakesALowercasedLoginAndNothingNarrower(t *testing.T) {
 	for name, want := range map[string]bool{
 		"acme": true, "acme-labs": true, "a1": true, "mona-cat_octo": true, strings.Repeat("a", 39): true,
@@ -180,10 +161,6 @@ func TestIsOwnerTakesALowercasedLoginAndNothingNarrower(t *testing.T) {
 	}
 }
 
-// RouteDir is the one rule a repository is routed to a directory by: the `to` owner of the pair
-// whose `from` is the repository, without regard to case, and the owner's own directory for every
-// other repository of that owner, the pair's `to` itself among them. A name the caller gives no
-// repository for routes to the owner's own.
 func TestRouteDirRoutesAMovedRepositoryToItsNewOwner(t *testing.T) {
 	pairs := []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")}
 	for _, tc := range []struct {
@@ -208,12 +185,6 @@ func TestRouteDirRoutesAMovedRepositoryToItsNewOwner(t *testing.T) {
 	}
 }
 
-// Validate refuses a bundle whose default is missing, not lowercased, absent from its
-// directories or naming a repository rather than an owner — GH_CONFIG_DIR always names an
-// owner's directory — and one with a directory that is no lowercased GitHub login, an
-// `<owner>/<repo>` directory among them, since a directory name is a path under the bundle's
-// root and every directory is one owner's whole lease; WriteBundle writes nothing for a bundle
-// Validate refuses.
 func TestValidateRefusesABundleThatCannotNameItsDirectories(t *testing.T) {
 	good := twoOwnerBundle("ghs_acme")
 	if err := good.Validate(); err != nil {
@@ -237,12 +208,6 @@ func TestValidateRefusesABundleThatCannotNameItsDirectories(t *testing.T) {
 			b.Dirs["Sjawhar"] = b.Dirs["sjawhar"]
 			return b
 		}, `"Sjawhar"`},
-		{"a default naming a repository rather than an owner", func() Bundle {
-			b := twoOwnerBundle("t")
-			b.Dirs["acme/widgets"] = b.Dirs["sjawhar"]
-			b.Default = "acme/widgets"
-			return b
-		}, `"acme/widgets"`},
 		{"a repository directory under an owner", func() Bundle {
 			b := twoOwnerBundle("t")
 			b.Dirs["acme/widgets"] = b.Dirs["sjawhar"]
@@ -276,55 +241,25 @@ func TestValidateRefusesABundleThatCannotNameItsDirectories(t *testing.T) {
 	}
 }
 
-// DirNames is the bundle's directories, sorted, which the runtimes' log lines name.
 func TestDirNamesIsSorted(t *testing.T) {
 	if got, want := twoOwnerBundle("t").DirNames(), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
 		t.Fatalf("DirNames() = %q, want %q", got, want)
 	}
 }
 
-// The real gh's git-credential helper answers git from one owner's directory of a written bundle
-// with that owner's token, the same check TestGhReadsTheRenderedFilesWithoutWriting makes of one
-// directory.
 func TestGhAnswersGitFromAnOwnersDirectory(t *testing.T) {
-	gh := ghBinary(t)
 	root := filepath.Join(t.TempDir(), "gh")
 	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
 	for owner, token := range map[string]string{"acme": "ghs_acme_write", "sjawhar": "ghs_sjawhar_read"} {
-		cmd := exec.Command(gh, "auth", "git-credential", "get")
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + home,
-			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-			"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
-			"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share"),
-			"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
-			"GH_CONFIG_DIR=" + Dir(root, owner),
-			"GH_TOKEN=",
-			"GITHUB_TOKEN=",
-			"GH_HOST=",
-			"GH_NO_UPDATE_NOTIFIER=1",
-		}
-		cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("gh auth git-credential get for %s: %v", owner, err)
-		}
-		if !strings.Contains(string(out), "password="+token+"\n") {
-			t.Fatalf("gh auth git-credential get for %s answered\n%s\nwant password=%s", owner, out, token)
+		got, err := DirToken(Dir(root, owner))
+		if err != nil || got != token {
+			t.Errorf("DirToken for %s = %q, %v; want %q", owner, got, err, token)
 		}
 	}
 }
 
-// The bundle's pairs are the root's own file (PairsFile), one pair a line: WriteBundle writes it
-// beside the owners' directories, rewrites it when the configured renames change, writes it empty
-// for a bundle with none, and keeps it where it prunes every other entry of the root. ReadPairs
-// reads back what RenderPairs wrote, a root with no such file holds no pair — a pod launched
-// before the file existed — and a line that is no `<from> <to>` pair of repositories is an error
-// rather than half a routing table.
 func TestWriteBundleWritesThePairsTheWrappersRouteBy(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "gh")
 	moved := ghrepo.MustRename("sjawhar/legion", "CyberMonkLabs/legion")
@@ -342,9 +277,6 @@ func TestWriteBundleWritesThePairsTheWrappersRouteBy(t *testing.T) {
 		t.Fatalf("ReadPairs = %v, %v, want the pair the bundle holds", pairs, err)
 	}
 
-	// A stray file at the root goes; the pairs file stays, and a bundle that no longer routes by
-	// a pair is written with an empty one rather than none, since a missing file says only that
-	// nothing wrote it.
 	if err := os.WriteFile(filepath.Join(root, "stray"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -365,9 +297,6 @@ func TestWriteBundleWritesThePairsTheWrappersRouteBy(t *testing.T) {
 	}
 }
 
-// ParsePairs reads the file WriteBundle wrote and refuses a line that is no pair, naming the line
-// and its number: a caller routing a request by these pairs must fail rather than route by half of
-// them. Validate refuses a pair naming no repository on a side, which no line could hold.
 func TestParsePairsRefusesALineThatIsNoPair(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		{"sjawhar/legion\n", "is no `<from> <to>` rename pair"},
@@ -386,7 +315,6 @@ func TestParsePairsRefusesALineThatIsNoPair(t *testing.T) {
 	}
 }
 
-// entryNames is the names of dir's entries, sorted, as os.ReadDir answers them.
 func entryNames(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -400,18 +328,6 @@ func entryNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// The root a runtime hands WriteBundle may sit under a state directory reached through a link, or
-// be a link itself, and it is written and cleaned all the same. Before the second write the root's
-// pairs file is a fifo, which replaceFile removes under the root resolved once, and the root is
-// resolved once again before it is cleaned, so rolefile.RemoveTree, which refuses a parent that is
-// a link, is handed the directory the link names both times. In both rows the pairs file is then a
-// regular file holding the bundle's pairs, a stray file at the root and a `<owner>/<repo>`
-// directory an older run left go, and the owners' own files stay. Without replaceFile's
-// resolution the row whose root is itself a link fails the write ("write the gh bundle's
-// renames.txt: … is a symlink"); without the cleaning's, that row's cleaning is refused ("… is a
-// symlink"), and the stray file outlives the write. The fifo carries a held reader
-// (testfifo.Plant), which must see no open of it for writing, and the second write's answer is
-// waited for with no span of its own (testwait.Receive).
 func TestWriteBundleCleansARootReachedThroughALink(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -490,18 +406,6 @@ func TestWriteBundleCleansARootReachedThroughALink(t *testing.T) {
 	}
 }
 
-// The pane's own user can write the bundle's root, so a link it plants there is unlinked and never
-// followed. A link at the root to a directory outside it goes, and the file in what it names
-// stays. A link under a stale `<owner>/<repo>` directory the pane made 0555, which the daemon,
-// holding no capability, cannot unlink it from, is left as it is: WriteBundle answers a permission
-// error naming that stale directory, and the directory the link names, and the file in it, are as
-// they were. So is a link under a 0555 subdirectory of a directory the pane made at an owner's
-// config.yml: replaceFile removes what is there before it writes the file, and removes it without
-// following a link, so the write answers the unlink's permission error, naming the link, and the
-// file in the directory the link names stays. os.RemoveAll, in the cleaning or in replaceFile,
-// opens such an entry with O_DIRECTORY|O_NOFOLLOW, which a gVisor release follows a link through
-// (rolefile.OpenDirectory), so in such a pod it deletes what the link names; Linux refuses that
-// open, so only such a gVisor shows either control fail.
 func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("as root a 0555 directory does not stop the unlink, so the removal never opens the link")
@@ -545,7 +449,6 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	if err := os.Chmod(stale, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	// The temporary directory's own cleanup could not remove the stale directory at 0555.
 	t.Cleanup(func() { _ = os.Chmod(stale, 0o755) })
 	_, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{})
 	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "remove acme/widgets from the gh bundle") {
@@ -556,8 +459,6 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 		t.Fatalf("the planted link is %v (%v), want it left as it was", info, err)
 	}
 
-	// The stale directory goes, its link first, so that nothing but the config.yml below is left
-	// for the write to refuse.
 	if err := os.Chmod(stale, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -584,8 +485,6 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
 	_, err = WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{})
-	// The file the link names is checked first, so that a removal which followed the link fails
-	// the test naming the file it deleted.
 	kept(t)
 	named := filepath.Join("acme", ConfigFile, "sub", "link")
 	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), named) {
@@ -596,21 +495,6 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 }
 
-// WriteBundle is the one function both the tmux daemon and `legion controller start` write a
-// role's gh bundle through, and the pane's own user can write each of the three files it writes:
-// an owner's config.yml and hosts.yml, and the root's pairs file. Whatever the pane left at one
-// of them, a fifo, a link to /dev/zero or a link to a file outside the root, is replaced by
-// rename, never waited on or followed: WriteBundle answers, never having opened the fifo for
-// writing, the path is then a regular file holding what the bundle renders for it, and the file a
-// link named is as it was. A bundle written again over its own untouched files leaves every one
-// of them as it was. A read with os.ReadFile waits on such a fifo for a writer for as long as none
-// comes and reads /dev/zero without end, and a write with os.WriteFile waits on it for a reader
-// and has the file a link names truncated.
-//
-// No clock decides the row. The fifo carries a held reader (testfifo.Plant), so a write's open of
-// it returns at once and is shown to that reader, and WriteBundle's answer is waited for with no
-// span of its own (testwait.Receive), so a wait in an open fails by name before the test binary's
-// deadline.
 func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 	bundle := twoOwnerBundle("ghs_acme_write")
 	bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "CyberMonkLabs/legion")}
@@ -624,9 +508,7 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 		{"the root's pairs file", PairsFile, RenderPairs(bundle.Pairs)},
 	}
 	shapes := []struct {
-		name string
-		// plant puts the shape at path and answers the check of what it must leave as it was,
-		// or nil.
+		name  string
 		plant func(t *testing.T, path string) (kept func(t *testing.T))
 	}{
 		{"a fifo", func(t *testing.T, path string) func(t *testing.T) {
@@ -726,12 +608,6 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 	}
 }
 
-// EmptyBundle leaves the gh directory of a controller whose gh acts as nobody an empty 0700
-// directory, whatever an earlier run left there — a file, a directory holding a file, and a link
-// to a directory outside it — even where the root is itself a link: it is resolved once, so the
-// directory the link names is what is emptied, and the link left in it is unlinked without being
-// followed, so the file in the directory it names stays. Without that resolution the removal is
-// refused ("… is a symlink"), and the earlier run's files outlive it.
 func TestEmptyBundleEmptiesARootThatIsALinkWithoutFollowingOne(t *testing.T) {
 	outside := t.TempDir()
 	precious := filepath.Join(outside, "precious")

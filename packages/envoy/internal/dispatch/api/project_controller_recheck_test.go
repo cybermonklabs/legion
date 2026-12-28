@@ -51,7 +51,7 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 			twin := rig.issue(t, project, "twin of "+c.name, c.fields)
 			landed := rig.send(t, "controller", http.MethodPatch, path(twin.Key), c.body)
 			requireTaken(t, "the same write with the binding left alone", landed, http.StatusOK)
-			requireControllerP0Event(t, rig, decodeBody[model.Issue](t, landed), "issue.updated", brokerTestSession, controllerP0RoleName)
+			requireControllerP0Event(t, rig, decodeBody[model.Issue](t, landed), "issue.updated", brokerTestSession, controllerRoleName)
 
 			issue := rig.issue(t, project, "target of "+c.name, c.fields)
 			before := readP0Issue(t, rig.database, issue.Key)

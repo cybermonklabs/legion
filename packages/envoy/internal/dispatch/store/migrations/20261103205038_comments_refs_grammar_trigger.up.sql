@@ -13,9 +13,10 @@
 -- block, say - owes the document's whole scope instead (20261103205039's
 -- asks_refs_grammar_scope_update), which re-indexes this comment with the rest of that scope.
 -- The update is a trigger of its own with a WHEN of its own because `update of ... anchor` fires
--- on every anchor write, and the two anchor writes a settlement makes change no edge: docs/marks.go
--- rewrites anchor.quote and anchor.orphaned as a quote moves, and docs/anchor_blocks.go writes
--- anchor.block_id. Neither calls refs.replaceRefs, so without the WHEN each such row stays owed
+-- on every anchor write, and the anchor writes of a settlement and of the block-id backfill change
+-- no edge: docs/anchor_refresh.go (refreshAnchors) rewrites anchor.quote and anchor.orphaned as a
+-- quote moves, and docs/anchor_blocks.go (BackfillAnchorBlocks) writes anchor.block_id. Neither
+-- calls refs.replaceRefs, so without the WHEN each such row stays owed
 -- until a drain re-indexes a text that has not changed. Only the anchor's artifact_id is read, so
 -- only that part of it is compared. The insert is a trigger of its own because a WHEN clause of an
 -- insert trigger may not name OLD.
@@ -34,6 +35,7 @@
 --
 -- These migrations touch no stored row.
 -- replaces: 20261103205038_comments_refs_grammar_trigger.up.sql sha256:df68af8255689eca3e41e4b19824077de006604ac7b2496d7020a07fe20068b9
+-- replaces: 20261103205038_comments_refs_grammar_trigger.up.sql sha256:dd5ffa567610056a06f663c0b954980386fcbb800a85d4693fdce4719201c8c5
 create trigger comments_refs_grammar_owed_insert after insert on comments
   for each row execute function refs_grammar_owe('comment');
 create trigger comments_refs_grammar_owed_update

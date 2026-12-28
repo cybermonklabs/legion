@@ -4,19 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeWindows is the countingReader's window in a test: the watch asks for one window after
-// another, and the test closes each when the stream has delivered what the case means it to, so
-// a stream's whole run takes no real time. A window the test never closes never passes, which is
-// how a test that drives no stall (every other fetch test) leaves the watch waiting.
 type fakeWindows struct {
-	asked chan chan time.Time
-	// pending is the window the watch is waiting on, held by the test's own goroutine alone.
+	asked   chan chan time.Time
 	pending chan time.Time
 }
 
@@ -28,7 +26,6 @@ func (w *fakeWindows) window(time.Duration) <-chan time.Time {
 	return opened
 }
 
-// waiting is the window the watch waits on now, failing the test when it asked for none.
 func (w *fakeWindows) waiting(t *testing.T) chan time.Time {
 	t.Helper()
 	if w.pending == nil {
@@ -44,9 +41,6 @@ func (w *fakeWindows) waiting(t *testing.T) chan time.Time {
 	return opened
 }
 
-// pass closes one whole CacheStreamLowSpeedTime over what the stream delivered since the last,
-// and returns once the watch has judged it: it has either opened the next window or ended the
-// stream, so what the test reads next sees the judgement.
 func (w *fakeWindows) pass(t *testing.T, ctx context.Context) {
 	t.Helper()
 	w.waiting(t) <- time.Time{}
@@ -59,11 +53,6 @@ func (w *fakeWindows) pass(t *testing.T, ctx context.Context) {
 	}
 }
 
-// A stream that keeps delivering more than CacheStreamLowSpeedBytes in every
-// CacheStreamLowSpeedTime runs for as long as its repository needs: seven such windows are 35
-// minutes of a pod's time, past the FetchTimeout a clock once gave the stream and its
-// verification together, and the stream still reaches its last byte whole and unstopped. The
-// clock in its place threw away a download that was still arriving (INFRA-495).
 func TestTheCachesStreamRunsPastFetchTimeoutWhileItKeepsReceiving(t *testing.T) {
 	t.Parallel()
 	const windows = 7
@@ -95,11 +84,6 @@ func TestTheCachesStreamRunsPastFetchTimeoutWhileItKeepsReceiving(t *testing.T) 
 	}
 }
 
-// A stream that falls below the bound is ended, and names it: half of CacheStreamLowSpeedBytes in
-// a whole CacheStreamLowSpeedTime is under git's own http.lowSpeedLimit over http.lowSpeedTime
-// rule, 1 MiB in 5 minutes, so the watch cancels the context the cache's body is read under — the
-// one thing that wakes a Read blocked on a sender that has stopped — and the failure says the
-// bound rather than a bare cancelled context.
 func TestTheCachesStreamEndsWhenItFallsBelowTheLowSpeedBound(t *testing.T) {
 	t.Parallel()
 	if CacheStreamLowSpeedBytes != 1<<20 || CacheStreamLowSpeedTime != 5*time.Minute {
@@ -109,7 +93,7 @@ func TestTheCachesStreamEndsWhenItFallsBelowTheLowSpeedBound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	windowsOf := newFakeWindows()
-	stream := &countingReader{reader: &stoppedSender{ctx: ctx, left: sent}, window: windowsOf.window}
+	stream := &countingReader{reader: &stoppedSender{ctx: ctx, bound: testwait.Context(t), left: sent}, window: windowsOf.window}
 	stream.watchStall(ctx, cancel)
 
 	if _, err := io.ReadFull(stream, make([]byte, sent)); err != nil {
@@ -131,18 +115,20 @@ func TestTheCachesStreamEndsWhenItFallsBelowTheLowSpeedBound(t *testing.T) {
 	}
 }
 
-// stoppedSender is a cache that sends left bytes and then stops, as one whose pod is wedged or
-// whose connection is black-holed does: its Read blocks until the watch cancels the context the
-// body is read under, which is what an http body's own Read answers then.
 type stoppedSender struct {
-	ctx  context.Context
-	left int
+	ctx   context.Context
+	bound context.Context
+	left  int
 }
 
 func (s *stoppedSender) Read(p []byte) (int, error) {
 	if s.left == 0 {
-		<-s.ctx.Done()
-		return 0, s.ctx.Err()
+		select {
+		case <-s.ctx.Done():
+			return 0, s.ctx.Err()
+		case <-s.bound.Done():
+			return 0, fmt.Errorf("the watch never cancelled the context the body is read under: %w", s.bound.Err())
+		}
 	}
 	n := min(len(p), s.left)
 	s.left -= n

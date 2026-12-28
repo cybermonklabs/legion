@@ -1,11 +1,3 @@
-// A role lookup judges a claim's holder by the holder's registration time (session.StateOf), and
-// POST /v1/roles/set judges a claim held under the claimant's own session id by the claim's renewal
-// (roleOwnSessionVerdict, store.Registry.ClaimRenewedWithin). One request writes both: the claim
-// route refreshes the claimant's registration and then writes the claim, and a registration writes
-// the session's entry and then renews the claims its process holds. These cases put a stall
-// between the two writes, as a loaded listener does, and hold the claim route to the lookup: once
-// the lookup reads the holder lapsed, another process of the holder's session is granted the role.
-
 package main
 
 import (
@@ -21,15 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// claimStampRig is one listener's registration, role claim and role lookup routes over a registry
-// and a session registry on one clock the case moves (clock), as a listener runs both on the wall
-// clock. Every write to its session bucket passes a probe that, once the case has armed a stall
-// (stallAfterNextSessionWrite), moves that clock on by it as soon as the next update has landed:
-// the stall between a registration's write and the claim write the same request makes after it.
 type claimStampRig struct {
-	clock *listenerClock
-	// stall is the stall armed for the next session update, in nanoseconds, and 0 for none;
-	// stalls counts the stalls the probe made.
+	clock  *listenerClock
 	stall  atomic.Int64
 	stalls atomic.Int32
 	deps   *listenerDeps
@@ -38,9 +23,6 @@ type claimStampRig struct {
 	lookup http.Handler
 }
 
-// newClaimStampRig opens the rig with liveWindow as the session registry's live window, the window
-// the lookup lapses a holder by and the claim route weighs a renewal against (roleClaimLiveWindow).
-// Each registry's cache is waited for as ready, the gate the listener's own start runs.
 func newClaimStampRig(t *testing.T, liveWindow time.Duration) *claimStampRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -82,11 +64,8 @@ func newClaimStampRig(t *testing.T, liveWindow time.Duration) *claimStampRig {
 	return rig
 }
 
-// stallAfterNextSessionWrite arms a stall of d after the next update of the session bucket lands.
 func (r *claimStampRig) stallAfterNextSessionWrite(d time.Duration) { r.stall.Store(int64(d)) }
 
-// claimed is a soft claim of role under sessionID by the process instance, which the case needs
-// granted.
 func (r *claimStampRig) claimed(t *testing.T, sessionID, role, instance string) {
 	t.Helper()
 	if recorder := claimThrough(t, r.set, sessionID, role, instance); recorder.Code != http.StatusOK {
@@ -94,7 +73,6 @@ func (r *claimStampRig) claimed(t *testing.T, sessionID, role, instance string) 
 	}
 }
 
-// lookupStatus is the status GET /v1/roles/<role> answers.
 func (r *claimStampRig) lookupStatus(t *testing.T, role string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -103,15 +81,6 @@ func (r *claimStampRig) lookupStatus(t *testing.T, role string) int {
 	return recorder.Code
 }
 
-// A process that held a role under a session id goes away without deregistering, as an Oh My Pi
-// plugin reload leaves it, and another process of the same session claims the role as soon as the
-// lookup reads the holder lapsed. Its claim is granted: the claim's renewal is the registration
-// time the lookup lapsed, whichever write came later in the request that made them. Each case
-// stalls one request between its registration's write and its claim's stamp - the claim route's
-// own refresh and claim, and a heartbeat's entry write and renewal - for 1.5 s, the gap a loaded
-// listener opened in the smoke, and checks that the stall fell there and that the claim's renewal
-// is that request's registration time: in the heartbeat's case, 3 s after the claim, so a heartbeat
-// that renewed nothing leaves the claim's own earlier time and fails the case.
 func TestAHolderTheLookupReadsLapsedIsNoLongerRenewedForASameSessionClaim(t *testing.T) {
 	t.Parallel()
 	const (

@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 )
 
-// No window the indexers build (itemblocks.Windows) passes what this embedder reads whole,
-// which is the property the body cap used to hold: over one document's blocks - two headings,
-// short paragraphs that pack together and one block far longer than a window's budget - and
-// over a worst case built to break it: a context as long as a whole item, a heading as long as
-// a block may be, and blocks of every length around the budget, in runes of two, three and four
-// bytes. The window builder is a leaf package with no embedder in it, and this is the test that
-// holds the two together.
 func TestEveryWindowFitsTheEmbedder(t *testing.T) {
 	fixture := []itemblocks.WindowBlock{
 		{ID: "b1", Type: "heading", Text: "What a window is"},

@@ -10,6 +10,17 @@
   },
   "admission": {
     "cap": 4,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "acme/widgets",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": null,
@@ -100,7 +111,7 @@
           "number": 1251,
           "head": "head-b",
           "state": "open",
-          "mergeState": "behind",
+          "mergeState": "draft",
           "task": "b",
           "linked": false
         }
@@ -146,8 +157,7 @@
             "state": "open"
           },
           "counts": {
-            "pass": 3,
-            "rounds": 2
+            "pass": 3
           }
         },
         {
@@ -168,21 +178,20 @@
             "number": 1251,
             "head": "head-b",
             "state": "open",
-            "mergeState": "behind",
+            "mergeState": "draft",
             "reviewDecision": "approved"
           },
           "mergeWait": {
             "waitsOn": "head-b",
-            "mergeState": "behind",
+            "mergeState": "draft",
             "stateReadAt": "2126-11-22T09:00:00Z",
             "headUpdatedAt": "2126-11-22T08:59:00Z",
             "checkRuns": 2,
             "toldHead": "head-b",
-            "toldState": "behind"
+            "toldState": "draft"
           },
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         },
         {
@@ -203,8 +212,7 @@
             "position": 1
           },
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         },
         {
@@ -221,8 +229,7 @@
           "phaseEntry": 1,
           "phaseEntryRole": "implementer",
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         },
         {
@@ -238,8 +245,7 @@
           "claim": "legion-legion-legion-208-implementer-2",
           "holdReason": "escalated",
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         }
       ]
@@ -287,8 +293,7 @@
           "state": "waiting",
           "needs": [],
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         }
       ]
@@ -296,7 +301,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 0,
   "capabilities": [
@@ -452,7 +456,7 @@
     "launch_failure_limit": 3,
     "prompt_failure_limit": 3,
     "prompt_retire_limit": 2,
-    "worker_wakes_per_minute": 8,
+    "worker_wakes_per_minute": 0,
     "worker_wake_burst": 1,
     "envoy_url": "http://127.0.0.1:9020",
     "nats_urls": [],
@@ -466,14 +470,15 @@
     "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,
+    "goal_check_interval_minutes": 60,
     "worker_silence_minutes": 30,
     "worker_background_hours": 4,
     "pod_update_max_open_rounds": null,
     "pod_update_rounds_per_minute": null,
-    "review_round_cap": 3,
     "controller": "operator",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {}
     },

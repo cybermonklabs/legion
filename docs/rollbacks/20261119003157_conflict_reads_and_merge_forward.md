@@ -10,7 +10,7 @@ A `merge_forward` row is one message to one role about a conflict the daemon act
 **The rows of the two new kinds, and the two columns, must be cleared before the earlier image is pinned.**
 An earlier release puts neither kind in an outbox lane (`laneKinds` in `record/outbox.go`), so it never runs a row of either kind, and such a row would wait through the rollback and run at the roll forward, when the head it names has long moved.
 The earlier release never names the two columns either, so it neither reads nor clears them, and a first read or an ask it left standing would name a head its own moves have overtaken by the roll forward.
-The way back in the header of `20261119003157_conflict_reads_and_merge_forward.up.sql` deletes the rows and clears the columns: run it with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+The way back in the header of `20261119003157_conflict_reads_and_merge_forward.up.sql` deletes the rows and clears the columns: run it with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 Each deleted `conflict_confirm` row costs one second read: the earlier release reads mergeability its own way and acts on a conflict at its first read.
 Each deleted `merge_forward` row is a message that nobody delivers.

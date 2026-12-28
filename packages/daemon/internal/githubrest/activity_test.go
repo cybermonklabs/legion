@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// BranchActivity reads the branch's own ref, refs/heads/<branch>, one page of a hundred, and keeps
-// what each entry says as GitHub answers it: the kind, the commits before and after, the time and
-// the actor's login, an App's <slug>[bot]. It reads no second page, whatever the Link header names,
-// and an answer other than 2xx is its Answer.
 func TestBranchActivityReadsOnePageOfTheBranchsRef(t *testing.T) {
 	var reads int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

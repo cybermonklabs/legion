@@ -326,8 +326,6 @@ test("Shift+Tab outdents a selection across a continuation paragraph", async ({ 
   await expect(editor).toBeFocused();
 });
 
-// A selection can run from an item into an item of another depth: a parent and its children, or
-// a nested item and the next top-level item. Each selected item moves one level, where it can.
 for (const [label, key, spec, quote, expected] of [
   [
     "Tab from a top-level item into a child of the next",
@@ -388,9 +386,6 @@ for (const [label, key, spec, quote, expected] of [
   });
 }
 
-// ControlOrMeta+A selects the whole editor, which ProseMirror holds as an AllSelection rather than
-// a text selection. In an editor that holds one list, every item is selected, and each one moves
-// one level where it can.
 for (const surface of ["document", "priority description"] as const) {
   test(`select all and Shift+Tab outdent each nested item: ${surface}`, async ({ page }) => {
     const markdown = "- Alpha\n  - Bravo\n- Charlie\n";
@@ -423,8 +418,6 @@ for (const surface of ["document", "priority description"] as const) {
   });
 }
 
-// A new item made with Enter is empty, so a selection that starts or ends in it holds none of its
-// text. It is still a selected item, and Tab moves it with the other selected item.
 for (const [edge, expected] of [
   [
     "start",
@@ -530,7 +523,6 @@ test("plain blocks move focus and list boundaries keep focus", async ({ page }) 
       await expect.soft(editor, key).not.toBeFocused();
     }
 
-    // Both selected items are the first and only items in their lists.
     await selectEditorQuote(page, "Fourth itemPlain paragraphOrdered item");
     await page.keyboard.press(key);
     expect.soft(await listItems(editor), key).toEqual([
@@ -562,14 +554,10 @@ test("Tab indents an eligible item in a text selection across lists", async ({ p
   await expect(editor).toBeFocused();
 });
 
-/** The issue's asks read, which gives each decision block the ask it hosts as its card. */
 const ASKS_READ = /\/api\/v1\/issues\/[^/]+\/asks(\?|$)/;
 
-/** How long a reading waits for any one of its reads. Each read is of an instant, so one still
- *  running after this has stalled, and the reading records that and goes on. */
 const READ_MS = 2000;
 
-/** `read`'s own outcome, or a rejection once `READ_MS` has passed. */
 function within<T>(read: Promise<T>): Promise<T> {
   const late = Promise.withResolvers<never>();
   const timer = setTimeout(
@@ -579,19 +567,15 @@ function within<T>(read: Promise<T>): Promise<T> {
   return Promise.race([read, late.promise]).finally(() => clearTimeout(timer));
 }
 
-/** One asks read as the page sent it and received its answer, or the read's failure. Times are
- *  milliseconds from the row's start; Playwright gives -1 for a time it did not measure. */
 interface AsksRead {
   url: string;
   sentAt: number;
-  /** When the page reported the response or the failure. */
   seenAt?: number;
   status?: number;
   bytes?: number;
   requestStartedAt?: number;
   responseEndedAt?: number;
   failure?: string;
-  /** What the read still waited for when the row's observations were written. */
   pending?: "response" | "body";
 }
 
@@ -599,11 +583,8 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Fills `read` in as `request` gets its response and body, or fails; a failure is recorded once,
- *  whether it comes before the response or during the body. */
 async function followAsksRead(request: Request, read: AsksRead, since: number) {
   try {
-    // `response()` answers null for a request that failed before any response came.
     const response = await request.response();
     read.seenAt = Date.now() - since;
     if (response === null) {
@@ -613,7 +594,6 @@ async function followAsksRead(request: Request, read: AsksRead, since: number) {
     read.status = response.status();
     read.pending = "body";
     read.bytes = (await response.body()).length;
-    // A request's `responseEnd` is measured only once its body has arrived.
     const { responseEnd, startTime } = request.timing();
     read.requestStartedAt = startTime < 0 ? -1 : startTime - since;
     read.responseEndedAt = startTime < 0 || responseEnd < 0 ? -1 : startTime + responseEnd - since;
@@ -624,9 +604,6 @@ async function followAsksRead(request: Request, read: AsksRead, since: number) {
   }
 }
 
-/** Records every asks read `page` sends from now on: started before the page opens, it sees each
- *  read the row causes. The answer is each read as it stands once all have finished or `READ_MS`
- *  has passed, so a body that never ends cannot hold the row's last writes. */
 function watchAsksReads(page: Page, since: number): () => Promise<AsksRead[]> {
   const reads: AsksRead[] = [];
   const followed: Promise<void>[] = [];
@@ -642,16 +619,6 @@ function watchAsksReads(page: Page, since: number): () => Promise<AsksRead[]> {
   };
 }
 
-/**
- * One instant around a decision-option row's key: how many document editors the page holds and
- * how many decisions they hold, whether each decision hosts its ask card or draws its own record
- * of its options, their content slots' and footers' DOM, the browser selection and the focused
- * element. The card is optional and the row presses its key whatever this finds, so each read is
- * of the instant and none waits for an element. A page already closed is recorded as such. Each
- * read settles on its own: one that fails or passes `READ_MS` is named under `unavailable` with
- * its error, and the others keep their values, so an observation never fails the row or hides
- * why it failed.
- */
 async function decisionInstant(page: Page, since: number) {
   const at = Date.now() - since;
   if (page.isClosed()) return { at, pageClosed: true };
@@ -717,25 +684,18 @@ async function decisionInstant(page: Page, since: number) {
   };
 }
 
-/** What a decision-option row has observed so far, for the hook below that writes it. */
 interface DecisionRow {
   page: Page;
   since: number;
   asksReads: () => Promise<AsksRead[]>;
-  /** `null` is a point the row did not reach, or, for `onFailure`, a row that did not fail. */
   instants: Record<
     "beforeKey" | "afterKey" | "onFailure",
     Awaited<ReturnType<typeof decisionInstant>> | null
   >;
 }
 
-/** The decision-option rows still running, by their test's id. */
 const decisionRows = new Map<string, DecisionRow>();
 
-// Writes a decision-option row's observations however it ended. When a row times out, Playwright
-// runs this hook, with a timeout of its own, while the page is still open and the row may still
-// wait on an action, so the row's own `finally` comes late or not at all; a reading taken here
-// sees the open page. The record is gone once this has written, so a late `finally` writes nothing.
 // biome-ignore lint/correctness/noEmptyPattern: the hook needs `testInfo` and no fixture.
 test.afterEach(async ({}, testInfo) => {
   const row = decisionRows.get(testInfo.testId);
@@ -750,7 +710,6 @@ test.afterEach(async ({}, testInfo) => {
       asksReads: reads,
       noAsksResponse: reads.every((read) => read.status === undefined),
     };
-    // Written to the row's output and attached by path, so a passing run keeps them too.
     const path = testInfo.outputPath("decision-observations.json");
     await writeFile(path, `${JSON.stringify(observations, null, 2)}\n`);
     await testInfo.attach("decision-observations", { contentType: "application/json", path });
@@ -764,7 +723,6 @@ for (const [key, option] of [
   ["Shift+Tab", "First option"],
 ] as const) {
   // SLOW(>=2s): the row seeds a spec on the real stack and opens it, waiting for its editor to
-  // connect, before it presses the key.
   test(`decision options stay options: ${key}`, async ({ page }, testInfo) => {
     const since = Date.now();
     const instants: DecisionRow["instants"] = { afterKey: null, beforeKey: null, onFailure: null };
@@ -791,7 +749,6 @@ for (const [key, option] of [
       await expect(editor).not.toBeFocused();
       finished = true;
     } finally {
-      // A failure that throws skips `finished`; a soft assertion's failure is in `testInfo.errors`.
       if (!finished || testInfo.errors.length > 0) {
         instants.onFailure = await decisionInstant(page, since);
       }
@@ -806,7 +763,6 @@ test("Tab reads the new caret before indenting", async ({ page }) => {
     const third = root.querySelectorAll(":scope > ul > li > p")[2]?.firstChild;
     const selection = window.getSelection();
     if (!third || !selection) throw new Error("Missing third item or browser selection");
-    // Keep the caret move and Tab in one browser task, before the native selectionchange.
     selection.collapse(third, third.textContent?.length ?? 0);
     root.dispatchEvent(
       new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Tab" })

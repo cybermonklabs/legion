@@ -3,10 +3,13 @@ title: Answering a question
 ---
 ## Answering a question
 
-Where the server generates text is one setting, `DISPATCH_ANSWERER` (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), and `GET /api/v1/going/capability` answers `{"model_configured": <bool>}` and nothing else, so any caller Dispatch admits learns whether a deployment can answer without learning its endpoint, its deployment name or its credential.
+The model the server answers with is the command bar's model group, the `DISPATCH_COMMAND_BAR_MODEL_*` settings (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)): an Anthropic Messages service, asked for no reasoning, whose calls carry cache marks.
+`GET /api/v1/going/capability` answers `{"model_configured": <bool>, "answer": {"configured": <bool>, "model": <id>}}`, naming the group's model so an operator compares deployments, and `GET /api/v2/settings/text-model` answers `{"model_configured": <bool>}` alone; neither names an endpoint or a credential.
 
-`POST /api/v1/going/requests` takes a question and the project to ask it of, records the run and answers `201` with it;
-the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
+`POST /api/v2/going-requests` takes a question and the project to ask it of, records the run and answers `201` with it.
+The answer arrives on `GET /api/v2/going-requests/{id}/stream` as server-sent events.
+Each frame carries `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `end`, `error`), and `data:` that frame's own JSON.
+The server and the web app share the vocabulary in `packages/contracts/src/going.ts`.
 The two are separate requests because the server wraps this keyed `POST` in its [idempotency layer](/legion/dispatch/server/keyed-writes/) and that layer holds a whole answer rather than streaming it, and because a deployment of more than one pod spreads two requests across pods:
 the run's frames are rows of `going_events`, so any pod serves any reader, and a reader that drops resumes with `Last-Event-ID` after the last sequence it saw.
 A repeat of the `POST` under one `Idempotency-Key` answers the first run's id, and its stream replays the same stored frames.
@@ -15,22 +18,39 @@ A run belongs to the credential that asked it, which the stream compares its rea
 no reader of such a run could ever be served it.
 
 What the model is given is what the caller may already read:
-the hits of the server's own search of that project, and each hit's own stored text, at most 2,000 runes a hit and 30,000 in one run, after which a hit is still named to the model with no body and stays something the answer may cite.
-The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at each of its searches (`goingSearch`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
-The model may search twice more through one tool, the server supplying the project, the limit and the offset so it cannot widen the search, and a fourth search is refused back to the model.
+the first 15 hits of the server's own search of that project, each named to the model by a short reference number that the server maps back to the hit's link, and each hit's passage, the text search matched, at most 1,000 runes a hit and 12,000 in one run, with an issue hit's fields (its status, assignee, the open children that the asking reader may read, claim holder and pull requests, the newest 10 and how many more) apart; a hit past that budget is still named to the model with no passage and stays something the answer may cite.
+An issue the question names by key, which the project holds and the asker may read, joins those hits first.
+The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at its search and at the join of a named issue (`goingSearch`, `goingNamed`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
+The model is offered no tool: the run makes that one search, and one model call, a second only where the server's check refuses the first reply (`GOING_SEARCH_MAX` 1, `GOING_MODEL_CALL_MAX` 2).
 The citation rule is the server's and not the model's:
-a text frame carries plain text alone, every ASCII punctuation byte of it escaped, which closes markdown's own constructs, and every word a renderer would link on its own
+a text frame carries plain text and time links alone, every ASCII punctuation byte of its words escaped, which closes markdown's own constructs, and every word a renderer would link on its own
 — a `www.` host, a scheme's `://`, a `mailto:` or `xmpp:`, an address
 — dropped from the answer whole, since a renderer decodes an escape before it looks for such a link;
-so an answer's links are its `item` frames and nothing else
-— a link to something the model was given raises `item` once for that thing, every other link and every image is counted in `changed`, and either way no byte of the target reaches the reader, who is written the link's own visible text unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
+so an answer's links are its `item` frames and its time links, and nothing else
+— of the spans the server reads as links, an inline link to something the model was given raises `item` once for that thing, every image and every other link but a time link is counted in `changed`, and no byte of a non-time target reaches the reader in a text frame, which keeps the visible text of a link that is not an autolink in `<…>` unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
+The server reads no span as a link whose words hold a backtick, escaped or not, or a line feed that no backslash escapes, nor one still undecided when 1024 bytes from its opening are held: such a span, its target included, goes out as the answer's own text, escaped and judged word by word, and counts no change as a link.
+A time link, `[words](dispatch-time:<time>)` with an RFC 3339 time written with a capital `T` and either `Z` or a numeric offset, names no place to go, so the server passes it on in a text frame with its markup, its words escaped and judged as every word is, and counts no change for the link itself, but in three cases.
+When a word it drops carries the link's opening or closing markup, the link loses its markup and is counted in `changed`.
+A time link inside another link's words is reduced to its words and counted in `changed`, and the other link is judged as it would be on its own.
+When the 120-word cut falls inside a time link's words, the link's words before the cut go out as plain text with none of its markup, and no change is counted: the cut ended the link, as it ends any link it splits.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 
-A run has 30 seconds, and that window belongs to the record:
-`going_requests.ends_at` is written by the `POST`, never held as a timer in the process running the answer.
-A pod that dies mid-run therefore stores no terminal frame, and the next reader on any pod ends the stream itself with `error` `ANSWER_DID_NOT_ARRIVE`, as the maintenance sweep does for a run nobody reads [Background loops](/legion/dispatch/server/background-loops/).
+A run has at most 20 minutes from its `POST`.
+Each server runs at most 32 short answers at once.
+A new question supersedes the same person's earlier answer across servers.
+The next model call waits until the earlier call releases its database lease.
+`PUT /api/v2/going-requests/{id}/cancellation` stops the caller's answer, even if another server runs it.
+Repeating it returns the first cancellation time and does not replace the ending.
+On shutdown the server stops its outstanding cards with `SERVER_RESTARTED`.
+If a pod dies without writing its ending, another reader or the [maintenance sweep](/legion/dispatch/server/background-loops/) ends the stream after the recorded `ends_at` with `ANSWER_DID_NOT_ARRIVE`.
+Before the model's first call, Dispatch records each item it gives the model in `going_request_sources`.
+An open child that an issue's count includes and that is in another project is recorded there too.
+Before sending frames, the stream requires the run to still exist and checks the caller's current project and conversation access to each of those items, cited or not.
+The reference graph applies the same source-access decision when reading the interaction's stored frames.
+If the caller can no longer read one, both views withdraw the answer, including its prose and links.
 A run is readable for one hour, by its `going_requests` row's `created_at` (`contracts.GoingRequestTTL`), as in the release before;
-then the maintenance sweep states its `interaction` node `gone` and removes its `going_requests` and `going_events` rows, and the node, its `words`, its `frame` values and every tuple into it, a `changed_by_run` among them, stay in the store, read by nobody: its address and its stream answer it as a run nobody holds, and no edge names it (`sweepGoingRequests`).
+then the maintenance sweep states its `interaction` node `gone` and removes its `going_requests` and `going_events` rows, and the node, its `words`, its `frame` values and every tuple into it, a `changed_by_run` among them, stay in the store, read by nobody:
+its address and its stream answer it as a run nobody holds, and no edge names it (`sweepGoingRequests`).
 The sweep takes a run's interaction node row first and then its `going_requests` row, the order every frame takes them in, and deletes no row of `graph_nodes` or `graph_tuples`;
 a run with no node yet gets its node from its row first and is stated `gone` with it, and the sweep states `gone` too the node of a run whose rows a process of the release before deleted an hour old during a roll or after a rollback, as `envoy-dispatch backfill-graph-store` does.
 A frame of a run the sweep removed finds no run and stores nothing.
@@ -66,5 +86,8 @@ A write on a context with no run appends none, so the block-index reconciliation
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
-A read of the run's own address answers the same as the node's `frames`: the one withdrawal frame the stream writes, `error` with `ANSWER_WITHDRAWN`, at the sequence of the run's ending, or at the sequence its ending would take where the run has stored none, and none of the frames the run stored; the read writes nothing, and the two read one test of the delete (`graphstore.RunWithdrawnSQL`, `interactionFrames` in `internal/dispatch/refs/interaction_nodes.go`).
+A read of the run's own address answers the same as the node's `frames`: the one withdrawal frame the stream writes, `error` with `ANSWER_WITHDRAWN`, at the sequence of the run's ending, or at the sequence its ending would take where the run has stored none, and none of the frames the run stored.
+The read writes nothing.
+Both views use the same deleted-post test (`graphstore.RunWithdrawnSQL`) and current-source access decision (`refs.ShortCardSourcesReadable`).
+The graph reads that decision and the selected frames in one statement snapshot.
 

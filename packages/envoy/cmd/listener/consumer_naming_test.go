@@ -11,24 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A fixed-mode start reads the selection bucket's marker before it runs today's names. A listener
-// whose grant holds no read of the bucket, as the listener beside Dispatch and one whose hub never
-// gave it the window's grants hold none, starts in the fixed mode even over a converted bucket it
-// cannot see. The control is that read itself: it answers an error, so a build that ended its start
-// on any failed read would stop the Dispatch listener. The same converted bucket read with a grant
-// that allows the read refuses the start.
 func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionStops(t *testing.T) {
 	// Not parallel: it sets an environment variable of the whole process (t.Setenv of
-	// NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	logger := logging.NewWithWriter("test", io.Discard)
@@ -48,7 +42,6 @@ func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionS
 		t.Fatal(err)
 	}
 	t.Cleanup(refused.Close)
-	// Control: the refused read is an error, so a start that ended on every failed read would stop.
 	if err := refused.ReadMarker(ctx); err == nil || !consumerGrantRefused(err) {
 		t.Fatalf("the refused read = %v, want the grant's refusal", err)
 	}
@@ -57,13 +50,11 @@ func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionS
 	}
 }
 
-// sessionGated is the session consumers as the connection guardFixedNaming gates.
 func sessionGated(consumers *bus.SessionConsumers) gatedConnection {
 	return gatedConnection{name: "session consumers", connection: consumers}
 }
 
-// A fixed-mode start over a server with no selection bucket starts at once; one whose server does
-// not answer waits, reading the marker again, and never starts unread.
+// If this test fails because it is brittle, delete it.
 func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -73,7 +64,6 @@ func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
 	}
 	t.Cleanup(consumers.Close)
 	logger := logging.NewWithWriter("test", io.Discard)
-	// Control: with the server answering and no bucket on it, the start goes on.
 	if err := awaitFixedNaming(context.Background(), sessionGated(consumers), logger, 100*time.Millisecond); err != nil {
 		t.Fatalf("a fixed-mode start with no bucket = %v, want the start to go on", err)
 	}
@@ -88,20 +78,13 @@ func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
 	}
 }
 
-// A host listener reads no selection marker: it connects as the NATS user its host's sessions
-// share (natsgrant.Host), which holds no read of the bucket, so a read would only have the server
-// log a permissions violation at every start and connect, and it runs fixed names for good.
-// Proved over a converted bucket and a user the server lets read it: the host role's guard lets
-// the start go on where a read would have refused it, and so returns before it shuts the marker
-// gate (GateOnMarker), which only a listener of no role gets. The control is the same guard for a
-// listener of no role, which reads the marker and refuses.
 func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)

@@ -2,18 +2,15 @@ package githubapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A fresh answer a reader gets is what the entry held while the cache's lock was held, so a
-// refresh of the same entry that writes it at the same moment races nothing. The clock goes back
-// after the refresh starts, so a reader finds the entry fresh while the refresh is in flight, and
-// the refresh is let go as that reader starts. Run under -race, a reader that copied the entry
-// after the unlock races the refresh's write whenever the reader takes the lock first, which
-// fifty rounds make all but certain.
 func TestAFreshReadIsTheEntryAsTheLockHeldIt(t *testing.T) {
 	for round := range 50 {
 		start := time.Now()
@@ -38,11 +35,7 @@ func TestAFreshReadIsTheEntryAsTheLockHeldIt(t *testing.T) {
 			})
 			refreshed <- err
 		}()
-		select {
-		case <-started:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("round %d: the refresh did not start", round)
-		}
+		testwait.Receive(t, fmt.Sprintf("the refresh of round %d to start", round), started)
 
 		at.Store(start.Add(proxyFreshWindow / 2).UnixNano())
 		close(release)
@@ -52,13 +45,8 @@ func TestAFreshReadIsTheEntryAsTheLockHeldIt(t *testing.T) {
 		if err != nil || string(got.body) != "one" && string(got.body) != "two" {
 			t.Fatalf("round %d, fresh read during the refresh: %q, %v; want one or two", round, got.body, err)
 		}
-		select {
-		case err := <-refreshed:
-			if err != nil {
-				t.Fatalf("round %d, refreshing read: %v", round, err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("round %d: the refresh did not end", round)
+		if err := testwait.Receive(t, fmt.Sprintf("the refresh of round %d to end", round), refreshed); err != nil {
+			t.Fatalf("round %d, refreshing read: %v", round, err)
 		}
 	}
 }

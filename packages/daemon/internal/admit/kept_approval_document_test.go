@@ -9,21 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A re-admission keeps the approval its gate held, and the gate's clear comes after it, so the
-// kept approval is the only record left of which document the person approved. The start asks the
-// one predicate about that approval of that document (workflow.KeptDecisionsTask, record.KeptApproval
-// .Artifact, dispatch://INFRA-3136/spec R2): an approval of the same version of another document
-// is not the person's word on this one. So the start that names the kept approval must carry the
-// document of the gate it was kept from. A keep that drops the document leaves the start asking of
-// whichever document the gate holds next, and no test of the start's text would see it.
 func TestAReadmissionKeepsTheDocumentOfTheApprovalItKeeps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil)
+		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
 	parkedRoot(t, pool)

@@ -17,7 +17,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("bedrock: Embedder.Place = %q", boot.Embedder.Place)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_EMBEDDER": "cohere"}, `DISPATCH_EMBEDDER="cohere" (expected bedrock or azure)`)
-		// The place newEmbedder builds: Azure's client, named by the endpoint's host.
 		if embedder := azureEmbedderFor(t, nil); !strings.HasPrefix(embedder.Identity(), "azure:") {
 			t.Errorf("DISPATCH_EMBEDDER=azure built %s, want an Azure identity", embedder.Identity())
 		}
@@ -62,9 +61,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": "", "DISPATCH_AZURE_EMBED_KEY_FILE": file})); boot.Embedder.AzureKey != "file-key" {
 			t.Errorf("file alone: AzureKey = %q, want the file's", boot.Embedder.AzureKey)
 		}
-		// An unreadable or blank file refuses, naming both variables and why, never the path,
-		// rather than falling back to the bare key. A made-up seed pasted where the path goes
-		// is named nowhere in the refusal.
 		missing := filepath.Join(t.TempDir(), "missing")
 		refusedWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": missing}),
 			"DISPATCH_AZURE_EMBED_KEY_FILE names a file that cannot be read (it does not exist), and DISPATCH_AZURE_EMBED_KEY is not read in its place")
@@ -87,16 +83,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "}))); boot.Embedder.AzureTenantID != "tenant" {
 			t.Errorf("AzureTenantID = %q", boot.Embedder.AzureTenantID)
 		}
-		// The sign-in is shared: a Bedrock embedder beside an Azure answerer resolves, and the
-		// three rows are read by the answerer.
-		boot := resolveWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "}))
-		if boot.Embedder.Place != embed.PlaceBedrock || boot.Embedder.AzureTenantID != "" || boot.Answerer.TenantID != "tenant" {
-			t.Errorf("bedrock embedder beside an azure answerer: Embedder.Place = %q, Embedder.AzureTenantID = %q, Answerer.TenantID = %q",
-				boot.Embedder.Place, boot.Embedder.AzureTenantID, boot.Answerer.TenantID)
+		boot := resolveWith(t, azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "}))
+		if boot.Embedder.Place != embed.PlaceBedrock || boot.Embedder.AzureTenantID != "" || boot.Writing.RewriteDefineModel.TenantID != "tenant" {
+			t.Errorf("bedrock embedder beside an azure group: Embedder.Place = %q, Embedder.AzureTenantID = %q, the group's TenantID = %q",
+				boot.Embedder.Place, boot.Embedder.AzureTenantID, boot.Writing.RewriteDefineModel.TenantID)
 		}
 		refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_TENANT_ID": ""})), "DISPATCH_AZURE_TENANT_ID missing")
-		refusedWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_TENANT_ID": ""}), "DISPATCH_AZURE_TENANT_ID missing")
-		refusedWith(t, map[string]string{"DISPATCH_AZURE_TENANT_ID": "tenant"}, "DISPATCH_AZURE_TENANT_ID set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group")
+		refusedWith(t, azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_AZURE_TENANT_ID": ""}), "DISPATCH_AZURE_TENANT_ID missing")
+		refusedWith(t, map[string]string{"DISPATCH_AZURE_TENANT_ID": "tenant"}, "DISPATCH_AZURE_TENANT_ID set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group")
 		if embedder := azureEmbedderFor(t, azureKeyless); embedder.Identity() != "azure:embed.example/embed-v-4-0" {
 			t.Errorf("keyless: Identity() = %q", embedder.Identity())
 		}
@@ -105,22 +99,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": " client "}))); boot.Embedder.AzureClientID != "client" {
 			t.Errorf("AzureClientID = %q", boot.Embedder.AzureClientID)
 		}
-		if boot := resolveWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": " client "})); boot.Answerer.ClientID != "client" {
-			t.Errorf("the answerer's ClientID = %q", boot.Answerer.ClientID)
+		if boot := resolveWith(t, azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_AZURE_CLIENT_ID": " client "})); boot.Writing.RewriteDefineModel.ClientID != "client" {
+			t.Errorf("the group's ClientID = %q", boot.Writing.RewriteDefineModel.ClientID)
 		}
 		refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": ""})), "DISPATCH_AZURE_CLIENT_ID missing")
-		refusedWith(t, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client"}, "DISPATCH_AZURE_CLIENT_ID set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure")
+		refusedWith(t, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client"}, "DISPATCH_AZURE_CLIENT_ID set, but DISPATCH_EMBEDDER is not azure")
 	},
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": func(t *testing.T) {
-		// A path, read at each exchange, not at boot: a file that is not there yet boots.
 		missing := filepath.Join(t.TempDir(), "token")
 		if boot := resolveWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": " " + missing + " "}))); boot.Embedder.AzureTokenFile != missing {
 			t.Errorf("AzureTokenFile = %q, want %q", boot.Embedder.AzureTokenFile, missing)
 		}
-		if boot := resolveWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": " " + missing + " "})); boot.Answerer.FederatedToken != missing {
-			t.Errorf("the answerer's FederatedToken = %q, want %q", boot.Answerer.FederatedToken, missing)
+		if boot := resolveWith(t, azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": " " + missing + " "})); boot.Writing.RewriteDefineModel.FederatedToken != missing {
+			t.Errorf("the group's FederatedToken = %q, want %q", boot.Writing.RewriteDefineModel.FederatedToken, missing)
 		}
 		refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing")
-		refusedWith(t, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": missing}, "DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure")
+		refusedWith(t, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": missing}, "DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but DISPATCH_EMBEDDER is not azure")
 	},
 })

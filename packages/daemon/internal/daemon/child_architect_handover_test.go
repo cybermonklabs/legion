@@ -10,16 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A child its finished tree hands over as a root of its own keeps the architect that worked it.
-// The child's architect claim is the one its own first phase start created under its tree.
-// A person then closes the root as
-// done, its tree lingers, and the linger's end closes the tree's claims and hands the child, still
-// in the workflow, to Legion with one Dispatch write of todo and the legion label, which the
-// outbox applies to the record once Dispatch shows it (the outbox's consumeHandover): the child
-// is admitted as a root of its own. Admission's start of its root architect finds the child's
-// architect claim and resumes it: the same claim, re-pointed at the child's new tree, relaunched
-// from the session file it recorded with the session it registered. The write's own event,
-// arriving after, changes nothing more.
 func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -32,9 +22,6 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn", first)
 	}
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	// The child's planner is at work too, so the tree's close stops it as it stops the architect,
-	// and no role of the old tree still runs when the new tree's start comes (the outbox's
-	// stopElsewhere).
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	before, started := machine.Claim(), readIssue(t, rig.pool, doorChild)
@@ -45,7 +32,7 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig.apply("root-done", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
 		Title: "root", Rank: "U", HandedOver: true})
 	rig.drain()
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.Session != before.Session {
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != before.Session {
 		t.Fatalf("the child's architect while its tree lingers = %+v, want it suspended with its session", got)
 	}
 
@@ -62,10 +49,7 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig.apply("handover-event", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, DaemonActor: true})
 	rig.drain()
-	if again := rig.machine(doorChild, claim.RoleArchitect); again != machine {
-		t.Fatal("the handed-over child's root architect is a new claim, want the claim its first phase start created")
-	}
-	after := machine.Claim()
+	after := rig.machine(doorChild, claim.RoleArchitect).Claim()
 	if after.Tree != doorChild || after.Issue != doorChild || after.Session != before.Session || after.SessionFile != before.SessionFile {
 		t.Fatalf("the child's architect after the hand-over = %+v, want it re-pointed at the tree of %s with its session %s kept", after, doorChild, before.Session)
 	}

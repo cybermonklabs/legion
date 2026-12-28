@@ -9,8 +9,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Auth: authAny,
-		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, RefuseReadOnly: true},
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: callerRule{Kind: callerPerson},
+		Sight: sightUntilPrivate,
+		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +
 			"A successful probe returns an empty frames array. A valid reply is relayed unchanged, with the optional " +
@@ -31,7 +32,6 @@ var _ = declareRow(func(s *server) routeRow {
 				"and Dispatch keeps nothing of the page it relays, so no cache may keep it either " +
 				"(private, no-store, getAgentStreamHistory).",
 		},
-		OAuthScopes: v2PersonScope,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.HistorySessionNotUUID, Code: apicode.SessionIDInput},

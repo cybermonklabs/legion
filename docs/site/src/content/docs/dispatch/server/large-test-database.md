@@ -14,7 +14,6 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 
 The largest project also holds Legion history: observations, plans, runs, titled session events, stored facts and filings.
 At `--scale 1`, its admission page covers 2,240 issues, 940,800 observations, 26,880 runs and 1,494 plan nodes.
-`TestTheLargestProjectsAdmissionPageAtScaleOneIsAtLeastProductions` checks these counts against the layout the writer uses.
 The initial `issue_facts` values are stand-ins, not facts computed by the consumer.
 Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass.
 
@@ -29,7 +28,7 @@ A scale outside that range is refused with exit status 2 before any row is writt
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.
 In the default profile, `--scale 0.01` seeds about 200 issues.
 The command migrates the database itself with `(*store.Store).Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
-`--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
+`--no-migrate` skips that step, and with it the search index build and the drop of the indexes this release retires that follow it, for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
@@ -38,8 +37,9 @@ it writes fixed keys, so a second run over the same rows would fail halfway thro
 It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
 — and then settles the document and delivery state those writes leave owed:
-the block index, the item blocks, the task counts, the reference excerpts, the event publication, the `document_search` fill's record (`store.Store.FillDocumentSearch`, the server's own pass) and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
-A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the embeddings `project_key` fill, the text tree fill, the refs forms index and the coverage counts fill.
+the block index, the item blocks, the task counts, the reference excerpts, the event publication, the record of the `document_search` fill an older build runs and the search table are all already done (the seed drains `search_items_queue` with the batch the worker runs, `store.DrainSearchItemsQueueIn`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
+On the current schema form, versions are copied newest first, keeping every historical version and its schema version without rewriting the latest document-search row for each older version.
+A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the text tree fill, the refs forms index and the recount of the coverage counts.
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
 The ask read resolves it in the ask's own row statement (`events.AskOpenedEventIDSQL`), and the ask lists, the Inbox and `open_asks` resolve it for all their asks in one statement of their batch (`events.QueueOpenedEventIDs`, the statement of `events.OpenedEventIDs`).
 Some of the `issue.updated` events of each issue record its status moves, each with the payload that the status write of Dispatch gives that event: the issue with its new `status`, and a `changed` list that names `status`.
@@ -79,6 +79,10 @@ For the answers read, it prints the start of the window and three sessions, each
 The first session is the old one, which has the most deliveries before the window.
 Of the other sessions, the second has the most deliveries in the window, and the third has the fewest there, but at least one.
 When two sessions have the same count, the session with the lower id is chosen.
+
+Tests that run paired seeds write each seed's progress directly to a separate `dispatch-seed-<test>-seed-<index>-*.log` in Bazel's undeclared outputs.
+The heavy Inbox reader test keeps its output there too, while retaining the buffer its assertions read.
+These files retain completed phase timings if the test process times out; outside Bazel they go to the system temporary directory, and the test logs their paths.
 
 Measurements are taken with durability on and memory pinned, and every number is recorded beside those settings:
 `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, and a `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` the run names.

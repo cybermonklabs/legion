@@ -64,7 +64,7 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1,
 -- in its place among the ways back of the rollback ("The ways back a rollback runs" in
--- docs/kubernetes.md).
+-- docs/kubernetes/the-ways-back-a-rollback-runs.md).
 -- It first prints three lists that a person keeps, as notices:
 -- each open request of a person with its asker; each request that no change carries yet, whoever
 -- asked, with its issue's phase and the status Dispatch shows (a door keeps such a request on a

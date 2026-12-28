@@ -11,24 +11,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A finished root's hand-over of a child it leaves mid-run is one write to Dispatch, so the one
-// event Dispatch makes of it carries both the todo and the legion label, under the daemon's own
-// actor: that event is what admission takes the child in by as an orphan (LEGION-624). The labels
-// the child already carried are kept.
 func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	// Each request the test sends Dispatch goes through scratchDispatchClient and waits for its
-	// reply under replyContext, cancelled when the test returns.
 	replies, cancelReplies := replyContext(t)
 	defer cancelReplies()
 	patch, err := json.Marshal(map[string]any{"status": "in_progress", "labels": []string{"repo:x"}})
@@ -49,13 +44,12 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("set the child mid-run = %s", response.Status)
 	}
-	daemonDispatch := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	daemonDispatch := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	before, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the mid-run child: %v", err)
 	}
 
-	// The closed tree, as the record holds it once its root's linger ended with the root done.
 	const root = "LEGION-900"
 	until := time.Now().UTC()
 	parent := root
@@ -73,7 +67,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", root, 2), now))
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: daemonDispatch, now: func() time.Time { return now }, log: quietLogger()}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: daemonDispatch, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the hand-over: %v", err)
 	}
@@ -88,7 +82,9 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	if after.Status != "todo" || !after.HandedOver || !slices.Contains(after.Labels, "repo:x") || after.LastSeq != before.LastSeq+1 {
 		t.Fatalf("the handed-over child = %#v (it was at sequence %d), want todo with repo:x and legion, one event later", after, before.LastSeq)
 	}
-	eventsRequest, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+issue+"/events?order=desc&limit=1", nil)
+	eventsReplies, cancelEventsReplies := replyContext(t)
+	defer cancelEventsReplies()
+	eventsRequest, err := http.NewRequestWithContext(eventsReplies, http.MethodGet, baseURL+"/api/v1/issues/"+issue+"/events?order=desc&limit=1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

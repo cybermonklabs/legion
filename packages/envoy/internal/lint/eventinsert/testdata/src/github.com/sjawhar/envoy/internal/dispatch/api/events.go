@@ -11,7 +11,7 @@ import (
 
 // rawEventInsert is the plant: a constant's name and its value are each a statement the fold
 // reads, so the line is reported twice.
-const rawEventInsert = "insert into events (issue_key, seq) values ($1, $2)" // want `^eventinsert: an insert of a row of events outside internal/dispatch/events/broker\.go` `^eventinsert: an insert of a row of events outside`
+const rawEventInsert = "insert into events (issue_key, seq) values ($1, $2)" // want `^eventinsert: an insert of a row of events outside eventinsert\.Writers:` `^eventinsert: an insert of a row of events outside`
 
 // table is the events table's name, which a statement below is built around.
 const table = "events"

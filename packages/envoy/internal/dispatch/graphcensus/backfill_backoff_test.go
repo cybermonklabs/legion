@@ -6,11 +6,6 @@ import (
 	"time"
 )
 
-// TestTheBackfillHorizonPollKeepsItsSchedule: a backfill that finds a writer of the event log still
-// open from before its mark (recordBackfillHorizon) waits 10 ms before it reads the writers again,
-// twice as long before each reading after it, and 250 ms before every reading once the doubling
-// reaches it, read as recordBackfillHorizon reads it: backfillHorizonBackoff's Next of nothing,
-// then Next of the wait it last used.
 func TestTheBackfillHorizonPollKeepsItsSchedule(t *testing.T) {
 	t.Parallel()
 	want := []time.Duration{

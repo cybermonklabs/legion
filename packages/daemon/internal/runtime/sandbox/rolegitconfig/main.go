@@ -1,13 +1,3 @@
-// Command rolegitconfig prints the git configuration every process of a role gets,
-// sandbox.GitConfigPairs, as the role's environment carries it (sandbox.GitConfigEnv):
-// GIT_CONFIG_COUNT, then GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> for each pair, one NAME=value
-// line each. scripts/e2e/pack-memory-job.sh runs it from packages/daemon with `go run
-// ./internal/runtime/sandbox/rolegitconfig` and sets those variables on its Job's container, so the
-// git the Job measures reads the role's own block, built from the checkout the harness runs from.
-//
-// Everything after a line's first `=` is the value, which may be empty or hold `!` and spaces. A
-// key or a value holding a line break or another control character could not be read back as one
-// line, so it is refused with exit 1, naming the variable, rather than printed.
 package main
 
 import (

@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,20 +21,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The commit this rig is driven with: the merge the check was opened on.
 const checkWakeMerge = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 
-// checkWakeMergedAt is when sjawhar/legion#1300 merged, GitHub's merged_at.
 var checkWakeMergedAt = time.Date(2026, 10, 19, 5, 0, 0, 0, time.UTC)
 
-// checkWakeGitHub is GitHub's REST API for sjawhar/legion as a daemon over an open production
-// check reads it: the repository (every launch reads its default branch), the merged pull request
-// with its merge time, and the compare of the check's merge with a build, answered `ahead` for
-// every build, so a compare the daemon made would carry the merge. It records every path read.
 type checkWakeGitHub struct {
 	url   string
 	mu    sync.Mutex
@@ -65,35 +59,26 @@ func newCheckWakeGitHub(t *testing.T) *checkWakeGitHub {
 	return g
 }
 
-// read is every path GitHub was asked for so far, in order.
 func (g *checkWakeGitHub) read() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.paths...)
 }
 
-// checkWakeDispatch is a Dispatch that lists no issues; every other call is unavailable, as a
-// Dispatch whose dependencies are down answers, and is not what these tests are about.
-func checkWakeDispatch(t *testing.T) string {
+func checkWakeDispatch(t *testing.T, project string) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `[]`)
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		}
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
+	})
 }
 
-// checkWakeRig is a daemon over a closed root of its project whose tree lingers for another hour,
-// the root's implementer suspended by the daemon as the close left it, and the root's production
-// check on sjawhar/legion#1300 at checkWakeMerge, its first look (the merge's) ended as pending.
-// It is the state a wake would reach: a check with no look open, its implementer's session kept.
-// The daemon's log is kept.
 type checkWakeRig struct {
 	cfg         config.Config
 	root        string
@@ -103,8 +88,7 @@ type checkWakeRig struct {
 	records     record.Store
 	pool        *store.Pool
 	logs        *syncBuffer
-	// built is what the daemon handed the fake runtime: the worker stream a pane's shim dials.
-	built *built
+	built       *built
 }
 
 func newCheckWakeRig(t *testing.T) *checkWakeRig {
@@ -113,9 +97,7 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 	natsURL := workflowNATS(t)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
-	cfg.DispatchURL = checkWakeDispatch(t)
-	// The daemon refuses to boot without Envoy's notification stream; no test of this rig
-	// publishes to it.
+	cfg.DispatchURL = checkWakeDispatch(t, cfg.Project)
 	workflowJetStream(t, natsURL)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -132,7 +114,7 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 		rt: fake.NewRuntime(), built: &built{}, records: record.NewStore(), pool: pool, logs: &syncBuffer{}}
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -154,20 +136,14 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 		t.Fatalf("open the lifecycle of %s: %v", root, err)
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")}); err != nil {
+		State: supervise.StateQueued, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")}); err != nil {
 		t.Fatalf("record the suspended implementer: %v", err)
 	}
 	writePrompt(t, cfg, implementer)
-	// A wake resumes the implementer, and a launch provisions the issue's workspace when the host
-	// has none, or when its checkout never finished — which reaches GitHub. The workspace is here
-	// already, whole, so the launch provisions nothing and no test of this rig clones from GitHub.
 	hostWorkspace(t, cfg.StateDir, "sjawhar/legion", root)
 	return rig
 }
 
-// boot runs the daemon as the release build over the rig until the test ends, returning once it
-// answers /healthz and its boot fact has been applied: whatever the boot does for an open
-// production check, it has done by then.
 func (rig *checkWakeRig) boot(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -200,17 +176,11 @@ func (rig *checkWakeRig) boot(t *testing.T) {
 	})
 }
 
-// check is the root's production check as recorded now.
 func (rig *checkWakeRig) check(t *testing.T) record.ProductionCheck {
 	t.Helper()
 	return readProductionCheck(t, rig.pool, rig.records, rig.root)
 }
 
-// A daemon that boots on a build containing an open check's merge commit starts no look: no boot
-// reads production any more. GitHub would answer `ahead` for this build, and the check is the one
-// a compare would have woken — open, its first look ended, its implementer suspended with its
-// session kept — so a boot that still compared would start look 2 here. Nothing is compared, the
-// check stays as it was and the implementer is never resumed.
 func TestABootOnABuildCarryingTheMergeStartsNoLook(t *testing.T) {
 	t.Parallel()
 	rig := newCheckWakeRig(t)

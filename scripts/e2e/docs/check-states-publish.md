@@ -130,7 +130,7 @@ Built from main at `c508a7cd4444f`, whose server withholds `check.state_changed`
 
 ```sh
 git -C <checkout> worktree add --detach "$TMPDIR/<withholding tree>" c508a7cd4444f
-go -C "$TMPDIR/<withholding tree>/packages/envoy" build -o "$TMPDIR/envoy-dispatch-withholds" ./cmd/dispatch
+go -C "$TMPDIR/<withholding tree>/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-withholds" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-withholds" bash scripts/e2e/check-states-publish.sh
 # → FAIL open-head, FAIL former-head, FAIL no-change, FAIL test-handoff,
 #   FAIL test-handoff-unsettled, FAIL withheld-row and FAIL withheld-set, each on "0

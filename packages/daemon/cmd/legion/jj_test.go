@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// A revision argument that the step gives in more than one word repeats its option as the role
-// spelled it (jjStep.words, jjPush.revisionWords): the word of the option stands again before each
-// word after the first of a value that follows it, and each word of a value attached to its option
-// carries the option. Every other word stays as the role wrote it, and the dry run's words leave
-// out those that stay on the real push alone.
 func TestARevisionArgumentInSeveralWordsRepeatsItsOption(t *testing.T) {
 	t.Parallel()
 	s := &jjStep{push: readJJPush([]string{"--quiet", "git", "push", "-r", "a", "--revisions=b", "--named", "nm=c", "-cd"})}
@@ -33,13 +28,6 @@ func TestARevisionArgumentInSeveralWordsRepeatsItsOption(t *testing.T) {
 	}
 }
 
-// A list of ids that one revset of a read, or one word of a revision argument that the step gives
-// the push as the ids of its commits, would hold over jjWordBound bytes goes to as many words as
-// keep each under the bound (jjWords): each starts with the prefix and ends with the suffix, and
-// they hold every term once, in order. A term too long for a word under the bound is a word alone,
-// and a list that fits is one word: a word one byte under the bound holds every id after its
-// prefix, and the ids of a word that would be of the bound's length, or one byte over it, go to two
-// words, each with the prefix.
 func TestTheStepsReadsOfAListOfIDsStayUnderTheBound(t *testing.T) {
 	t.Parallel()
 	const prefix, suffix = "(::(", ") ~ ::remote_bookmarks()) & mutable()"
@@ -52,8 +40,6 @@ func TestTheStepsReadsOfAListOfIDsStayUnderTheBound(t *testing.T) {
 	for i := range ids {
 		ids[i] = fmt.Sprintf("%040x", i)
 	}
-	// behind is a prefix of a revision's word that puts the word of every id behind it at size
-	// bytes.
 	behind := func(size int) string { return strings.Repeat("n", size-len(strings.Join(ids, " | "))-1) + "=" }
 	for _, row := range []struct {
 		name           string

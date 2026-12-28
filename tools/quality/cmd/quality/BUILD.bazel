@@ -14,10 +14,10 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/quality/cmd/quality",
     visibility = ["//visibility:private"],
     deps = [
-        "//tools/quality/internal/busy",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
         "//tools/quality/internal/gitx",
+        "//tools/quality/internal/jobstart",
         "//tools/quality/internal/plant",
         "//tools/quality/internal/replay",
         "//tools/quality/internal/report",
@@ -37,6 +37,7 @@ go_binary(
 
 go_test(
     name = "quality_test",
+    size = "small",  # keep
     srcs = [
         "git_environment_test.go",
         "main_test.go",
@@ -45,14 +46,10 @@ go_test(
         "signals_unix_test.go",
         "testmain_test.go",
     ],
-    # TestQualityCLIHangupStopsItsSession needs no tag: it sends SIGHUP to a process it started, as
-    # this target's signals_unix_test cases deliver one in a helper copy, and its sessions, loopback
-    # listener and /proc reads are processtest's, as in gitx_test, all of which run in the sandbox;
-    # it reaches no network and runs no Docker.
     data = [
         ":quality",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 60,  # keep
     embed = [":quality_lib"],
     env = {"QUALITY_TEST_BINARY_RUNFILE": "$(rlocationpath :quality)"},  # keep
     deps = [

@@ -1,0 +1,39 @@
+# The default route mix (routes-2026-10-26-1719Z.txt) plus two conditional reads, for the
+# server-cost runs that measure warm conditional reads (README.md, "Server time by read").
+# Pass it as --route-mix to every step of both sides of a before/after comparison.
+#
+# Format, one route per line:
+#   <weight> <caller> <identity: person|agent> <GET|GET-IF> <path template>
+# A GET-IF route sends its reader's last ETag for the rendered URL as If-None-Match, with
+# User-Agent dispatch-loadgen-conditional. Its name is "<caller> GET-IF <path template>", apart
+# from the plain GET route of the same template.
+
+# dashboard tab (39)
+22 browser person GET /api/v1/issues/{key}
+6 browser person GET /api/v1/issues?project={project}
+4 browser person GET /api/v1/inbox
+3 browser person GET /api/v1/me/replies
+2 browser person GET /api/v1/me/state
+2 browser person GET /api/v1/issues/{key}/events?after=0&limit=200
+
+# dispatch read (34)
+7 cli agent GET /api/v1/issues/{key}
+7 cli agent GET /api/v1/issues/{key}/events?after=0&limit=200
+7 cli agent GET /api/v1/issues/{key}/references
+6 cli agent GET /api/v1/references?to={key_ref}
+6 cli agent GET /api/v1/references?from={key_ref}
+1 cli agent GET /api/v1/agents
+
+# Legion pods (17)
+10 pod agent GET /api/v1/artifacts/{artifact_id}/text
+4 pod agent GET /api/v1/issues/{key}/comments?artifact=spec
+3 pod agent GET /api/v1/issues/{key}/comments
+
+# unattributed (10)
+4 other agent GET /api/v1/search?q=outbox+latency
+3 other agent GET /api/v1/projects
+3 other agent GET /api/v1/asks/open?project={project}
+
+# conditional reads (5): the dashboard's issue events and a pod's comment list, read again
+2 browser person GET-IF /api/v1/issues/{key}/events?after=0&limit=200
+3 pod agent GET-IF /api/v1/issues/{key}/comments

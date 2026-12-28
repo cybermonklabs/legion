@@ -37,7 +37,7 @@
 -- An earlier release reads and writes none of this, so after a rollback it moves issues, and starts
 -- and ends their steps, with each row standing as this release left it. step_starts_rollback is
 -- what the rollback keeps of each issue with a row, run with the daemon stopped
--- (docs/kubernetes.md, "Rolling back the release that records each step"): the issue's tree,
+-- (docs/rollbacks/20261117000528_outbox_kinds_with_the_step_record.md, "Rolling back the release that records each step"): the issue's tree,
 -- step_run_witness of the issue then, and the moment of the rollback. At the roll forward
 -- 20261117064152 reads the witness again and compares the two for each row of the issue: a run
 -- open at the rollback that the earlier release ended gets its end, stopped at that moment, and a

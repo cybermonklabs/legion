@@ -10,12 +10,13 @@ go_library(
 
 go_test(
     name = "gitx_test",
+    size = "small",  # keep
     srcs = [
         "gitx_linux_test.go",
         "gitx_test.go",
         "testmain_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":gitx"],
     deps = [
         "//tools/quality/internal/testgit",

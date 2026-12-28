@@ -1,0 +1,54 @@
+{
+  "amd64": [
+    {
+      "name": "ca-certificates",
+      "version": "20250419~deb12u2",
+      "urls": [
+        "https://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/c/ca-certificates/ca-certificates_20250419%7edeb12u2_all.deb"
+      ],
+      "sha256": "b9f76b5271a7ac373fd5e7e1b5b826a71ddd702b42a0d104955ecb1acfffc94b"
+    },
+    {
+      "name": "libssl3",
+      "version": "3.0.22-1~deb12u2",
+      "urls": [
+        "https://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/libssl3_3.0.22-1%7edeb12u2_amd64.deb"
+      ],
+      "sha256": "cb4784740daa9b3b0eaea2b444bbefa686794afbbf3d678d238c1fd9875f2efd"
+    },
+    {
+      "name": "openssl",
+      "version": "3.0.22-1~deb12u2",
+      "urls": [
+        "https://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/openssl_3.0.22-1%7edeb12u2_amd64.deb"
+      ],
+      "sha256": "5cdf0b735b1c8a96ae0bf83ed328c83c2170f8320dedb035e98705b60b2d0cfe"
+    }
+  ],
+  "arm64": [
+    {
+      "name": "ca-certificates",
+      "version": "20250419~deb12u2",
+      "urls": [
+        "https://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/c/ca-certificates/ca-certificates_20250419%7edeb12u2_all.deb"
+      ],
+      "sha256": "b9f76b5271a7ac373fd5e7e1b5b826a71ddd702b42a0d104955ecb1acfffc94b"
+    },
+    {
+      "name": "libssl3",
+      "version": "3.0.22-1~deb12u2",
+      "urls": [
+        "https://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/libssl3_3.0.22-1%7edeb12u2_arm64.deb"
+      ],
+      "sha256": "3d04ecd8d0f57fed50d205abaeedfcc84c1960073ea085719c00add44b0ccd7f"
+    },
+    {
+      "name": "openssl",
+      "version": "3.0.22-1~deb12u2",
+      "urls": [
+        "https://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/openssl_3.0.22-1%7edeb12u2_arm64.deb"
+      ],
+      "sha256": "416af916dd59f08e996ec887acf3d267039169ef40ee4d38b44829b5ec3e92a4"
+    }
+  ]
+}

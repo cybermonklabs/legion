@@ -26,6 +26,9 @@ including plain `codex` and `codex agents` threads on the shared app server. Eac
 gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
 id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
 register.
+Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
+the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
+tools, but Codex runs none of its hooks again, so restart that session.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion
@@ -46,6 +49,7 @@ During a turn, PostToolUse records a take only after its hook output has flushed
 The inbox's `taken/` rename is only a reservation.
 Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
 not consumed.
+A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn. One longer than a hook context is cut in its middle.
 Before each run, the server keeps the fitted queue argument, with the message's take and its original recipient, in the thread's inbox under `codex-inbox/<encoded-thread>/sent/`.
 It records a take only when a transcript user row holds that argument and a version-7 client id that `codex queue` made during that run.
 A row of the same words typed at the terminal, or written before the run, takes nothing.

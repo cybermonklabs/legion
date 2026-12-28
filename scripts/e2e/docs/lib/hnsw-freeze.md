@@ -15,6 +15,7 @@ On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 
 The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
+Every server build, the wrong builds and seed mode's main build included, carries `-tags testhooks`: `dispatch-freeze-test` starts each server with `DISPATCH_TEST_HOOKS=1`.
 Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the seven wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
 Only seed mode stamps its two server builds with production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` syntax.
@@ -145,7 +146,7 @@ Each overlay has absolute source and replacement paths in its `Replace` map.
 
 - `index-cleanup-on` changes only the VACUUM's `INDEX_CLEANUP OFF` to `ON`; case a must reject the reported index scan.
 
-- `no-freeze` drops `FREEZE` from the VACUUM; case a must reject a catalog `relfrozenxid` that stays short of the removable cutoff, in a run with no checkpoint between the tables' creation and the pass.
+- `no-freeze` drops `FREEZE` from the VACUUM; case a must reject a catalog `relfrozenxid` that stays short of the removable cutoff, whether or not a checkpoint runs before the pass.
 
 - `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
 

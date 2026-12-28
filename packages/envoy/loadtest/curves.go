@@ -17,64 +17,32 @@ import (
 	"strings"
 )
 
-// curveSeries is the rule one run of loadgen curves judges a set of steps by: the load factors of
-// its grid, how near a knee's bracket must be before it needs no refinement step, which of
-// passCriteria it judges, and whether it voids a step whose generator was starved. Two load-test
-// series read by two rules, so the rule is the command's -series flag and not a package constant:
-// the cluster series of INFRA-598, whose curves must keep reading as they do, and the Verified
-// Linux spec loop's.
 type curveSeries struct {
-	name string
-	// grid are the series' grid factors; a knee-series step at another factor is a refinement
-	// step.
-	grid []float64
-	// bracket is how near the last passing factor and the first failing one must be before the
-	// knee between them is narrow enough to need no refinement step (refineFactors).
-	bracket float64
-	// crits are the criteria of passCriteria this series judges, in the order its Pass table and
-	// curves.csv carry them.
-	crits []int
-	// voidsStarved is set for a series that voids a step whose own generator was starved
-	// (markVoid).
-	voidsStarved bool
-	// ownFactorsOnly is set for a series whose steps each offer their own rates, so a step whose
-	// summary carries no loop factor drove no load of this series at all and reads factor 0
-	// rather than borrowing configFactor's requests-over-60 rule. That rule is the cluster
-	// series' own and is load-bearing there, where every step is scaled against a 1x baseline of
-	// 60 requests a second; inherited by the loop series it labelled a baseline that drove no
-	// loop load "factor 1", in the same table as a 1x step that failed at that factor
-	// (INFRA-988).
+	name           string
+	grid           []float64
+	bracket        float64
+	crits          []int
+	voidsStarved   bool
 	ownFactorsOnly bool
 }
 
-// clusterSeries is INFRA-598's cluster series: the grid 1, 2, 3, 5, 7, 10, a knee refined until
-// its bracket is 1.0 wide, and the six criteria (a) to (f). It is -series' default, so a reading
-// of that series says what it has always said.
 var clusterSeries = &curveSeries{
 	name: "cluster", grid: []float64{1, 2, 3, 5, 7, 10}, bracket: 1.0,
 	crits: []int{critCommits, critRequests, critDelivery, critCPULimit, critPool, critFailed},
 }
 
-// loopSeries is the Verified Linux spec loop's series: the grid 1, 2, 3, 4, 6, 8, 12, 16, 20, a
-// knee refined until its bracket is 0.5 wide, the six criteria and the two the loop adds (no
-// notification lost, and the Cloud SQL instance's CPU), and the void rule, since the loop's load
-// comes from a generator VM that can starve before Dispatch does.
 var loopSeries = &curveSeries{
 	name: "loop", grid: []float64{1, 2, 3, 4, 6, 8, 12, 16, 20}, bracket: 0.5,
 	crits:        []int{critCommits, critRequests, critDelivery, critCPULimit, critPool, critFailed, critLost, critCloudSQLCPU},
 	voidsStarved: true, ownFactorsOnly: true,
 }
 
-// curveSeriesByName are the series -series takes.
 var curveSeriesByName = map[string]*curveSeries{clusterSeries.name: clusterSeries, loopSeries.name: loopSeries}
 
-// curveSeriesNames are those series' names, for the flag's words and a refusal's.
 func curveSeriesNames() string {
 	return strings.Join(slices.Sorted(maps.Keys(curveSeriesByName)), " or ")
 }
 
-// curveKind is where a step sits in the curves: the knee series (the grid and refinement steps),
-// the reads-only control, the hour, or the 4 vCPU database. Rows go in that order.
 type curveKind int
 
 const (
@@ -84,7 +52,6 @@ const (
 	kindDB4
 )
 
-// verdict is a step's result on one pass criterion.
 type verdict string
 
 const (
@@ -93,9 +60,6 @@ const (
 	verdictNA   verdict = "n/a"
 )
 
-// The pass criteria, as indices into passCriteria and curveStep.verdicts. A series judges the
-// criteria of its crits, which is every one of them for the spec loop and (a) to (f) for the
-// cluster series.
 const (
 	critCommits = iota
 	critRequests
@@ -107,8 +71,6 @@ const (
 	critCloudSQLCPU
 )
 
-// passCriteria are the pass rule, one per column of the Pass table: a step passes when none
-// is FAIL. when says when a criterion is n/a, or FAIL for want of a number.
 var passCriteria = []struct{ id, csv, text, when string }{
 	{"a", "pass_a_commits", "committed events/s ≥ 0.95 × offered", "n/a when offered is 0; FAIL when the commit rows were not read"},
 	{"b", "pass_b_requests", "requests 2xx ≥ 0.99 × sent, and sent/s ≥ 0.95 × target", "n/a when the target is 0"},
@@ -120,52 +82,30 @@ var passCriteria = []struct{ id, csv, text, when string }{
 	{"h", "pass_h_cloudsql_cpu", "the Cloud SQL instance's cores mean < 0.9 × its vCPUs, from cloudsql-cpu.json", "n/a without cloudsql-cpu.json, which a step on a database that is not Cloud SQL has none of"},
 }
 
-// cpuLimitShare is the share of a CPU limit that a cores mean at or above it fails: criterion (d)
-// for a container's cgroup limit, and criterion (h) for the Cloud SQL instance's vCPUs, which
-// cloudsql-cpu.json reports as limit_cores so that one rule reads both (cloudsqlcpu.go:44-70).
 const cpuLimitShare = 0.9
 
-// generatorStarved is the share of its own processors the generator VM's cores mean reaches when
-// the step measures the generator and not Dispatch (markVoid).
 const generatorStarved = 0.7
 
-// The failure kinds that loadgen curves adds to step-failed.json's: a step directory without
-// summary.json, and a cgroup.json marked failed with no sampler_gap reason in step-failed.json.
 const (
 	failedKindNoSummary = "no summary.json"
 	failedKindCgroup    = "cgroup.json failed"
 )
 
-// curveStep is one step directory as loadgen curves reads it: the tables' step data, its factor
-// and kind, and its verdicts on passCriteria. A failed row (stepData.failed) holds its failure
-// kinds in failedKinds and gives no number.
 type curveStep struct {
 	stepData
-	dir       string
-	noSummary bool
-	factor    float64
-	kind      curveKind
-	verdicts  []verdict
-	// overLimit are the roles whose cores_mean reached 0.9 × limit_cores (criterion d).
-	overLimit []string
-	// lostClasses are the events.by_class classes that lost a notification (criterion g), sorted.
+	dir         string
+	noSummary   bool
+	factor      float64
+	kind        curveKind
+	verdicts    []verdict
+	overLimit   []string
 	lostClasses []string
-	// cloudsql is the step directory's cloudsql-cpu.json, nil for a step that holds none.
-	cloudsql *cloudsqlCPUFile
-	// se is the series rule that judges the step: which criteria count, which factors are grid
-	// steps, and whether a starved generator voids it.
-	se *curveSeries
-	// void is set when the step's files do not show its own generator keeping up (markVoid), and
-	// voidWhy is what voided it, as the Pass table, KNEES.md and curves.csv print it: the
-	// generator's role and its cores mean as a share of its machine's processors when the files
-	// measured a starved generator, and what the step did not record when they measured nothing.
-	void    bool
-	voidWhy string
+	cloudsql    *cloudsqlCPUFile
+	se          *curveSeries
+	void        bool
+	voidWhy     string
 }
 
-// readCurveStep reads the step directory dir and judges it by the series rule se. A directory
-// without summary.json is a failed row whose factor its name gives ("<f>x…"); any other
-// unreadable input is an error.
 func readCurveStep(se *curveSeries, dir string) (*curveStep, error) {
 	cs := &curveStep{dir: dir, se: se}
 	_, err := os.Stat(filepath.Join(dir, "summary.json"))
@@ -206,11 +146,6 @@ func readCurveStep(se *curveSeries, dir string) (*curveStep, error) {
 	return cs, nil
 }
 
-// readCloudSQLCPUFile is the step directory's cloudsql-cpu.json (loadgen cloudsql-cpu), nil when
-// the directory holds none: the database of a step that does not run on Cloud SQL has no such
-// file, and criterion (h) is n/a for it. A file that is there and cannot be read is an error and
-// never a silent n/a, so a broken read is not taken for an instance with no CPU. A file whose
-// limit_cores is not a positive number gives (h) nothing to judge, so it is such a read.
 func readCloudSQLCPUFile(dir string) (*cloudsqlCPUFile, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "cloudsql-cpu.json"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -229,12 +164,6 @@ func readCloudSQLCPUFile(dir string) (*cloudsqlCPUFile, error) {
 	return &f, nil
 }
 
-// configFactor is a step's load factor from its configuration: the -loop-factor its run was given
-// (config.loop_factor), else requests/s ÷ 60, or events/s ÷ 4 for a step with no requests. Those
-// rates are divided by the cluster series' own baseline, its 1x step, which is no baseline at all
-// for a series whose steps each offer their own rates: every step of the spec loop would read as
-// factor 1. A step that carries a loop factor therefore reads at the factor its run was told it
-// stood for.
 func configFactor(c summaryConfig) float64 {
 	if c.LoopFactor > 0 {
 		return c.LoopFactor
@@ -245,23 +174,6 @@ func configFactor(c summaryConfig) float64 {
 	return c.EventsPerS / 4
 }
 
-// stepFactor is the load factor this series reads a step's configuration at. The loop factor its
-// run was given is first for every series. For a series whose steps each offer their own rates
-// (ownFactorsOnly) a step without one drove no load of that series at all and reads 0: it is a
-// control row, and borrowing configFactor's requests-over-60 rule labelled such a step "factor 1"
-// in CURVES.md and curves.csv, in the same table as a 1x step that failed at that factor
-// (INFRA-988, read off a baseline offering exactly 60 requests a second).
-//
-// It reads no factor out of the step's name, though the series' own steps are named "<f>x":
-// measured over INFRA-988's run, 28 of its 30 step directories with a summary carry
-// config.loop_factor and the two without it are its baselines, so no real file needs the name
-// read — and a tree that parses "diag-1x-writepath" or "2x-rerun" for a number would eventually
-// give a step a factor its run never drove. A directory with no summary.json at all is the one
-// place a name is read, where there is nothing else to read (readCurveStep).
-//
-// Every other series reads configFactor as it always has, which the cluster series needs: there
-// every step is scaled against a 1x baseline of 60 requests a second, so that division is how a
-// cluster step's factor is known at all.
 func (se *curveSeries) stepFactor(c summaryConfig) float64 {
 	if se.noOwnFactor(c) {
 		return 0
@@ -269,18 +181,10 @@ func (se *curveSeries) stepFactor(c summaryConfig) float64 {
 	return configFactor(c)
 }
 
-// noOwnFactor is a step of this series that carries no factor of its own: the series' steps
-// each offer their own rates (ownFactorsOnly) and this step's summary names no loop factor, so
-// it drove none of the series' load and reads factor 0. stepFactor and droveNoSeriesLoad both
-// ask it, and they are one predicate because they must answer together: a step that reads
-// factor 0 and is not a control joins the knee walk at 0, where a passing baseline in front of
-// a failing 1x brackets the knee at (0, 1) and writes a 0.5x refinement the series never asked
-// for (INFRA-988).
 func (se *curveSeries) noOwnFactor(c summaryConfig) bool {
 	return se.ownFactorsOnly && c.LoopFactor <= 0
 }
 
-// nameFactor is the factor a step name starts with, "<f>x", as the cluster script names steps.
 func nameFactor(name string) (float64, bool) {
 	head, _, ok := strings.Cut(name, "x")
 	if !ok {
@@ -290,20 +194,8 @@ func nameFactor(name string) (float64, bool) {
 	return f, err == nil && finite(f) && f > 0
 }
 
-// seriesPGCPUs is the Postgres tier the knee series runs on, 16 vCPU (cluster.sh up's default, the
-// size of production's instance). A step whose copy has fewer is the 4 vCPU database step.
 const seriesPGCPUs = 16
 
-// classify is the step's kind. For a cluster step whose copy names the phase, meta.json's copy
-// (cluster.sh's write_copy_meta) says what the run did, so the kind comes from the run and not
-// from the step's name: the hour is the phase soak, or a window of an hour or more; the 4 vCPU
-// database is a copy whose Postgres has fewer than seriesPGCPUs vCPUs; the control is a step
-// the run marked reads-only, or one that drove none of the series' load (droveNoSeriesLoad);
-// every other step is in the knee series. Without such a copy (a local stack run, a VM
-// series run, or a run from before cluster.sh recorded the phase, whose copy names the series'
-// Postgres tier for every step) the name says it, as it always did: a window of an hour or more
-// or -hour, -db4, -reads; and a step that drove none of the series' load is the control there
-// too (droveNoSeriesLoad). The name is the row's label either way.
 func (s *curveStep) classify() curveKind {
 	if c, ok := readStepCopy(s.meta); ok && c.Phase != "" {
 		cpus, haveCPUs := c.pgCPUs()
@@ -328,16 +220,6 @@ func (s *curveStep) classify() curveKind {
 	return kindSeries
 }
 
-// droveNoSeriesLoad is a step that drove none of its series' load, which is a control row and
-// no point of the curve. A step that offered no event drove none of any series'. A step of a
-// series whose steps each offer their own rates drove none of that series' when its summary
-// carries no loop factor (noOwnFactor, which stepFactor reads the same way).
-//
-// It is not what keeps the run's own baselines out of the walk: those ran 3,600 s, and the
-// hour rule above, which is tested first, takes them and every other 60-minute step of that
-// run out of it. This rule reaches the step that drove no loop load in a window under an hour.
-// Comparing steps by the configuration each one ran rather than by a factor is
-// dispatch://INFRA-2719's to design.
 func (s *curveStep) droveNoSeriesLoad() bool {
 	if s.noSummary {
 		return false
@@ -345,7 +227,6 @@ func (s *curveStep) droveNoSeriesLoad() bool {
 	return s.sum.Config.EventsPerS == 0 || s.se.noOwnFactor(s.sum.Config)
 }
 
-// kindName is the step's kind as curves.csv names it.
 func (s *curveStep) kindName() string {
 	switch s.kind {
 	case kindControl:
@@ -361,9 +242,6 @@ func (s *curveStep) kindName() string {
 	return "refinement"
 }
 
-// judge sets the step's verdicts on every criterion of passCriteria; which of them count towards
-// the step's result is its series' (passes, tripped). A failed row is judged by (f) alone: the
-// curves take no number from it, so its other criteria are n/a.
 func (s *curveStep) judge() {
 	v := make([]verdict, len(passCriteria))
 	for i := range v {
@@ -391,14 +269,6 @@ func (s *curveStep) judge() {
 		d := e.DeliveryMsFromArrival
 		v[critDelivery] = check(!e.commitsUnread() && d.N > 0 && d.P99 <= 1000)
 	}
-	// (d) is judged on the roles cgroup.json holds and not on the file's being there. A file
-	// with no role at all sampled nothing, and one without the dispatch role sampled every
-	// container but the one the series exists to measure, so neither shows that no container
-	// reached its limit: over such a file the walk below has nothing to put in overLimit and
-	// would pass the step for want of a reading. What (d) answers for a file that holds some
-	// roles and not dispatch is therefore FAIL and not a pass over the roles it does hold: the
-	// criterion is about the containers the step ran, Dispatch's own among them, and that one
-	// went unread (sampledDispatch).
 	if s.cgroup != nil {
 		for _, name := range slices.Sorted(maps.Keys(s.cgroup.Roles)) {
 			r := s.cgroup.Roles[name]
@@ -421,41 +291,11 @@ func (s *curveStep) judge() {
 	}
 	r := s.sum.Resources
 	v[critPool] = check(r != nil && r.PoolAcquireGoroutines.N > 0 && r.PoolAcquireGoroutines.P50 == 0)
-	// (f) asks the same of the file: a cgroup.json that holds no dispatch role is a sampler that
-	// gave the step no reading of Dispatch, which is the failure (f) is here to report, and a
-	// file of no roles at all is that failure at its widest. The step directory holding a file
-	// named cgroup.json is not what (f) asks (dispatch://INFRA-988).
 	v[critFailed] = check(s.sampledDispatch())
 }
 
-// sampledDispatch is true when cgroup.json holds the dispatch role, the container that runs
-// Dispatch in every step of either series: the merge reads the role by that name too
-// (cgroup.go:236), and stepcheck.go dispatchRoleName is the same name. It is what criteria (d)
-// and (f) are judged on: a file with no roles, and a file holding every role but that one, each
-// leave Dispatch unmeasured.
 func (s *curveStep) sampledDispatch() bool { return s.role(dispatchRoleName) != nil }
 
-// markVoid marks the step void unless its own files show its generator keeping up. A step whose
-// load generator ran at generatorStarved of the generator VM's processors offered what that
-// machine could send and not what the step asked for, so it measures the generator and not
-// Dispatch: it is neither a pass nor a failure (findKnees), and the deployment re-runs it with a
-// larger generator.
-//
-// A step whose files say nothing about its generator is void too, and this is why: "not void" is
-// the claim that the generator kept up, and a step that recorded no config.generator_role, or no
-// cgroup.json, or a generator role with no cores mean against its machine's processors, holds
-// nothing that supports it (dispatch://INFRA-988). The deployment records the role for every step
-// it runs (vm/vm.sh:2545 passes -generator-role vm-<host>), so a step of this series that carries
-// none was not run the way the series runs steps, and what it measured is unknown rather than
-// good. Void is the verdict for unknown: the step measures nothing until it is run again.
-//
-// The generator's role is summary.json's config.generator_role, which loadgen run records from
-// -generator-role, and never a vm- role of cgroup.json read by its name: the application VMs
-// report a vm- role of their own (vmsample.go:61-64), so only the run that sent the load knows
-// which machine sent it, and a series whose steps ran on different generators still reads right.
-// A step naming a role its cgroup.json holds no series for is an error, not a step that silently
-// can never be void: the run named a machine the sampler did not read, which is a broken pairing
-// of two files and not a missing reading.
 func (s *curveStep) markVoid() error {
 	if !s.se.voidsStarved || s.failed {
 		return nil
@@ -484,12 +324,6 @@ func (s *curveStep) markVoid() error {
 	return nil
 }
 
-// passes is true when no criterion the step's series judges is FAIL. A void step is no pass: its
-// files do not show its generator keeping up, so it measured nothing to pass by (markVoid), and
-// every renderer says void of it rather than yes or no (passWord). Nor is a set-aside step, whose
-// generator sent a burst over its schedule, or recorded nothing of a kind the step was to send
-// (summary.json set_aside, pacing.go): every renderer says set aside of it, neither a pass nor a
-// failure.
 func (s *curveStep) passes() bool {
 	if s.void || s.setAside() {
 		return false
@@ -502,12 +336,8 @@ func (s *curveStep) passes() bool {
 	return true
 }
 
-// setAside is set when the step is set aside (summary.json set_aside): its generator broke its
-// schedule in a second of the window, or recorded nothing of a kind the step was to send. Every
-// series reads it the same way.
 func (s *curveStep) setAside() bool { return s.sum.SetAside != nil }
 
-// tripped are the criteria of the step's series that it fails, in the series' order.
 func (s *curveStep) tripped() []int {
 	var out []int
 	for _, c := range s.se.crits {
@@ -518,20 +348,12 @@ func (s *curveStep) tripped() []int {
 	return out
 }
 
-// sortCurveSteps orders the rows: the knee series in factor order, then the controls, the hours
-// and the 4 vCPU database steps, each in factor order.
 func sortCurveSteps(steps []*curveStep) {
 	slices.SortStableFunc(steps, func(a, b *curveStep) int {
 		return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.factor, b.factor), strings.Compare(a.name, b.name))
 	})
 }
 
-// --- the numbers of a row -------------------------------------------------------------------
-
-// curveCol is one number of a step's row: its curves.csv header, its CURVES.md header and
-// decimals (pct shows a share as a percentage), and how it is read; ok is false when the step did
-// not measure it or it could not be read. value runs only on a row that is not failed, which has a
-// summary.json.
 type curveCol struct {
 	csv, md string
 	d       int
@@ -539,7 +361,6 @@ type curveCol struct {
 	value   func(s *curveStep) (v float64, ok bool)
 }
 
-// cell is the column's CURVES.md cell for s: "-" for a failed row or a missing number.
 func (c curveCol) cell(s *curveStep) string {
 	if s.failed {
 		return "-"
@@ -554,7 +375,6 @@ func (c curveCol) cell(s *curveStep) string {
 	return num(v, c.d)
 }
 
-// csvCell is the column's curves.csv cell for s: empty for a failed row or a missing number.
 func (c curveCol) csvCell(s *curveStep) string {
 	if s.failed {
 		return ""
@@ -566,22 +386,17 @@ func (c curveCol) csvCell(s *curveStep) string {
 	return fmtFloat(v)
 }
 
-// curveTable is one table of CURVES.md. commits is set when a cell comes from the run's commit
-// rows, cgroup when one comes from cgroup.json, sampler when one comes from summary.json's
-// resources: their rows carry the marks of a missing source.
 type curveTable struct {
 	title, about             string
 	cols                     []curveCol
 	commits, cgroup, sampler bool
 }
 
-// The marks of a CURVES.md row whose source is missing.
 const (
 	noCgroupMark  = "(no cgroup.json)"
 	noSamplerMark = "(no sampler window)"
 )
 
-// fromCommits reads a number that the run's commit rows give: none when they were not read.
 func fromCommits(get func(eventsSummary) (float64, bool)) func(*curveStep) (float64, bool) {
 	return func(s *curveStep) (float64, bool) {
 		if s.sum.Events.commitsUnread() {
@@ -591,7 +406,6 @@ func fromCommits(get func(eventsSummary) (float64, bool)) func(*curveStep) (floa
 	}
 }
 
-// statOf reads one figure of a stat; none when the stat holds no value.
 func statOf(st stat, f func(stat) float64) (float64, bool) {
 	if st.N == 0 {
 		return 0, false
@@ -599,7 +413,6 @@ func statOf(st stat, f func(stat) float64) (float64, bool) {
 	return f(st), true
 }
 
-// perS is n over the step's window; none without a window.
 func perS(s *curveStep, n int) (float64, bool) {
 	if d := s.sum.Config.DurationS; d > 0 {
 		return float64(n) / d, true
@@ -607,7 +420,6 @@ func perS(s *curveStep, n int) (float64, bool) {
 	return 0, false
 }
 
-// role is the cgroup.json role name of the step, nil without cgroup.json or the role.
 func (s *curveStep) role(name string) *cgroupRole {
 	if s.cgroup == nil {
 		return nil
@@ -619,7 +431,6 @@ func (s *curveStep) role(name string) *cgroupRole {
 	return &r
 }
 
-// natsRoles are the step's cgroup.json roles of the NATS pods (nats-*), sorted.
 func (s *curveStep) natsRoles() []cgroupRole {
 	if s.cgroup == nil {
 		return nil
@@ -632,7 +443,6 @@ func (s *curveStep) natsRoles() []cgroupRole {
 	return out
 }
 
-// coresMean is a role's cores_mean, none when null or absent.
 func coresMean(name string) func(*curveStep) (float64, bool) {
 	return func(s *curveStep) (float64, bool) {
 		if r := s.role(name); r != nil && r.CoresMean != nil {
@@ -642,7 +452,6 @@ func coresMean(name string) func(*curveStep) (float64, bool) {
 	}
 }
 
-// coresPeak is a role's cores_peak_5s, none when null or absent.
 func coresPeak(name string) func(*curveStep) (float64, bool) {
 	return func(s *curveStep) (float64, bool) {
 		if r := s.role(name); r != nil && r.CoresPeak5s != nil {
@@ -652,7 +461,6 @@ func coresPeak(name string) func(*curveStep) (float64, bool) {
 	}
 }
 
-// limitShare is a role's cores_mean as a share of its limit_cores, none when either is null.
 func limitShare(r *cgroupRole) (float64, bool) {
 	if r == nil || r.CoresMean == nil || r.LimitCores == nil || *r.LimitCores <= 0 {
 		return 0, false
@@ -660,16 +468,12 @@ func limitShare(r *cgroupRole) (float64, bool) {
 	return *r.CoresMean / *r.LimitCores, true
 }
 
-// roleShare is limitShare of the named role.
 func roleShare(name string) func(*curveStep) (float64, bool) {
 	return func(s *curveStep) (float64, bool) { return limitShare(s.role(name)) }
 }
 
-// mib converts bytes to MiB.
 func mib(b float64) float64 { return b / (1 << 20) }
 
-// activeConns sums, over pg_conns_by_state's states whose name starts with "active", one figure of
-// each state's stat; none when the sampler read no pg_stat_activity.
 func activeConns(f func(stat) float64) func(*curveStep) (float64, bool) {
 	return func(s *curveStep) (float64, bool) {
 		r := s.sum.Resources
@@ -686,7 +490,6 @@ func activeConns(f func(stat) float64) func(*curveStep) (float64, bool) {
 	}
 }
 
-// resStat reads one figure of a resources stat; none without a sampler window or a value.
 func resStat(get func(*resourcesSummary) stat, f func(stat) float64) func(*curveStep) (float64, bool) {
 	return func(s *curveStep) (float64, bool) {
 		if s.sum.Resources == nil {
@@ -696,8 +499,6 @@ func resStat(get func(*resourcesSummary) stat, f func(stat) float64) func(*curve
 	}
 }
 
-// memStatsHeap is an older run's MemStats HeapInuse stat, empty for a run that read the heap
-// profile.
 func memStatsHeap(r *resourcesSummary) stat {
 	if r.MemStatsHeapInuseMiB == nil {
 		return stat{}
@@ -705,7 +506,6 @@ func memStatsHeap(r *resourcesSummary) stat {
 	return *r.MemStatsHeapInuseMiB
 }
 
-// Columns that several tables and KNEES.md share.
 var (
 	colCommitted = curveCol{"events_committed_per_s", "events/s committed", 2, false,
 		fromCommits(func(e eventsSummary) (float64, bool) { return e.CommittedPerS, true })}
@@ -724,8 +524,6 @@ var (
 	colPGPeak        = curveCol{"postgres_cores_peak_5s", "Postgres cores peak 5 s", 2, false, coresPeak("postgres")}
 )
 
-// curveTables are the tables of CURVES.md before the Pass table: the root's six series (INFRA-514
-// acceptance 3), then the pool and commit-order lock waiters.
 var curveTables = []curveTable{
 	{
 		title:   "Delivery latency",
@@ -868,7 +666,6 @@ var curveTables = []curveTable{
 	},
 }
 
-// lockFigure reads one figure of the commit-order lock probe; none when it took no sample.
 func lockFigure(f func(lockSummary) float64) func(*curveStep) (float64, bool) {
 	return func(s *curveStep) (float64, bool) {
 		l := s.sum.CommitOrderLock
@@ -879,21 +676,10 @@ func lockFigure(f func(lockSummary) float64) func(*curveStep) (float64, bool) {
 	}
 }
 
-// --- knees and refinement -------------------------------------------------------------------
-
-// knee is a step of the knee series that fails a criterion after a step that passed (pass), or
-// the series' first judged step when it fails (pass nil). Only steps that are not failed are
-// judged, so both are steps with numbers.
 type knee struct {
 	pass, fail *curveStep
 }
 
-// findKnees are the knees of series, the knee-series steps in factor order. The walk takes the
-// steps that are neither failed, void nor set aside: a failed row gives no number, so it is
-// judged by (f) alone (judge), a void step measured its own generator (markVoid), and a set-aside
-// step's generator did not deliver its schedule (pacing.go), so none of them is a knee or the end
-// of a bracket. A knee is a step that fails after the previous judged step passed, or the first
-// judged step when it fails.
 func findKnees(series []*curveStep) []knee {
 	var out []knee
 	var prev *curveStep
@@ -914,13 +700,6 @@ func findKnees(series []*curveStep) []knee {
 	return out
 }
 
-// refineFactors is one factor per knee whose bracket is wider than the series' (1.0 for the
-// cluster series, 0.5 for the spec loop's) and whose grid interval (the grid factors at or
-// around the bracket) holds fewer than two refinement steps: the bracket's midpoint rounded to
-// 0.5, moved by 0.5 steps inside the bracket when a step already has that factor. A knee at the
-// series' first judged step has no bracket to narrow. A failed or void step ends no bracket
-// (findKnees), but its factor is taken: the cluster script refuses to run a step whose directory
-// exists, so a refinement never names it again.
 func refineFactors(se *curveSeries, knees []knee, steps []*curveStep) []float64 {
 	var out []float64
 	taken := func(f float64) bool {
@@ -953,7 +732,6 @@ func refineFactors(se *curveSeries, knees []knee, steps []*curveStep) []float64 
 		if inside >= 2 {
 			continue
 		}
-		// The midpoint (lo+hi)/2 rounded to 0.5 is round(lo+hi)/2.
 		mid := math.Round(lo+hi) / 2
 		for d := 0.0; mid-d > lo || mid+d < hi; d += 0.5 {
 			if f := mid + d; f < hi && !taken(f) {
@@ -969,11 +747,7 @@ func refineFactors(se *curveSeries, knees []knee, steps []*curveStep) []float64 
 	return out
 }
 
-// fmtFloat is f in the fewest digits that read back as f: a factor as the step names and refine.txt
-// write it (8.5, 10), and a curves.csv number.
 func fmtFloat(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
-
-// --- the command ----------------------------------------------------------------------------
 
 func runCurves(args []string) error {
 	fs := flag.NewFlagSet("curves", flag.ExitOnError)
@@ -1037,7 +811,6 @@ func runCurves(args []string) error {
 	return nil
 }
 
-// renderRefine is refine.txt: one factor per line, empty with none.
 func renderRefine(factors []float64) string {
 	var b strings.Builder
 	for _, f := range factors {
@@ -1046,10 +819,6 @@ func renderRefine(factors []float64) string {
 	return b.String()
 }
 
-// renderCurvesCSV is curves.csv: one row per step, every number of the CURVES.md tables (a
-// column shared by two tables once), then the verdicts of the series' criteria; an empty cell is
-// a number not measured or a failed row's. A series with the void rule carries a void column
-// too, which says what voided the step (voidReason) and is empty for every step that stands.
 func renderCurvesCSV(se *curveSeries, steps []*curveStep) (string, error) {
 	var cols []curveCol
 	for _, t := range curveTables {
@@ -1100,7 +869,6 @@ func renderCurvesCSV(se *curveSeries, steps []*curveStep) (string, error) {
 	return b.String(), w.Error()
 }
 
-// renderCurves is CURVES.md.
 func renderCurves(se *curveSeries, steps []*curveStep) string {
 	var md markdown
 	md.line("# Scaling curves\n")
@@ -1125,8 +893,6 @@ func renderCurves(se *curveSeries, steps []*curveStep) string {
 	return md.String()
 }
 
-// rowLabel is the step's label in a CURVES.md table, with the marks of the table's missing
-// sources; unread, noCgroup and noSampler say which of the marks it carries.
 func rowLabel(s *curveStep, t curveTable) (label string, unread, noCgroup, noSampler bool) {
 	label = s.label()
 	if s.failed {
@@ -1147,7 +913,6 @@ func rowLabel(s *curveStep, t curveTable) (label string, unread, noCgroup, noSam
 	return label, unread, noCgroup, noSampler
 }
 
-// curveTableMD writes one series table: every step a row.
 func curveTableMD(md *markdown, t curveTable, steps []*curveStep) {
 	md.line("\n## %s\n", t.title)
 	md.line("%s\n", t.about)
@@ -1175,7 +940,6 @@ func curveTableMD(md *markdown, t curveTable, steps []*curveStep) {
 	}
 }
 
-// passTableMD writes the Pass table and the criteria of the series the steps were judged by.
 func passTableMD(md *markdown, se *curveSeries, steps []*curveStep) {
 	md.line("\n## Pass\n")
 	md.line("The pass rule, each criterion per step. A step passes when no criterion is FAIL. A failed row is judged by (f) alone: the curves take no number from it, so its other criteria are n/a.\n")
@@ -1204,8 +968,6 @@ func passTableMD(md *markdown, se *curveSeries, steps []*curveStep) {
 	setAsideNoteMD(md, steps)
 }
 
-// setAsideNoteMD says what a set-aside step is, and names each of them with why, under the Pass
-// table.
 func setAsideNoteMD(md *markdown, steps []*curveStep) {
 	aside := setAsideSteps(steps)
 	if len(aside) == 0 {
@@ -1217,7 +979,6 @@ func setAsideNoteMD(md *markdown, steps []*curveStep) {
 	}
 }
 
-// setAsideSteps are the set-aside steps of steps, in their row order.
 func setAsideSteps(steps []*curveStep) []*curveStep {
 	var out []*curveStep
 	for _, s := range steps {
@@ -1228,8 +989,6 @@ func setAsideSteps(steps []*curveStep) []*curveStep {
 	return out
 }
 
-// voidNoteMD says what a void step is, and names each of them, under the Pass table of a series
-// that holds one.
 func voidNoteMD(md *markdown, steps []*curveStep) {
 	voids := voidSteps(steps)
 	if len(voids) == 0 {
@@ -1241,7 +1000,6 @@ func voidNoteMD(md *markdown, steps []*curveStep) {
 	}
 }
 
-// voidSteps are the void steps of steps, in their row order.
 func voidSteps(steps []*curveStep) []*curveStep {
 	var out []*curveStep
 	for _, s := range steps {
@@ -1252,13 +1010,8 @@ func voidSteps(steps []*curveStep) []*curveStep {
 	return out
 }
 
-// voidWord is what a void step reads as where another step reads yes or no: the Pass table's
-// cell, and curves.csv's passes column.
 const voidWord = "void"
 
-// passWord is the Pass column of s: set aside for a step whose generator broke its schedule or
-// did not record it, void for a step whose files do not show its generator keeping up, else yes
-// or no.
 func passWord(s *curveStep) string {
 	switch {
 	case s.setAside():
@@ -1276,7 +1029,6 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-// beside is the knee-series step at the factor of s, nil when there is none.
 func beside(steps []*curveStep, s *curveStep) *curveStep {
 	for _, x := range steps {
 		if x.kind == kindSeries && x.factor == s.factor {
@@ -1286,8 +1038,6 @@ func beside(steps []*curveStep, s *curveStep) *curveStep {
 	return nil
 }
 
-// controlMD writes the Control section: each reads-only control beside the knee-series step at its
-// factor, and each 4 vCPU database step beside the step at its factor.
 func controlMD(md *markdown, steps []*curveStep) {
 	md.line("\n## Control\n")
 	var reads, db4 [][2]*curveStep
@@ -1324,7 +1074,6 @@ func controlMD(md *markdown, steps []*curveStep) {
 	}
 }
 
-// pairTableMD writes the two steps of p as rows of cols, with their pass result.
 func pairTableMD(md *markdown, p [2]*curveStep, cols []curveCol) {
 	header := []string{"step"}
 	for _, c := range cols {
@@ -1340,8 +1089,6 @@ func pairTableMD(md *markdown, p [2]*curveStep, cols []curveCol) {
 	}
 }
 
-// renderKnees is KNEES.md: the series' failed, void and set-aside rows, which no knee can be,
-// then each knee's tripped criteria, bracket, measured limit and evidence.
 func renderKnees(series []*curveStep, knees []knee) string {
 	var md markdown
 	md.line("# Knees\n")
@@ -1399,14 +1146,10 @@ func renderKnees(series []*curveStep, knees []knee) string {
 	return md.String()
 }
 
-// noPassBefore stands in a knee's limit for the passing step's number when no step passed before
-// the knee.
 const noPassBefore = "no step passed before it"
 
-// kneeLimit is the measured limit of criterion c at knee k, read from the two steps' numbers.
 func kneeLimit(k knee, c int) string {
 	f, p := k.fail, k.pass
-	// both is col at the failing step, with extra after it, then at the passing step.
 	both := func(col curveCol, extra string) string {
 		s := col.cell(f) + " at " + f.name + extra
 		if p == nil {
@@ -1447,13 +1190,9 @@ func kneeLimit(k knee, c int) string {
 		return fmt.Sprintf("the Cloud SQL instance's cores mean at %s: %s of its %s vCPUs.", f.name,
 			num(f.cloudsql.CoresMean, 2), num(f.cloudsql.LimitCores, 2))
 	}
-	// (f) at a knee is a step that is not failed and holds no cgroup.json: a failed step is no
-	// knee (findKnees).
 	return "the step directory holds no cgroup.json."
 }
 
-// evidence are the failing step's files to read, each marked "(absent)" when the directory lacks
-// it.
 func evidence(dir string) []string {
 	var out []string
 	for _, name := range []string{"cpu.top.txt", "goroutines.summary.txt", "TABLES.md"} {

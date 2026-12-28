@@ -1,13 +1,18 @@
 package telemetry
 
-import _ "embed"
+import (
+	_ "embed"
+	"strings"
+)
 
-// ReaderConfig is the reader's configuration, reader/redpanda-connect.yaml: Redpanda Connect
-// 4.123.0 bound to the durables clickhouse-notifications and clickhouse-ci, inserting each message
-// into events.bus_in as a user of the role legion_bus_writer. It holds no address and no secret:
-// it reads them from the LEGION_READER_* environment variables its header lists. The envoy image
-// ships it at /usr/local/share/legion/telemetry/redpanda-connect.yaml, and telemetrytest runs the
-// reader on it.
-//
 //go:embed reader/redpanda-connect.yaml
 var ReaderConfig []byte
+
+var ReaderNkeyConfig = []byte(readerNkeyForm.Replace(string(ReaderConfig)))
+
+var readerNkeyForm = strings.NewReplacer(
+	"            user: \"${LEGION_READER_NATS_USER}\"\n            password: \"${LEGION_READER_NATS_PASSWORD}\"\n",
+	"            nkey_file: \"${LEGION_READER_NATS_NKEY_FILE}\"\n",
+	"#   LEGION_READER_NATS_USER             the NATS user it reads the durables as\n#   LEGION_READER_NATS_PASSWORD         that user's password (the hub takes the issuer-signed JWT)\n",
+	"#   LEGION_READER_NATS_NKEY_FILE        the path of a file holding its NATS user's nkey seed\n",
+)

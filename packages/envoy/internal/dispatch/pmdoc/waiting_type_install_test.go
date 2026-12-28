@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
+//nolint:paralleltest // it installs the process-wide manifest.
 func TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest.
 	previous := active.Load()
 	t.Cleanup(previous.install)
 
@@ -27,8 +27,13 @@ func TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt(t *testing
 	newer := later.Version + 1
 	later.Version = newer
 	later.Types = slices.Clone(later.Types)
-	found := false
+	found, listed := false, false
 	for i := range later.Types {
+		if later.Types[i].Name == "reading" {
+			later.Types[i].Parents = append(slices.Clone(later.Types[i].Parents), "poll")
+			listed = true
+			continue
+		}
 		if later.Types[i].Name != "ask" {
 			continue
 		}
@@ -53,8 +58,11 @@ func TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt(t *testing
 	if !found {
 		t.Fatal("the embedded ask has no state attribute")
 	}
+	if !listed {
+		t.Fatal("the embedded manifest has no reading type")
+	}
 	later.Types = append(later.Types, BlockTypeSchema{
-		Name: "poll", Content: BlockContentParagraphsOptionalBulletList, Render: "host",
+		Name: "poll", Content: BlockContentParagraphsOptionalBulletList, Render: "host", WaitsOnPerson: true,
 		Since: newer, CreatableSince: newer,
 	})
 	if err := Install(later); err != nil {

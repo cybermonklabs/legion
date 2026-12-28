@@ -31,20 +31,11 @@ import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
-// An issue's agents stay reachable from its page once they stop (dispatch://INFRA-470): the
-// Collaborators tab lists everyone who worked the issue, running or not, each agent one click from
-// its live conversation, and the mention picker offers the issue's Legion roles nobody live holds
-// under "Not running", addressed to the role rather than to a session that has ended.
-
-/** An agent's own row name in the Legion agents section. */
 function agentRowName(legion: Locator, sessionId: string): Locator {
   return legion.locator(collaboratorRowNameSelector(sessionId));
 }
 
-// No `@phone` tag: this row starts at the project's own desktop width and narrows the window
-// itself, so under `iphone` it would start from the wrong layout.
-// @pr: The Collaborators tab's only row: the issue's people and its Legion agents, running or not.
-test("the Collaborators tab lists an issue's people and its Legion agents, running or not @pr", async ({
+test("the Collaborators tab lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
   const { issueKey } = await seedCollaboratorsFixture();
@@ -58,14 +49,12 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
       "true"
     );
 
-    // People, with how each of them worked the issue.
     const people = page.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
       "assignee"
     );
     await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText("posted");
 
-    // The Legion agents, by role in workflow order (`LEGION_ROLES`), each role's newest first.
     const legion = page.getByRole("region", { name: "Legion agents" });
     await expect(legion.getByRole("heading", { level: 3 })).toHaveText([
       "implementer",
@@ -80,10 +69,6 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
         nodes.map((node) => node.getAttribute("data-agent-name"))
       )
     ).toEqual([newReviewer, oldReviewer]);
-    // Only the old reviewer's own row names its replacement; the newest row names nobody else.
-    // The row is found by the name it carries as its own (`data-collaborator`): the old row also
-    // holds the new session's name, in the line that says what replaced it, so a row selected by
-    // any name inside it would match both.
     const rowOf = (sessionId: string) =>
       reviewers
         .getByRole("listitem")
@@ -93,8 +78,6 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
     );
     await expect(rowOf(newReviewer).locator("[data-replaced-by]")).toHaveCount(0);
 
-    // Each agent's running state, as the agents registry has it: the tester is live, and every
-    // session the listener has lost reads as stopped.
     await expect(agentRowName(legion, liveTester)).toHaveAttribute("data-agent-state", "running");
     await expect(
       agentRowName(legion, liveTester).getByRole("img", { name: "Running" })
@@ -109,14 +92,11 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
       ).toBeVisible();
     }
 
-    // A session title is a whole sentence of its own, and the tab holds four of them: the page
-    // stays as wide as the window at a desktop width and at a phone's.
     await assertPageFits(page);
     await page.setViewportSize({ height: page.viewportSize()?.height ?? 800, width: 390 });
     await expect(agentRowName(legion, oldReviewer)).toBeVisible();
     await assertPageFits(page);
 
-    // A stopped agent is one click from the conversation it had, which names it.
     await agentRowName(legion, oldReviewer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldReviewer}/live`);
     await expect(
@@ -133,13 +113,6 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
   }
 });
 
-// The tab asks no listener: the issue's Legion agents are Dispatch's own record of its role
-// holders (`issueCollaboratorsOf`, packages/envoy/internal/dispatch/api/issue_collaborators.go).
-// So a listener that answers none of its list reads takes none of them away: the read answers
-// `legion_registry: "ok"` and every pair the daemon published, by role in workflow order and each
-// role's newest first, the old reviewer replaced by the new one at the new one's start; and the
-// tab lists them under their roles, with no notice that Legion's record could not be read. Whether
-// a session runs is the listener's to say, so this row reads no running state.
 test("the Collaborators tab lists the issue's Legion agents while the Envoy listener is unreachable", async ({
   browser,
 }) => {
@@ -168,9 +141,6 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
   browser,
 }) => {
   const { issueKey, tokens } = await seedCollaboratorsFixture();
-  // On the closed issue itself, which is this issue's whole point: a finished issue's agents are
-  // asked from its own page, so the composer is the one a closed issue keeps and the comment is a
-  // closed issue's comment.
   const alice = await asUser(browser, "alice");
 
   try {
@@ -180,9 +150,6 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
 
-    // Every role is one group, the live one and the two nobody holds alike, each row its own
-    // token: the live tester first, then the issue's stopped roles in workflow order, the
-    // implementer before the reviewer. The two reviewer sessions of one token are one row.
     await expect
       .poll(async () => (await pickerRows(list)).filter((row) => row.startsWith("Roles: ")))
       .toEqual([
@@ -190,12 +157,10 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
         `Roles: ${tokens.implementer}`,
         `Roles: ${tokens.reviewer}`,
       ]);
-    // A role no live agent holds says so under its token, beside the session that held it last.
     const reviewer = list.getByRole("option", { name: tokens.reviewer });
     await expect(reviewer).toContainText("reviewer · not running");
     await expect(reviewer).toContainText(`Legion reviewer · ${issueKey}`);
 
-    // Choosing the reviewer addresses the comment to its role, not to a session that has ended.
     await reviewer.click();
     await expect(field).toHaveValue(`[@${tokens.reviewer}](dispatch://role/${tokens.reviewer})`);
     await field.press("End");
@@ -215,7 +180,6 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
   }
 });
 
-// Phone width changes both directory wrapping and the composer's available width.
 // SLOW(>=2s): Refreshes real picker rows and checks native textarea layout.
 test("the no-tooltip issue page keeps picker selection visible and fits the draft @phone", async ({
   browser,
@@ -259,7 +223,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
       const firstId = `ref-picker-agent-${sessions[0]?.session_id}`;
       const secondId = `ref-picker-agent-${sessions[1]?.session_id}`;
       await expectPickerSelection(layoutField, layoutList, firstId, 0);
-      // NoTooltips draws the session id and directory on screen, rather than in a title.
       const first = layoutList.getByRole("option").nth(0);
       await expect(first).not.toHaveAttribute("title");
       await expect(first.locator('[aria-hidden="true"][id]')).toHaveText(
@@ -273,7 +236,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
 
       const probe = await measureMentionLayout(layoutField);
       try {
-        // Calibrate the scope with a real selection change before counting unchanged typing.
         await layoutField.press("ArrowDown");
         const moved = await probe.read();
         expect(moved.optionLayouts).toBeGreaterThan(0);
@@ -302,7 +264,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
         const before = await selectedPickerGeometry(layoutList);
         expect(before.scrollTop).toBe(0);
         expect(before.portHeight).toBeGreaterThan(0);
-        // The list's existing max-h-52 caps its scrollport at 208px.
         expect(before.portHeight).toBeLessThanOrEqual(208);
         const directory = `/workspaces/${"variable-height-directory/".repeat(100)}`;
         await probe.reset();
@@ -310,7 +271,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
           sessions.map((session, index) => (index === 0 ? { ...session, dir: directory } : session))
         );
         await expect(first).toContainText(directory);
-        // The preceding row changes height, not identity or order. No test action scrolls it.
         await expectPickerSelection(layoutField, layoutList, secondId, 1);
         const after = await selectedPickerGeometry(layoutList);
         expect(after.prefixHeight - before.prefixHeight).toBeGreaterThan(before.portHeight);
@@ -334,7 +294,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
         expect(growth.autoWrites).toBeGreaterThan(0);
         expect(growth.resetReads).toBeGreaterThan(0);
 
-        // Deletion restores the natural minimum. A send then exercises the host's empty write.
         await layoutField.press("ControlOrMeta+A");
         await layoutField.press("Backspace");
         await nextFrames(page);
@@ -374,8 +333,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
   }
 });
 
-// The desktop Conversation draws a ThreadCard's own inline reply. A phone uses its separate
-// thread composer instead, so this row has no @phone tag.
 // SLOW(>=2s): Seeds a real conversation around an inline reply and measures native placement.
 test("an inline conversation reply keeps the active picker option visible as its field grows", async ({
   browser,
@@ -401,8 +358,6 @@ test("an inline conversation reply keeps the active picker option visible as its
     const field = form.getByRole("textbox", { name: "Reply" });
     await expect(form).toHaveCount(1);
     await expect(field).toHaveClass(/\bresize-none\b/u);
-    // Only the session's title and folder hold `pick`: the seeded role tokens, their details,
-    // the people and every row's `dispatch://` address do not, so the parties door lists it alone.
     const list = await openRefPicker(field, "@pick");
     const rows = [`Agents: ${session.title}`];
     await expect.poll(() => pickerRows(list)).toEqual(rows);
@@ -421,8 +376,6 @@ test("an inline conversation reply keeps the active picker option visible as its
       expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
       expect((await probe.read()).optionLayouts).toBe(0);
 
-      // Native scrolling puts the active row just inside the page's clipping edge. Comments on
-      // both sides of this thread leave room for that scroll in either conversation order.
       await highlightedRow(list).evaluate((row) => {
         row.scrollIntoView({ block: "end" });
         window.scrollBy({
@@ -437,8 +390,6 @@ test("an inline conversation reply keeps the active picker option visible as its
       await expectPickerSelection(field, list, id, 0);
       await probe.reset();
 
-      // One native input grows the field while keeping the query and all selected row data.
-      // The caret remains above the edge, so revealing the caret cannot reveal the option.
       const draft = `${"W".repeat(Math.ceil(minimum.width / 10))} @picker`;
       await field.fill(draft);
       await nextFrames(page);
@@ -462,8 +413,6 @@ test("an inline conversation reply keeps the active picker option visible as its
       await expectPickerSelection(field, list, id, 0);
       expect(growth.optionLayouts).toBeGreaterThan(0);
 
-      // Closing and reopening mounts another list under the same controlled id. Its placement
-      // must still reach the probe, rather than being lost with the original list element.
       await field.press("Escape");
       await expect(list).toHaveCount(0);
       await probe.reset();
@@ -478,14 +427,6 @@ test("an inline conversation reply keeps the active picker option visible as its
   }
 });
 
-// What a stopped role's mention does once it is sent. The reader links the role, because the
-// issue's collaborators record it (`role-holders.ts`). A stopped session holds no role, so the
-// listener has no holder for it; but the role is one of the comment's own issue, so Dispatch
-// publishes the mention for the role's first holder (`keptForIssueRole` in the Go API), the
-// listener keeps it for an hour, and the comment's card says so and offers no Retry. The picker's
-// row says the same before the send. A role of another issue keeps the no-holder failure (below).
-// The words are spelt out here rather than imported from the SPA, so a change to the SPA's wording
-// fails this row rather than passing with it.
 test("a stopped role's mention is stored as a link to the role and kept for its next session", async ({
   browser,
 }) => {
@@ -498,7 +439,6 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
-    // The row says what a send to it does: the mention waits for the role's next session.
     const implementer = list.getByRole("option", { name: tokens.implementer });
     await expect(implementer).toContainText(
       "implementer · not running: a mention waits an hour for it"
@@ -513,8 +453,6 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toHaveValue("");
 
-    // The stored comment draws the role as its token, linked to the role's page, and never as
-    // the words of a target that does not exist.
     const card = page
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li")
@@ -523,9 +461,6 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
     await expect(role).toHaveText(`@${tokens.implementer}`);
     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
 
-    // The mention reached no session yet: the role has no holder, so the listener keeps it for the
-    // role's next session, and the card says so with no Retry, since a second copy is what the kept
-    // one makes unnecessary.
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText(
       `role:${tokens.implementer} · Kept for role:${tokens.implementer}: the role's next session gets it if one takes the role within one hour`
@@ -543,9 +478,6 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
   }
 });
 
-// The other half of the rule: a role that is not one of the comment's own issue, here the
-// implementer of another issue of the same project, is not kept for anyone, so its mention keeps
-// the listener's no-holder failure at once, and the card offers Retry.
 test("a mention of another issue's stopped role fails at once, with Retry", async ({ browser }) => {
   const { issueKey } = await seedCollaboratorsFixture();
   const other = (await createIssue({ project: "E2E", title: "Another issue's roles" })).key;

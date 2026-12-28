@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// consumerResumeRegistration is the registration body of a session in consumer mode at epoch
-// asking to resume after stream sequence seq of stream streamID, as the plugin sends it when it
-// comes back (packages/envoy-client/src/consumer-delivery.ts, registration).
 func consumerResumeRegistration(sessionID, epoch, streamID string, seq uint64) string {
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
@@ -31,13 +28,9 @@ func consumerResumeRegistration(sessionID, epoch, streamID string, seq uint64) s
 	return string(body)
 }
 
-// A session that took and acked messages and then deregistered — which deletes its consumer —
-// comes back with the resume point its plugin holds, the highest stream sequence it wrote. Every
-// message stored while it was away is relayed to it once, and nothing it had acked is relayed
-// again: the consumer is created at the sequence after that point.
 func TestSessionConsumerResumePointAfterADeregistrationDeliversOnlyWhatWasStoredWhileItWasAway(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_resume_after_deregister"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
@@ -68,9 +61,6 @@ func TestSessionConsumerResumePointAfterADeregistrationDeliversOnlyWhatWasStored
 	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
-// A registration whose resume point is below the stream's first sequence is answered gap: true:
-// what its consumer would have delivered from that point has aged out of the stream or been
-// discarded, and the session is told so rather than left to believe it was given everything.
 func TestSessionConsumerResumePointBelowTheStreamsFirstSequenceIsAnsweredAGap(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -95,18 +85,10 @@ func TestSessionConsumerResumePointBelowTheStreamsFirstSequenceIsAnsweredAGap(t 
 	}
 }
 
-// A session that received nothing and acked nothing holds no resume point of its own: all it has
-// is the floor its registration's answer gave it, the sequence its consumer was created at
-// (consumer_start). Its next registration asks to resume at that start less one, which creates
-// the consumer again exactly where the first one stood, so a message stored while the session was
-// away reaches it — where a registration with no resume point at all would start at the stream's
-// end and never deliver it.
 func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingComesBack(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRig(t)
 	const sessionID = "ses_resume_consumer_start"
-	// Another session's message, so the consumer's start is above the stream's first sequence
-	// and a floor of consumer_start - 1 names a message of the stream.
 	rig.store(t, contracts.LegacyAgentSubject("ses_resume_bystander"))
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 
@@ -121,12 +103,9 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 	if start := rig.startSeq(t, sessionID); first.Delivery.ConsumerStart != start {
 		t.Fatalf("the answer carries consumer_start %d, want %d, the sequence its consumer was created at", first.Delivery.ConsumerStart, start)
 	}
-	// It is handed nothing: the floor below is all it has.
 	rig.requireNothingToDeliver(t, sessionID)
 
 	rig.deregister(t, sessionID, "")
-	// The delete runs after the answer, and this row is about what the registration below finds
-	// once it has run: the consumer gone and its floor on the resume lane.
 	rig.awaitNoConsumer(t, sessionID)
 	away, awaySeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", rig.streamID(t), first.Delivery.ConsumerStart-1))
@@ -141,26 +120,13 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 	}
 }
 
-// The rollout guard: the listener's deletes meet sessions whose plugin predates the
-// consumer_start floor, since the hub is pinned before a fleet's sessions relaunch on a new
-// pi-envoy or claude-envoy. Such a session has received nothing, so it holds no resume point of
-// its own and its registration carries none, and the listener alone keeps its position: the
-// floor recorded on the stream before the delete (bus.SessionResumeSubject) is where its next
-// consumer is created. Without that record the consumer would start at the stream's end and
-// every message stored while the session was away would be lost to it.
-//
-// The messages below are a followed issue topic's and the session's own inbox, which is where a
-// role message reaches a holder too: the listener forwards a role message onto the holder's
-// agent subject, which the stream stores, where the role lane itself is core NATS and in no
-// consumer's filter.
 func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_resume_old_plugin"
 	const followed = "notifications.dispatch.issue.INFRA-2365.comment"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
-	// It is handed nothing at all, which is the population this guard is for.
 	rig.requireNothingToDeliver(t, sessionID)
 
 	rig.deregister(t, sessionID, "")
@@ -168,7 +134,6 @@ func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing
 	onTopic, topicSeq := rig.storeEvent(t, followed)
 	toSession, sessionSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 
-	// The old plugin's registration: a consumer, and no resume point of any kind.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", followed))
 
 	frames := standIn.receive(t, 2)
@@ -180,10 +145,6 @@ func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing
 	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
-// requireNothingToDeliver checks the consumer after the registration's answer, without giving
-// the plugin a resume point. The consumer has delivered nothing, has nothing pending for its
-// filter, and has nothing awaiting an ack. It can only deliver a message stored after this read,
-// and the test stores none for the session before deregistration.
 func (rig *relayRig) requireNothingToDeliver(t *testing.T, sessionID string) {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -196,7 +157,6 @@ func (rig *relayRig) requireNothingToDeliver(t *testing.T, sessionID string) {
 	}
 }
 
-// requireSessionDeliveryCount checks the server's counter without sending a marker frame.
 func (rig *relayRig) requireSessionDeliveryCount(t *testing.T, sessionID string, want uint64) {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -208,9 +168,6 @@ func (rig *relayRig) requireSessionDeliveryCount(t *testing.T, sessionID string,
 	}
 }
 
-// A resume point of another stream is answered a gap even when its sequence is held here. It
-// still starts the consumer at the first message stored for the session, not after that sequence.
-// A resume point of this stream and one with no stream_id are the controls: neither reads a gap.
 func TestAResumeFromAnotherStreamIDIsAnsweredAsAGap(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -258,9 +215,6 @@ func TestAResumeFromAnotherStreamIDIsAnsweredAsAGap(t *testing.T) {
 	}
 }
 
-// A resume point past the stream's end is answered a gap when create clamps its start to the
-// stream's first sequence; the largest sequence, which has no successor, is past the end too. A
-// resume point inside the stream starts after it and reads no gap.
 func TestAResumeBeyondTheStreamsEndIsAnsweredAsAGap(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)

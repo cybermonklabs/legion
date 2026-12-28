@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A reader of the spec files reads one tree: the files as they were before a run of print or as
-// the run leaves them, never a mix of the two, since it opens the
-// directory one time and reads each file through it. The test reads a directory of 40 spec files
-// again and again while another goroutine exchanges it with a directory of the same names and
-// other texts, as print does, and requires each read to hold the texts of one of the two. Each of
-// eight parallel subtests makes at least 250 ordinary reads over two directories and an independent
-// exchanger of its own, passing only after both content states have been observed. A read that holds
-// neither tree fails at once. The writer is stopped and joined before its directories are removed,
-// and each subtest reports its actual counts, including on failure. The group then logs their sum.
 func TestAReaderReadsTheTreeBeforeAnExchangeOrAfterIt(t *testing.T) {
 	t.Parallel()
 	const files, trees, reads = 40, 8, 250
@@ -71,7 +62,7 @@ func TestAReaderReadsTheTreeBeforeAnExchangeOrAfterIt(t *testing.T) {
 					}()
 					if launched {
 						if t.Failed() {
-							_, joined = testwait.Within(done, testwait.CleanupShare)
+							_, joined = testwait.Within(done, testwait.CleanupShare())
 							if !joined {
 								t.Errorf("the exchange writer did not stop after its release")
 							}

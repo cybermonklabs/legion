@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The merge bot requires a pull request's own acceptance even when its issue's plan has no
+  acceptance step. A Legion pull request needs the architect's acceptance and any owner
+  acceptance steps named by the plan; other pull requests need the assignee's acceptance.
+  Acceptance must be at the current head or at an earlier head followed only by merges of the base.
+time: 2026-12-21T02:31:28Z
+custom:
+    Issue: INFRA-7964

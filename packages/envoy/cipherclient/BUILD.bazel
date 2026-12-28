@@ -5,5 +5,8 @@ go_library(
     srcs = ["brokerclient.go"],
     importpath = "github.com/sjawhar/envoy/cipherclient",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/cipherclient"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipherclient",
+    ],
 )

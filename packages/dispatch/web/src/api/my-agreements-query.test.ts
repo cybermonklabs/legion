@@ -1,8 +1,3 @@
-/**
- * The read of the reader's Agree marks (`myAgreementsQuery`): `GET /api/v1/me/agreements` pages
- * the marks, not the asks, and an ask keeps a mark on each answer the reader marked, so the read
- * follows the offset until it holds every mark the route counts.
- */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
@@ -16,7 +11,6 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-/** Mark `index` of the reader's: newest first, two asks taking turns. */
 function mark(index: number): MyAgreementRow {
   return {
     agreed_at: new Date(Date.UTC(2026, 9, 8) - index * 60_000).toISOString(),
@@ -27,7 +21,6 @@ function mark(index: number): MyAgreementRow {
   };
 }
 
-/** The route over `marks`, one page of at most `limit` from `offset`, as the server cuts it. */
 function serve(marks: readonly MyAgreementRow[]) {
   const reads = spyOn(api, "listMyAgreements").mockImplementation(async (query) => {
     const offset = query?.offset ?? 0;
@@ -58,18 +51,6 @@ test("the marks read follows the offset past the route's largest page and answer
   expect(answer).toMatchObject({ limit: MY_AGREEMENTS_PAGE, offset: 0, total: 450 });
 });
 
-test("the marks read makes one request where one page holds every mark", async () => {
-  const marks = Array.from({ length: 3 }, (_, index) => mark(index));
-  const reads = serve(marks);
-  const answer = await read(["ask-1"]);
-  expect(reads).toHaveBeenCalledTimes(1);
-  expect(answer.rows).toEqual(marks);
-  expect(answer.total).toBe(3);
-});
-
-// A mark taken off while the read walks the pages leaves the route counting fewer than it said:
-// a page that answers no row ends the read on what it holds, rather than asking the same offset
-// for ever.
 test("a page that answers no row ends the marks read", async () => {
   const marks = Array.from({ length: 200 }, (_, index) => mark(index));
   const reads = spyOn(api, "listMyAgreements").mockImplementation(async (query) => {

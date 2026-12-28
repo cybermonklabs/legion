@@ -11,12 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A .jj that is a symbolic link is refused before the creation record in it is read or written
-// through it. .jj is on the issue's volume, which every agent of the issue can write, and a link
-// there carries the record into a directory off the workspace's disk: a record read there says
-// nothing of this workspace, and one written there can be lost at a container restart while the
-// workspace keeps its work. Created fails, and RecordCreated writes nothing through the link.
-// Nothing here needs root, so nothing skips as root.
 func TestALinkedJJIsRefusedBeforeTheCreationRecordIsReadOrWritten(t *testing.T) {
 	t.Parallel()
 	dir, target := t.TempDir(), t.TempDir()
@@ -37,13 +31,6 @@ func TestALinkedJJIsRefusedBeforeTheCreationRecordIsReadOrWritten(t *testing.T) 
 	}
 }
 
-// A .jj swapped for a link after it was opened changes nothing either: the record is read and
-// written through the directory that open reached, never by its path again. Each row opens a
-// workspace's real .jj, then, in the window between that open and the record's read (the held
-// seam), moves the real directory aside and puts a link to another directory at .jj, as an agent
-// of the issue's volume could. Read by its path after that check, the record would be the other
-// directory's: a creation moment forged there. Read through the open directory it is the
-// workspace's own.
 func TestAJJSwappedForALinkAfterItsOpenReachesNoOtherDirectory(t *testing.T) {
 	t.Parallel()
 	saved := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
@@ -53,8 +40,6 @@ func TestAJJSwappedForALinkAfterItsOpenReachesNoOtherDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// workspace is a workspace with a real .jj and another directory, elsewhere; swap moves the
-	// real .jj aside and puts a link to elsewhere at .jj.
 	workspace := func(t *testing.T) (dir, elsewhere string, swap func()) {
 		t.Helper()
 		dir, elsewhere = t.TempDir(), t.TempDir()
@@ -95,9 +80,6 @@ func TestAJJSwappedForALinkAfterItsOpenReachesNoOtherDirectory(t *testing.T) {
 	})
 }
 
-// A .jj that is no directory is refused with ENOTDIR, and a FIFO there does not hold the open: the
-// open asks for no O_DIRECTORY, which gVisor does not hold to at a link (openJJ), so the descriptor's
-// own fstat is what refuses it, and O_NONBLOCK is what keeps a FIFO from waiting for a writer.
 func TestAJJThatIsNoDirectoryIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

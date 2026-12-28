@@ -1,11 +1,5 @@
 package store
 
-// The rule the pool cannot survive without, measured against the PostgreSQL LEGION_TEST_PG_DSN
-// names: a caller that already holds one of the pool's connections is refused a second one, at
-// the call that asks for it, rather than waiting for a connection only it can give back. That
-// wait is INFRA-3169 — every connection of the production pool sat `idle in transaction` while
-// the callers behind them waited — and a pool of one connection is that deployment in miniature.
-
 import (
 	"context"
 	"errors"
@@ -19,53 +13,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// refusalBound is how long a connection is allowed to be asked for before the test calls the
-// answer a wait. The guard answers without touching the database, so the honest answer takes
-// microseconds; without it the request waits for the one connection this caller's own
-// transaction or cursor holds, which no one will give back, and this bound is what makes that a
-// failure here instead of a hang that runs until the test binary's own timeout kills the package.
 const refusalBound = 10 * time.Second
 
-// refusalLine is the message logRefusal writes, which is what a count of refusals in the log
-// counts.
 const refusalLine = "second pooled connection requested while one is held"
 
-// A caller holding one connection of the pool is refused a second, by name and at once, whichever
-// of the pool's two holders holds it: a transaction, asked for a second one straight on the pool
-// (BeginTx), and an open cursor, asked for a query while the caller's loop over its rows has not
-// ended. Each refusal is logged with the stack of the site that asked. The hold ends where the
-// connection is given back — a transaction that commits, a cursor that Next drained or Close
-// closed — and the same caller's next call is served. A caller that holds no connection of the
-// pool is served: the guard refuses a second connection, never a first.
-//
-// One connection in the pool, so a connection the caller holds is the only one there is: a
-// request the guard did not refuse would have nothing to be served with and would wait, and so
-// would the call after a hold whose connection the pool never got back.
 func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 	t.Parallel()
 	store := storeWith(t, map[string]string{"pool_max_conns": "1"})
 	pool := store.Pool()
 	logged := captureLog(t, pool)
 
-	// The negative control the incident's check names: the same requests, made by a caller that
-	// holds none of this pool's connections, are served.
 	served(t, pool, poolguard.WithTransactionTracking(context.Background()), "a caller holding no connection")
 
-	// The caller's context is marked as the daemon's sequential flows mark theirs: an API route
-	// where the mux is built, the boot for its own steps.
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	var inner error
 	var took time.Duration
 	outer := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		// A statement, so the transaction is open on the server and not only in the driver.
 		if _, err := tx.Exec(ctx, "select 1"); err != nil {
 			return err
 		}
 		asking, cancel := context.WithTimeout(ctx, refusalBound)
 		defer cancel()
 		started := time.Now()
-		// Straight on the pool: a TransactWith on this context would join the held transaction.
 		_, inner = pool.BeginTx(asking, pgx.TxOptions{})
 		took = time.Since(started)
 		return inner
@@ -78,8 +48,6 @@ func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 	}
 	refusalsLogged(t, logged, 1)
 
-	// The holding transaction rolled back with the refusal; one that commits gives its connection
-	// back as well, and the caller's next call is served.
 	if err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, "select 1")
 		return err
@@ -105,7 +73,6 @@ func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 	}
 	refusalsLogged(t, logged, 2)
 
-	// Drained: the Next that finds no more rows gives the cursor's connection back, with no Close.
 	for rows.Next() {
 	}
 	if err := rows.Err(); err != nil {
@@ -114,7 +81,6 @@ func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 	served(t, pool, ctx, "the caller whose cursor was drained")
 	rows.Close()
 
-	// Closed: a Close before the rows run out gives it back too.
 	rows, err = pool.Query(ctx, "select generate_series(1, 2)")
 	if err != nil {
 		t.Fatalf("open the cursor to close: %v", err)
@@ -126,13 +92,9 @@ func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 	served(t, pool, ctx, "the caller whose cursor was closed")
 
 	served(t, pool, poolguard.WithTransactionTracking(context.Background()), "a caller holding no connection")
-	// None of the served calls logged a refusal.
 	refusalsLogged(t, logged, 2)
 }
 
-// served fails the test unless the pool serves caller a read within refusalBound: a hold the pool
-// never ended refuses it, and a connection it never got back leaves it, in a pool of one,
-// nothing to be served with.
 func served(t *testing.T, pool *Pool, caller context.Context, who string) {
 	t.Helper()
 	asking, cancel := context.WithTimeout(caller, refusalBound)
@@ -143,8 +105,6 @@ func served(t *testing.T, pool *Pool, caller context.Context, who string) {
 	}
 }
 
-// refusalsLogged fails the test unless the log holds exactly want refusals, each with a stack that
-// names this test, which is what names the path to repair.
 func refusalsLogged(t *testing.T, logged *testlog.Buffer, want int) {
 	t.Helper()
 	lines := refusals(logged.String())
@@ -158,8 +118,6 @@ func refusalsLogged(t *testing.T, logged *testlog.Buffer, want int) {
 	}
 }
 
-// refusals is every line of log that reports a refused second connection. The stack the line
-// carries is written as one quoted value, so a refusal is one line however deep the stack is.
 func refusals(log string) []string {
 	var found []string
 	for _, line := range strings.Split(log, "\n") {

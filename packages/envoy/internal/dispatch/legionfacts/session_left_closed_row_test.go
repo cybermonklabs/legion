@@ -9,22 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// TestASessionsEventOnTheProjectTakesTheRowOfAClosedIssueItLeftAndKeepsTheWorkedOnes: a role
-// session that writes on the project under another issue's title takes its Legion phase work off
-// the closed issue it worked, and the pass that reads that event takes that issue's stored row
-// and no worked row.
-//
-// The event names no issue, and the issue it takes the work from is closed, so neither the
-// event's own issue nor the clock can bring that row into a pass. The event's actor can: a page
-// keeps an event on no issue where its actor is a session, and where the event changes that
-// session's title it states every issue that session wrote on that holds a stored row, beside the
-// issue its title names (readEventPage, retitledSessions, sessionIssues).
-// That is the one way the row goes, since no pass computes a row its feeds did not name, and this
-// test fails without it: the row stands and the counts below answer 0 deleted.
-//
-// The second half is the closed issue that still carries Legion phase work. Its row stands,
-// unchanged: a pass that deleted every closed row it could not name, rather than the rows its
-// computation answered none for inside the set it stated, would take that one too.
 func TestASessionsEventOnTheProjectTakesTheRowOfAClosedIssueItLeftAndKeepsTheWorkedOnes(t *testing.T) {
 	run := newConsumer(t, 3)
 	run.pass(t)
@@ -32,8 +16,6 @@ func TestASessionsEventOnTheProjectTakesTheRowOfAClosedIssueItLeftAndKeepsTheWor
 	left := run.closedWithNoRow(t)
 	const session = "s-one-role"
 
-	// The session's first event, on the closed issue its own title names, gives that issue
-	// Legion phase work, and the next pass writes its row.
 	writeRoleEvent(t, run.history, session, left, run.at.Add(-2*time.Hour))
 	run.at = run.at.Add(time.Minute)
 	run.pass(t)
@@ -41,16 +23,11 @@ func TestASessionsEventOnTheProjectTakesTheRowOfAClosedIssueItLeftAndKeepsTheWor
 		t.Fatalf("%s carries Legion phase work and has no stored row, so this test examined nothing", left)
 	}
 
-	// The same session writes next on the project, under another issue's title. Its newest
-	// title is what the rule reads, so the work goes with it and the closed issue carries none.
 	titled := run.fixture.PhaseWork[0]
 	writeProjectTitledEvent(t, run, session, titled, run.at)
 	before := run.rows(t)
 	stated := statedSet(t, run, []string{left, titled}, nil)
 
-	// The row that must stand: a closed issue that still carries Legion phase work, outside the
-	// set the event states. It must stand either way, because the issue carries Legion phase
-	// work and the computation answers a row for it.
 	work, err := legion.PhaseWorkKeys(t.Context(), run.database.Pool)
 	if err != nil {
 		t.Fatalf("read the issues that carry Legion phase work: %v", err)
@@ -101,11 +78,6 @@ func TestASessionsEventOnTheProjectTakesTheRowOfAClosedIssueItLeftAndKeepsTheWor
 		len(stated), stated, len(deleted), deleted, len(moved), kept)
 }
 
-// writeProjectTitledEvent writes one event of a session on the project rather than on an issue,
-// under a title that names the issue titled. An event owns one of an issue, an artifact or a
-// project (the events table's own check), and a session's newest title is read from every event
-// it wrote, whichever of the three that event owns (delivery.ResolveSessionTitles). So this is
-// how a session takes its Legion phase work away from an issue while no event names that issue.
 func writeProjectTitledEvent(t *testing.T, run *consumer, session, titled string, at time.Time) {
 	t.Helper()
 	run.exec(t, "write session "+session+"'s event on the project", `

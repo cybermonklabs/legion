@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// listClient is a client of App app whose repository acme/widgets GitHub answers with handle,
-// past the token mint.
 func listClient(t *testing.T, app int64, handle http.HandlerFunc) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -44,15 +42,11 @@ func listClient(t *testing.T, app int64, handle http.HandlerFunc) *githubapp.Cli
 	return c
 }
 
-// listQuery is the query and variables of one GraphQL request.
 type listQuery struct {
 	Query     string         `json:"query"`
 	Variables map[string]any `json:"variables"`
 }
 
-// The start sweep's list of open pull requests is every page GitHub answers, each pull request by
-// its number and head. A page GitHub answers with an error, or a cursor that does not advance,
-// gives no list, since a sweep over part of the open pull requests would call itself done.
 func TestOpenPullRequestsListsEveryPage(t *testing.T) {
 	pages := []string{
 		`{"data":{"repository":{"pullRequests":{"nodes":[{"number":3,"headRefOid":"head-3"},{"number":5,"headRefOid":"head-5"}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`,
@@ -106,24 +100,15 @@ func TestOpenPullRequestsListsEveryPage(t *testing.T) {
 	}
 }
 
-// checkRunNode is a check run as GitHub's GraphQL answers it, its conclusion in upper case.
 func checkRunNode(id int64, name, conclusion string) map[string]any {
 	return map[string]any{"databaseId": id, "name": name, "conclusion": conclusion}
 }
 
-// checkSuiteNode is a check suite of App app at commit oid, holding runs, with more runs past them
-// where more.
 func checkSuiteNode(app int64, oid string, more bool, runs ...map[string]any) map[string]any {
 	return map[string]any{"app": map[string]any{"databaseId": app}, "commit": map[string]any{"oid": oid},
 		"checkRuns": map[string]any{"pageInfo": map[string]any{"hasNextPage": more}, "nodes": runs}}
 }
 
-// The list carries, for each open pull request, the merge-bot check of the bot's App at its head,
-// a page of 100 pull requests a query: 250 open pull requests cost 3 queries and no read of one
-// head's check runs, and a page boundary drops none of them. Of each head's runs only a run of the
-// check's name whose suite the answer names as the App's, at that head, counts, the newest by id,
-// its conclusion in lower case as REST spells it. A head whose last commit is not its head, or
-// whose suites or runs run past the page, has no read, so the sweep reads it alone.
 func TestOpenPullRequestsReadsEachHeadsMergeBotCheckOnItsPage(t *testing.T) {
 	const app, open = 42, 250
 	nodes := make([]map[string]any, open)
@@ -215,10 +200,6 @@ func TestOpenPullRequestsReadsEachHeadsMergeBotCheckOnItsPage(t *testing.T) {
 	}
 }
 
-// While a mode writes, the start sweep's list takes the merge-bot runs of the writer App
-// (WithWriterApp) as the bot's, not those of the reads' own App, as MergeBotCheck does: it asks
-// GitHub for the writer App's suites and counts that App's runs alone, also beside a client that
-// knows no App id.
 func TestOpenPullRequestsReadsTheWriterAppsRuns(t *testing.T) {
 	const writer = 5341240
 	for _, row := range []struct {
