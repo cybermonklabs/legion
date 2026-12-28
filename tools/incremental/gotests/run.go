@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,7 +65,7 @@ type process struct {
 	home  home
 	// binary is the recorded test binary, and dir names the directory that it ran in.
 	binary, dir string
-	limit       time.Duration
+	limits      limits
 }
 
 // arenas is the variable for how many arenas the C library's malloc may have. Where it is not set, malloc counts the
@@ -77,14 +78,14 @@ type runner struct {
 	binary, dir string
 	// named is dir as the plug-in's answers name it.
 	named  string
-	limit  time.Duration
+	limits limits
 	to     io.Writer
 	unitOf func(test string) string
 }
 
 // start runs these tests in one process.
 func (r *runner) start(ctx context.Context, names []string) (process, error) {
-	p := process{asked: names, home: newHome(), binary: r.binary, dir: r.named, limit: r.limit}
+	p := process{asked: names, home: newHome(), binary: r.binary, dir: r.named, limits: r.limits}
 	// A test can leave a file there that nobody but it may remove.
 	defer func() { _ = os.RemoveAll(string(p.home)) }()
 	quoted := make([]string, len(names))
@@ -92,7 +93,7 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	// go test gives -test.paniconexit0 as well, so that a test that ends the process with 0 fails.
-	command := []string{r.binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.timeout=" + r.limit.String(), "-test.run=^(" + strings.Join(quoted, "|") + ")$"}
+	command := []string{r.binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.timeout=" + r.limits.time.String(), "-test.parallel=" + strconv.Itoa(r.limits.parallel), "-test.run=^(" + strings.Join(quoted, "|") + ")$"}
 	self, err := os.Executable()
 	if err != nil {
 		return p, err
@@ -272,7 +273,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		shared.Asked = append(shared.Asked, decl(i))
 	}
 	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()),
-		f.number(own(kindDir, b.Name), p.dir), f.number(own(kindLimit, ""), p.limit.String()))
+		f.number(own(kindDir, b.Name), p.dir), f.number(own(kindLimit, ""), p.limits.String()))
 	shared.Asked = append(shared.Asked, of(stands.asked(p.marks.SharedSeen))...)
 	shared.Asked = append(shared.Asked, of(stands.readers(run.Shared))...)
 	if b.Entry != "" {
@@ -313,8 +314,10 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 			r.Complete = "no mark names it"
 		case t.Unknown != "":
 			r.Complete = "the analysis does not hold " + t.Unknown + ", which it ran"
-		case p.exit != "":
+		case p.exit != "" && len(p.asked) > 1:
 			r.Complete = "it shared its process with other tests, and " + p.exit
+		case p.exit != "":
+			r.Complete = p.exit
 		default:
 			r.Complete = true
 		}
@@ -365,26 +368,42 @@ var container = []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/c
 // package.
 func both(path, name string) [2]string { return [2]string{path + "." + name, path + "_test." + name} }
 
-// inTurn runs these processes, at most jobs of them at the same time, and hands each to ended as it ends,
-// one after the other.
-func (r *runner) inTurn(ctx context.Context, all [][]string, jobs int, ended func(int, process) error) error {
+// inTurn runs the processes of these stages, a stage after the one before it, and hands each to ended as it ends.
+func (r *runner) inTurn(ctx context.Context, stages []stage, t *turn, ended func(int, process) error) error {
+	first := 0
+	for _, s := range stages {
+		if err := r.stage(ctx, s, t, func(i int, one process) error { return ended(first+i, one) }); err != nil {
+			return err
+		}
+		first += len(s.batches)
+	}
+	return nil
+}
+
+func (r *runner) stage(ctx context.Context, s stage, t *turn, ended func(int, process) error) error {
 	type end struct {
 		at      int
 		process process
 		err     error
 	}
-	done := make(chan end, len(all))
-	slots := make(chan struct{}, jobs)
-	for i, batch := range all {
-		go func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			one, err := r.start(ctx, batch)
-			done <- end{i, one, err}
-		}()
+	done := make(chan end, len(s.batches))
+	one := func(i int) {
+		over := t.take(s.parallel)
+		defer over()
+		p, err := r.start(ctx, s.batches[i])
+		done <- end{i, p, err}
 	}
+	go func() {
+		for i := range s.batches {
+			if s.parallel {
+				go one(i)
+			} else {
+				one(i)
+			}
+		}
+	}()
 	var failed error
-	for range all {
+	for range s.batches {
 		e := <-done
 		if failed = errors.Join(failed, e.err); failed == nil {
 			failed = ended(e.at, e.process)

@@ -73,15 +73,19 @@ func PathOf(name string) string {
 // examples that a plain go test runs. Build hashes the toolchain, its settings and the version of
 // each module, and Order what fixes when each package's initialization runs.
 type Binary struct {
-	Format  string            `json:"format"`
-	Path    string            `json:"path"`
-	Name    string            `json:"name"`
-	Unknown string            `json:"unknown,omitempty"`
-	Tests   []string          `json:"tests"`
-	Build   string            `json:"build"`
-	Order   string            `json:"order"`
-	Uses    []Use             `json:"uses"`
-	Keys    map[string]string `json:"keys"`
+	Format  string   `json:"format"`
+	Path    string   `json:"path"`
+	Name    string   `json:"name"`
+	Unknown string   `json:"unknown,omitempty"`
+	Tests   []string `json:"tests"`
+	Build   string   `json:"build"`
+	Order   string   `json:"order"`
+	Uses    []Use    `json:"uses"`
+	// Turns are Tests in the order of the source, and Parallel those of them that nothing keeps from running beside each
+	// other. Whoever runs the tests fills them in.
+	Turns    []string          `json:"turns,omitempty"`
+	Parallel []string          `json:"parallel,omitempty"`
+	Keys     map[string]string `json:"keys"`
 	// Dirs are the directories of the packages in which Uses stand, by the packages' paths.
 	Dirs     map[string]string `json:"dirs"`
 	Closed   map[string]string `json:"-"`

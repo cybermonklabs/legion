@@ -71,6 +71,9 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 		}
 	}
 	b.Unknown = cmp.Or(b.Unknown, unknownGo(goroot, version))
+	if b.Turns, b.Parallel, err = orderOf(b); err != nil {
+		return nil, err
+	}
 	b.Paths = strings.Join([]string{root, goroot, modules}, "\n")
 	if b.Entry, err = readsEntry(b.Packages); err != nil {
 		return nil, err

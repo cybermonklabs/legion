@@ -38,8 +38,7 @@ var askedFiles embed.FS
 
 // knownGo are the versions of Go whose runtime was read for this, and asked/go1.27.txt has the files that count, as they are in
 // Go 1.27.3: those that are changed, and the one of runtime.Caller, which asks through them. A Go that has them otherwise
-// can have other ways to the same answers. With it no test is kept until somebody has looked at what differs and at the list
-// of ways in TestEachWayToAskTheRuntimeIsTold.
+// can have other ways to the same answers. With it no test is kept until somebody has gone through the steps in README.md.
 var knownGo = regexp.MustCompile(`^go1\.27(\.[0-9]+)?$`)
 
 //go:embed asked/go1.27.txt

@@ -31,7 +31,7 @@ import (
 //	whole    all that is compiled into the test binary
 //	place    where a declaration of the binary stands in the source, which code can ask for; it names the declaration
 //	paths    the directories with which the paths in the binary begin
-//	limit    how long one process may take, which a test can ask for
+//	limit    how long one process may take, and how many tests may run at once, which a test can ask for
 const (
 	kindBinary     = "binary"
 	kindBuild      = "build"
@@ -153,7 +153,7 @@ func (a *answering) one(q question) (any, error) {
 	case kindTotal:
 		return total(), nil
 	case kindLimit:
-		return a.limit.String(), nil
+		return a.limits.String(), nil
 	case kindNames:
 		return names(a.ctx, q.name), nil
 	case kindBinary:
