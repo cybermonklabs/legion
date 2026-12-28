@@ -796,10 +796,8 @@ the shared strict decoder for replay.
   hold; a shape that embeds `openObject` takes the fields GitHub adds, and still requires its
   identity and its times.
 
-The required lists come from Dispatch's published contract in
-`packages/contracts/schemas/dispatch-openapi-v2`. Fields the checkers read ahead of their
-producer are listed in `testdata/contracts/ahead-of-the-producer.json` with the commit they were
-read at, and `contract_test.go` fails once the published schema holds one of them.
+The contract test compares JSON fields and required lists with Dispatch's published contract in
+`packages/contracts/schemas/dispatch-openapi-v2`.
 
 Each gap carries the JSON path it was found at and, where it concerns one key, that key:
 
