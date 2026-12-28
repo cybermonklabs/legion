@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,6 +60,14 @@ type podLifeGateRule struct {
 	lose    bool
 	caught  chan podLifeCaught
 	release chan struct{}
+	dropped atomic.Int64
+}
+
+func (rule *podLifeGateRule) droppedAt() time.Time {
+	if at := rule.dropped.Load(); at != 0 {
+		return time.Unix(0, at).UTC()
+	}
+	return time.Time{}
 }
 
 type podLifeCaught struct {
@@ -146,6 +155,7 @@ func (g *podLifeGate) serveRule(w http.ResponseWriter, req *http.Request, body [
 		select {
 		case <-rule.release:
 		case <-req.Context().Done():
+			rule.dropped.Store(time.Now().UnixNano())
 			return
 		}
 		g.proxy.ServeHTTP(w, req)
@@ -398,10 +408,11 @@ func (p *podLife) recreatePod(s *upgradeStep, old upgradePod) upgradePod {
 		s.fail("delete pod %s to recreate it: %v", old.UID, err)
 	}
 	var newer upgradePod
-	s.await(3*time.Minute, "the Sandbox to run a new pod in place of "+old.UID, func() (bool, string) {
+	s.await(3*time.Minute, "the Sandbox to make a new pod in place of "+old.UID, func() (bool, string) {
 		live := r.livePods(s, r.issue)
-		if len(live) == 1 && live[0].UID != old.UID && live[0].Sandbox == old.Sandbox && live[0].Phase == "Running" {
-			newer = live[0]
+		at := slices.IndexFunc(live, func(pod upgradePod) bool { return pod.UID != old.UID && pod.Sandbox == old.Sandbox })
+		if at >= 0 {
+			newer = live[at]
 			return true, newer.UID
 		}
 		return false, fmt.Sprintf("%+v", live)
@@ -421,17 +432,22 @@ func (p *podLife) startOverStaleTarget(s *upgradeStep) {
 	s.note("the driver holds the start's suspension of Sandbox %s (%s), which names pod %s: %s; recorded acts %s", r.pod1.Sandbox, sandbox,
 		caught.Displaced, caught.Body, podLifeActLine(p.issueActs(s)))
 	newer := p.recreatePod(s, r.pod1)
-	s.note("pod %s was recreated as %s under Sandbox %s while the start's suspension was held", r.pod1.UID, newer.UID, newer.Sandbox)
 	released := time.Now().UTC()
 	close(rule.release)
+	s.note("pod %s was recreated as %s (%s) under Sandbox %s while the start's suspension was held; the driver released the hold at %s, %s after the gate caught it",
+		r.pod1.UID, newer.UID, newer.Phase, newer.Sandbox, released.Format(time.RFC3339Nano), released.Sub(caught.At).Round(time.Millisecond))
+	read := podLifeStaleRead{judged: r.pod1.UID, newer: newer.UID, heldAt: caught.At}
 	until := released.Add(2 * time.Minute)
 	s.await(3*time.Minute, "the observation window after the held suspension went on", func() (bool, string) {
-		if p.uidGone(s, newer) {
-			suspensions := p.gate.suspensionsSince(released)
-			if !slices.ContainsFunc(suspensions, func(c podLifeCaught) bool { return c.Displaced == newer.UID }) {
-				s.fail("the start's replacement took the newer pod %s, which it never judged: the suspension it held names pod %s, and no suspension since %s names %s: %+v; recorded acts %s; %s",
-					newer.UID, caught.Displaced, released.Format(time.RFC3339Nano), newer.UID, suspensions, podLifeActLine(p.issueActs(s)), p.siblingSeen(s, ""))
-			}
+		read.dropped, read.newerGone, read.named = rule.droppedAt(), p.uidGone(s, newer), nil
+		suspensions := p.gate.suspensionsSince(caught.At.Add(-time.Second))
+		for _, c := range suspensions {
+			read.named = append(read.named, c.Displaced)
+		}
+		if failure := podLifeStaleVerdict(read); failure != "" {
+			s.fail("%s; the gate's suspensions %+v; recorded acts %s; %s", failure, suspensions, podLifeActLine(p.issueActs(s)), p.siblingSeen(s, ""))
+		}
+		if read.newerGone {
 			return true, "the newer pod went under a suspension that names it"
 		}
 		return !time.Now().Before(until), "observing"

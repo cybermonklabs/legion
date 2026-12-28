@@ -419,3 +419,59 @@ func TestTheReleaseFinishesOnceOnlyWithOneOfEach(t *testing.T) {
 		}
 	}
 }
+
+type podLifeStaleRead struct {
+	judged, newer   string
+	heldAt, dropped time.Time
+	named           []string
+	newerGone       bool
+}
+
+func podLifeStaleVerdict(r podLifeStaleRead) string {
+	if !r.dropped.IsZero() {
+		return fmt.Sprintf("UNKNOWN: the daemon's request with the held suspension of pod %s ended at %s, %s after the gate caught it and before the driver released it, so a later suspension cannot be told from a retry of the stale one; suspensions since the hold name %q",
+			r.judged, r.dropped.Format(time.RFC3339Nano), r.dropped.Sub(r.heldAt).Round(time.Millisecond), r.named)
+	}
+	if r.newerGone && !slices.Contains(r.named, r.newer) {
+		return fmt.Sprintf("the start's replacement took the newer pod %s, which it never judged: the suspension it held names pod %s, and no suspension since the hold began at %s names %s: %q",
+			r.newer, r.judged, r.heldAt.Format(time.RFC3339Nano), r.newer, r.named)
+	}
+	return ""
+}
+
+func TestThePodLifecycleStaleTargetArmNeverPassesWhenTheStartTookTheNewerPod(t *testing.T) {
+	t.Parallel()
+	held := time.Date(2026, 12, 27, 23, 55, 27, 64539723, time.UTC)
+	read := func(change func(*podLifeStaleRead)) podLifeStaleRead {
+		r := podLifeStaleRead{judged: "7cb85d32", newer: "second-pod", heldAt: held, named: []string{"7cb85d32"}}
+		change(&r)
+		return r
+	}
+	for _, tc := range []struct {
+		name, want string
+		read       podLifeStaleRead
+	}{
+		{"the released stale suspension took the newer pod", "FAIL", read(func(r *podLifeStaleRead) { r.newerGone = true })},
+		{"a suspension naming no pod took the newer pod", "FAIL", read(func(r *podLifeStaleRead) { r.newerGone, r.named = true, []string{""} })},
+		{"the held request ended at the daemon's client timeout and a retry took the newer pod", "UNKNOWN", read(func(r *podLifeStaleRead) {
+			r.dropped, r.newerGone, r.named = held.Add(30*time.Second), true, []string{"7cb85d32", "7cb85d32"}
+		})},
+		{"the held request ended before the release and the newer pod stayed", "UNKNOWN", read(func(r *podLifeStaleRead) { r.dropped = held.Add(30 * time.Second) })},
+		{"the newer pod stayed through the window", "PASS", read(func(*podLifeStaleRead) {})},
+		{"the newer pod went under a suspension that names it", "PASS", read(func(r *podLifeStaleRead) {
+			r.newerGone, r.named = true, []string{"7cb85d32", "second-pod"}
+		})},
+	} {
+		got := podLifeStaleVerdict(tc.read)
+		kind := "PASS"
+		switch {
+		case strings.HasPrefix(got, "UNKNOWN: "):
+			kind = "UNKNOWN"
+		case got != "":
+			kind = "FAIL"
+		}
+		if kind != tc.want {
+			t.Errorf("%s: the arm reads %s (%q), want %s", tc.name, kind, got, tc.want)
+		}
+	}
+}

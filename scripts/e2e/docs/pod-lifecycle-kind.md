@@ -55,8 +55,9 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
   For three minutes the pod must stay, the sibling's turn or writer must keep running, and nothing may suspend the Sandbox.
   Once the driver ends the turn or the writer, the pod must go, after that end, and the tester must run in the new pod with no recorded act left standing.
 
-- `start-stale` holds the start's suspension of the Sandbox in a gate in front of the daemon's Kubernetes client, recreates the pod under the same Sandbox, and lets the suspension go.
-  The newer pod may go only under a suspension that names it.
+- `start-stale` holds the start's suspension of the Sandbox in a gate in front of the daemon's Kubernetes client, recreates the pod under the same Sandbox, and lets the suspension go as soon as the newer pod exists.
+  The newer pod may go only under a suspension that names it; the driver counts the suspensions from the moment the gate caught the held one.
+  The run says `UNKNOWN` in its `FAIL` line when the daemon's request with the held suspension ends before the driver lets it go, since a later suspension cannot then be told from a retry of the stale one.
 
 - `start-lost-answer` lets the API server apply the start's suspension, withholds its answer from the daemon, and stops the daemon.
   The next boot must settle the start's recorded act, create the Sandbox once, and run the tester in the new pod.
