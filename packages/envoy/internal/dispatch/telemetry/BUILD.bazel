@@ -179,6 +179,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_newest_migrations_run_again_test": [
         "TestEachNewestMigrationRunsAgainOverWhatItMade",
     ],
+    "telemetry_containers_upgrade_without_stage_visit_repairs_test": [
+        "TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne",
+    ],
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
     ],
@@ -503,6 +506,7 @@ _PART_BUDGETS = {
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
     "telemetry_containers_migrations_run_again_test": ("small", 60),
     "telemetry_containers_newest_migrations_run_again_test": ("small", 60),
+    "telemetry_containers_upgrade_without_stage_visit_repairs_test": ("medium", 150),
     "telemetry_containers_next_comparable_check_test": ("small", 60),
     "telemetry_containers_phase_session_end_test": ("small", 60),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
@@ -644,6 +648,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_migrations_run_again_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_newest_migrations_run_again_test": ("clickhouse_before_phase_session_end", 1500),
+    "telemetry_containers_upgrade_without_stage_visit_repairs_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_next_comparable_check_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_phase_session_end_test": _MIGRATED_CLICKHOUSE,
