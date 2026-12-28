@@ -54,6 +54,7 @@ import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
 import {
+  registeredCodexSession,
   SESSION_VARIABLES,
   sessionDirectory,
   sessionStateRoot,
@@ -354,7 +355,7 @@ export async function runDispatchCli(
   const ledgerRefusal = (text: string, tool?: string): void => {
     const sessionId =
       ledgerHost() === "codex"
-        ? env.CODEX_THREAD_ID
+        ? (registeredCodexSession(env) ?? env.CODEX_THREAD_ID)
         : SESSION_VARIABLES.map((variable) => env[variable]).find((id) => id !== undefined);
     if (sessionId === undefined) return;
     try {
