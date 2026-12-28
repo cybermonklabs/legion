@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -145,15 +146,53 @@ type releasedWorkerSource struct {
 	tool, path string
 }
 
-func (s *server) checkGoingReplay(r *http.Request, caller model.Actor, id string) error {
-	ctx := r.Context()
+func (s *server) goingReaderGrant(r *http.Request) (goingGrant, error) {
 	actor, human, admitted := admittedCallerOf(r)
 	if !admitted {
-		return errNoAdmittedCaller
+		return goingGrant{}, errNoAdmittedCaller
 	}
 	grant, named := s.goingGrantOf(r, actor, human)
 	if !named {
-		return pgx.ErrNoRows
+		return goingGrant{}, pgx.ErrNoRows
+	}
+	return grant, nil
+}
+
+func (s *server) writeGoingReadError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeGoingRunNotFound(w, r)
+	} else {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) holdGoingReader(ctx context.Context, tx pgx.Tx, grant goingGrant) error {
+	var err error
+	switch grant.kind {
+	case goingGrantSignIn:
+		err = store.ExecLockWait(ctx, tx, `select generation from user_sessions where login=$1 for share`, grant.login)
+	case goingGrantToken:
+		if grant.readOnly {
+			err = store.ExecLockWait(ctx, tx, `select id from agent_read_tokens where id=$1 for share`, grant.token)
+		} else {
+			err = store.ExecLockWait(ctx, tx, `select id from agent_tokens where id=$1 for share`, grant.token)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return s.checkGoingReaderOn(ctx, tx, grant)
+}
+
+func (s *server) checkGoingReplay(r *http.Request, caller model.Actor, id string) error {
+	return s.releaseGoingReplay(r, caller, id, nil)
+}
+
+func (s *server) releaseGoingReplay(r *http.Request, caller model.Actor, id string, send func() error) error {
+	ctx := r.Context()
+	grant, err := s.goingReaderGrant(r)
+	if err != nil {
+		return err
 	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -166,29 +205,57 @@ func (s *server) checkGoingReplay(r *http.Request, caller model.Actor, id string
 	if err != nil {
 		return err
 	}
-	return s.checkGoingReader(ctx, grant)
+	if send == nil {
+		return s.checkGoingReader(ctx, grant)
+	}
+	current, err := s.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer current.Rollback(ctx)
+	if err := checkGoingInputs(ctx, current, caller, id, true); err != nil {
+		return err
+	}
+	if err := s.holdGoingReader(ctx, current, grant); err != nil {
+		return err
+	}
+	return send()
 }
 
 // A stream can outlive the credential that opened it. Recheck that credential,
 // not the stored run grant (which may belong to an earlier sign-in).
 func (s *server) checkGoingReader(ctx context.Context, grant goingGrant) error {
-	pool := s.deps.Store.Pool
+	return s.checkGoingReaderOn(ctx, s.deps.Store.Pool, grant)
+}
+
+func (s *server) checkGoingReaderOn(ctx context.Context, q queryer, grant goingGrant) error {
 	var err error
 	switch grant.kind {
 	case goingGrantSignIn:
-		err = s.goingSignInStands(ctx, pool, grant, true, currentGoingMembership)
+		err = s.goingSignInStands(ctx, q, grant, true, currentGoingMembership)
 	case goingGrantToken:
 		if grant.readOnly {
 			var live int
-			return pool.QueryRow(ctx, `
+			return q.QueryRow(ctx, `
 				select 1 from agent_read_tokens
 				where id = $1 and owner = $2 and $3 = any(scopes)
 				  and revoked_at is null and expires_at > clock_timestamp()
 			`, grant.token, grant.login, model.ScopePerson).Scan(&live)
 		}
-		_, err = s.goingTokenCaller(ctx, pool, grant, "", "")
+		_, err = s.goingTokenCaller(ctx, q, grant, "", "")
 	case goingGrantIAP:
-		err = s.goingMembershipStands(ctx, pool, grant.login, currentGoingMembership)
+		proxy, ok := s.deps.Identity.(identity.IAPIdentity)
+		if !ok || proxy.Verifier == nil || grant.assertion == "" {
+			return pgx.ErrNoRows
+		}
+		claims, verifyErr := proxy.Verifier.Verify(ctx, grant.assertion)
+		if verifyErr != nil {
+			return pgx.ErrNoRows
+		}
+		person, denied := proxy.Rule.Person(claims)
+		if denied != nil || model.CanonicalLogin(person) != grant.login {
+			return pgx.ErrNoRows
+		}
 	}
 	var ended goingGrantEnded
 	if errors.As(err, &ended) {

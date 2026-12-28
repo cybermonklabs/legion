@@ -299,6 +299,12 @@ export default function CommandPanel({ input, login }: { input?: CommandInput; l
     gcTime: 0,
     retry: false,
   });
+  const historyDenied = accessRefused(history.error);
+  useEffect(() => {
+    if (historyDenied && history.data) {
+      void client.resetQueries({ queryKey: ["going-history", login], exact: true });
+    }
+  }, [client, historyDenied, history.data, login]);
   const [id, select] = useState<string>();
   const submitted = useRef<CommandInput | undefined>(undefined);
   const start = useKeyedWrite<Result<typeof runs, "post">, CommandInput>({
@@ -337,7 +343,7 @@ export default function CommandPanel({ input, login }: { input?: CommandInput; l
       <header className={`mb-4 flex items-center gap-2 ${textMutedOnSurface}`}>
         <select aria-label="History" className="min-w-0 flex-1" onChange={(event) => select(event.target.value)} value={id ?? ""}>
           <option value="">History</option>
-          {!history.isError && history.data?.pages.flatMap((page) => (page.items ?? []).map((entry) => (
+          {!historyDenied && history.data?.pages.flatMap((page) => (page.items ?? []).map((entry) => (
             <option key={entry.id} value={entry.id}>
               {entry.state === "waiting" ? "Review: " : ""}{entry.words}
             </option>

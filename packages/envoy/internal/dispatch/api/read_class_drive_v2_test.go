@@ -128,7 +128,11 @@ func init() {
 		statement:     statementOf(`\bfrom\s+going_runs\s+r\s+where\b`),
 		brokerRefusal: apicode.GoingRunNotFound,
 	}
-	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
+	readRowDrives["GET /api/v2/going-runs/{id}/events"] = rowDrive{
+		target:        "/api/v2/going-runs/$goingRun/events",
+		statement:     statementOf(`\bfrom\s+going_run_events\b`),
+		brokerRefusal: apicode.GoingRunNotFound,
+	}
 	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{
 		target:        "/api/v2/going-runs/$goingRun/plan",
 		statement:     statementOf(`\bfrom\s+going_plans\s+p\b`),

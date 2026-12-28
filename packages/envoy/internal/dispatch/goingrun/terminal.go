@@ -47,6 +47,10 @@ func logRecord(ctx context.Context, record modelrun.Record) {
 // Stop ends the owner's run. An already terminal run stays unchanged, with no second frame or
 // record. Wrong-owner, missing, and expired runs all return pgx.ErrNoRows.
 func Stop(ctx context.Context, pool *store.Pool, id, login, reason string) error {
+	return StopChecked(ctx, pool, id, login, reason, nil)
+}
+
+func StopChecked(ctx context.Context, pool *store.Pool, id, login, reason string, confirm func(context.Context, pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -59,7 +63,7 @@ func Stop(ctx context.Context, pool *store.Pool, id, login, reason string) error
 	if Ended(state) {
 		return nil
 	}
-	return commitEnd(ctx, tx, id, End{State: "stopped", Reason: reason})
+	return commitEndChecked(ctx, tx, id, End{State: "stopped", Reason: reason}, confirm)
 }
 
 // Finish persists the worker's terminal state and end frame, but only under its live lease.
@@ -260,9 +264,18 @@ func (p *Publication) discard(ctx context.Context, err error, recheck bool) erro
 }
 
 func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {
+	return commitEndChecked(ctx, tx, id, end, nil)
+}
+
+func commitEndChecked(ctx context.Context, tx pgx.Tx, id string, end End, confirm func(context.Context, pgx.Tx) error) error {
 	record, err := endRun(ctx, tx, id, end)
 	if err != nil {
 		return err
+	}
+	if confirm != nil {
+		if err := confirm(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err

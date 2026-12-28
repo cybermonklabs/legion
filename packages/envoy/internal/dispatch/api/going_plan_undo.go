@@ -195,15 +195,12 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 	default:
-		if err := s.checkGoingReplay(r, person, id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeGoingRunNotFound(w, r)
-			} else {
-				s.writeHandlerError(w, r, err)
-			}
-			return
+		if err := s.releaseGoingReplay(r, person, id, func() error {
+			WriteJSON(w, http.StatusOK, undone)
+			return nil
+		}); err != nil {
+			s.writeGoingReadError(w, r, err)
 		}
-		WriteJSON(w, http.StatusOK, undone)
 	}
 }
 

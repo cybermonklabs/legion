@@ -148,33 +148,31 @@ func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
-	if !ok {
-		return
-	}
-	if answer.Plan == nil {
-		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-		return
-	}
-	WriteJSON(w, http.StatusOK, answer.Plan)
+	s.sendGoingRunWithPlan(w, r, id, caller, func(answer goingRunWithPlan) {
+		if answer.Plan == nil {
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+			return
+		}
+		WriteJSON(w, http.StatusOK, answer.Plan)
+	})
 }
 
-func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
+func (s *server) sendGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor, send func(goingRunWithPlan)) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	login := model.CanonicalLogin(caller.ID)
 	run, err := goingrun.Read(ctx, pool, id, login)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
-		return goingRunWithPlan{}, false
+		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return
 	}
 	plan, err := goingplan.PlanOf(ctx, pool, id, login)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return
 	}
 	if plan != nil {
 		reader, err := s.goingPlanReader(ctx, pool, caller)
@@ -187,7 +185,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			plan = nil
 		case err != nil:
 			s.writeHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return
 		}
 	}
 	undoable := false
@@ -195,16 +193,13 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		undoable, err = goingplan.UndoOf(ctx, pool, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return
 		}
 	}
-	if err := s.checkGoingReplay(r, caller, id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.writeHandlerError(w, r, err)
-		}
-		return goingRunWithPlan{}, false
+	if err := s.releaseGoingReplay(r, caller, id, func() error {
+		send(goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable})
+		return nil
+	}); err != nil {
+		s.writeGoingReadError(w, r, err)
 	}
-	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
 }

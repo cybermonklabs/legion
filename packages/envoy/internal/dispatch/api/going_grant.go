@@ -63,6 +63,7 @@ type goingGrant struct {
 	expires    *time.Time
 	token      *string
 	readOnly   bool
+	assertion  string
 }
 
 func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (goingGrant, bool) {
@@ -85,7 +86,7 @@ func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (g
 		}
 		return goingGrant{kind: goingGrantSignIn, login: login, generation: &session.Generation, expires: &session.Expires}, true
 	case identity.IAPIdentity:
-		return goingGrant{kind: goingGrantIAP, login: login}, true
+		return goingGrant{kind: goingGrantIAP, login: login, assertion: r.Header.Get(identity.IAPAssertionHeader)}, true
 	case identity.HeaderIdentity:
 		return goingGrant{kind: goingGrantHeader, login: login}, true
 	}

@@ -51,7 +51,8 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	switch kind.id {
 	case "session-own", "session-other", "read-only":
 		switch mount.name() {
-		case "GET /api/v2/going-runs/{id}", "GET /api/v2/going-runs/{id}/plan", "PUT /api/v2/going-runs/{id}/state":
+		case "GET /api/v2/going-runs/{id}", "GET /api/v2/going-runs/{id}/plan",
+			"GET /api/v2/going-runs/{id}/events", "PUT /api/v2/going-runs/{id}/state":
 			if want.Status == http.StatusOK {
 				return "dispatch://INFRA-1588/spec#b-r12@v84 requires a live reader grant to return the stored run",
 					callerReply{status: http.StatusNotFound, code: mount.codeName(apicode.GoingRunNotFound), namesKey: want.NamesKey}, true

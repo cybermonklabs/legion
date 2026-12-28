@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { StrictMode } from "react";
@@ -371,6 +371,46 @@ for (const status of [401, 403, 404, 503, "offline", "rolling release"] as const
         expect(screen.queryByRole("option", { name: title })).toBeNull();
         expect(client.getQueryData(history)).toBeUndefined();
       }
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+}
+
+for (const status of [401, 403, 404, 503, "offline"] as const) {
+  test(`History refresh handles ${status} after a successful page`, async () => {
+    const client = signedInClient();
+    const history = ["going-history", "alice"];
+    const title = "Private sailing time";
+    let failure = false;
+    answerRequests(http.get("/api/v2/going-runs", () => {
+      if (!failure) return Response.json({
+        items: [{ id: "turn", words: title }], total: 1, offset: 0, limit: 50,
+      });
+      return status === "offline" ? Response.error() : Response.json({ error: "history unavailable" }, { status });
+    }));
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}><CommandPanel login="alice" /></QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await screen.findByRole("option", { name: title });
+      failure = true;
+      await act(async () => { await client.invalidateQueries({ queryKey: history, exact: true }); });
+      await screen.findByRole("alert");
+      if (status === 503 || status === "offline") {
+        expect(screen.getByRole("option", { name: title })).toBeDefined();
+        expect(client.getQueryData(history)).toBeDefined();
+      } else {
+        expect(screen.queryByRole("option", { name: title })).toBeNull();
+        expect(client.getQueryData(history)).toBeUndefined();
+      }
+      failure = false;
+      await act(async () => { await client.invalidateQueries({ queryKey: history, exact: true }); });
+      await screen.findByRole("option", { name: title });
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     } finally {
       view.unmount();
       client.clear();

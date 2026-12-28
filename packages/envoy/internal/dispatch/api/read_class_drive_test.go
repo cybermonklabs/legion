@@ -762,9 +762,9 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 				what, check, len(statements), statementList(statements))
 		}
 		brokerRefused := !readOnly.personal && !drive.brokerRefusal.IsZero()
-		if brokerRefused && drive.brokerRefusal == apicode.RunNeedsPersonCredential {
-			if holdsStatement(statements, drive.statement) {
-				t.Errorf("%s: the history handler read runs for a refused credential", what)
+		if brokerRefused {
+			if holdsStatement(statements, statementOf(`\bgoing_(runs|run_\w+|plans|plan_\w+)\b`)) {
+				t.Errorf("%s: command handler ran for a refused broker credential:\n%s", what, statementList(statements))
 			}
 		} else if drive.statement != nil && !holdsStatement(statements, drive.statement) {
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
