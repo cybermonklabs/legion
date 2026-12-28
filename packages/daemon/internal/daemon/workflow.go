@@ -169,6 +169,7 @@ type workflowRuntime struct {
 	endLife                                                 context.CancelFunc
 	leftFacts                                               unappliedFacts
 	readied                                                 *wakeSet[claim.Token]
+	readiedEntries                                          *wakeSet[claim.Token]
 	etags                                                   *githubrest.ETags
 	appCalls                                                *appCallBounds
 	readBounds                                              *repositoryReadBounds
@@ -233,7 +234,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), etags: githubrest.NewETags(etagBytes),
+		readied: newWakeSet[claim.Token](), readiedEntries: newWakeSet[claim.Token](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,

@@ -236,6 +236,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+		w.sendReadiedEntries(pg.Worker(running, pg.ClassSupervise))
+		return nil
+	})
+	group.Go(func() error {
 
 		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
 			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
