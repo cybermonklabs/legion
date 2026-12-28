@@ -57,6 +57,7 @@ const (
 	callerSignInApprove
 	callerReportSession
 	callerReportDaemon
+	callerFenceRaiser
 )
 
 type callerKindFacts struct {
@@ -70,6 +71,7 @@ type callerKindFacts struct {
 	refuse             func(s *server, w http.ResponseWriter, r *http.Request, rule callerRule)
 	scopeRefuses       func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	refuses            func(s *server, r *http.Request, actor model.Actor, human bool) bool
+	fenceRefuses       func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	lateRefuses        func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	lateGate           func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc
 	socketGate         func(s *server, next http.HandlerFunc) http.HandlerFunc
@@ -94,7 +96,7 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerBrowser:
 		return callerKindFacts{name: "callerBrowser", auth: "any", code: apicode.BrowserSignInRequired,
 			message: "a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in",
-			refuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
+			refuses: refusesAllButABrowser}
 	case callerPerson:
 		return callerKindFacts{name: "callerPerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true}
 	case callerPersonApprove:
@@ -203,7 +205,7 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerBrowserSignIn:
 		return callerKindFacts{name: "callerBrowserSignIn", auth: "browser", code: apicode.BrowserSignInRequired,
 			message:      "sign in to Dispatch in a browser to use this route",
-			scopeRefuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
+			scopeRefuses: refusesAllButABrowser}
 	case callerSignInPerson:
 		return callerKindFacts{name: "callerSignInPerson", auth: "sign-in", scopes: v2PersonScope, code: apicode.OAuthScopeRequired,
 			message: "sign in yourself to review or undo a command run", lateGate: (*server).gateSignedRunGrant}
@@ -229,19 +231,22 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerReportDaemon:
 		return callerKindFacts{name: "callerReportDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
 			message: reportDaemonRefusal, lateGate: (*server).gateRunReport}
+	case callerFenceRaiser:
+		return callerKindFacts{name: "callerFenceRaiser", auth: "any", code: apicode.FenceWriter, path: "key",
+			refuse: (*server).refuseFenceRaiser, fenceRefuses: refusesFenceRaiser}
 	}
 	return callerKindFacts{}
 }
 
 func (facts callerKindFacts) lacks() string {
-	refuses := facts.scopeRefuses != nil || facts.refuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
+	refuses := facts.scopeRefuses != nil || facts.refuses != nil || facts.fenceRefuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
 	switch {
 	case facts.auth == "":
 		return "states no auth, which the route indexes name"
 	case refuses && facts.code.IsZero() && facts.refuse == nil:
 		return "refuses a caller and states no code to refuse it with"
 	case !facts.code.IsZero() && !refuses:
-		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, lateRefuses, lateGate, socketGate)"
+		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, fenceRefuses, lateRefuses, lateGate, socketGate)"
 	case !facts.code.IsZero() && facts.refuse == nil && facts.message == "":
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
 	case facts.browserLate && facts.lateRefuses == nil && facts.lateGate == nil:
@@ -256,6 +261,10 @@ func refusesAPersonsPod(_ *server, _ *http.Request, actor model.Actor, _ bool) b
 
 func refusesAPerson(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
 	return actor.Credential.Holds(model.ScopePerson)
+}
+
+func refusesAllButABrowser(_ *server, _ *http.Request, _ model.Actor, human bool) bool {
+	return !human
 }
 
 // String is the kind's name as this file declares it.
@@ -288,6 +297,10 @@ func (rule callerRule) scopes() routeScopeSet {
 
 func (rule callerRule) alternative() scopeRule {
 	return rule.Kind.facts().alternative
+}
+
+func (rule callerRule) raisesFence() bool {
+	return rule.Kind.facts().fenceRefuses != nil
 }
 
 func (rule callerRule) refusalCode() apicode.Code {
@@ -334,6 +347,8 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 		switch {
 		case facts.socketGate != nil:
 			refused = append(refused, name+": its caller rule is "+facts.name+", a socket's rule, whose gate no row of the table mounts")
+		case facts.fenceRefuses != nil && route.Method == http.MethodGet:
+			refused = append(refused, name+": its caller rule is "+facts.name+", whose gate stands where a write's fence check does, and it is a read")
 		case facts.path != "" && !patternNames(route.Pattern, facts.path):
 			refused = append(refused, name+": its caller rule is "+facts.name+", whose gate reads {"+facts.path+"}, and its path names none")
 		case facts.noCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || keyedMethod(route) || route.IDs != nil && route.IDs.resolves()):

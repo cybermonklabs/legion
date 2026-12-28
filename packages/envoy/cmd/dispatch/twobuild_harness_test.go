@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -235,6 +236,7 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 		} else {
 			kind = "boot"
 			_, nats := multiprocessNATS(t)
+			declareClickHouseDurable(t, nats)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
 			var p *dispatchProcess
@@ -256,6 +258,15 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			releaseProcessExit(t, p.Process, 0)
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, kind)
+	}
+}
+
+func declareClickHouseDurable(t *testing.T, natsURL string) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+	t.Helper()
+	_, js := streamCheckBus(t, natsURL)
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("declare ClickHouse's durable: %v", err)
 	}
 }
 
