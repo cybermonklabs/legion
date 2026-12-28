@@ -48,6 +48,7 @@ export function RecordEntry({
   onQuote,
   onReply,
   post,
+  resolution,
 }: {
   readonly author: string;
   readonly depth: number;
@@ -59,6 +60,7 @@ export function RecordEntry({
   readonly onQuote?: (blocks: readonly string[]) => void;
   readonly onReply: () => void;
   readonly post: CommentWithTrees | MessageWithTrees;
+  readonly resolution?: ReactNode;
 }): ReactNode {
   const deleted = postDeletion(post);
   return (
@@ -116,6 +118,7 @@ export function RecordEntry({
           )}
         </p>
       )}
+      {resolution}
       {markRef === undefined ? null : <ReadMarkFoot markRef={markRef} />}
     </li>
   );

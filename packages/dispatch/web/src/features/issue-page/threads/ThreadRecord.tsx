@@ -24,6 +24,7 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
+import { RecordCommentActions } from "./RecordCommentActions";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
@@ -199,11 +200,9 @@ export function OpenedRecord({
   );
 
   const entries = placedEntries(record).flatMap(({ depth, post }) => {
+    const deleted = postDeletion(post);
     const own =
-      record.kind !== "message" &&
-      !closed &&
-      postDeletion(post) === null &&
-      isViewer(post.author, viewer);
+      record.kind !== "message" && !closed && deleted === null && isViewer(post.author, viewer);
     const editing = open?.kind === "edit" && open.id === post.id;
     const drawn = (
       <RecordEntry
@@ -232,6 +231,15 @@ export function OpenedRecord({
         onQuote={quoteEntry}
         onReply={() => setOpen({ id: post.id, kind: "reply" })}
         post={post}
+        resolution={
+          record.kind === "comment" &&
+          record.root.id === post.id &&
+          record.root.suggestion === null &&
+          deleted === null &&
+          !editing ? (
+            <RecordCommentActions closed={closed} issueKey={issue.key} root={record.root} />
+          ) : undefined
+        }
       />
     );
     return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
