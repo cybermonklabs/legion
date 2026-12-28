@@ -325,9 +325,10 @@ func fieldRows() []fieldRow {
 }
 
 func written(kind string) string {
+	if field := contracts.DispatchSecondIssueField(kind); field != "" {
+		return `{"` + field + `":"ISSUE"}`
+	}
 	switch {
-	case contracts.IsDispatchChildEvent(kind):
-		return `{"` + contracts.DispatchChildKeyField + `":"ISSUE"}`
 	case strings.HasPrefix(kind, "ask."):
 		return `{"id":"QUESTION","ask_id":"QUESTION","issue_key":"ISSUE","author":` + person + `,"question":"Which way?","options":[],"created_at":` + at + `}`
 	case kind == model.RoleUndeliveredEventType:
