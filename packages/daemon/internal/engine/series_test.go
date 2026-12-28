@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Nine tasks on nine keys, gated, on three workers: the engine exports a peak of three busy
-// workers and no key on two workers. After TakePeaks, with nothing running, the next peak is 0.
 func TestTheEngineExportsKeysOnTwoWorkersAndPeakBusyWorkers(t *testing.T) {
 	t.Parallel()
 	const workers, tasks = 3, 9

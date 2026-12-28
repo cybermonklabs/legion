@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -49,8 +49,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 		}
 	}
 	waitForSessions(t, sessions)
-	if _, err := registry.Upsert(store.Interest{SessionID: readable, MachineID: "test-machine", Dir: "/test/" + readable},
-		[]string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
+	if _, err := registry.Upsert(store.Interest{SessionID: readable, MachineID: "test-machine", Dir: "/test/" + readable}, []string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
 		t.Fatalf("write %s's interest record: %v", readable, err)
 	}
 	if _, _, err := registry.SetRole(readable, "test-machine", "reviewer", false); err != nil {
@@ -107,7 +106,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	}
 
 	before := len(logs.String())
-	recorder := get(sessionsHandler(registry, sessions, nil, nil), "/v1/sessions")
+	recorder := get(sessionsHandler(clock.Real(), registry, sessions, nil, nil), "/v1/sessions")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 	}

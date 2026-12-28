@@ -29,10 +29,10 @@ import (
 	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -171,6 +171,7 @@ type cachedToken struct {
 	token       string
 	expires     time.Time
 	permissions auth.AppPerms
+	granted     TokenGrants
 }
 
 type mintedToken struct {
@@ -536,6 +537,7 @@ type Client struct {
 	limits           Limits
 	rate             *githubrate.Counter
 	rateApp          string
+	conditional      *ConditionalReads
 	limitClock       clock.Clock
 	appScope         string
 	requestTimeout   time.Duration
@@ -660,6 +662,9 @@ func NewRepositoryReader(base string, source RepositoryTokenSource, options ...O
 func (c *Client) configureREST(options []Option) error {
 	for _, option := range options {
 		option(c)
+	}
+	if c.conditional == nil {
+		c.conditional = NewConditionalReads()
 	}
 	if c.http == nil {
 		c.http = &http.Client{Transport: ownTransport()}
@@ -911,7 +916,8 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		return nil, err
 	}
 	var installations []Installation
-	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages}
+	var items int
+	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages, items: &items}
 	err = c.walkPages("/app/installations", walk, func(target string, page int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
 		if err == nil {
@@ -924,6 +930,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		if err := json.Unmarshal(body, &payload); err != nil {
 			return nil, false, fmt.Errorf("decode installations (page %d): %w", page, ShownErr(err))
 		}
+		items = len(payload)
 		if len(payload) > maxInstallationEntries-len(installations) {
 			return nil, false, fmt.Errorf("%w: the App has more than %d installations", ErrInstallationListingTooLarge, maxInstallationEntries)
 		}
@@ -1012,10 +1019,41 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 	if c == nil {
 		return "", false, ErrNoAppKey
 	}
+	token, minted, err := c.repositoryTokenGrants(ctx, owner, repo)
+	return token, minted.permissions.Statuses == "read", err
+}
+
+// TokenGrants is the permissions GitHub granted an installation token, by GitHub's name of each
+// (pull_requests, checks, actions, ...), as the mint answered them. It is shared: no caller
+// changes it.
+type TokenGrants map[string]string
+
+// Reads reports whether the token may read what permission guards.
+func (g TokenGrants) Reads(permission string) bool {
+	access := g[permission]
+	return access == "read" || access == "write"
+}
+
+// RepositoryTokenGrants is RepositoryToken with the permissions GitHub granted that token, for a
+// caller that answers a read from what Dispatch stores and must hold the grant GitHub's read would
+// need. A repository reader's token, whose grants this client never sees, holds none.
+func (c *Client) RepositoryTokenGrants(ctx context.Context, owner, repo string) (string, TokenGrants, error) {
+	if c != nil && c.repositoryTokens != nil {
+		token, err := c.RepositoryToken(ctx, owner, repo)
+		return token, nil, err
+	}
+	if c == nil {
+		return "", nil, ErrNoAppKey
+	}
+	token, minted, err := c.repositoryTokenGrants(ctx, owner, repo)
+	return token, minted.granted, err
+}
+
+func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) (string, cachedToken, error) {
 	name := owner + "/" + repo
 	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
-		return "", false, err
+		return "", cachedToken{}, err
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
@@ -1023,9 +1061,9 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 		if !errors.As(err, &refused) {
 			c.repositories.forget(name)
 		}
-		return "", false, err
+		return "", cachedToken{}, err
 	}
-	return minted.token, minted.permissions.Statuses == "read", nil
+	return minted.token, minted, nil
 }
 
 const installationRepositoriesPerPage = 100
@@ -1098,7 +1136,10 @@ func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, htt
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
 // large answer; a body past limit is a *ResponseTooLargeError.
 func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return c.ReadConditionalWithin(ctx, token, path, "", limit)
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), limit: limit, raw: true})
 }
 
 // ReadConditionalWithin is ReadWithin with the ETag a caller remembered from this URL's last
@@ -1109,7 +1150,7 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
+	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,
@@ -1405,7 +1446,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if past := pastReads(granted, asked); past != "" {
 		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
 	}
-	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions}
+	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions, granted: granted}
 	c.mu.Lock()
 	c.rememberTokenLocked(payload.Token, installationID, payload.ExpiresAt)
 	c.tokens[installationID] = fresh

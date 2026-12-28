@@ -28,7 +28,6 @@ func TestAloneRetriesAMovedRoute(t *testing.T) {
 	}
 }
 
-// A fact applied by the no-queue submitter uses the same connection class as a queued fact.
 func TestAloneUsesTheFactsConnectionClass(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")

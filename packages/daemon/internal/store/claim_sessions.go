@@ -87,12 +87,43 @@ func (s *Store) ClaimHolds(ctx context.Context, project string, token claim.Toke
 	return holds, nil
 }
 
-func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+type HeldSession struct {
+	Claim      claim.Token
+	Session    string
+	RecordedAt time.Time
+}
+
+func (s *Store) HeldSessions(ctx context.Context, project string) ([]HeldSession, error) {
+	var held []HeldSession
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select claim, name, recorded_at from claim_sessions where project = $1 and kind = $2 and claim <> ''`,
+			project, string(supervise.HoldSessionID))
+		if err != nil {
+			return err
+		}
+		var errCollect error
+		held, errCollect = pgx.CollectRows(rows, func(row pgx.CollectableRow) (HeldSession, error) {
+			var h HeldSession
+			var token string
+			err := row.Scan(&token, &h.Session, &h.RecordedAt)
+			h.Claim = claim.Token(token)
+			return h, err
+		})
+		return errCollect
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions held for the claims of project %s: %w", project, err)
+	}
+	return held, nil
+}
+
+func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	kinds, names := make([]string, len(holds)), make([]string, len(holds))
 	for i, h := range holds {
 		kinds[i], names[i] = string(h.Kind), h.Name
 	}
 	var freed []supervise.Hold
+	var over bool
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `delete from claim_sessions h
 			using unnest($3::text[], $4::text[]) as f(kind, name)
@@ -104,12 +135,13 @@ func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []sup
 		if freed, err = pgx.CollectRows(rows, scanHold); err != nil {
 			return err
 		}
-		return s.putClaim(ctx, tx, c)
+		over, err = s.putClaim(ctx, tx, c)
+		return err
 	}); err != nil {
-		return nil, fmt.Errorf("release the names of %s: %w", c.Token, err)
+		return nil, false, fmt.Errorf("release the names of %s: %w", c.Token, err)
 	}
 	slices.SortFunc(freed, supervise.CompareHolds)
-	return freed, nil
+	return freed, over, nil
 }
 
 func scanHold(row pgx.CollectableRow) (supervise.Hold, error) {
@@ -131,14 +163,14 @@ func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject strin
 		return nil, nil, nil, err
 	}
 	_, err = storetext.LiveRead(ctx, q, func() (struct{}, error) {
-		rows, err := q.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
+		rows, err := q.Query(ctx, `with over_tokens as materialized (`+storetext.ShownOverTokens+`)
 			select token, session, session_file,
 				case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'session', '') else '' end,
 				case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'sessionFile', '') else '' end
 			from (
-				select c.token, c.session, c.session_file, c.abandoned_session from claims c where c.project = $1 and not c.retired
+				select c.token, c.session, c.session_file, c.abandoned_session from claims c where c.project = $1 and not c.over
 				union all
-				select c.token, c.session, c.session_file, c.abandoned_session from retired_tokens r
+				select c.token, c.session, c.session_file, c.abandoned_session from over_tokens r
 				cross join lateral (select token, session, session_file, abandoned_session from claims where token = r.token offset 0) c
 			) shown order by token collate "C"`, project, dispatchProject, now)
 		if err != nil {

@@ -334,6 +334,18 @@ const (
 	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
+// ReadsAsReadFailed reports whether the daemon reads a check unknown for reason as one unknown for PassStandsReasonReadFailed:
+// true for that reason and for every non-empty reason that no PassStandsReason constant names.
+func ReadsAsReadFailed(reason string) bool {
+	switch reason {
+	case "", PassStandsReasonFail, PassStandsReasonNoResult, PassStandsReasonPassAndFail, PassStandsReasonNotPlaced,
+		PassStandsReasonProgramNotNamed, PassStandsReasonNoDeploy, PassStandsReasonDeployNotMerged,
+		PassStandsReasonNoResultFromDeploy, PassStandsReasonNoPullRequestOnBranches:
+		return false
+	}
+	return true
+}
+
 const (
 	CheckBasisNamed       = "named"
 	CheckBasisPullRequest = "pull_request"
@@ -665,13 +677,6 @@ var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
 
-// DocumentToken is a document's whole-document token, the number of its newest version and its
-// count of deletes, as GET /api/v1/issues/{key}/artifacts/{slug}/text answers them
-// (ArtifactToken). The token is what an upload names to replace the document it read, and the
-// count is the one the upload's content was made at (UploadArtifactOver): Dispatch refuses an
-// upload made at a count below the document's, as it is after a delete and a restore. Version is
-// 0 where Dispatch names none; DeleteCount is nil where Dispatch names none, as a Dispatch from
-// before the count answers, and an upload then names none.
 type DocumentToken struct {
 	Token       string
 	Version     int
@@ -692,10 +697,6 @@ func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
 }
 
-// DocumentDeletedSinceRead is Dispatch's own spelling of the 409 a content write gets when it names
-// a count of deletes below the document's: the document was deleted and restored since the read
-// the write was made from (packages/envoy/internal/dispatch/api/apicode, DocumentDeletedSinceRead).
-// No mechanism shares a value between this module and Dispatch's, so the spellings change together.
 const DocumentDeletedSinceRead = "DOCUMENT_DELETED_SINCE_READ"
 
 type Handoff struct {
@@ -801,7 +802,6 @@ func Kept(err error) bool {
 
 const IssueNotFound = "ISSUE_NOT_FOUND"
 
-// ProjectNotFound is Dispatch's 404 code for a project the caller cannot see or that does not exist.
 const ProjectNotFound = "PROJECT_NOT_FOUND"
 
 func NoRoute(err error) bool {

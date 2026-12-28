@@ -86,14 +86,6 @@ func launchUnappliedRig(t *testing.T, fails string, latest uint64, issues ...str
 		dispatchProject: "LEGION"}, handler, logged, claims
 }
 
-// A boot's replay of the launch rows no launch fact was applied for goes on past one whose fact
-// fails for a cause of its own, as the replay of a claim's ready does (replayTerminal): the fact
-// stays unapplied, the replay applies the other claim's launch after it, and the daemon logs it at
-// ERROR with the claim, its launch and the error and raises one alert of it, keyed by its event
-// id. The control applies both launches, and logs and alerts nothing.
-//
-// The fault it catches is the replay returning the fact's error, which the boot turns into an exit
-// (daemon.go's settle) at every start, as one bad terminal fact did on 2026-12-19.
 func TestABootReplayGoesOnPastALaunchFactThatFailsAndLeavesItUnapplied(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -149,9 +141,6 @@ func TestABootReplayGoesOnPastALaunchFactThatFailsAndLeavesItUnapplied(t *testin
 	}
 }
 
-// The live apply of a claim's launch fact that fails for a cause of its own answers that the
-// launch row is not durable (supervise's Deps.LaunchStarted) and leaves the workflow running: the
-// daemon logs it at ERROR and raises its alert.
 func TestALiveLaunchFactThatFailsLeavesTheWorkflowRunning(t *testing.T) {
 	t.Parallel()
 	w, _, logged, claims := launchUnappliedRig(t, "LEGION-1", 1, "LEGION-1")
@@ -166,11 +155,6 @@ func TestALiveLaunchFactThatFailsLeavesTheWorkflowRunning(t *testing.T) {
 	}
 }
 
-// One claim holds two launch rows with no applied fact (generations 1 and 2). When the replay
-// leaves generation 1's fact unapplied, generation 2's is held back behind it, and the claim's
-// later facts too: a later launch applied first would start its run from zero past the earlier one
-// (workflow's splitAtProfile), which the earlier fact could then no longer split. The control
-// applies both, in order.
 func TestABootReplayKeepsOneClaimsLaunchesInOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -198,8 +182,6 @@ func TestABootReplayKeepsOneClaimsLaunchesInOrder(t *testing.T) {
 	}
 }
 
-// Live: generation 1's launch fact fails, and the claim's relaunch at generation 2 is held back
-// behind it: its fact is not applied, and it answers that its launch row is not durable.
 func TestALiveRelaunchWaitsBehindAnUnappliedLaunch(t *testing.T) {
 	t.Parallel()
 	w, handler, _, claims := launchUnappliedRig(t, "", 2, "LEGION-1")
@@ -217,9 +199,6 @@ func TestALiveRelaunchWaitsBehindAnUnappliedLaunch(t *testing.T) {
 	}
 }
 
-// A boot's replay of the launches still ends the boot where a fact runs past its budget or the
-// daemon stops while it waits, as before the change: the replay answers an error, the fact holds
-// no processed_events row, and nothing is logged as left unapplied or alerted.
 func TestABootReplayOfLaunchesStillEndsTheBootAtItsBudgetAndAtTheStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

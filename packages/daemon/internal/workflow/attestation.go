@@ -384,16 +384,6 @@ func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	return err
 }
 
-func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
-	s, _ := scopeOn(issue, stored, task.Task)
-	attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.Task, e.now())
-	if err != nil {
-		return err
-	}
-	s.walk.Wait, s.walk.JoinAttempt = record.StepWaitJoin, attempt
-	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), task.WaitedStart, startMarks{})
-}
-
 func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bool, error) {
 	if s.plan == nil || !s.plan.TaskAttestations {
 		return true, nil
@@ -607,7 +597,7 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return err
 	}
 	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
-		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.",
+		"Complete this step: Legion records a defect of the issue, which the issue's next change carries, and the step goes on as after a pass. Send no failed_tasks unless this step reads another task's work and that work failed.",
 		pull, head, s.walk.Task, []string{s.walk.Task})
 	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
@@ -632,8 +622,8 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil || !own {
 		return err
 	}
-	read := record.TaskBranch{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt,
-		ReadAttestations: true, AttestationPosition: task.Place.Position, AttestationEntry: run.Entry.Entry}
+	read := record.TaskAttestationRead{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt,
+		AttestationPosition: task.Place.Position, AttestationEntry: run.Entry.Entry}
 	queued, err := e.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
 	if err != nil || queued {
 		return err

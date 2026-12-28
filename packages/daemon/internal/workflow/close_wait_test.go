@@ -775,26 +775,102 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 
 func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 	t.Parallel()
-	for _, reason := range []string{dispatch.PassStandsReasonNotPlaced, dispatch.PassStandsReasonReadFailed} {
-		t.Run(reason, func(t *testing.T) {
-			rig := newWaitRig(t, "")
-			rig.seedRoot(phase.Merging, "retro")
-			rig.mergeRoot()
-			rig.ranOut(waitRoot, "close_read")
-			unknown := answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsUnknown, reason))
-			rig.read(waitRoot, unknown)
+	type outcome struct {
+		closed bool
+		due    []time.Duration
+	}
+	reads := func(t *testing.T, block dispatch.CheckBlock) outcome {
+		t.Helper()
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Merging, "retro")
+		rig.mergeRoot()
+		rig.ranOut(waitRoot, "close_read")
+		answer := answerOf(waitRoot, nil, block)
+		var got outcome
+		for range 2 {
+			rig.read(waitRoot, answer)
 			rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
-			if len(rows) != 1 || !rows[0].nextAt.Equal(rig.now.Add(time.Minute)) {
-				t.Fatalf("close_read rows after the unknown answer = %+v, want one due a minute after %s", rows, rig.now)
+			if len(rows) > 1 {
+				t.Fatalf("close_read rows after the answer = %+v, want at most one", rows)
 			}
-			rig.ranOut(waitRoot, "close_read")
-			rig.now = rows[0].nextAt
-			rig.read(waitRoot, unknown)
-			again := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
-			if len(again) != 1 || again[0].nextAt.Sub(rig.now) <= time.Minute {
-				t.Fatalf("close_read rows after the same answer again = %+v, want one due more than a minute after %s", again, rig.now)
+			for _, row := range rows {
+				got.due = append(got.due, row.nextAt.Sub(rig.now))
+			}
+			if rig.issue(waitRoot).Phase == phase.Done {
+				closedOnChecks(t, rig, waitRoot)
+				got.closed = true
+				return got
+			}
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			if checks := rig.stored(waitRoot).Checks; len(checks) != 1 || checks[0].ID != block.BlockID || checks[0].When != block.When ||
+				checks[0].Answer != block.PassStands.Answer || checks[0].Reason != block.PassStands.Reason {
+				t.Fatalf("the stored wait's checks = %+v, want %s (%s) %s for %q",
+					checks, block.BlockID, block.When, block.PassStands.Answer, block.PassStands.Reason)
+			}
+			if len(rows) == 1 {
+				rig.ranOut(waitRoot, "close_read")
+				rig.now = rows[0].nextAt
+			}
+		}
+		passed := block
+		passed.PassStands.Answer, passed.PassStands.Reason = dispatch.PassStandsYes, ""
+		rig.read(waitRoot, answerOf(waitRoot, nil, passed))
+		closedOnChecks(t, rig, waitRoot)
+		return got
+	}
+	afterMerge := func(reason string) dispatch.CheckBlock {
+		return check("c-after", waitRootMerge, dispatch.PassStandsUnknown, reason)
+	}
+	atTheMergeHead := func(reason string) dispatch.CheckBlock {
+		block := beforeMergeAnswered("c-before", headOne, dispatch.PassStandsYes, "")
+		block.PassStands.Answer, block.PassStands.Reason = dispatch.PassStandsUnknown, reason
+		return block
+	}
+	readFailedAfter := reads(t, afterMerge(dispatch.PassStandsReasonReadFailed))
+	readFailedAtHead := reads(t, atTheMergeHead(dispatch.PassStandsReasonReadFailed))
+	for _, got := range []outcome{readFailedAfter, readFailedAtHead} {
+		if got.closed || len(got.due) != 2 || got.due[0] != time.Minute || got.due[1] <= time.Minute {
+			t.Fatalf("two reads of a check unknown for %s = %+v, want it held, read again a minute after the first and more than a minute after the second",
+				dispatch.PassStandsReasonReadFailed, got)
+		}
+	}
+	noRead := reads(t, noResult("c-after", waitRootMerge))
+	if noRead.closed || len(noRead.due) != 0 {
+		t.Fatalf("two reads of a check with no result = %+v, want it held with no read again: it waits for evidence", noRead)
+	}
+	fromSubject := reads(t, beforeMergeAnswered("c-before", headOne, dispatch.PassStandsYes, ""))
+	if !fromSubject.closed || len(fromSubject.due) != 0 {
+		t.Fatalf("a read of a check with a pass at the merge head = %+v, want it closed with no read again", fromSubject)
+	}
+	for _, tc := range []struct {
+		name  string
+		check dispatch.CheckBlock
+		want  outcome
+	}{
+		{name: "after_merge not_placed", check: afterMerge(dispatch.PassStandsReasonNotPlaced), want: readFailedAfter},
+		{name: "after_merge no_deploy", check: afterMerge(dispatch.PassStandsReasonNoDeploy), want: noRead},
+		{name: "after_merge pass_and_fail", check: afterMerge(dispatch.PassStandsReasonPassAndFail), want: noRead},
+		{name: "after_merge fail", check: afterMerge(dispatch.PassStandsReasonFail), want: noRead},
+		{name: "after_merge program_not_named", check: afterMerge(dispatch.PassStandsReasonProgramNotNamed), want: noRead},
+		{name: "after_merge deploy_not_merged", check: afterMerge(dispatch.PassStandsReasonDeployNotMerged), want: noRead},
+		{name: "after_merge no_result_from_deploy", check: afterMerge(dispatch.PassStandsReasonNoResultFromDeploy), want: noRead},
+		{name: "after_merge no_pull_request_on_branches", check: afterMerge(dispatch.PassStandsReasonNoPullRequestOnBranches), want: noRead},
+		{name: "before_merge not_recorded", check: atTheMergeHead("not_recorded"), want: readFailedAtHead},
+		{name: "before_merge comparison_budget_spent", check: atTheMergeHead("comparison_budget_spent"), want: readFailedAtHead},
+		{name: "before_merge evidence_window_rolled", check: atTheMergeHead("evidence_window_rolled"), want: readFailedAtHead},
+		{name: "before_merge not_placed", check: atTheMergeHead(dispatch.PassStandsReasonNotPlaced), want: fromSubject},
+		{name: "before_merge no_deploy", check: atTheMergeHead(dispatch.PassStandsReasonNoDeploy), want: fromSubject},
+		{name: "before_merge pass_and_fail", check: atTheMergeHead(dispatch.PassStandsReasonPassAndFail), want: fromSubject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := reads(t, tc.check); got.closed != tc.want.closed || !slices.Equal(got.due, tc.want.due) {
+				t.Fatalf("two reads of %s (%s) unknown for %q = %+v, want %+v",
+					tc.check.BlockID, tc.check.When, tc.check.PassStands.Reason, got, tc.want)
 			}
 		})
+	}
+	for _, reason := range []string{dispatch.PassStandsReasonNotPlaced, dispatch.PassStandsReasonReadFailed} {
 		t.Run("proved later basis "+reason, func(t *testing.T) {
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Merging, "retro")
@@ -827,16 +903,6 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 			}
 		})
 	}
-	t.Run("no result", func(t *testing.T) {
-		rig := newWaitRig(t, "")
-		rig.seedRoot(phase.Merging, "retro")
-		rig.mergeRoot()
-		rig.ranOut(waitRoot, "close_read")
-		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		if got := rig.rows(waitRoot, "close_read"); got != 0 {
-			t.Fatalf("close_read rows after a check with no result = %d, want none: it waits for evidence", got)
-		}
-	})
 }
 
 func TestAPassOfAnEarlierMergeDoesNotReplaceTheNewestCheck(t *testing.T) {

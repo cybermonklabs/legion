@@ -13,23 +13,14 @@ import (
 
 const goingDecisionTime = time.Second
 
-// ErrDecisionModelUnreachable is a decision call that could not be made: the decision model's
-// token file is absent, unreadable or empty at the moment of the call. No request reached the
-// endpoint. It is the call's failure and never a refusal to boot: the file may be written after
-// the process starts, and the next call reads it again.
 var ErrDecisionModelUnreachable = errors.New("the decision model cannot be reached")
 
-// Decider is the decision model a deployment configured, with the entry the committed
-// measurement holds for it (going.DecisionRecord). Only NewDecider builds one, and it builds none
-// for a model the record does not hold (R13), so a *Decider is always a measured model.
 type Decider struct {
 	model   agentloop.Model
 	record  going.Record
 	timeout time.Duration
 }
 
-// NewDecider is the decider for model, a System One model at its endpoint, and false where the
-// record holds no entry for model.ID: a model nobody measured is no decision model.
 func NewDecider(model agentloop.Model) (*Decider, bool) {
 	record, measured := going.DecisionRecord(model.ID)
 	if !measured {
@@ -38,28 +29,19 @@ func NewDecider(model agentloop.Model) (*Decider, bool) {
 	return &Decider{model: model, record: record, timeout: goingDecisionTime}, true
 }
 
-// Model is the decision model's name, as the deployment configured it and the record holds it.
 func (d *Decider) Model() string {
 	return d.model.ID
 }
 
-// Record is the measured entry of the model, and whether the record chose it.
 func (d *Decider) Record() going.Record {
 	return d.record
 }
 
-// Reachable reports whether a decision call could be made now: whether the endpoint's token
-// reads. The deployment's token is a file the source reads on every call, so this is one file
-// read and no network call, cheap enough for every capability read; whether the endpoint answers
-// is a call's to find out.
 func (d *Decider) Reachable(ctx context.Context) bool {
 	_, err := d.model.Endpoint.Token(ctx)
 	return err == nil
 }
 
-// Decide puts questions about state to the decision model in one agentloop.Decide call, bounded
-// by goingDecisionTime. A token that cannot be read is ErrDecisionModelUnreachable, wrapping why,
-// with no request made; every other outcome is agentloop.Decide's own, a fault included.
 func (d *Decider) Decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage) (agentloop.DecideResult, error) {
 	return d.decide(ctx, questions, state, nil)
 }

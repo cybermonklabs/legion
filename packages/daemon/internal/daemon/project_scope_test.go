@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -130,13 +131,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	})
 	awaitHealthz(t, cfg, done)
 
-	var active []string
-	deadline := time.Now().Add(60 * time.Second)
-	for !slices.Equal(active, []string{own}) {
-		if time.Now().After(deadline) {
-			t.Fatalf("admission is %v, want %s alone: another project's slots and waiting root are not this daemon's", active, own)
-		}
-		time.Sleep(50 * time.Millisecond)
+	active := testwait.Until(t, "admission to hold "+own, func() ([]string, bool) {
 		var state struct {
 			Admission struct {
 				Active []string `json:"active"`
@@ -144,12 +139,16 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		}
 		response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state")
 		if err != nil {
-			continue
+			return nil, false
 		}
-		if err := json.NewDecoder(response.Body).Decode(&state); err == nil && response.StatusCode == http.StatusOK {
-			active = state.Admission.Active
+		defer response.Body.Close()
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != http.StatusOK {
+			return nil, false
 		}
-		response.Body.Close()
+		return state.Admission.Active, slices.Contains(state.Admission.Active, own)
+	})
+	if !slices.Equal(active, []string{own}) {
+		t.Fatalf("admission is %v, want %s alone: another project's slots and waiting root are not this daemon's", active, own)
 	}
 
 	select {
@@ -640,11 +639,6 @@ func acrossProjectsBasis() record.GateBasis {
 		RegisteredAt: time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)}
 }
 
-// issue's approval does not hold that issue's sign-off, as no resting root of the issue's own
-// project does: the sign-off waits only on the issues beneath it in the workflow and on its open
-// Dispatch children, and OTHR-2 stands under OTHR-1, which is done, so it is neither. LEGION's
-// daemon takes the sign-off of LEGION-1 while OTHR-2, whose spec step stands open on LEGION-1's
-// approval, is still in the workflow.
 func TestARestingRootOfAnotherProjectDoesNotHoldTheSignOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
