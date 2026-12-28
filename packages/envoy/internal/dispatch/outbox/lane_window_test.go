@@ -294,6 +294,31 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 	}
 }
 
+func TestUnsubscribeRequestsToOneSessionGoOneAtATimeBesideTheirTopicsBatch(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	requests := make([]model.Event, minLaneBatch+1)
+	for index := range requests {
+		requests[index] = unsubscribeEvent("subscription.remove_requested", model.Actor{Kind: "session", ID: "planner"}, nil)
+		requests[index].IssueKey = new("T-1")
+	}
+	written := appendEvents(t, scene.database, scene.broker, requests...)
+	scene.scan(t).await(t)
+	scene.requireCovered(t, 2*len(written))
+	_, singles := scene.publisher.snapshot()
+	var sent, want []string
+	for _, item := range singles {
+		sent = append(sent, item.Topic+" "+item.SourceEventID)
+	}
+	for _, event := range written {
+		want = append(want, fmt.Sprintf("%s %d", contracts.LegacyAgentSubject("planner"), event.ID))
+	}
+	if !slices.Equal(sent, want) {
+		t.Fatalf("single publishes %q, want each request to its session alone and in order: %q", sent, want)
+	}
+	scene.assertPublishedWithoutAttempts(t, written)
+}
+
 func TestALaneWindowOfOneKeepsTheSerialControl(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)

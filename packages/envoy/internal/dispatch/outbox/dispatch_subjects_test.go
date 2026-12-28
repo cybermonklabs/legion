@@ -27,9 +27,9 @@ import (
 // (contracts.DispatchEventTypes) on an issue with and without its project, a document and a
 // project (Envelope, ownerSubjects), a record type's on its issue and that issue's project, which
 // every record row names (readBatchSQL reads it off the issue's row, whose project_key is never
-// null), the subject of a role route and of a session route (addRoute, routeTopic), a role
-// route's forward to its holder (roleForward.forward) and its copy kept on the role's kept lane,
-// a first keep or a keep again (roleForward.keep), Dispatch's form of a session's copy with and
+// null), the subject of a role route and of a session route (addRoute), a role route's forward
+// to its holder (roleForward.forward) and its copy kept on the role's kept lane, a first keep or
+// a keep again (roleForward.keep), Dispatch's form of a session's copy with and
 // without a project (native.DispatchAgentSubject), the topic of Dispatch's publish for a role
 // through the listener's publish route (PublishToRole), the copy Dispatch's API queues for a
 // session (contracts.AgentSendEnvelope), and Dispatch's start announcement (startup.Subject).
@@ -82,7 +82,6 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 		if err := addRoute(routed, &route); err != nil {
 			t.Fatalf("add route %s: %v", route, err)
 		}
-		build("routeTopic("+route+")", routeProjects[route], routeTopic(route))
 	}
 	if len(routed.list) != 2 {
 		t.Fatalf("the two routes added %d destinations, want 2", len(routed.list))
