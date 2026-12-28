@@ -82,10 +82,9 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
 			return p.store.Tell(ctx, p.rules, r)
 		},
-		Stored: func(ctx context.Context, session string) (string, error) {
-			return p.store.Stored(ctx, p.rules, session)
+		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+			return p.store.Stored(ctx, p.rules, l)
 		},
-		Offers:  p.rules.Offers,
 		Install: p.text,
 	}
 }

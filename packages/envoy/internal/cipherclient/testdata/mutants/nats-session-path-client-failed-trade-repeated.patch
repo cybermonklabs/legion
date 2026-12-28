@@ -3,11 +3,13 @@
 # must fail: TestATokenToTryAgainIsAskedForEachHalfMinuteUntilTheProblemIsGone
 --- a/packages/envoy/internal/cipherclient/brokerclient.go
 +++ b/packages/envoy/internal/cipherclient/brokerclient.go
-@@ -560,7 +560,6 @@
+@@ -601,9 +601,6 @@
  	case ctx.Err() == nil:
  		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
  			later := *held
--			later.renewsAt = c.now().Add(PathAskEvery)
+-			if later.renewsAt = c.now().Add(PathAskEvery); later.renewsAt.After(later.Expiry) {
+-				later.renewsAt = later.Expiry
+-			}
  			c.held.Store(&later)
  		}
  	}

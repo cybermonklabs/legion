@@ -15,6 +15,9 @@ import (
 
 type Keeper interface {
 	Keep(ctx context.Context, nc *nats.Conn)
+	// Failed takes the error of a connection that was never made, which nats.go gives to the caller of
+	// Connect alone.
+	Failed(err error)
 }
 
 func untilClosed(ctx context.Context, nc *nats.Conn) (context.Context, func()) {
@@ -51,8 +54,8 @@ const signTimeout = 10 * time.Second
 // The option learns of both from ConnectedCB, ReconnectedCB and ReconnectErrCB, and calls the handler
 // that each holds already, so a host sets its own handlers of these three before it applies the
 // option. nats.go tells a refused first connection to the caller of Connect alone, unless it retries
-// that connection (RetryOnFailedConnect), so a login that no handler has answered by the time the
-// option is applied to another connection counts as refused.
+// that connection (RetryOnFailedConnect), so a caller that connects again gives the error to the
+// Keeper's Failed first. A connection that ends without the server's refusal counts as none.
 func Session(client *cipherclient.Client) (nats.Option, Keeper) {
 	credential := &sessionCredential{
 		key:      client.Key(),
@@ -83,12 +86,11 @@ type sessionCredential struct {
 }
 
 type sessionRefusals struct {
-	unanswered bool
-	token      string
-	count      int
-	dropped    bool
-	askFailed  error
-	askAgain   time.Time
+	token     string
+	count     int
+	dropped   bool
+	askFailed error
+	askAgain  time.Time
 }
 
 func (c *sessionCredential) option() nats.Option {
@@ -101,12 +103,6 @@ func (c *sessionCredential) option() nats.Option {
 }
 
 func (c *sessionCredential) follow(o *nats.Options) error {
-	c.mu.Lock()
-	unanswered := c.refusals.unanswered
-	c.mu.Unlock()
-	if unanswered {
-		c.failed(nats.ErrAuthorization)
-	}
 	connected, reconnected, failed := o.ConnectedCB, o.ReconnectedCB, o.ReconnectErrCB
 	o.ConnectedCB = func(nc *nats.Conn) {
 		c.admit()
@@ -121,7 +117,7 @@ func (c *sessionCredential) follow(o *nats.Options) error {
 		}
 	}
 	o.ReconnectErrCB = func(nc *nats.Conn, err error) {
-		c.failed(err)
+		c.Failed(err)
 		if failed != nil {
 			failed(nc, err)
 		}
@@ -136,9 +132,8 @@ func (c *sessionCredential) admit() {
 	c.admitted()
 }
 
-func (c *sessionCredential) failed(err error) {
+func (c *sessionCredential) Failed(err error) {
 	c.mu.Lock()
-	c.refusals.unanswered = false
 	refused := c.presented
 	drop := errors.Is(err, nats.ErrAuthorization) && refused != nil && c.refusals.drops(refused)
 	c.mu.Unlock()
@@ -191,7 +186,7 @@ func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
 		return nil, err
 	}
 	c.mu.Lock()
-	c.presented, c.refusals.unanswered = token, true
+	c.presented = token
 	c.mu.Unlock()
 	return []byte(proof), nil
 }

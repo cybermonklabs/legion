@@ -28,11 +28,9 @@ type PathSettings struct {
 	// renews, once the token is stored: it stores what the session's program can run and who stands
 	// behind the session. Its error never fails the token request.
 	Tell func(context.Context, sessionpath.TokenRequest) (sessionpath.Told, error)
-	// Stored answers a session's path as it is stored now: a sessionpath.Path,
-	// sessionpath.StoredNone or sessionpath.StoredUnknown.
-	Stored func(ctx context.Context, session string) (string, error)
-	// Offers reports whether the stack offers sessionpath.Native to a session; nil offers it to none.
-	Offers func(session string) bool
+	// Stored answers the path of a login's session as it is stored now, and why the hub gives the
+	// session's program no mail with the login's token now.
+	Stored func(context.Context, sessionpath.Login) (sessionpath.Standing, error)
 	// Install is one line with the versions of the programs that can run sessionpath.Native.
 	Install string
 }
@@ -49,9 +47,9 @@ const pathReadLimit = time.Second
 // identity holds, must not reach it; and a table of paths that does not answer must hold none of the
 // provider's connections, which every introspection needs.
 //
-// It fails the token request in one case: the claims of a token whose program knows the fields, or is
-// an actor's, cannot be written. The hub takes a token that names no path for one of a program that can
-// run sessionpath.Legacy alone, and stores that path for a new session, so such a token would guess it.
+// It fails the token request in one case: the claims of the token cannot be written. The hub takes a
+// token that names no path for one of a program that can run sessionpath.Legacy alone, and stores that
+// path for a new session, so such a token would guess it.
 func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder, actor bool) error {
 	if p.paths.Tell == nil {
 		return nil
@@ -76,10 +74,7 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 		}
 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
 	}
-	if told.Problem == sessionpath.TryAgain && !answered {
-		told = sessionpath.Told{}
-	}
-	if told == (sessionpath.Told{}) && asked.Programs == nil {
+	if !answered {
 		return nil
 	}
 	claims.Path, claims.PathProblem = string(told.Path), string(told.Problem)
@@ -87,17 +82,13 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 		claims.Programs = append(claims.Programs, string(path))
 	}
 	session.SetClaims(claims)
-	err = p.store.SetAccessTokenClaims(ctx, p.strategy.AccessTokenSignature(ctx, response.GetAccessToken()), request)
-	if err != nil && answered {
+	if err := p.store.SetAccessTokenClaims(ctx, p.strategy.AccessTokenSignature(ctx, response.GetAccessToken()), request); err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	if err != nil {
-		slog.Error("broker: a token could not be given its session's mail path", "session", claims.Session, "error", err)
-	}
-	if answered && told.Path != "" {
+	if told.Path != "" {
 		response.SetExtra(oauthwire.ExtraPath, string(told.Path))
 	}
-	if answered && told.Problem != "" {
+	if told.Problem != "" {
 		response.SetExtra(oauthwire.ExtraPathProblem, string(told.Problem))
 	}
 	return nil
@@ -148,50 +139,33 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 	if answer.Session == "" {
 		return answer
 	}
-	answer.StoredPath = p.storedPath(ctx, answer.Session)
-	answer.PathProblem = string(p.pathProblem(answer))
-	if answer.PathProblem == string(sessionpath.ProgramTooOld) {
+	stored := p.storedPath(ctx, answer)
+	answer.StoredPath = stored.Path
+	if _, err := ciphertoken.SessionCaller(answer); err != nil {
+		return answer
+	}
+	answer.PathProblem = string(stored.Problem)
+	if stored.Problem == sessionpath.ProgramTooOld {
 		answer.PathInstall = p.paths.Install
 	}
 	return answer
 }
 
-func (p *Provider) storedPath(ctx context.Context, session string) string {
+func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection) sessionpath.Standing {
+	unknown := sessionpath.Standing{Path: sessionpath.StoredUnknown, Problem: sessionpath.TryAgain}
 	if p.paths.Stored == nil {
-		return sessionpath.StoredUnknown
+		return unknown
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
 	defer cancel()
-	stored, err := p.paths.Stored(read, session)
+	stored, err := p.paths.Stored(read, sessionpath.LoginOf(answer))
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("broker: an introspection could not read its session's mail path", "session", session, "error", err)
+			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
 		}
-		return sessionpath.StoredUnknown
+		return unknown
 	}
 	return stored
-}
-
-// pathProblem is why the hub gives the program of answer's session no mail with its token, judged as
-// the sign-in judges it (sessionpath.Store.Admit) by the path answer.StoredPath. It is "" where the hub
-// gives it its mail, where the hub takes the token for no session's credential
-// (ciphertoken.SessionCaller), and where the token names the path as it was before a change, which a
-// new token cures.
-func (p *Provider) pathProblem(answer oauthwire.Introspection) sessionpath.Problem {
-	if _, err := ciphertoken.SessionCaller(answer); err != nil {
-		return ""
-	}
-	const legacy, native = string(sessionpath.Legacy), string(sessionpath.Native)
-	told, actor := answer.Path, answer.ActorUID != ""
-	switch {
-	case answer.StoredPath == sessionpath.StoredUnknown || told.Problem == string(sessionpath.TryAgain):
-		return sessionpath.TryAgain
-	case answer.StoredPath == native && !actor && (told.Path == "" || told.Path == native && !slices.Contains(told.Programs, native)):
-		return sessionpath.ProgramTooOld
-	case answer.StoredPath == legacy && actor && told.Path == native && p.paths.Offers != nil && p.paths.Offers(answer.Session):
-		return sessionpath.NotMoved
-	}
-	return ""
 }
 
 // registrationRecord spells the id of session's registration for the pod or the pane's machine that

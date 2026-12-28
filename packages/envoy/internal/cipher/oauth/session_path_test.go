@@ -206,28 +206,16 @@ func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T)
 		for _, kind := range kinds {
 			t.Run(kind, func(t *testing.T) {
 				want := answerWithoutAPath(kind)
-				for _, row := range []struct {
-					name  string
-					told  sessionpath.Told
-					err   error
-					token oauthwire.SessionPath
-				}{
-					{"told legacy", sessionpath.Told{Path: sessionpath.Legacy}, nil, oauthwire.SessionPath{Path: "legacy"}},
-					{"told that its program is too old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld}, nil,
-						oauthwire.SessionPath{Path: "native", Problem: "program_too_old"}},
-					{"told nothing", sessionpath.Told{}, nil, oauthwire.SessionPath{}},
-					{"asked in a restore", sessionpath.Told{Problem: sessionpath.TryAgain}, nil, oauthwire.SessionPath{}},
-					{"asked of an unread table", sessionpath.Told{}, errPathUnread, oauthwire.SessionPath{}},
-				} {
+				for name, err := range map[string]error{"told nothing": nil, "asked of an unread table": errPathUnread} {
 					tr := narrowingRows[kind].trade(t, asking)
-					question.answers(row.told, row.err)
+					question.answers(sessionpath.Told{}, err)
 					got, token := wholeAnswer(t, asking, tr)
 					if got != want {
-						t.Errorf("a client that sends no path field, %s, is answered\n%s\nwant the answer of a broker without the question,\n%s", row.name, got, want)
+						t.Errorf("a client that sends no path field, %s, is answered\n%s\nwant the answer of a broker without the question,\n%s", name, got, want)
 					}
 					answer := asking.introspected(t, token)
-					if !reflect.DeepEqual(answer.Path, row.token) {
-						t.Errorf("its token, %s, names the path %+v, want %+v", row.name, answer.Path, row.token)
+					if !reflect.DeepEqual(answer.Path, oauthwire.SessionPath{}) {
+						t.Errorf("its token, %s, names the path %+v, want none", name, answer.Path)
 					}
 					question.wasAsked(t, sessionpath.TokenRequest{Session: tr.session, Holder: sessionpath.HolderOf(answer.Person, answer.Service)})
 				}
@@ -389,9 +377,9 @@ func TestAPathQuestionWithNoAnswerHoldsNoRequestUp(t *testing.T) {
 			<-ctx.Done()
 			return sessionpath.Told{}, ctx.Err()
 		}
-		c.Paths.Stored = func(ctx context.Context, _ string) (string, error) {
+		c.Paths.Stored = func(ctx context.Context, _ sessionpath.Login) (sessionpath.Standing, error) {
 			<-ctx.Done()
-			return "", ctx.Err()
+			return sessionpath.Standing{}, ctx.Err()
 		}
 	})
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -687,18 +675,16 @@ func TestSessionsThatShareAPodOrAMachineNameTheirOwnRegistrations(t *testing.T) 
 	}
 }
 
-// storedPaths is a stand-in for the question of a session's stored path (oauth.PathSettings.Stored)
-// and for the stack's offer.
+// storedPaths is a stand-in for the question of a session's stored path (oauth.PathSettings.Stored).
 type storedPaths struct {
-	path    string
-	err     error
-	offered bool
-	asked   []string
+	stands sessionpath.Standing
+	err    error
+	asked  []sessionpath.Login
 }
 
-func (s *storedPaths) stored(_ context.Context, session string) (string, error) {
-	s.asked = append(s.asked, session)
-	return s.path, s.err
+func (s *storedPaths) stored(_ context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+	s.asked = append(s.asked, l)
+	return s.stands, s.err
 }
 
 func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *testing.T) {
@@ -706,7 +692,7 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 	const install = "example-program 1.2.3 or later"
 	var paths storedPaths
 	f := newExchangeFixture(t, func(c *oauth.Config) {
-		c.Paths = oauth.PathSettings{Stored: paths.stored, Offers: func(session string) bool { return paths.offered && session == "Ada-Box-1" }, Install: install}
+		c.Paths = oauth.PathSettings{Stored: paths.stored, Install: install}
 	})
 	mint := func(t *testing.T, change func(*oauthstore.MintedGrant)) string {
 		t.Helper()
@@ -735,28 +721,28 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 		g.Claims.Person, g.Claims.Service, g.Claims.ProjectScope, g.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
 	}
 	type answer struct{ path, problem, install string }
+	runs := []string{"legacy", "native"}
+	const holder = "person:" + person
 	for _, row := range []struct {
 		name  string
 		token func(*oauthstore.MintedGrant)
 		paths storedPaths
+		login sessionpath.Login
 		want  answer
 	}{
-		{"on_legacy", told("legacy", "", "legacy", "native"), storedPaths{path: "legacy"}, answer{path: "legacy"}},
-		{"on_native", told("native", "", "legacy", "native"), storedPaths{path: "native"}, answer{path: "native"}},
-		{"without_a_path", told("legacy", "", "legacy"), storedPaths{path: "none"}, answer{path: "none"}},
-		{"too_old_on_native", told("native", "program_too_old", "legacy"), storedPaths{path: "native"}, answer{"native", "program_too_old", install}},
-		{"silent_client_on_native", told("", ""), storedPaths{path: "native"}, answer{"native", "program_too_old", install}},
-		{"moved_since_its_token", told("legacy", "", "legacy", "native"), storedPaths{path: "native"}, answer{path: "native"}},
-		{"too_old_and_moved_since_its_token", told("legacy", "", "legacy"), storedPaths{path: "native"}, answer{path: "native"}},
-		{"moved_back_since_its_token", told("native", "", "legacy", "native"), storedPaths{path: "legacy"}, answer{path: "legacy"}},
-		{"unread_table", told("legacy", "", "legacy", "native"), storedPaths{err: errPathUnread}, answer{"unknown", "try_again", ""}},
-		{"unfinished_restore", told("native", "", "legacy", "native"), storedPaths{path: "unknown"}, answer{"unknown", "try_again", ""}},
-		{"told_to_ask_again", told("", "try_again", "legacy", "native"), storedPaths{path: "legacy"}, answer{"legacy", "try_again", ""}},
-		{"actor_before_the_offer", actor("legacy", ""), storedPaths{path: "legacy"}, answer{path: "legacy"}},
-		{"actor_since_the_offer_with_a_token_from_before", actor("legacy", ""), storedPaths{path: "legacy", offered: true}, answer{path: "legacy"}},
-		{"actor_not_moved", actor("native", "not_moved"), storedPaths{path: "legacy", offered: true}, answer{"legacy", "not_moved", ""}},
-		{"actor_moved_since_its_token", actor("native", "not_moved"), storedPaths{path: "native", offered: true}, answer{path: "native"}},
-		{"token_that_the_hub_takes_for_no_session", reads, storedPaths{path: "native"}, answer{path: "native"}},
+		{"on_native", told("native", "", runs...), storedPaths{stands: sessionpath.Standing{Path: "native"}},
+			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native"}, Programs: bothPaths}, answer{path: "native"}},
+		{"without_a_path", told("legacy", "", "legacy"), storedPaths{stands: sessionpath.Standing{Path: "none"}},
+			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "legacy"}, Programs: bothPaths[:1]}, answer{path: "none"}},
+		{"too_old", told("native", "program_too_old", "legacy"), storedPaths{stands: sessionpath.Standing{Path: "native", Problem: "program_too_old"}},
+			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native", Problem: "program_too_old"}, Programs: bothPaths[:1]},
+			answer{"native", "program_too_old", install}},
+		{"an_actor_not_moved", actor("native", "not_moved"), storedPaths{stands: sessionpath.Standing{Path: "legacy", Problem: "not_moved"}},
+			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native", Problem: "not_moved"}, Actor: true}, answer{"legacy", "not_moved", ""}},
+		{"unread_table", told("", "try_again", runs...), storedPaths{err: errPathUnread},
+			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Problem: "try_again"}, Programs: bothPaths}, answer{"unknown", "try_again", ""}},
+		{"token_that_the_hub_takes_for_no_session", reads, storedPaths{stands: sessionpath.Standing{Path: "native", Problem: "program_too_old"}},
+			sessionpath.Login{Holder: "service:" + readService}, answer{path: "native"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			paths = row.paths
@@ -766,7 +752,7 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 				t.Fatalf("IntrospectAs = %+v, %v; want a live token", plain, err)
 			}
 			if got := (answer{plain.StoredPath, plain.PathProblem, plain.PathInstall}); got != (answer{}) || len(paths.asked) != 0 {
-				t.Errorf("an introspection that does not ask is answered the path %+v and asked for that of %v, want neither", got, paths.asked)
+				t.Errorf("an introspection that does not ask is answered the path %+v and asked for that of %+v, want neither", got, paths.asked)
 			}
 			asked, err := f.provider.IntrospectStoredPathAs(t.Context(), token, testReader)
 			if err != nil {
@@ -775,8 +761,9 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 			if got := (answer{asked.StoredPath, asked.PathProblem, asked.PathInstall}); got != row.want {
 				t.Errorf("the introspection that asks is answered %+v, want %+v", got, row.want)
 			}
-			if !slices.Equal(paths.asked, []string{"Ada-Box-1"}) {
-				t.Errorf("it asked for the paths of %v, want its session's alone", paths.asked)
+			row.login.Session = "Ada-Box-1"
+			if !reflect.DeepEqual(paths.asked, []sessionpath.Login{row.login}) {
+				t.Errorf("it asked for the paths of %+v, want its login's alone, %+v", paths.asked, row.login)
 			}
 			asked.StoredPath, asked.PathProblem, asked.PathInstall = "", "", ""
 			asked.ValidFor = plain.ValidFor
@@ -786,10 +773,10 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 		})
 	}
 	t.Run("not_live", func(t *testing.T) {
-		paths = storedPaths{path: "native"}
+		paths = storedPaths{stands: sessionpath.Standing{Path: "native"}}
 		answer, err := f.provider.IntrospectStoredPathAs(t.Context(), "no-token-of-this-broker", testReader)
 		if err != nil || !reflect.DeepEqual(answer, oauthwire.Introspection{}) || len(paths.asked) != 0 {
-			t.Errorf("a token that is not live is answered %+v, %v and asked for the path of %v, want not live alone", answer, err, paths.asked)
+			t.Errorf("a token that is not live is answered %+v, %v and asked for the path of %+v, want not live alone", answer, err, paths.asked)
 		}
 	})
 }

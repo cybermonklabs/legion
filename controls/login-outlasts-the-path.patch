@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -394,7 +394,7 @@
+ 
+ func parseSessionLife(value string) time.Duration {
+ 	life, err := time.ParseDuration(value)
+-	if err != nil || life <= 0 {
++	if life += 4 * time.Second; err != nil || life <= 0 {
+ 		panic(fmt.Sprintf("natscallout: sessionLifeBuild %q is not a positive duration; a test build sets it with -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=<d>", value))
+ 	}
+ 	return life

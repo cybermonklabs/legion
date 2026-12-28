@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -262,8 +262,6 @@
+ 	switch {
+ 	case path == "":
+ 		return RefusedNoPath
+-	case path != Path(r.From):
+-		return RefusedOtherPath
+ 	case newest != nil && newest.Transfer != r.Transfer && !newest.FromPathEnded:
+ 		return RefusedChangeOpen
+ 	case transfer.elsewhere:

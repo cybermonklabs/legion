@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/cipherd/session_paths_hub_live_test.go
++++ b/packages/envoy/cmd/cipherd/session_paths_hub_live_test.go
+@@ -142,6 +142,7 @@
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
++	time.Sleep(6 * time.Second)
+ 	status, answer := s.ask(t, p.name, there)
+ 	change, _ := answer["change"].(map[string]any)
+ 	at, fromPathEnds := timeOf(change, "at"), timeOf(answer, "from_path_ends")

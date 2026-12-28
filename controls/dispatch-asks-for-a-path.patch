@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/ciphertoken/brokertoken.go
++++ b/packages/envoy/internal/ciphertoken/brokertoken.go
+@@ -393,7 +393,7 @@
+ }
+ 
+ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation, servesDeploys bool) (Caller, error) {
+-	if !answer.Active {
++	if !answer.Active || answer.StoredPath == "" {
+ 		return Caller{}, ErrNotActive
+ 	}
+ 	if answer.Thumbprint == "" {

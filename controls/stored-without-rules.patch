@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -83,7 +83,7 @@
+ 			return p.store.Tell(ctx, p.rules, r)
+ 		},
+ 		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+-			return p.store.Stored(ctx, p.rules, l)
++			return p.store.Stored(ctx, sessionpath.Rules{}, l)
+ 		},
+ 		Install: p.text,
+ 	}

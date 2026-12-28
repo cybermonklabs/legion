@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,12 +24,12 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	const install = "example-program 1.2.3 or later"
 	var asked atomic.Int64
 	ts := newTestServerWith(t, withProvider(t, func(c *oauth.Config) {
-		c.Paths = oauth.PathSettings{Install: install, Stored: func(_ context.Context, session string) (string, error) {
+		c.Paths = oauth.PathSettings{Install: install, Stored: func(_ context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
 			asked.Add(1)
-			if session == "session-unread" {
-				return "", errors.New("the table of the paths cannot be read")
+			if l.Session == "session-unread" {
+				return sessionpath.Standing{}, errors.New("the table of the paths cannot be read")
 			}
-			return "native", nil
+			return sessionpath.Standing{Path: "native", Problem: sessionpath.ProgramTooOld}, nil
 		}}
 	}))
 	expires := time.Now().Add(time.Hour).Truncate(time.Second)

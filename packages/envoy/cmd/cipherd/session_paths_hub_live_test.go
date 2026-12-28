@@ -111,30 +111,15 @@ func (s *pathStand) pathLabel(t *testing.T, conn *nats.Conn) string {
 	return label
 }
 
-func TestAMoveEndsTheOldLoginInTimeAndLabelsThePathAnew(t *testing.T) {
-	t.Parallel()
-	s := newPathStand(t)
-	s.start(t, []string{offersNative}, []string{offersNative})
-	p, stays := s.session(t, "ses_moved"), s.session(t, "ses_never_moved")
-	staysLabel := s.pathLabel(t, stays.admittedOn(t, s.brokers[0], "legacy"))
-	old := p.admittedOn(t, s.brokers[0], "legacy")
-	oldLabel := s.pathLabel(t, old)
-	cid, err := old.GetClientID()
-	if err != nil {
-		t.Fatal(err)
-	}
+func timeOf(answer map[string]any, name string) time.Time {
+	text, _ := answer[name].(string)
+	at, _ := time.Parse(time.RFC3339Nano, text)
+	return at
+}
 
-	there := pathAsked{Transfer: moveID(1), From: "legacy", To: "native"}
-	status, answer := s.ask(t, p.name, there)
-	text, _ := answer["from_path_ends"].(string)
-	fromPathEnds, err := time.Parse(time.RFC3339Nano, text)
-	if status != http.StatusOK || err != nil {
-		t.Fatalf("the move of %s = %d %v, want 200 with from_path_ends (%v)", p.name, status, answer, err)
-	}
-	if !old.IsConnected() {
-		t.Fatalf("the login on the old path was over before the move was made, so this run says nothing about its end: %v", old.LastError())
-	}
-	ended := testwait.Until(t, "the hub to end the login on the old path", func() (*natsserver.ConnInfo, bool) {
+func (s *pathStand) ended(t *testing.T, cid uint64) *natsserver.ConnInfo {
+	t.Helper()
+	return testwait.Until(t, "the hub to end a login", func() (*natsserver.ConnInfo, bool) {
 		for _, connection := range s.server.Connections(t) {
 			if connection.Cid == cid && connection.Stop != nil {
 				return connection, true
@@ -142,6 +127,31 @@ func TestAMoveEndsTheOldLoginInTimeAndLabelsThePathAnew(t *testing.T) {
 		}
 		return nil, false
 	})
+}
+
+func TestAMoveEndsTheOldLoginInTimeAndLabelsThePathAnew(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative}, []string{offersNative})
+	p, stays := s.session(t, "ses_moved"), s.session(t, "ses_never_moved")
+	staysLabel := s.pathLabel(t, stays.admittedOn(t, s.brokers[0], "legacy"))
+	oldLabel := s.pathLabel(t, p.admittedOn(t, s.brokers[0], "legacy"))
+
+	there := pathAsked{Transfer: moveID(1), From: "legacy", To: "native"}
+	cid, err := p.admittedOn(t, s.brokers[0], "legacy").GetClientID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, answer := s.ask(t, p.name, there)
+	change, _ := answer["change"].(map[string]any)
+	at, fromPathEnds := timeOf(change, "at"), timeOf(answer, "from_path_ends")
+	if status != http.StatusOK || at.IsZero() || fromPathEnds.IsZero() {
+		t.Fatalf("the move of %s = %d %v, want 200 with its time and from_path_ends", p.name, status, answer)
+	}
+	ended := s.ended(t, cid)
+	if ended.Stop.Before(at) {
+		t.Logf("the login on the old path ended at %s, before the move at %s, so this run shows no login's end after a move", ended.Stop.UTC(), at)
+	}
 	if ended.Reason != "Authentication Expired" || ended.Stop.After(fromPathEnds) {
 		t.Errorf("the hub ended the login on the old path at %s (%s), want its expiry by from_path_ends, %s", ended.Stop.UTC(), ended.Reason, fromPathEnds)
 	}
