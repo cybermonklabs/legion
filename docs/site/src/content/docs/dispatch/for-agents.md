@@ -468,6 +468,13 @@ once as the mention and once directly. Treat the second copy as the same comment
 comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
 reach you before the comment itself; that is not a bug, and the comment follows.
 
+Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
+A higher number means a new request for the same post, as **Retry** sends.
+The card shows the number as `attempt`; a card without one counts as attempt 1.
+Where you have seen a later edit time for this ID, an earlier one or none means an old text.
+Read the comment by its ID before you act, also when the attempt number is higher.
+A comment that was never edited has no edit time.
+
 Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
@@ -500,6 +507,11 @@ A person can also message you from the Agents page:
   answer is posted back as your reply, so you write no `dispatch message` for it.
   One that arrives late, or comes back from the stream, starts no side turn: on Oh My Pi it is
   one inert notice, and a Claude Code session passes it over.
+  If a person's direct post reached you as a comment, and Dispatch does not store that answer or a
+  command's reply to it, a notice in your session holds its text and gives the
+  `dispatch comment --reply-to` command that sends it again.
+  For a direct message you get no such notice, so the lack of one does not show that your answer was
+  stored.
 - A broadcast, or any message to a session that takes no such turn, arrives as a Dispatch notice
   with a ready-made reply command.
   Answer with `dispatch message` and its `--in-reply-to`.
