@@ -17,6 +17,29 @@ CHECKER = Path("packages/envoy/scripts/database-skips.sh")
 SKIP_REASON = re.compile(r"\s*[^\n]+\.go:\d+: (.+)")
 
 
+def skip_table(text):
+    """The EXPECTED_SKIPS lines of the tested tree, in the form this tree's checker reads, and the
+    test names they allow by package.
+
+    A tree from before each line was a JSON array holds the test as a bare word. A line in neither
+    form stays as it is, and the checker refuses it by name."""
+    policy = re.search(r"(?m)^EXPECTED_SKIPS='([^']*)'", text)
+    if policy is None:
+        raise ValueError(f"{CHECKER} has no EXPECTED_SKIPS table")
+    lines, allowances = [], {}
+    for line in policy[1].splitlines():
+        fields = [] if line.startswith("[") else line.split(maxsplit=2)
+        if len(fields) == 3 and fields[1].startswith(("Test", "Fuzz", "Example")):
+            line = json.dumps(fields)
+        lines.append(line)
+        try:
+            package, name, _ = json.loads(line)
+            allowances.setdefault(package, set()).add(name)
+        except (TypeError, ValueError):
+            continue
+    return "\n".join(lines) + "\n", allowances
+
+
 def target_selection(directory, names, allowances, whole):
     """Read public selectors and find allowance rows outside the Job's build."""
     if not any((directory / filename).is_file() for filename in ("BUILD.bazel", "BUILD")):
@@ -87,15 +110,8 @@ def judge(log, module, tests, whole):
         report = directory / "checked.jsonl"
 
 
-        policy = re.search(r"(?m)^EXPECTED_SKIPS='([^']*)'", CHECKER.read_text())
-        if policy is None:
-            raise ValueError(f"{CHECKER} has no EXPECTED_SKIPS table")
-        (directory / "allowances").write_text(policy[1] + "\n")
-        allowances = {}
-        for line in policy[1].splitlines():
-            fields = line.split(maxsplit=2)
-            if len(fields) == 3:
-                allowances.setdefault(fields[0], set()).add(fields[1])
+        table, allowances = skip_table(CHECKER.read_text())
+        (directory / "allowances").write_text(table)
         with report.open("w") as out, log.open() as events:
             for line in events:
                 event = json.loads(line)

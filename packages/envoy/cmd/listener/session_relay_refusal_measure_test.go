@@ -682,10 +682,10 @@ func TestASessionsRefusedMessagesAreCappedAtItsConsumersPendingBound(t *testing.
 	at := func(n int) time.Time { return time.Unix(0, 0).Add(time.Duration(n) * time.Millisecond) }
 	m.framesMu.Lock()
 	for seq := uint64(1); seq <= bus.SessionConsumerMaxAckPending; seq++ {
-		m.noteRefusalLocked(frame(seq), at(int(seq)))
+		m.noteRefusalLocked(frame(seq), at(int(seq)), false)
 	}
-	m.noteRefusalLocked(frame(1), at(2000))
-	m.noteRefusalLocked(frame(5000), at(3000))
+	m.noteRefusalLocked(frame(1), at(2000), false)
+	m.noteRefusalLocked(frame(5000), at(3000), false)
 	m.noteRefusalClassLocked(frame(6000), 0, at(3001))
 	refusals := maps.Clone(m.refusals[run.sessionID])
 	m.framesMu.Unlock()
