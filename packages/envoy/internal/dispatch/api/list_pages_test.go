@@ -2013,14 +2013,27 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 		{issueList("SHORT", "a short issue list", shorter), issueList("LONG", "a long issue list", longer)},
 		{documentList("SHORT", "a short document list", shorter), documentList("LONG", "a long document list", longer)},
 	}
+	beginRowsAlone := func() pgx.Tx {
+		t.Helper()
+		tx := beginRowTx(t, database)
+		// The marks of a comment's list fire at the commit whatever the replication role, once for each
+		// row, and each reads the replies below its comment.
+		execAll(t, tx, "write rows alone", `set local session_replication_role = replica`,
+			`alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks`)
+		return tx
+	}
+	commitRowsAlone := func(tx pgx.Tx, what string) {
+		t.Helper()
+		execAll(t, tx, "mark later comments", `alter table comments enable always trigger comments_watermark, enable always trigger comments_scope_marks`)
+		commitTx(t, tx, what)
+	}
 	for _, pair := range pairs {
 		for _, listed := range pair {
 			ids := make([]string, listed.size)
 			for n := range ids {
 				ids[n] = listseed.ID(listed.name, n+1)
 			}
-			tx := beginRowTx(t, database)
-			execAll(t, tx, "write rows alone", `set local session_replication_role = replica`)
+			tx := beginRowsAlone()
 			execNamed(t, tx, "write the comments of "+listed.name, `
 				insert into comments (id, `+listed.column+`, author, body, reply_to, ask_id, anchor, created_at)
 				select listed.id, $2, '{"kind":"user","id":"alice"}', 'Comment ' || listed.n,
@@ -2040,16 +2053,16 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 				from unnest($1::uuid[]) with ordinality as listed (id, n)
 				join comments source on source.id = ($1::uuid[])[25 + 5 * (listed.n / 5 % 15)]
 				where c.id = listed.id and listed.n > 100 and listed.n % 5 = 2`, ids)
-			commitTx(t, tx, listed.name)
+			commitRowsAlone(tx, listed.name)
 		}
 	}
-	small := beginRowTx(t, database)
-	execAll(t, small, "write many small issues", `set local session_replication_role = replica`, `
+	small := beginRowsAlone()
+	execAll(t, small, "write many small issues", `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'SHORT-' || n, 'SHORT', n, 'A small issue', '{"kind":"user","id":"alice"}', 'U' || n || 'V' from generate_series(1001, 1200) n`, `
 		insert into comments (issue_key, author, body) select 'SHORT-' || n, '{"kind":"user","id":"alice"}', 'Beside the lists.'
 		from generate_series(1001, 1200) n, generate_series(1, 20)`)
-	commitTx(t, small, "the small issues")
+	commitRowsAlone(small, "the small issues")
 	if _, err := vacuumUntilAllVisible(ctx, database.Pool, "comments", "comment_blocks"); err != nil {
 		t.Fatal(err)
 	}
