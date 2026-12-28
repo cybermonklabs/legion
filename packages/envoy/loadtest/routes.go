@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -27,6 +28,7 @@ type route struct {
 	Identity    identity
 	Conditional bool
 	Group       int
+	Readers     int
 	person      string
 	Template    string
 	holes       []string
@@ -36,6 +38,7 @@ type route struct {
 	issueList   map[string]string
 	cursor      *changedAfterLine
 	cycle       *formCycle
+	due         float64
 	value       string
 }
 
@@ -61,6 +64,7 @@ type routeMix struct {
 	Routes []route
 	total  float64
 	groups []float64
+	inTurn bool
 }
 
 const groupMarker = "group="
@@ -72,6 +76,16 @@ func parseGroupMarker(word string) (int, error) {
 	n, err := strconv.Atoi(value)
 	if err != nil || n < 1 || strconv.Itoa(n) != value {
 		return 0, fmt.Errorf("group marker %q is not %s<n>, n a whole number from 1 with no sign or leading zero", word, groupMarker)
+	}
+	return n, nil
+}
+
+const readersMarker = "readers="
+
+func parseReadersMarker(word string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimPrefix(word, readersMarker))
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("readers marker %q is not %s<n>, n a whole number from 1", word, readersMarker)
 	}
 	return n, nil
 }
@@ -159,7 +173,14 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		group := 0
+		group, readers := 0, 0
+		if last := len(f) - 1; last >= 5 && strings.HasPrefix(f[last], readersMarker) {
+			r, err := parseReadersMarker(f[last])
+			if err != nil {
+				return fail("%v", err)
+			}
+			readers, f = r, f[:last]
+		}
 		if last := len(f) - 1; last >= 5 && strings.HasPrefix(f[last], groupMarker) {
 			g, err := parseGroupMarker(f[last])
 			if err != nil {
@@ -168,14 +189,14 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			group, f = g, f[:last]
 		}
 		if len(f) < 5 || len(f) > 8 {
-			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [%s<n>]", len(f), groupMarker)
+			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [identity|gzip [trees] [cycle-priority|cycle-advances] [%s]] [%s<n>|%s<n>]", len(f), wholeWord, groupMarker, readersMarker)
 		}
 		if i := slices.IndexFunc(f[5:], func(word string) bool { return strings.HasPrefix(word, groupMarker) }); i >= 0 {
 			return fail("has the group marker %q before its last word: a row's group marker is its last word", f[5+i])
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
-		if err != nil || !finite(w) || w <= 0 {
-			return fail("weight %q is not a positive number", f[0])
+		if err != nil || !finite(w) || w < 0 || (w == 0) != (readers > 0) {
+			return fail("weight %q is not a positive number, or 0 on a row of %s<n>, which no schedule sends", f[0], readersMarker)
 		}
 		ident, person := identity(f[2]), ""
 		if login, fixed := strings.CutPrefix(f[2], string(identityPerson)+":"); fixed {
@@ -204,6 +225,17 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
+		whole := form != nil && form.whole
+		switch {
+		case whole && templateForm(f[4]).route != issueListV1Route:
+			return fail("%s is read of %s alone, whose lists are counted by SQL", wholeWord, issueListV1Route)
+		case whole && slices.ContainsFunc(holes, isPagingHole):
+			return fail("a row that names %s reads one list or one page of it, and takes no paging placeholder", wholeWord)
+		case readers > 0 && !whole:
+			return fail("%s<n> marks a row that names %s", readersMarker, wholeWord)
+		case readers > 0:
+			form.perSecond = slowReaderBytes
+		}
 		conditional := f[3] == conditionalMethod
 		if conditional && form != nil {
 			return fail("%s cannot use an issue-list form. Use GET for explicit encoding, trees and value cycles.", conditionalMethod)
@@ -213,7 +245,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 				return fail("%s cannot use dynamic paging placeholder {%s}. Use GET for issue-list paging.", conditionalMethod, holes[at])
 			}
 		}
-		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident, Group: group, person: person,
+		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident, Group: group, Readers: readers, person: person,
 			Conditional: conditional, Template: f[4], holes: holes, lits: lits, need: need, form: form}
 		if err := r.initCycle(); err != nil {
 			return fail("%v", err)
@@ -222,6 +254,11 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			return fail("repeats route %q of line %d", r.Name, first)
 		}
 		seen[r.Name] = n
+		if w > 0 {
+			_, phase := math.Modf(float64(len(m.Routes)) * math.Phi)
+			r.due = phase / w
+		}
+		m.inTurn = m.inTurn || whole
 		m.Routes = append(m.Routes, r)
 		m.total += w
 		if group >= len(m.groups) {
@@ -229,8 +266,11 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		}
 		m.groups[group] += w
 	}
-	if len(m.Routes) == 0 {
+	if m.total == 0 {
 		return routeMix{}, fmt.Errorf("route mix %s has no routes", source)
+	}
+	if m.inTurn && m.groupCount() > 0 {
+		return routeMix{}, fmt.Errorf("route mix %s: a mix with a row that names %s takes its rows in turn throughout, and none is in a group", source, wholeWord)
 	}
 	for g := 1; g < len(m.groups); g++ {
 		if !slices.ContainsFunc(m.Routes, func(r route) bool { return r.Group == g }) {
@@ -488,6 +528,17 @@ func (m routeMix) pick(x float64) *route {
 		x -= m.Routes[i].Weight
 	}
 	return &m.Routes[len(m.Routes)-1]
+}
+
+func (m routeMix) nextInTurn() *route {
+	var next *route
+	for i := range m.Routes {
+		if rt := &m.Routes[i]; rt.Readers == 0 && (next == nil || rt.due < next.due) {
+			next = rt
+		}
+	}
+	next.due += 1 / next.Weight
+	return next
 }
 
 func (m routeMix) running(group int) float64 {
