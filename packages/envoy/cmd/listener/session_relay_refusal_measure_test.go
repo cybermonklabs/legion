@@ -613,7 +613,7 @@ func TestARelaySocketForwardsARefusalSummaryOnlyWhenItParses(t *testing.T) {
 
 func heldUnitFrame(m *sessionRelays, run *relayRun, token, streamID string, seq, delivered uint64) *countingAcker {
 	acker := &countingAcker{}
-	frame := &relayFrame{run: run, acker: acker, sentAt: m.clk().Now(), delivered: delivered, streamID: streamID, streamSeq: seq}
+	frame := &relayFrame{run: run, acker: acker, sentAt: m.clk().Now(), delivered: delivered, streamID: streamID, streamSeq: seq, whole: &relayToken{}}
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	if run.outstanding == nil {
@@ -677,7 +677,7 @@ func TestASessionsRefusedMessagesAreCappedAtItsConsumersPendingBound(t *testing.
 	m := &sessionRelays{}
 	run := &relayRun{sessionID: "ses_refused_cap"}
 	frame := func(seq uint64) *relayFrame {
-		return &relayFrame{run: run, streamID: "stream-1", streamSeq: seq, delivered: 1}
+		return &relayFrame{run: run, streamID: "stream-1", streamSeq: seq, delivered: 1, whole: &relayToken{}}
 	}
 	at := func(n int) time.Time { return time.Unix(0, 0).Add(time.Duration(n) * time.Millisecond) }
 	m.framesMu.Lock()

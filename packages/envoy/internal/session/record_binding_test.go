@@ -179,7 +179,7 @@ func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	unknownAfter := func(t *testing.T, sessionID, key string) string {
 		t.Helper()
-		if _, _, err := r.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
+		if _, err := r.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 		var stored map[string]json.RawMessage

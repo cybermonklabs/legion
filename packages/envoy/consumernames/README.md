@@ -214,11 +214,28 @@ revision:
   the current's info the floor was read from (`Deletion`), so a family can count what the deleted
   consumer still owed; a round a record conflict sends back after the delete answers the round
   that deleted it.
+- **What shows the current:** `Config.Found` is told of the current at each read of it, before the
+  call does anything about it, and of a candidate once the call has adopted it. The current can go
+  between two reads of one call, so what a call answers at its end does not tell of every current
+  that it read. A current that an open operation takes away is not told, except by a `Delete` that
+  deletes it. A delete is reserved once the logical name's owner is gone, so to any other call,
+  which finishes it first, that consumer belongs to nobody. A replacement's old consumer is still
+  there while the replacement is open, so to find it does not mean that the replacement ended.
 - **At a full cap:** the retired names the server holds are deleted, those it does not hold are
   dropped by `DropRetired`'s rule, and the create is tried once more with a fresh candidate. The
   refused candidate is not retired: the server answered its create, so it names no consumer, now
   or later. The cap is never updated (`Config.NoDelete` answers at once for a family that cannot
   delete).
+- **What shows that there is none:** the server's answer that it does not hold the record's
+  current, or the candidate of an open create, shows it only while the record still names that
+  consumer. So the call reads the record again (`Names.gone`). Where another call changed it, the
+  call starts over. It then says that it found none where the record names no current, the same
+  current or an open create, or lists the candidate as abandoned. It says nothing where the record
+  holds an open replacement, which at the server's consumer limit deletes the old consumer before
+  its own is made, nor, unless it lists the candidate as abandoned, where it names another current:
+  that one may have replaced the old, or may have been made after the old was gone. A replacement
+  is open until its candidate is the current.
+  `Config.FoundNone` is told each time a call finds none, before the call does anything about it.
 - **A missing current:** a record whose current the server no longer holds is created again at its
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the

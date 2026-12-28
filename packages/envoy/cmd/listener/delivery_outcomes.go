@@ -12,6 +12,7 @@ const (
 	deliveryExpiriesMetric  = "envoy_session_delivery_expiries_total"
 	handoverReceiptsMetric  = "envoy_session_delivery_handover_receipts_total"
 	openReceiptsTotalMetric = "envoy_session_delivery_open_receipts_total"
+	historyEvictedMetric    = "envoy_session_delivery_history_evicted_total"
 	openReceiptsMetric      = "envoy_session_delivery_open_receipts"
 	awaitingReceiptMetric   = "envoy_session_delivery_awaiting_receipt"
 	owedOldestMetric        = "envoy_session_delivery_owed_oldest_seconds"
@@ -55,6 +56,7 @@ type deliveryOutcomes struct {
 	expiries   *metrics.FixedCounter
 	handovers  *metrics.FixedCounter
 	openTotals *metrics.FixedCounter
+	evictions  *metrics.FixedCounter
 	moves      *metrics.FixedCounter
 	presence   *metrics.FixedGauge
 	relays     atomic.Pointer[sessionRelays]
@@ -75,6 +77,8 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
+		evictions: met.NewFixedCounter(historyEvictedMetric,
+			"Messages a session relay acknowledged without a counted completion and then forgot, the lowest stream sequence first, past the number it keeps for a session: a later answer to one counts nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
 			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (an estimate: the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
 			metrics.Label{Name: "kind", Values: relayMoveKinds}),
@@ -146,6 +150,12 @@ func (o *deliveryOutcomes) expired(reason string, n uint64) {
 func (o *deliveryOutcomes) relayEnded(open int) {
 	if o != nil {
 		o.openTotals.Add(int64(open))
+	}
+}
+
+func (o *deliveryOutcomes) historyEvicted() {
+	if o != nil {
+		o.evictions.Inc()
 	}
 }
 

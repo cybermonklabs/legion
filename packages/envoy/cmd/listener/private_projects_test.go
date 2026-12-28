@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -308,7 +309,7 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		token := rig.namedToken(privIntruder, "INFRA")
 		registration := rig.subscribe(t, token, privIntruder, topics...)
 		t.Logf("subscribe %v as the INFRA session: %d %s", topics, registration.Code, strings.TrimSpace(registration.Body.String()))
-		requireTopicRefusal(t, registration, edgeTopicNotInProject, privTopic, wildcard)
+		requireTopicRefusal(t, registration, refusal.TopicNotInProject.String(), privTopic, wildcard)
 		requireStatus(t, rig.subscribe(t, token, privIntruder, topics[2:]...), http.StatusOK, "the registration of the topics the refusal did not name")
 	})
 	t.Run("public (control)", func(t *testing.T) {
@@ -362,7 +363,7 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 		for _, lane := range lanes {
 			answer := publish(rig, intruder, lane)
 			t.Logf("publish to %s as the INFRA session: %d %s", lane, answer.Code, strings.TrimSpace(answer.Body.String()))
-			requireEdgeRefusal(t, answer, http.StatusForbidden, edgeTopicNotInProject, "the INFRA session's publish to "+lane)
+			requireEdgeRefusal(t, answer, http.StatusForbidden, refusal.TopicNotInProject.String(), "the INFRA session's publish to "+lane)
 		}
 		reaches(t, standIn, rig.callShared(t, http.MethodPost, "/v1/messages/publish", body(lanes[0])), "the marker publish on the shared bearer")
 	})
@@ -469,7 +470,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the list of interests":                rig.call(t, http.MethodGet, token, "/v1/interests/", ""),
 				"a send to PRIV's session":             rig.sendTo(t, token, privOwner),
 			} {
-				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
+				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, refusal.PrivateProjectsUnknown.String(), name)
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
 				}
@@ -704,7 +705,7 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	requireUnknown := func(answer *httptest.ResponseRecorder, what string) {
 		t.Helper()
 		requireStatus(t, answer, http.StatusServiceUnavailable, what)
-		if !strings.Contains(answer.Body.String(), privateProjectsUnknown) || answer.Header().Get("Retry-After") != "1" {
+		if !strings.Contains(answer.Body.String(), refusal.PrivateProjectsUnknown.String()) || answer.Header().Get("Retry-After") != "1" {
 			t.Errorf("%s answered %s (Retry-After %q), want private_projects_unknown, Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
 		}
 	}
@@ -800,7 +801,7 @@ func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
 	}
 	answer := rig.claimAs(t, intruder, privIntruder, privRole)
 	requireStatus(t, answer, http.StatusServiceUnavailable, "a claim after the marker is purged")
-	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) {
+	if !strings.Contains(answer.Body.String(), refusal.PrivateProjectsUnknown.String()) {
 		t.Errorf("claim after purge answered %s, want private_projects_unknown", answer.Body.String())
 	}
 }
