@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/json"
 	"math"
 	"reflect"
@@ -14,11 +15,8 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 )
 
-// openAPIParts names, for each openapi31 type a document holds, what its MarshalJSON unites with
-// marshalUnion, in that order: "" is the struct's own tagged fields, any other name a field
-// tagged json:"-". Components and Reference declare no MarshalJSON, so their tagged fields are
-// the whole of them. openapi-go generates these methods; a type it adds or changes, or one this
-// table does not name, is written by encoding/json (openAPIWriter.unites).
+const openAPIMaxDepth = 1000
+
 var openAPIParts = map[reflect.Type][]string{
 	reflect.TypeFor[openapi31.Spec]():                   {"", "MapOfAnything"},
 	reflect.TypeFor[openapi31.Info]():                   {"", "MapOfAnything"},
@@ -30,6 +28,8 @@ var openAPIParts = map[reflect.Type][]string{
 	reflect.TypeFor[openapi31.RequestBodyOrReference](): {"Reference", "RequestBody"},
 	reflect.TypeFor[openapi31.RequestBody]():            {"", "MapOfAnything"},
 	reflect.TypeFor[openapi31.MediaType]():              {"", "MapOfAnything"},
+	reflect.TypeFor[openapi31.HeaderOrReference]():      {"Reference", "Header"},
+	reflect.TypeFor[openapi31.Header]():                 {"", "MapOfAnything"},
 	reflect.TypeFor[openapi31.Responses]():              {"", "MapOfResponseOrReferenceValues", "MapOfAnything"},
 	reflect.TypeFor[openapi31.ResponseOrReference]():    {"Reference", "Response"},
 	reflect.TypeFor[openapi31.Response]():               {"", "MapOfAnything"},
@@ -37,24 +37,23 @@ var openAPIParts = map[reflect.Type][]string{
 	reflect.TypeFor[openapi31.Reference]():              {""},
 }
 
+var openAPIConstants = map[reflect.Type][]string{
+	reflect.TypeFor[openapi31.Header](): {"style", "simple"},
+}
+
 var (
-	openAPIStringType      = reflect.TypeFor[string]()
-	openAPIParameterInType = reflect.TypeFor[openapi31.ParameterIn]()
-	openAPIMarshalerType   = reflect.TypeFor[json.Marshaler]()
+	openAPIStringType        = reflect.TypeFor[string]()
+	openAPIParameterInType   = reflect.TypeFor[openapi31.ParameterIn]()
+	openAPIMarshalerType     = reflect.TypeFor[json.Marshaler]()
+	openAPITextMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
 )
 
-// openAPIWriter writes a document byte for byte as a json.Encoder with a two-space indent and
-// no HTML escaping writes it, in one pass. The encoder asks each openapi31 value for its
-// MarshalJSON, which encodes its parts with a json.Marshal each and joins the bytes, and the
-// level above checks and copies those bytes again: a schema under an operation is encoded once
-// and copied at each of the eight levels above it, then once more to indent it. The writer
-// walks the same values, writes each member once where the encoder would put it, and hands a
-// value it does not model to json.Marshal, indented where it sits. It holds nothing past one
-// document.
 type openAPIWriter struct {
-	out    bytes.Buffer
-	depth  int
-	fields map[reflect.Type]openAPIStruct
+	out     bytes.Buffer
+	depth   int
+	frames  int
+	structs map[reflect.Type]openAPIStruct
+	inert   map[reflect.Type]bool
 }
 
 type openAPIStruct struct {
@@ -68,51 +67,63 @@ type openAPIField struct {
 	omitEmpty bool
 }
 
-func writeOpenAPISpec(spec *openapi31.Spec) ([]byte, error) {
-	writer := &openAPIWriter{fields: map[reflect.Type]openAPIStruct{}}
-	if err := writer.value(reflect.ValueOf(spec), false); err != nil {
+func encodeOpenAPISpecByEncoder(spec *openapi31.Spec) ([]byte, error) {
+	var rendered bytes.Buffer
+	encoder := json.NewEncoder(&rendered)
+	encoder.SetIndent("", "  ")
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(spec); err != nil {
 		return nil, err
 	}
-	writer.out.WriteByte('\n')
-	return writer.out.Bytes(), nil
+	return rendered.Bytes(), nil
 }
 
-// value writes v. addressable says whether encoding/json holds v addressable where it meets it
-// (a slice element or a pointer's target), which decides whether a pointer method of a value
-// handed to json.Marshal runs.
-func (w *openAPIWriter) value(v reflect.Value, addressable bool) error {
+func writeOpenAPISpec(spec *openapi31.Spec) ([]byte, bool) {
+	writer := &openAPIWriter{structs: map[reflect.Type]openAPIStruct{}, inert: map[reflect.Type]bool{}}
+	if !writer.value(reflect.ValueOf(spec)) {
+		return nil, false
+	}
+	writer.out.WriteByte('\n')
+	return writer.out.Bytes(), true
+}
+
+func (w *openAPIWriter) value(v reflect.Value) bool {
+	if w.frames >= openAPIMaxDepth {
+		return false
+	}
+	w.frames++
+	written := w.write(v)
+	w.frames--
+	return written
+}
+
+func (w *openAPIWriter) write(v reflect.Value) bool {
 	if !v.IsValid() {
 		w.out.WriteString("null")
-		return nil
+		return true
 	}
 	t := v.Type()
 	if parts, known := openAPIParts[t]; known {
-		return w.union(v, parts, addressable)
+		return w.union(v, parts)
 	}
 	if t == openAPIParameterInType {
 		switch in := openapi31.ParameterIn(v.String()); in {
 		case openapi31.ParameterInQuery, openapi31.ParameterInHeader, openapi31.ParameterInPath, openapi31.ParameterInCookie:
 			w.string(string(in))
-			return nil
+			return true
 		}
-		return w.marshalled(v, addressable)
+		return false
 	}
 	if !openAPIModels(t) {
-		return w.marshalled(v, addressable)
+		return w.marshalled(v)
 	}
 	switch t.Kind() {
-	case reflect.Interface:
+	case reflect.Interface, reflect.Pointer:
 		if v.IsNil() {
 			w.out.WriteString("null")
-			return nil
+			return true
 		}
-		return w.value(v.Elem(), false)
-	case reflect.Pointer:
-		if v.IsNil() {
-			w.out.WriteString("null")
-			return nil
-		}
-		return w.value(v.Elem(), true)
+		return w.value(v.Elem())
 	case reflect.String:
 		w.string(v.String())
 	case reflect.Bool:
@@ -120,7 +131,7 @@ func (w *openAPIWriter) value(v reflect.Value, addressable bool) error {
 	case reflect.Float64:
 		f := v.Float()
 		if abs := math.Abs(f); math.IsNaN(f) || (abs < 1e-6 || abs >= 1e21) && (f != 0 || math.Signbit(f)) {
-			return w.marshalled(v, addressable)
+			return w.marshalled(v)
 		}
 		w.out.Write(strconv.AppendFloat(w.out.AvailableBuffer(), f, 'f', -1, 64))
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -130,29 +141,29 @@ func (w *openAPIWriter) value(v reflect.Value, addressable bool) error {
 	case reflect.Map:
 		if v.IsNil() {
 			w.out.WriteString("null")
-			return nil
+			return true
 		}
 		for _, key := range v.MapKeys() {
-			if !openAPIASCII(key.String()) {
-				return w.marshalled(v, addressable)
+			if !openAPISortsByBytes(key.String()) {
+				return w.marshalled(v)
 			}
 		}
 		open := false
 		for _, key := range openAPISortedKeys(v) {
 			w.member(&open, key.String())
-			if err := w.value(v.MapIndex(key), false); err != nil {
-				return err
+			if !w.value(v.MapIndex(key)) {
+				return false
 			}
 		}
 		w.close(open)
 	case reflect.Slice:
 		if v.IsNil() {
 			w.out.WriteString("null")
-			return nil
+			return true
 		}
 		if v.Len() == 0 {
 			w.out.WriteString("[]")
-			return nil
+			return true
 		}
 		w.out.WriteByte('[')
 		w.depth++
@@ -161,22 +172,19 @@ func (w *openAPIWriter) value(v reflect.Value, addressable bool) error {
 				w.out.WriteByte(',')
 			}
 			w.newline()
-			if err := w.value(v.Index(index), true); err != nil {
-				return err
+			if !w.value(v.Index(index)) {
+				return false
 			}
 		}
 		w.depth--
 		w.newline()
 		w.out.WriteByte(']')
 	default:
-		return w.marshalled(v, addressable)
+		return w.marshalled(v)
 	}
-	return nil
+	return true
 }
 
-// openAPIModels says whether openAPIWriter.value writes a value of type t itself: a predeclared
-// boolean, number or string type, an empty interface, or a pointer, an unnamed slice or an
-// unnamed string-keyed map of such, or of an openapi31 type openAPIParts names.
 func openAPIModels(t reflect.Type) bool {
 	if _, known := openAPIParts[t]; known || t == openAPIParameterInType {
 		return true
@@ -201,35 +209,31 @@ func openAPIModels(t reflect.Type) bool {
 	return false
 }
 
-// unites says whether t is what openAPIParts says of it: a MarshalJSON exactly where the table
-// names a part other than its own fields, each such part a json:"-" field holding a string-keyed
-// map or a pointer to another type of the table, each json:"-" field such a part, and fields
-// tagged with no option other than omitempty.
 func (w *openAPIWriter) unites(t reflect.Type, parts []string) bool {
-	if known, held := w.fields[t]; held {
+	if known, held := w.structs[t]; held {
 		return known.modeled
 	}
-	modeled := w.structOf(t, parts)
-	w.fields[t] = modeled
+	modeled := openAPIUnionOf(t, parts)
+	w.structs[t] = modeled
 	return modeled.modeled
 }
 
-func (w *openAPIWriter) structOf(t reflect.Type, parts []string) openAPIStruct {
-	marshals := reflect.PointerTo(t).Implements(openAPIMarshalerType)
-	if marshals != !slices.Equal(parts, []string{""}) {
+func openAPIUnionOf(t reflect.Type, parts []string) openAPIStruct {
+	if reflect.PointerTo(t).Implements(openAPIMarshalerType) != !slices.Equal(parts, []string{""}) ||
+		reflect.PointerTo(t).Implements(openAPITextMarshalerType) {
 		return openAPIStruct{}
 	}
 	var fields []openAPIField
 	excluded := 0
 	for index := range t.NumField() {
 		field := t.Field(index)
-		tag := field.Tag.Get("json")
 		if field.Anonymous {
 			return openAPIStruct{}
 		}
 		if !field.IsExported() {
 			continue
 		}
+		tag := field.Tag.Get("json")
 		if tag == "-" {
 			if !slices.Contains(parts, field.Name) {
 				return openAPIStruct{}
@@ -264,8 +268,6 @@ func (w *openAPIWriter) structOf(t reflect.Type, parts []string) openAPIStruct {
 	return openAPIStruct{fields: fields, modeled: true}
 }
 
-// openAPIValidTag is encoding/json's test of a json tag's name, which a field whose tag fails it
-// does not take.
 func openAPIValidTag(name string) bool {
 	for _, c := range name {
 		switch {
@@ -277,23 +279,18 @@ func openAPIValidTag(name string) bool {
 	return name != ""
 }
 
-// union writes the object marshalUnion makes of parts: the members of each part in turn, a part
-// that encodes as null or as {} adding none. A value holding a part this writer does not model
-// (a map key that is not ASCII, or a part of a type unites refuses) is written by json.Marshal
-// whole, before any of its members is written.
-func (w *openAPIWriter) union(v reflect.Value, parts []string, addressable bool) error {
+func (w *openAPIWriter) union(v reflect.Value, parts []string) bool {
 	if !w.joins(v, parts) {
-		return w.marshalled(v, addressable)
+		return false
 	}
 	open := false
-	if err := w.members(&open, v, parts); err != nil {
-		return err
+	if !w.members(&open, v, parts) {
+		return false
 	}
 	w.close(open)
-	return nil
+	return true
 }
 
-// joins says whether members can write each part of v that is not its own fields.
 func (w *openAPIWriter) joins(v reflect.Value, parts []string) bool {
 	if !w.unites(v.Type(), parts) {
 		return false
@@ -310,7 +307,7 @@ func (w *openAPIWriter) joins(v reflect.Value, parts []string) bool {
 			continue
 		}
 		for _, key := range member.MapKeys() {
-			if !openAPIASCII(key.String()) {
+			if !openAPISortsByBytes(key.String()) {
 				return false
 			}
 		}
@@ -318,39 +315,41 @@ func (w *openAPIWriter) joins(v reflect.Value, parts []string) bool {
 	return true
 }
 
-func (w *openAPIWriter) members(open *bool, v reflect.Value, parts []string) error {
+func (w *openAPIWriter) members(open *bool, v reflect.Value, parts []string) bool {
+	constants := openAPIConstants[v.Type()]
+	for index := 0; index+1 < len(constants); index += 2 {
+		w.member(open, constants[index])
+		w.string(constants[index+1])
+	}
 	for _, part := range parts {
 		if part == "" {
-			for _, field := range w.fields[v.Type()].fields {
+			for _, field := range w.structs[v.Type()].fields {
 				member := v.Field(field.index)
 				if field.omitEmpty && openAPIEmpty(member) {
 					continue
 				}
 				w.member(open, field.name)
-				if err := w.value(member, false); err != nil {
-					return err
+				if !w.value(member) {
+					return false
 				}
 			}
 			continue
 		}
 		member := v.FieldByName(part)
 		if member.Kind() == reflect.Pointer {
-			if member.IsNil() {
-				continue
-			}
-			if err := w.members(open, member.Elem(), openAPIParts[member.Type().Elem()]); err != nil {
-				return err
+			if !member.IsNil() && !w.members(open, member.Elem(), openAPIParts[member.Type().Elem()]) {
+				return false
 			}
 			continue
 		}
 		for _, key := range openAPISortedKeys(member) {
 			w.member(open, key.String())
-			if err := w.value(member.MapIndex(key), false); err != nil {
-				return err
+			if !w.value(member.MapIndex(key)) {
+				return false
 			}
 		}
 	}
-	return nil
+	return true
 }
 
 func openAPISortedKeys(v reflect.Value) []reflect.Value {
@@ -359,7 +358,6 @@ func openAPISortedKeys(v reflect.Value) []reflect.Value {
 	return keys
 }
 
-// member starts the next member of the object being written, opening it at its first.
 func (w *openAPIWriter) member(open *bool, name string) {
 	if *open {
 		w.out.WriteByte(',')
@@ -390,8 +388,6 @@ func (w *openAPIWriter) newline() {
 	}
 }
 
-// string writes s quoted. A string json.Marshal writes as it stands is written here; any other,
-// one json.Marshal escapes a byte of, is written by json.Marshal.
 func (w *openAPIWriter) string(s string) {
 	if openAPIPlain(s) {
 		w.out.WriteByte('"')
@@ -403,8 +399,6 @@ func (w *openAPIWriter) string(s string) {
 	w.out.Write(encoded)
 }
 
-// openAPIPlain says whether json.Marshal writes s between quotes as it stands: valid UTF-8 with
-// no control character, quote, backslash, <, > or & (HTML escaping), and no U+2028 or U+2029.
 func openAPIPlain(s string) bool {
 	for index := 0; index < len(s); {
 		c := s[index]
@@ -424,16 +418,15 @@ func openAPIPlain(s string) bool {
 	return true
 }
 
-func openAPIASCII(s string) bool {
-	for index := range len(s) {
-		if s[index] >= utf8.RuneSelf {
+func openAPISortsByBytes(s string) bool {
+	for _, r := range s {
+		if r == utf8.RuneError || r >= 0x10000 {
 			return false
 		}
 	}
 	return true
 }
 
-// openAPIEmpty is encoding/json's omitempty test.
 func openAPIEmpty(v reflect.Value) bool {
 	switch v.Kind() {
 	case reflect.Array, reflect.Map, reflect.Slice, reflect.String:
@@ -452,26 +445,49 @@ func openAPIEmpty(v reflect.Value) bool {
 	return false
 }
 
-// marshalled writes v as json.Marshal encodes it where encoding/json meets it, indented to sit
-// where it does.
-func (w *openAPIWriter) marshalled(v reflect.Value, addressable bool) error {
-	held := v.Interface()
-	if addressable {
-		if v.CanAddr() {
-			held = v.Addr().Interface()
-		} else {
-			copied := reflect.New(v.Type())
-			copied.Elem().Set(v)
-			held = copied.Interface()
-		}
+func (w *openAPIWriter) marshalled(v reflect.Value) bool {
+	t := v.Type()
+	inert, known := w.inert[t]
+	if !known {
+		inert = openAPIInert(t, map[reflect.Type]bool{})
+		w.inert[t] = inert
 	}
-	encoded, err := json.Marshal(held)
+	if !inert {
+		return false
+	}
+	encoded, err := json.Marshal(v.Interface())
 	if err != nil {
-		return err
+		return false
 	}
-	return w.indented(encoded)
+	return json.Indent(&w.out, encoded, strings.Repeat("  ", w.depth), "  ") == nil
 }
 
-func (w *openAPIWriter) indented(encoded []byte) error {
-	return json.Indent(&w.out, encoded, strings.Repeat("  ", w.depth), "  ")
+func openAPIInert(t reflect.Type, visiting map[reflect.Type]bool) bool {
+	if visiting[t] {
+		return true
+	}
+	if t.Implements(openAPIMarshalerType) || t.Implements(openAPITextMarshalerType) ||
+		reflect.PointerTo(t).Implements(openAPIMarshalerType) || reflect.PointerTo(t).Implements(openAPITextMarshalerType) {
+		return false
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	switch t.Kind() {
+	case reflect.Bool, reflect.String, reflect.Float32, reflect.Float64,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return true
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		return openAPIInert(t.Elem(), visiting)
+	case reflect.Map:
+		return openAPIInert(t.Key(), visiting) && openAPIInert(t.Elem(), visiting)
+	case reflect.Struct:
+		for index := range t.NumField() {
+			if !openAPIInert(t.Field(index).Type, visiting) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

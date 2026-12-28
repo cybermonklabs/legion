@@ -1,29 +1,25 @@
 package api
 
 import (
-	"encoding/json"
 	"math"
+	"reflect"
 	"unicode/utf8"
 
 	"github.com/swaggest/jsonschema-go"
 )
 
-// openAPISimpleMap is jsonschema-go's SchemaOrBool.ToSimpleMap for a schema object without its
-// JSON round trip: it builds the map[string]any that encoding the schema and decoding the bytes
-// into a map would give, member for member and Go type for Go type (an object is a
-// map[string]any, an array a []any, a number a float64), so a reader that type-asserts a member
-// reads what it read before. A schema this walk does not model (a dependencies member, a type or
-// items union the encoder refuses, a member its extra properties also name, a string that is not
-// UTF-8, a number JSON cannot hold) takes the round trip, so the map is the round trip's in every
-// case; TestOpenAPISimpleMapIsTheRoundTrip holds the two to each other.
 func openAPISimpleMap(schema *jsonschema.Schema) (map[string]any, error) {
-	if simple, modelled := openAPISchemaObject(schema); modelled {
+	if simple, modelled := openAPISchemaObject(schema, 0); modelled {
 		return simple, nil
 	}
 	return schema.ToSchemaOrBool().ToSimpleMap()
 }
 
-func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
+func openAPISchemaObject(s *jsonschema.Schema, depth int) (map[string]any, bool) {
+	if s == nil || depth > openAPIMaxDepth {
+		return nil, false
+	}
+	depth++
 	simple := map[string]any{}
 	ok := true
 	text := func(key string, value *string) {
@@ -59,7 +55,7 @@ func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
 	}
 	nested := func(key string, value *jsonschema.SchemaOrBool) {
 		if value != nil {
-			converted, modelled := openAPISchemaOrBool(*value)
+			converted, modelled := openAPISchemaOrBool(*value, depth)
 			ok = ok && modelled
 			simple[key] = converted
 		}
@@ -73,7 +69,7 @@ func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
 			if !utf8.ValidString(name) {
 				ok = false
 			}
-			member, modelled := openAPISchemaOrBool(value)
+			member, modelled := openAPISchemaOrBool(value, depth)
 			ok = ok && modelled
 			converted[name] = member
 		}
@@ -85,7 +81,7 @@ func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
 		}
 		converted := make([]any, 0, len(values))
 		for _, value := range values {
-			member, modelled := openAPISchemaOrBool(value)
+			member, modelled := openAPISchemaOrBool(value, depth)
 			ok = ok && modelled
 			converted = append(converted, member)
 		}
@@ -97,7 +93,7 @@ func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
 		}
 		converted := make([]any, 0, len(items))
 		for _, item := range items {
-			value, modelled := openAPIPlainValue(item)
+			value, modelled := openAPIPlainValue(item, depth)
 			ok = ok && modelled
 			converted = append(converted, value)
 		}
@@ -105,7 +101,7 @@ func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
 	}
 	value := func(key string, held *any) {
 		if held != nil {
-			converted, modelled := openAPIPlainValue(*held)
+			converted, modelled := openAPIPlainValue(*held, depth)
 			ok = ok && modelled
 			simple[key] = converted
 		}
@@ -132,7 +128,7 @@ func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
 	text("pattern", s.Pattern)
 	nested("additionalItems", s.AdditionalItems)
 	if s.Items != nil {
-		items, modelled := openAPIItems(*s.Items)
+		items, modelled := openAPIItems(*s.Items, depth)
 		ok = ok && modelled
 		simple["items"] = items
 	}
@@ -181,7 +177,7 @@ func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
 		if _, named := simple[key]; named || !utf8.ValidString(key) {
 			return nil, false
 		}
-		converted, modelled := openAPIPlainValue(extra)
+		converted, modelled := openAPIPlainValue(extra, depth)
 		ok = ok && modelled
 		simple[key] = converted
 	}
@@ -191,24 +187,20 @@ func openAPISchemaObject(s *jsonschema.Schema) (map[string]any, bool) {
 	return simple, true
 }
 
-// openAPISchemaOrBool is what encoding a jsonschema.SchemaOrBool and decoding it into an any
-// gives: the schema object's map, or the boolean.
-func openAPISchemaOrBool(value jsonschema.SchemaOrBool) (any, bool) {
+func openAPISchemaOrBool(value jsonschema.SchemaOrBool, depth int) (any, bool) {
 	switch {
 	case value.TypeObject != nil:
-		return openAPISchemaObject(value.TypeObject)
+		return openAPISchemaObject(value.TypeObject, depth)
 	case value.TypeBoolean != nil:
 		return *value.TypeBoolean, true
 	}
 	return nil, false
 }
 
-// openAPIItems follows jsonschema.Items.MarshalJSON, a union of its schema and its schema list
-// where an empty schema object counts as absent; a schema beside a list does not encode.
-func openAPIItems(items jsonschema.Items) (any, bool) {
+func openAPIItems(items jsonschema.Items, depth int) (any, bool) {
 	var one any
 	if items.SchemaOrBool != nil {
-		converted, modelled := openAPISchemaOrBool(*items.SchemaOrBool)
+		converted, modelled := openAPISchemaOrBool(*items.SchemaOrBool, depth)
 		if !modelled {
 			return nil, false
 		}
@@ -227,7 +219,7 @@ func openAPIItems(items jsonschema.Items) (any, bool) {
 	}
 	list := make([]any, 0, len(items.SchemaArray))
 	for _, item := range items.SchemaArray {
-		converted, modelled := openAPISchemaOrBool(item)
+		converted, modelled := openAPISchemaOrBool(item, depth)
 		if !modelled {
 			return nil, false
 		}
@@ -236,8 +228,6 @@ func openAPIItems(items jsonschema.Items) (any, bool) {
 	return list, true
 }
 
-// openAPIType follows jsonschema.Type.MarshalJSON: one type is its name, a list of types an array
-// of names, and neither an empty object.
 func openAPIType(types jsonschema.Type) (any, bool) {
 	switch {
 	case types.SimpleTypes != nil && types.SliceOfSimpleTypeValues != nil:
@@ -266,9 +256,11 @@ func openAPIKnownType(name jsonschema.SimpleType) bool {
 	return false
 }
 
-// openAPIPlainValue is what encoding a value and decoding it into an any gives. A value already
-// of that form is copied as it stands; any other Go value takes the round trip on its own.
-func openAPIPlainValue(value any) (any, bool) {
+func openAPIPlainValue(value any, depth int) (any, bool) {
+	if depth > openAPIMaxDepth {
+		return nil, false
+	}
+	depth++
 	switch value := value.(type) {
 	case nil:
 		return nil, true
@@ -284,7 +276,7 @@ func openAPIPlainValue(value any) (any, bool) {
 		}
 		copied := make(map[string]any, len(value))
 		for key, member := range value {
-			converted, modelled := openAPIPlainValue(member)
+			converted, modelled := openAPIPlainValue(member, depth)
 			if !modelled || !utf8.ValidString(key) {
 				return nil, false
 			}
@@ -297,7 +289,7 @@ func openAPIPlainValue(value any) (any, bool) {
 		}
 		copied := make([]any, 0, len(value))
 		for _, member := range value {
-			converted, modelled := openAPIPlainValue(member)
+			converted, modelled := openAPIPlainValue(member, depth)
 			if !modelled {
 				return nil, false
 			}
@@ -305,13 +297,58 @@ func openAPIPlainValue(value any) (any, bool) {
 		}
 		return copied, true
 	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
+	return openAPIBasicValue(reflect.ValueOf(value), depth)
+}
+
+func openAPIBasicValue(v reflect.Value, depth int) (any, bool) {
+	t := v.Type()
+	if t.Implements(openAPIMarshalerType) || t.Implements(openAPITextMarshalerType) ||
+		reflect.PointerTo(t).Implements(openAPIMarshalerType) || reflect.PointerTo(t).Implements(openAPITextMarshalerType) {
 		return nil, false
 	}
-	var decoded any
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
-		return nil, false
+	switch t.Kind() {
+	case reflect.String:
+		return v.String(), utf8.ValidString(v.String())
+	case reflect.Bool:
+		return v.Bool(), true
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return float64(v.Int()), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return float64(v.Uint()), true
+	case reflect.Float64:
+		return v.Float(), !math.IsInf(v.Float(), 0) && !math.IsNaN(v.Float())
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return nil, false
+		}
+		if v.IsNil() {
+			return nil, true
+		}
+		copied := make([]any, 0, v.Len())
+		for index := range v.Len() {
+			converted, modelled := openAPIPlainValue(v.Index(index).Interface(), depth)
+			if !modelled {
+				return nil, false
+			}
+			copied = append(copied, converted)
+		}
+		return copied, true
+	case reflect.Map:
+		if t.Key() != openAPIStringType {
+			return nil, false
+		}
+		if v.IsNil() {
+			return nil, true
+		}
+		copied := make(map[string]any, v.Len())
+		for key, member := range v.Seq2() {
+			converted, modelled := openAPIPlainValue(member.Interface(), depth)
+			if !modelled || !utf8.ValidString(key.String()) {
+				return nil, false
+			}
+			copied[key.String()] = converted
+		}
+		return copied, true
 	}
-	return decoded, true
+	return nil, false
 }

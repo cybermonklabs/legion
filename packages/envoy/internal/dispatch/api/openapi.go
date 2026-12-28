@@ -77,10 +77,11 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 	return files, nil
 }
 
-// encodeOpenAPISpec writes spec as a json.Encoder with a two-space indent and no HTML escaping
-// writes it, a newline at its end, in one pass (openAPIWriter).
 func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error) {
-	rendered, err := writeOpenAPISpec(spec)
+	if written, ok := writeOpenAPISpec(spec); ok {
+		return written, nil
+	}
+	rendered, err := encodeOpenAPISpecByEncoder(spec)
 	if err != nil {
 		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
 	}
