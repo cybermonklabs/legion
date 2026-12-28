@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -40,6 +41,8 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			GitHubAPIBase:           github.URL,
 			VerdictAppID:            ciReconcileVerdictApp,
 		}
+		var leases bootLeases
+		leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
 		s := &startupState{
 			database:            database,
 			natsClient:          client,
@@ -47,7 +50,8 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			ciReconcileInterval: 3 * time.Second,
 			ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 			ciInstance:          &registeredInstance{},
-			leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
+			runner:              jobRunner{roles: roles.All},
+			leases:              leases,
 			boot:                boot,
 		}
 		startLegacyPollingForTest(t, s)

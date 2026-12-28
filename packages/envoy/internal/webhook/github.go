@@ -199,10 +199,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 		}
 		recordedEvents := 0
-		logSuiteEvent := func(o contracts.SuiteEventObservation, number string) {
-			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
+		logSuiteEvent := func(o contracts.SuiteEventObservation, number string, held bool) {
+			line := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
 				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
 				githubLogBodyField(o.SHA), githubLogBodyField(number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt)
+			if held {
+				line += fmt.Sprintf(" held=%q", "true")
+			}
+			log.Print(line)
 			recordedEvents++
 		}
 		for _, o := range contracts.GithubSuiteEventObservations(event, payload) {
@@ -211,7 +215,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				var heads []contracts.CIHead
 				heads, err = ci.RecordSuiteEventHeld(answer, o)
 				for _, head := range heads {
-					logSuiteEvent(o, head.Number)
+					logSuiteEvent(o, head.Number, true)
 				}
 			} else {
 				err = ci.RecordSuiteEvent(answer, o)
@@ -224,7 +228,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 			if o.Number != "" {
-				logSuiteEvent(o, o.Number)
+				logSuiteEvent(o, o.Number, false)
 			}
 		}
 		heldFailed := func(action string, err error) bool {

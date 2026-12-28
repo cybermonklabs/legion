@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,14 +25,22 @@ const (
 	segmentsRefresh   = "visit_segment_rows_refresh"
 )
 
+const refreshFailed = 730
+
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh} {
 		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
 			continue
 		}
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
+		admin := store.Client(telemetrytest.Admin)
+		if err := admin.Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
+		}
+		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); telemetry.IsCode(err, refreshFailed) {
+			runRefreshable(t, store, view)
+		} else if err != nil {
+			t.Fatalf("wait for events.%s's refresh: %v", view, err)
 		}
 	}
 }
@@ -39,12 +48,22 @@ func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	t.Helper()
 	admin := store.Client(telemetrytest.Admin)
+	stateQuery := "SELECT status, exception FROM system.view_refreshes WHERE database = 'events' AND view = '" + view + "'"
+	requireEnabled := func() string {
+		state := store.Query(t, telemetrytest.Admin, stateQuery)
+		status, failure, found := strings.Cut(state, "\t")
+		if !found || status == "" || status == "Disabled" || strings.Contains(state, "\n") {
+			t.Fatalf("events.%s has no enabled refresh in system.view_refreshes: %q", view, state)
+		}
+		return failure
+	}
+	requireEnabled()
 	for _, statement := range []string{"SYSTEM REFRESH VIEW events." + view, "SYSTEM WAIT VIEW events." + view} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	if failed := store.Query(t, telemetrytest.Admin, "SELECT exception FROM system.view_refreshes WHERE database = 'events' AND view = '"+view+"'"); failed != "" {
+	if failed := requireEnabled(); failed != "" {
 		t.Fatalf("events.%s's refresh failed: %s", view, failed)
 	}
 }
@@ -109,6 +128,26 @@ func refreshUntilStored(t *testing.T, store *telemetrytest.Store) int {
 	}
 	t.Fatalf("%d issues still stale after 50 refreshes", staleIssues(t, store))
 	return 0
+}
+
+func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const rows = "SELECT count() FROM events.timeline_changes"
+	before := count(t, store, rows)
+	first := store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes")
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{
+		"INSERT INTO events.timeline_changes (changed_at, project, issue_key, reconciled) " +
+			"SELECT changed_at - INTERVAL 1 HOUR, project, issue_key, reconciled FROM events.timeline_changes",
+		"DELETE FROM events.timeline_changes WHERE changed_at >= '" + first + "'",
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if after := count(t, store, rows); after != before {
+		t.Fatalf("moving the timeline changes one hour back left %d of %d", after, before)
+	}
 }
 
 func settleTimeline(t *testing.T, store *telemetrytest.Store) {
@@ -301,18 +340,34 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	}
 	restore()
 
-	const openEnd = "SELECT to_at > computed_at + INTERVAL 1 SECOND, abs(dateDiff('millisecond', to_at, now64(3, 'UTC'))) < 1000, " +
-		"abs(minutes - dateDiff('millisecond', from_at, to_at) / 60000) < 0.0001 FROM events.issue_timeline WHERE project = 'TL' AND issue_key = 'TL-5' AND open"
+	const openEnd = "SELECT to_at > computed_at + INTERVAL 1 SECOND, abs(minutes - dateDiff('millisecond', from_at, to_at) / 60000) < 0.0001, " +
+		"toUnixTimestamp64Milli(to_at) FROM events.issue_timeline WHERE project = 'TL' AND issue_key = 'TL-5' AND open"
+	readOpenEnd := func() (row string, endsInRead bool) {
+		const clock = "SELECT toUnixTimestamp64Milli(now64(3, 'UTC'))"
+		before := count(t, store, clock)
+		row = timelineRows(t, store, openEnd)
+		after := count(t, store, clock)
+		fields := strings.Split(row, "\t")
+		if len(fields) != 3 {
+			t.Fatalf("TL-5's stored open segments read %q, want one", row)
+		}
+		end, err := strconv.Atoi(fields[2])
+		if err != nil {
+			t.Fatalf("TL-5's stored open segment reads %q, want its end last", row)
+		}
+		t.Logf("TL-5's open segment ends %d ms after the clock before the read, and the read took %d ms", end-before, after-before)
+		return row, before <= end && end <= after
+	}
 	testwait.Until(t, "the server's clock a second past TL-5's refresh", func() (string, bool) {
 		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(computed_at) + INTERVAL 1 SECOND FROM events.issue_timeline_rows WHERE project = 'TL' AND issue_key = 'TL-5'")
 		return got, got == "1"
 	})
-	if got := timelineRows(t, store, openEnd); got != "1\t1\t1" {
-		t.Errorf("TL-5's stored open segment (ends after its refresh, ends at the read, minutes to its end) reads %q, want 1 for each", got)
+	if row, endsInRead := readOpenEnd(); !endsInRead || !strings.HasPrefix(row, "1\t1\t") {
+		t.Errorf("TL-5's stored open segment (ends after its refresh, minutes to its end, its end) reads %q, want 1 for the first two and an end between the clock before the read and after it (%t)", row, endsInRead)
 	}
 	restore = changedView(t, store, "issue_timeline", "if(s.open, greatest(s.to_at, as_of), s.to_at) AS to_at", "s.to_at AS to_at")
-	if got := timelineRows(t, store, openEnd); got == "1\t1\t1" {
-		t.Errorf("control: TL-5's open segment at its stored end still reads %q", got)
+	if row, endsInRead := readOpenEnd(); endsInRead {
+		t.Errorf("control: TL-5's open segment at its stored end still ends in the read: %q", row)
 	}
 	restore()
 
@@ -353,6 +408,47 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	t.Logf("the new visit was in the stored timeline %s after its write", took.Round(time.Second))
 	if took > 60*time.Second {
 		t.Errorf("the new visit was in the stored timeline %s after its write, want within 60 s", took.Round(time.Second))
+	}
+}
+
+// The refresh computes the stale issues 250 a run, in the order of each issue's first stale row, and
+// moves its mark to the first stale row of the issue after the batch. Of 601 issues, each changed
+// twice and none stored, the first run stores the first 250 and marks the 251st issue's first
+// change, the second the next 250 and the 501st's, and the third the last 101, leaving none stale
+// and the mark past every change.
+func TestTheRefreshCoversMoreStaleIssuesThanItsBatchAcrossRuns(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	const issues = 601
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), fmt.Sprintf(`INSERT INTO events.timeline_changes (changed_at, project, issue_key)
+SELECT now64(3, 'UTC') - INTERVAL 2 HOUR + toIntervalSecond(later * %[1]d + n * 7919 %% %[1]d), 'BATCH', concat('BATCH-', toString(n + 1))
+FROM (SELECT number AS n FROM numbers(%[1]d)) ARRAY JOIN [0, 1] AS later`, issues)); err != nil {
+		t.Fatalf("mark %d issues changed twice: %v", issues, err)
+	}
+	const ranked = "(SELECT issue_key, first, row_number() OVER (ORDER BY first) AS rank FROM (SELECT issue_key, " +
+		"min((changed_at, toString(project), issue_key)) AS first FROM events.timeline_changes WHERE project = 'BATCH' GROUP BY issue_key))"
+	for run, stored := range []int{250, 500, issues} {
+		refreshTimeline(t, store)
+		got := store.Query(t, telemetrytest.Admin, "SELECT count(), max(rank) FROM "+ranked+
+			" WHERE issue_key IN (SELECT issue_key FROM events.issue_timeline_rows FINAL WHERE project = 'BATCH')")
+		if want := fmt.Sprintf("%d\t%d", stored, stored); got != want {
+			t.Fatalf("after run %d the stored issues and the last of them in the order of their first change read %q, want %q", run+1, got, want)
+		}
+		if stored == issues {
+			continue
+		}
+		mark := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT toString((SELECT max(through) FROM events.issue_timeline_rows)), "+
+			"toString((SELECT first FROM %s WHERE rank = %d))", ranked, stored+1))
+		if through, next, _ := strings.Cut(mark, "\t"); through != next {
+			t.Errorf("after run %d the mark is %s, want issue %d's first change %s", run+1, through, stored+1, next)
+		}
+	}
+	if stale := staleIssues(t, store); stale != 0 {
+		t.Errorf("after three runs %d issues are stale, want none", stale)
+	}
+	if got := store.Query(t, telemetrytest.Admin, "SELECT max(through).2 = '' AND max(through).1 > (SELECT max(changed_at) FROM events.timeline_changes) "+
+		"FROM events.issue_timeline_rows"); got != "1" {
+		t.Errorf("after the last batch the mark is not past every change (%s), want 10 seconds before the refresh", store.Query(t, telemetrytest.Admin, "SELECT toString(max(through)) FROM events.issue_timeline_rows"))
 	}
 }
 

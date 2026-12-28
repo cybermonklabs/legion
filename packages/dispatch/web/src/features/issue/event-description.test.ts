@@ -523,6 +523,24 @@ test("eventDescription names the phase and version of a recorded handoff", () =>
   expect(eventDescription(event)).toEqual(["Recorded the implement handoff, version 2"]);
 });
 
+test.each([
+  ["issue history", eventDescription, "Run report accepted"],
+  ["activity", activityDescription, "submitted a run report"],
+] as const)("a run report acceptance has a sentence in %s", (_surface, describe, sentence) => {
+  const event: Extract<DispatchEvent, { type: "workflow.report.accepted" }> = {
+    actor: { id: "session-1", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 7,
+    issue_key: "OPS-52",
+    notify: false,
+    payload: { run: "run-1", receipt: "receipt-1" },
+    seq: 7,
+    type: "workflow.report.accepted",
+  };
+
+  expect(describe(event)).toEqual([sentence]);
+});
+
 test("eventDescription and the activity line name a person's spec edit by its versions", () => {
   const event: Extract<DispatchEvent, { type: "artifact.human_edited" }> = {
     actor: { id: "person@example.com", kind: "user" },

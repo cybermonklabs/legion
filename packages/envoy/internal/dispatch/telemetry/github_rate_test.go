@@ -142,7 +142,9 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 const githubRateTimeRule = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$'`
 
 func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
-	store := migratedStore(t)
+	options := telemetrytest.EnvOptions()
+	options.KeepStore = true
+	store := migratedStoreWith(t, options)
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
 	if err != nil {
 		t.Fatal(err)
