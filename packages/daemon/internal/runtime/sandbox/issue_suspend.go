@@ -66,7 +66,7 @@ func (r *Runtime) SuspendIssueSandbox(ctx context.Context, name, issue, tree str
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
 		return err
 	}
-	if err := r.deleteStoredSandbox(ctx, name); err != nil {
+	if err := r.deleteStoredSandbox(ctx, name, false); err != nil {
 		return fmt.Errorf("suspend issue %s: %w", issue, err)
 	}
 	r.log.Info("sandbox runtime: deleted the closed issue's Sandbox and the role Secrets it owned", "issue", issue, "sandbox", name, "uid", s.UID)

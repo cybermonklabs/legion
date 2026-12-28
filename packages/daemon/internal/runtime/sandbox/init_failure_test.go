@@ -327,6 +327,35 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		})
 	}
 
+	for _, live := range []bool{true, false} {
+		t.Run(map[bool]string{true: "workspace-init ended 1, and the record of a live pod's displacement", false: "workspace-init ended 1, and the record of an owned pod's own end"}[live], func(t *testing.T) {
+			t.Parallel()
+			g, old, _ := launched(t, kept, &logBuffer{})
+			fail(t, g, func(p *corev1.Pod) {
+				status(corev1.PodPending, initFailed)(p)
+				if !live {
+					p.Status.Reason, p.Status.Message = "Evicted", "the node was low on ephemeral storage"
+				}
+			})
+			if mode := g.sandbox(name).mode(); mode == modeSuspended {
+				t.Fatalf("the Sandbox is %s before the record, so the owned pod's end is not the case this proves", mode)
+			}
+			recorded, names := displacedAnnotation, "the displaced pod"
+			if !live {
+				recorded, names = endedPodAnnotation, "the ended pod"
+			}
+			if _, err := g.r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), live, launchReplacement, ""); err != nil {
+				t.Fatalf("record the end of pod %s: %v", old.Sandbox.PodUID, err)
+			}
+			s := g.sandbox(name)
+			want := initContainer + " exited 1 in pod " + old.Sandbox.PodUID
+			if s.Annotations[recorded] != old.Sandbox.PodUID || s.Annotations[volumeResetAnnotation] != want {
+				t.Fatalf("the record of pod %s's end left %s %q and the reset mark %q, want %s and the reset mark %q",
+					old.Sandbox.PodUID, names, s.Annotations[recorded], s.Annotations[volumeResetAnnotation], old.Sandbox.PodUID, want)
+			}
+		})
+	}
+
 	t.Run("workspace-init ended 1 under a Sandbox already Suspended, and the launch stopped before its delete", func(t *testing.T) {
 		t.Parallel()
 		first, old, _ := launched(t, kept, &logBuffer{})

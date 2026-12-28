@@ -23,6 +23,7 @@ go_library(
         "install.go",
         "issue_suspend.go",
         "issueworkdisk.go",
+        "judged.go",
         "launcher.go",
         "launcher_auth.go",
         "leak_check.go",

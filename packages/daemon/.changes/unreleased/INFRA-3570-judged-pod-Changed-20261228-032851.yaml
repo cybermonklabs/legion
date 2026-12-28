@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  A start that replaces an issue pod by deleting its Sandbox now ends only the pod it judged.
+  Before the delete it evicts that pod by its UID and goes on only when the API server answers
+  that it evicted it; where the start saw no pod of the Sandbox's own, it reads the pod by name
+  from the API server and goes on only when no pod is there. A pod that was replaced or is
+  already gone, a pod of an earlier Sandbox of the same name, or a pod the start never saw is
+  left as it is, and the next try judges the pod that stands. A Sandbox read as Suspended over
+  no pod is deleted only while it is still Suspended.
+
+  The controller's pod is not evicted. The suspension of the controller's Sandbox, and the
+  suspension after a failed start, read no pod: each is fenced on the resourceVersion of a read
+  made after the start's own writes, and the start holds the pod's launch turn until its answer,
+  so no launch reaches a pod the controller makes meanwhile. Every launch writes its Sandbox
+  before it starts a role, so a suspension still in flight when the daemon stops cannot end a
+  pod the restarted daemon has started a role in. A suspension that the API server refuses on
+  its resourceVersion, or whose answer is lost, is never sent again blind: the start reads the
+  Sandbox and the pod again, and sends it once more only when the pod, the Sandbox's roles and
+  launches, and the start's turn are as it judged them; a lost answer whose write landed is
+  not sent again. A launch try's bound counts five more calls, about 6 h 18 min at the
+  defaults.
+time: 2026-12-28T03:28:51Z
+custom:
+  Issue: INFRA-3570

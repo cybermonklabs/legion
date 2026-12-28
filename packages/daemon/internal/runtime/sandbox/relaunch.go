@@ -67,7 +67,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	r.forget(spec.Claim)
-	release, err := r.lockPod(ctx, l.name)
+	release, holds, err := r.holdPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
 	}
@@ -78,7 +78,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if adopted := r.sandboxOf(spec.Claim); adopted != l.name {
 		release()
 		l.name = adopted
-		if release, err = r.lockPod(ctx, l.name); err != nil {
+		if release, holds, err = r.holdPod(ctx, l.name); err != nil {
 			release = func() {}
 			return runtime.Locator{}, fmt.Errorf("launch %s: take its warm pod's launch turn: %w", spec.Claim, err)
 		}
@@ -424,16 +424,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				}
 			}
 			if replacement != "" {
-				if ending != "" {
-					outcome, err := r.evictWithin(bounded, s.Name, ending)
-					if err == nil && outcome != runtime.Evicted && outcome != runtime.Absent {
-						err = fmt.Errorf("pod %s is %s, so nothing was evicted; the next try reads the pod in its place", ending, outcome)
-					}
-					if err != nil {
-						return fail("evict its previous pod", err)
+				if !resumed {
+					if err := r.endJudgedPod(bounded, s, pod, nil); err != nil {
+						return fail("end the pod it judged", err)
 					}
 				}
-				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
+				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement, resumed); err != nil {
 					return fail("replace its sandbox ("+string(replacement)+")", err)
 				}
 				if r.takeLostCreate(l.name) {
@@ -445,13 +441,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		} else {
 			switch {
 			case live:
-				suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
+				suspended, err := r.suspendFenced(bounded, s, pod, holds, displacement{uid: pod.UID, kind: kind})
 				if err != nil {
 					return fail("suspend its sandbox", err)
 				}
 				s = suspended
 			case s.mode() != modeSuspended:
-				if s, err = r.suspendRecordingEnd(bounded, s, pod); err != nil {
+				if s, err = r.suspendFenced(bounded, s, pod, holds, recordedEnd(s, pod)); err != nil {
 					return fail("suspend its sandbox", err)
 				}
 			default:
@@ -463,7 +459,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("wait out its previous pod", err)
 			}
 			if replacement != "" {
-				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
+				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement, true); err != nil {
 					return fail("replace its sandbox ("+string(replacement)+")", err)
 				}
 				if r.takeLostCreate(l.name) {
@@ -491,7 +487,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		resumeFailed := func(step string, err error) (runtime.Locator, error) {
 			if resumed {
-				r.suspendFailedLaunch(ctx, spec.Claim, s)
+				r.suspendFailedLaunch(ctx, spec.Claim, s, holds)
 			}
 			return fail(step, err)
 		}
@@ -911,7 +907,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (
-	relaunchPodCalls     = 36 + cacheEnsureCalls
+	relaunchPodCalls     = 41 + cacheEnsureCalls
 	relaunchRoleCalls    = 9
 	cacheEnsureCalls     = 15
 	launchWriteBackTries = 2
@@ -1052,12 +1048,9 @@ func (r *Runtime) stillFetching(pod *corev1.Pod) string {
 	return "; its " + initContainer + doing + r.fetchCacheState(pod)
 }
 
-func (r *Runtime) suspendFailedLaunch(ctx context.Context, token claim.Token, s *sandbox) {
-	suspending, cancel := call(context.WithoutCancel(ctx))
-	defer cancel()
-	sent := *s
-	sent.Spec.OperatingMode = modeRunning
-	if _, err := r.suspendOver(suspending, &sent, r.storedPod(s.Name), daemonEnd{storeOnly: true}); err != nil {
+func (r *Runtime) suspendFailedLaunch(ctx context.Context, token claim.Token, s *sandbox, holds func() bool) {
+	suspending := context.WithoutCancel(ctx)
+	if _, err := r.suspendFenced(suspending, s, r.storedPod(s.Name), holds, daemonEnd{storeOnly: true}); err != nil {
 		r.log.Error("sandbox runtime: could not suspend the sandbox of a failed launch", "claim", token, "err", err)
 	}
 }
@@ -1279,13 +1272,13 @@ func sameAccessModes(a, b []corev1.PersistentVolumeAccessMode) bool {
 	return true
 }
 
-func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *sandbox, reason sandboxReplacement) (*sandbox, error) {
+func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *sandbox, reason sandboxReplacement, whileSuspended bool) (*sandbox, error) {
 	r.log.Info("sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns",
 		"issue", l.spec.Issue, "sandbox", l.name, "uid", s.UID, "claim", IssueClaimName(l.spec.Claim), "reason", string(reason))
 	if named := s.Annotations[displacedAnnotation]; named != "" {
 		r.strand(l.name, named)
 	}
-	if err := r.deleteStoredSandbox(ctx, l.name); err != nil {
+	if err := r.deleteStoredSandbox(ctx, l.name, whileSuspended); err != nil {
 		return nil, err
 	}
 	deadline := r.clock.Now().Add(r.bootTimeout)
@@ -2110,27 +2103,29 @@ func (r *Runtime) roundFenceHolds(ctx context.Context, spec runtime.SpawnSpec, l
 
 func (r *Runtime) recordEnding(ctx context.Context, s *sandbox, pod *corev1.Pod, live bool, kind replacementKind,
 	op runtime.RoundOperation) (*sandbox, error) {
-	annotations := map[string]*string{}
+	var names suspensionNames = daemonEnd{}
 	switch {
 	case live:
-		names := displacement{uid: pod.UID, kind: kind, op: op}
-		names.meanToEnd(ctx, r, s)
-		annotations = names.annotations()
+		ending := displacement{uid: pod.UID, kind: kind, op: op}
+		ending.meanToEnd(ctx, r, s)
+		names = ending
 	case s.mode() != modeSuspended && ownedBy(pod, s.UID):
 		if end := runtime.PodEnd(pod.Status.Reason, pod.Status.Message); end != "" {
-			annotations = ownEnd{uid: pod.UID, end: end}.annotations()
+			names = ownEnd{uid: pod.UID, end: end}
 		} else {
 			r.meanToEndPod(string(pod.UID), daemonEvictedAct)
 		}
 	}
-	if fault := volumeFault(s, pod); fault != "" {
-		annotations[volumeResetAnnotation] = &fault
-	}
-	return r.annotateChanged(ctx, s, annotations)
+	return r.annotateChanged(ctx, s, suspensionAnnotations(s, pod, names))
 }
 
-func (r *Runtime) suspendDisplacing(ctx context.Context, s *sandbox, pod *corev1.Pod, kind replacementKind) (*sandbox, error) {
-	return r.suspendOver(ctx, s, pod, displacement{uid: pod.UID, kind: kind})
+func recordedEnd(s *sandbox, pod *corev1.Pod) suspensionNames {
+	if ownedBy(pod, s.UID) {
+		if end := runtime.PodEnd(pod.Status.Reason, pod.Status.Message); end != "" {
+			return ownEnd{uid: pod.UID, end: end}
+		}
+	}
+	return daemonEnd{}
 }
 
 type suspensionNames interface {
@@ -2176,21 +2171,16 @@ func (e daemonEnd) meanToEnd(ctx context.Context, r *Runtime, s *sandbox) {
 
 func (daemonEnd) annotations() map[string]*string { return map[string]*string{} }
 
-func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
-	var names suspensionNames = daemonEnd{}
-	if ownedBy(pod, s.UID) {
-		if end := runtime.PodEnd(pod.Status.Reason, pod.Status.Message); end != "" {
-			names = ownEnd{uid: pod.UID, end: end}
-		}
-	}
-	return r.suspendOver(ctx, s, pod, names)
-}
-
-func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, names suspensionNames) (*sandbox, error) {
+func suspensionAnnotations(s *sandbox, pod *corev1.Pod, names suspensionNames) map[string]*string {
 	annotations := names.annotations()
 	if fault := volumeFault(s, pod); fault != "" {
 		annotations[volumeResetAnnotation] = &fault
 	}
+	return annotations
+}
+
+func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, names suspensionNames) (*sandbox, error) {
+	annotations := suspensionAnnotations(s, pod, names)
 	if s.mode() != modeSuspended {
 		names.meanToEnd(ctx, r, s)
 		if len(annotations) == 0 {
