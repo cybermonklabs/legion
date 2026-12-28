@@ -335,7 +335,11 @@ What the two processes share, and what each keeps to itself:
   [`settings_nats.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_nats.go) declares the redelivery bucket's replica configuration.
   A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.
-  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
+  `/healthz` reports `nats`, `missing_streams`, `signin`, `service_tokens` and `outbox_nats`, and none of these fields fails the probe.
+  `outbox_inbox` and `outbox_inbox_refused` do until the process's first confirmation: once the outbox's subscription is sent and until its first answer settles, `/healthz` answers `503` with `outbox_inbox` `pending` and `outbox_inbox_refused` `null`; while the server refuses the inbox, `/healthz` answers `503` with `outbox_inbox` `refused` and `outbox_inbox_refused` naming the refusal, and in both states the outbox sends nothing.
+  Before that subscription is sent, as while NATS is down at start, `outbox_inbox` is `not_subscribed` and does not fail the probe.
+  A process that does not run the `worker` role opens no connection for the outbox: `outbox_nats`, `outbox_inbox`, `outbox_inbox_refused` and `outbox_one_at_a_time` are `null` there, and none of them fails its probes.
+  Once the server has confirmed the subscription, neither field fails the probe for the life of the process: a grant withdrawn later stops the outbox alone, and Dispatch writes [one line at `ERROR`](/legion/dispatch/running-dispatch/) that names the refusal.
   `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
   The probe sends NATS no request.
   The metric `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` is `1` when missing and `0` when present, with no sample while presence is unknown and no metric family when NATS is disabled.
@@ -776,6 +780,17 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261202072449_search_text_versions_spec.up.sql) owns the full rollback procedure.
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
+- **An event's static recipients.**
+  This build records each event's static recipients at its commit, as rows of `event_recipients`, and marks the event (`event_recipients_written`, migration `20261223090100_event_recipients`); its outbox chooses that event's static destinations from its at-commit rows, without using the current route or claim.
+  The build before this one ignores the mark and the rows: its outbox, while it holds the publisher hold, routes every event by its lookups when it publishes it, this build's events among them, whose rows stay as their write recorded them.
+  This build routes an event of the build before, which has no mark, by those lookups, and records each recipient that a copy reached as a row, except a session whose id is longer than 1,905 bytes, not written at the commit (`recordBatch` in `internal/dispatch/outbox/publisher.go`).
+  The catch-up pass writes the rows of what the build before published, from `published_destinations` ([Backfills](/legion/dispatch/server/backfills/), "The recipients' catch-up pass"), on each tick of each process of this build whose roles include `api`, for its whole life, by the first tick that starts at least the pass's one-second margin after every transaction open at its publish has ended.
+  So a long transaction of Dispatch's database, a concurrent index build after a boot among them, delays those items, and a read at a past cut in that time can list them later and not sooner.
+  While no cursor exists, the item of a publish whose transaction's start the pass could not read waits for the first tick that can compute a bound.
+  An incremental answers read waits for possible catch-up additions to marked events as well as unmarked ones within its supported window.
+  Its opaque cursor identifies the membership rules: this build refuses a valid older cursor with `409 ANSWERS_CURSOR_STALE`, and the older build refuses this build's cursor with `400 INVALID_QUERY`.
+  After either incompatible-cursor refusal, a consumer reads the full list and replaces its cached items and cursor; requests alternating between builds can require repeated full reads.
+
 - **Board moves between equal neighbours.**
   Each process registers its board rank lock order in `server_process_rank_lock_order`, keyed by its instance (migration `20261217112819_server_process_rank_lock_order`):
   this build registers 1 (`processes.RankLockOrder`).
@@ -915,6 +930,7 @@ Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds 
 Generation 7 adds cipher's Event Streams, the GitHub kind `stream`, to the GitHub kinds its retention durable keeps.
 Generation 8 adds each program's GitHub API use `notifications.envoy.github_rate.>`; ClickHouse reads it, and the retention durable keeps it.
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.

@@ -278,6 +278,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
