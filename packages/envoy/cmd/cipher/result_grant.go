@@ -60,7 +60,7 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	if err := requireTrustedBrokerURL(base); err != nil {
-		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
+		_, _ = fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
 		return exitUsageError
 	}
 	source, err := cipherclient.MachineIdentity(os.Getenv)

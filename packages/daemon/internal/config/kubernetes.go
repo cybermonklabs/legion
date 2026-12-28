@@ -277,7 +277,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if err := refuseNonASCIIHost(agentSecretsKey+".url host", u); err != nil {
 		return nil, err
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && ProxylessLoopback(u.Hostname())) {
+	if u.Scheme != "https" && (u.Scheme != "http" || !ProxylessLoopback(u.Hostname())) {
 		return nil, fmt.Errorf("%s.url must use https unless the host is a loopback address", agentSecretsKey)
 	}
 	block.URL = strings.TrimSuffix(block.URL, "/")

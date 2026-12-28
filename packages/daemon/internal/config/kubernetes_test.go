@@ -2210,6 +2210,7 @@ func TestAgentSecretsURLRefusalNamesNoCredential(t *testing.T) {
 }
 
 func TestBrokerMayBePlainHTTPOnlyWhereNoProxyTakesTheRequest(t *testing.T) {
+	t.Parallel()
 	for url, direct := range map[string]bool{
 		"http://127.0.0.1:13380": true, "http://[::1]:13380": true, "http://localhost:13380": true,
 		"http://LOCALHOST:13380": false, "http://localhost.:13380": false,

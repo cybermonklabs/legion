@@ -7,6 +7,7 @@ body: |-
   - the `_ENDPOINT` of each model group
   - an `http` origin in `DISPATCH_PUSH_ENDPOINT_ORIGINS`, and a push subscription's own endpoint
   - `envoy-infra`'s broker URL
+  - the `token_url` and the `url` source of the census's credentials file, which the census called past the proxy before
 
   `agent-secrets result-grant` refuses a broker over plain `http` that is not on this machine, with exit 2. It sent the workflow run's token there.
 time: 2026-12-28T04:50:00Z
