@@ -146,21 +146,16 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.ErrorIs(t, err, markstore.ErrNoMark)
 	})
 
-	t.Run("a full store refuses a mark, and since says so before", func(t *testing.T) {
+	t.Run("a full store refuses a mark", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		r.make(t, "identity-a", 20_000)
-		news, err := r.store.Since(ctx, markstore.Position{})
-		require.NoError(t, err)
-		require.True(t, news.HasRoom)
 		filler := strings.Repeat("x", 1_000)
 		for i := range 40 {
 			if _, err := r.js.Publish(fmt.Sprintf("$KV.%s.filler.%d", native.MarksBucket, i), []byte(filler)); err != nil {
 				break
 			}
 		}
-		news, err = r.store.Since(ctx, markstore.Position{})
-		require.NoError(t, err)
-		require.False(t, news.HasRoom)
+		var err error
 		for i := range 10 {
 			mark := standsAs(first)
 			mark.Title = strings.Repeat("t", native.MarkTitleMaxBytes)
@@ -214,7 +209,7 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 
 		quiet, err := r.store.Since(ctx, news.Next)
 		require.NoError(t, err)
-		require.Equal(t, markstore.News{Next: news.Next, HasRoom: true}, quiet)
+		require.Equal(t, markstore.News{Next: news.Next}, quiet)
 
 		_, err = r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndOperator, time.Now())
 		require.NoError(t, err)

@@ -90,9 +90,9 @@ func (r ownerRig) open(t *testing.T) *markstore.Owner {
 	return side
 }
 
-func readAll(t *testing.T, side *markstore.Owner, sessions ...string) markstore.OwnMarks {
+func readAll(t *testing.T, side *markstore.Owner) markstore.OwnMarks {
 	t.Helper()
-	own, err := side.ReadAll(testwait.Context(t), sessions...)
+	own, err := side.ReadAll(testwait.Context(t))
 	require.NoError(t, err)
 	return own
 }
@@ -137,9 +137,10 @@ func TestAnOwnerWorksOnItsOwnKeysAlone(t *testing.T) {
 		return own, own.IsComplete() && len(own.Marks) == 1
 	})
 	require.Equal(t, marks.Stands, standingIn(t, own, "ses_a"))
-	_, err = side.End(ctx, own, "ses_a", native.MarkEndResumed, time.Now())
+	before, _ := own.Of("ses_a")
+	_, err = side.End(ctx, before, native.MarkEndResumed, time.Now())
 	require.NoError(t, err)
-	_, err = side.End(ctx, own, "ses_a", native.MarkEndResumed, time.Now())
+	_, err = side.End(ctx, before, native.MarkEndResumed, time.Now())
 	require.ErrorIs(t, err, markstore.ErrChanged)
 	require.Equal(t, marks.Ended, standingIn(t, readAll(t, side), "ses_a"))
 }
@@ -167,12 +168,13 @@ func TestAnOwnerSeesANewStoreOnItsReader(t *testing.T) {
 	require.ErrorIs(t, err, markstore.ErrNoStore)
 }
 
-func TestAKeyThatAnotherProcessTookIsUnknownUntilTheNextReading(t *testing.T) {
+func TestAReadingThatAnotherProcessSharesKeepsWhatCameAndProvesNothingMissing(t *testing.T) {
 	r := startOwners(t)
 	ctx := testwait.Context(t)
 	side, former := r.open(t), r.open(t)
 	set(t, side, "ses_a", first)
 	set(t, side, "ses_b", second)
+	readAll(t, side)
 	readAll(t, former)
 	side.BeforeFetch(func(number int) {
 		if number > 0 {
@@ -185,19 +187,36 @@ func TestAKeyThatAnotherProcessTookIsUnknownUntilTheNextReading(t *testing.T) {
 			require.NoError(t, err)
 		}
 	})
-	own := readAll(t, side)
-	require.Equal(t, 2, own.Unread, "two new keys do not stand for the two that the former process took")
-	_, isKnown := own.Of("ses_a")
+	own, err := side.ReadAll(ctx)
+	require.NoError(t, err)
+	require.True(t, own.IsShared, "two new keys do not stand for the two that the former process took")
+	require.Zero(t, own.Unread)
+	require.Equal(t, []string{"ses_a", "ses_b", "ses_new_1", "ses_new_2"}, own.Sessions(), "what came before counts, and what comes now")
+	_, isKnown := own.Of("ses_c")
 	require.False(t, isKnown)
-	_, err := side.Set(ctx, own, "ses_c", standsAs(first))
+	_, err = side.Set(ctx, own, "ses_c", standsAs(first))
 	require.ErrorIs(t, err, markstore.ErrUnread, "nobody knows whether ses_c has a mark")
 	_, err = side.SetComplete(ctx, own)
 	require.ErrorIs(t, err, markstore.ErrUnread)
 
 	side.BeforeFetch(func(int) {})
 	own = readAll(t, side)
-	require.Zero(t, own.Unread)
 	require.Equal(t, []string{"ses_a", "ses_b", "ses_new_1", "ses_new_2"}, own.Sessions())
+	require.False(t, own.IsShared)
+}
+
+func TestAnOwnerWritesACompleteKeyAgainThatItCannotDecode(t *testing.T) {
+	r := startOwners(t)
+	key, err := native.CompleteKey(owner)
+	require.NoError(t, err)
+	_, err = r.js.Publish("$KV."+native.MarksBucket+"."+key, []byte(`{"later":1}`))
+	require.NoError(t, err)
+	side := r.open(t)
+	own := readAll(t, side)
+	require.False(t, own.IsComplete())
+	_, err = side.SetComplete(testwait.Context(t), own)
+	require.NoError(t, err)
+	require.True(t, readAll(t, side).IsComplete())
 }
 
 func TestAnOwnerWritesAMarkAgainThatItCannotDecode(t *testing.T) {
@@ -208,15 +227,15 @@ func TestAnOwnerWritesAMarkAgainThatItCannotDecode(t *testing.T) {
 	require.NoError(t, err)
 	side := r.open(t)
 
-	own := readAll(t, side, "ses_a")
+	own := readAll(t, side)
 	require.Zero(t, own.Unread)
 	require.Equal(t, marks.Unknown, standingIn(t, own, "ses_a"))
 	_, err = side.Set(testwait.Context(t), own, "ses_a", standsAs(first))
 	require.NoError(t, err)
-	require.Equal(t, marks.Stands, standingIn(t, readAll(t, side, "ses_a"), "ses_a"))
+	require.Equal(t, marks.Stands, standingIn(t, readAll(t, side), "ses_a"))
 }
 
-func TestAReaderThatAnotherProcessSetsBackGivesNoReading(t *testing.T) {
+func TestAReadingThatAnotherProcessSetsBackIsShared(t *testing.T) {
 	r := startOwners(t)
 	ctx := testwait.Context(t)
 	const sessions = 300
@@ -233,13 +252,13 @@ func TestAReaderThatAnotherProcessSetsBackGivesNoReading(t *testing.T) {
 			require.NoError(t, err)
 		}
 	})
-	_, err = side.ReadAll(ctx)
-	var outage *markstore.Outage
-	require.ErrorAs(t, err, &outage)
+	own, err := side.ReadAll(ctx)
+	require.NoError(t, err)
+	require.True(t, own.IsShared)
 
 	side.BeforeFetch(func(int) {})
-	own := readAll(t, side)
-	require.Zero(t, own.Unread)
+	own = readAll(t, side)
+	require.False(t, own.IsShared)
 	require.Len(t, own.Marks, sessions)
 }
 
@@ -251,6 +270,8 @@ func TestAKeyThatTheServerCannotReadIsUnknown(t *testing.T) {
 	r.make(t, "identity-a", 100_000)
 	side := r.open(t)
 	set(t, side, "ses_a", first)
+	_, err := side.SetComplete(testwait.Context(t), readAll(t, side))
+	require.NoError(t, err)
 	for range 4 {
 		_, err := r.js.Publish("$KV."+native.MarksBucket+".filler", []byte(strings.Repeat("x", 10_000)))
 		require.NoError(t, err)
@@ -274,16 +295,22 @@ func TestAKeyThatTheServerCannotReadIsUnknown(t *testing.T) {
 	}
 
 	own := readAll(t, side)
-	require.Equal(t, 2, own.Unread, "the reader stops at ses_a, so ses_b behind it does not come either")
+	require.Equal(t, 3, own.Unread, "the reader stops at ses_a, so what lies behind it does not come either")
 	require.Empty(t, own.Sessions())
-
-	own = readAll(t, side, "ses_a", "ses_b")
-	require.Equal(t, 1, own.Unread, "a read of ses_b alone gives it")
-	require.Equal(t, []string{"ses_b"}, own.Sessions())
-	_, isKnown := own.Of("ses_a")
+	require.False(t, own.IsComplete())
+	_, isKnown := own.Of("ses_b")
 	require.False(t, isKnown)
-	_, err := side.Set(testwait.Context(t), own, "ses_a", standsAs(second))
+	_, err = side.Set(testwait.Context(t), own, "ses_b", standsAs(second))
 	require.ErrorIs(t, err, markstore.ErrUnread)
-	_, err = side.End(testwait.Context(t), own, "ses_b", native.MarkEndResumed, time.Now())
+	_, err = side.SetComplete(testwait.Context(t), own)
+	require.ErrorIs(t, err, markstore.ErrUnread)
+
+	hidden, err := side.Read(testwait.Context(t), "ses_b")
 	require.NoError(t, err)
+	_, err = side.End(testwait.Context(t), hidden, native.MarkEndResumed, time.Now())
+	require.NoError(t, err, "a read of ses_b alone gives its mark, for an end")
+	spoiled, err := side.Read(testwait.Context(t), "ses_a")
+	require.NoError(t, err)
+	_, err = side.End(testwait.Context(t), spoiled, native.MarkEndResumed, time.Now())
+	require.ErrorIs(t, err, markstore.ErrNoMark)
 }

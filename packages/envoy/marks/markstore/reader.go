@@ -32,14 +32,20 @@ type Key struct {
 	Value
 }
 
-// Keys is one full reading: every key that the bucket holds for the owner. Unread counts the values that
-// did not come: those that another process of the owner took, by the number that the reader gives to each
-// delivery, and those that still wait where the reader has stopped, which it does at a value that the
-// server cannot read. Nobody knows which they are: where Unread is not 0, a key that is not in Keys is
-// unknown, not missing. A key that was written meanwhile can come two times, the newer value last.
+// Keys is one full reading: every key that the bucket holds for the owner. A key that was written
+// meanwhile can come two times, the newer value last.
+//
+// Unread counts the values that did not come, because the reader stops at one that the server cannot
+// read. Nobody knows which they are: where Unread is not 0, a key that is not in Keys is unknown, not
+// missing.
+//
+// IsShared says that another process of the owner took a value from the reader or set it back meanwhile,
+// as at a deploy. The reader numbers each delivery, and one is missing or comes again. What came counts,
+// but a key that is not in Keys is neither missing nor unknown for that: the owner reads again.
 type Keys struct {
-	Keys   []Key
-	Unread int
+	Keys     []Key
+	Unread   int
+	IsShared bool
 }
 
 // NewReader returns the reader of owner in bucket over conn.
@@ -72,7 +78,7 @@ func (r *Reader) readAll(ctx context.Context, beforeFetch func(number int)) (Key
 	}
 	var keys Keys
 	var info *jetstream.ConsumerInfo
-	given, last := 0, uint64(0)
+	last := uint64(0)
 	for number, stopped := 0, false; ; number++ {
 		beforeFetch(number)
 		batch, err := r.consumer.FetchNoWait(readerBatch)
@@ -84,12 +90,9 @@ func (r *Reader) readAll(ctx context.Context, beforeFetch func(number int)) (Key
 			return failed(err)
 		}
 		for _, delivery := range deliveries {
-			if delivery <= last {
-				return failed(errors.New("another process set the reader back meanwhile"))
-			}
+			keys.IsShared = keys.IsShared || delivery != last+1
 			last = delivery
 		}
-		given += len(read)
 		keys.Keys = append(keys.Keys, read...)
 		if len(read) == readerBatch {
 			stopped = false
@@ -103,7 +106,9 @@ func (r *Reader) readAll(ctx context.Context, beforeFetch func(number int)) (Key
 		}
 		stopped = len(read) == 0
 	}
-	keys.Unread = max(0, int(info.Delivered.Consumer)-given+int(info.NumPending))
+	if keys.IsShared = keys.IsShared || info.Delivered.Consumer != last; !keys.IsShared {
+		keys.Unread = int(info.NumPending)
+	}
 	return keys, info, nil
 }
 

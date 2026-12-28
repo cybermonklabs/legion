@@ -19,13 +19,10 @@ import (
 // a caller of NextValue by ListSubjects: a value that the server cannot read hides all behind it.
 var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
-// StreamSummary is what a stream's leader says of it: its identity, its last sequence, and how many
-// of its MaxBytes it holds. MaxBytes is not positive for a stream without a limit.
+// StreamSummary is what a stream's leader says of it: its identity and its last sequence.
 type StreamSummary struct {
-	ID       string
-	LastSeq  uint64
-	Bytes    uint64
-	MaxBytes int64
+	ID      string
+	LastSeq uint64
 }
 
 // ReadStreamSummary reads the summary of stream from its leader.
@@ -38,7 +35,7 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 	if id == "" {
 		return StreamSummary{}, fmt.Errorf("bus: stream %s names no %s", stream, StreamIDMetadataKey)
 	}
-	return StreamSummary{ID: id, LastSeq: info.State.LastSeq, Bytes: info.State.Bytes, MaxBytes: info.Config.MaxBytes}, nil
+	return StreamSummary{ID: id, LastSeq: info.State.LastSeq}, nil
 }
 
 // StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is

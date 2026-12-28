@@ -20,8 +20,8 @@
 //
 // A server that cannot read one stored value answers as if there were no more, and a reader stops there.
 // So neither form takes a key that it did not get for a missing one: Since compares with the leader's
-// list of keys, and Owner with the number of keys that its reader counts, before it asks for each missing
-// one by itself. A first write needs that proof, since the store takes a write at revision 0 also over a
-// value that it cannot read. An owner freezes no agent while OwnMarks.Unread is not 0, writes on no key that is
-// unknown, and starts the agent behind it.
+// list of keys, and Owner with the number of values that still wait in its reader. A first write needs
+// that proof, since the store takes a write at revision 0 also over a value that it cannot read. While
+// OwnMarks.Unread is not 0, an owner freezes no agent, writes no key that did not come, and starts each
+// agent whose mark did not come.
 package markstore
