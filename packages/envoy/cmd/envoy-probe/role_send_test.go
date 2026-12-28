@@ -439,6 +439,9 @@ func TestRoleSendWaitsLongerThanTheRoleServiceDoes(t *testing.T) {
 	if sent.code != 4 || sent.id != "publish.example-1" || sent.outcome != "" {
 		t.Errorf("the command answered %+v, want exit 4 and the id alone", sent)
 	}
+	if !strings.Contains(sent.stderr, "may be stored") || !strings.Contains(sent.stderr, "same --id") {
+		t.Errorf("the command says %q, want that the message may be stored and that the same --id repeats it", sent.stderr)
+	}
 }
 
 func TestRoleSendWithoutARightToSendSendsNothing(t *testing.T) {
@@ -472,6 +475,10 @@ func TestRoleSendTakesNoOtherAnswerForAStoredMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ended, err := native.EncodeRoleSendAnswer(native.RoleSendAnswer{PublicationID: "publish.example-1", Outcome: native.RoleSendOutcomeEnded, Reason: native.RoleEndedExpired})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name            string
 		reply           nats.Msg
@@ -479,6 +486,7 @@ func TestRoleSendTakesNoOtherAnswerForAStoredMessage(t *testing.T) {
 		says            string
 	}{
 		{"a message that may be stored", nats.Msg{Data: maybeStored}, "unavailable", "maybe_stored", "with the same --id after 1s"},
+		{"a message that has ended", nats.Msg{Data: ended}, "ended", native.RoleEndedExpired, ""},
 		{"an error of the service", nats.Msg{Header: nats.Header{micro.ErrorCodeHeader: {"400"}, micro.ErrorHeader: {"the envelope is broken"}}}, "error", "400 the envelope is broken", ""},
 		{"an answer of no known form", nats.Msg{Data: []byte(`{"outcome":"stored"}`)}, "error", "role send answer", "with the same --id"},
 	} {

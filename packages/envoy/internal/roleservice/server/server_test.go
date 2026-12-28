@@ -354,6 +354,7 @@ func TestTheServiceIsNotReadyWhereNATSRefusesItsSubscription(t *testing.T) {
 
 func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	t.Parallel()
+	require.Greater(t, DrainLimit, native.RolePassWait, "a stop outlasts the longest wait of a send that runs")
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	base, stop, ended := runHere(t, conn)

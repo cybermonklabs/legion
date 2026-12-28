@@ -278,6 +278,19 @@ func (r *passRig) forwards(t *testing.T, holder string) []contracts.Envelope {
 	return r.copies(t, contracts.LegacyAgentSubject(holder))
 }
 
+func (r *passRig) requireKeptWakes(t *testing.T, role string, count int) {
+	t.Helper()
+	for i := range count {
+		message, err := r.wakes.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("%d of %d kept sends reported a wake of %s: %v", i, count, role, err)
+		}
+		if report := wakeReportIn(t, message); report.Kind != wakeKindRole || report.Role != role || !report.Kept {
+			t.Fatalf("a kept send reported the wake %+v, want %s's, kept", report, role)
+		}
+	}
+}
+
 func (r *passRig) one(t *testing.T, subject string) contracts.Envelope {
 	t.Helper()
 	items := r.copies(t, subject)

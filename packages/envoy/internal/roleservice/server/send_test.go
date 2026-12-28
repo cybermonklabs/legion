@@ -38,7 +38,7 @@ func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
 	url := testnats.URL(t)
 	newRig(t, url)
 	var next atomic.Pointer[native.RolePassAnswer]
-	newStandIn(t, url, func(native.RolePassRequest) *native.RolePassAnswer { return next.Load() })
+	listener := newStandIn(t, url, func(native.RolePassRequest) *native.RolePassAnswer { return next.Load() })
 	session, daemon := newSession(t, url, sender, named("INFRA")), newCaller(t, url, native.RoleCallerDaemon, "infra", "")
 	refused := func(reason string) answered {
 		return answered{RoleSendAnswer: native.RoleSendAnswer{Outcome: native.RoleSendOutcomeRefused, Reason: reason}}
@@ -137,7 +137,9 @@ func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
 			if row.want.code == "" {
 				row.want.PublicationID = request.PublicationID
 			}
+			before := listener.count.Load()
 			require.Equal(t, row.want, from.send(t, request))
+			require.Equal(t, before+1, listener.count.Load(), "the hand-overs of one send")
 		})
 	}
 }
