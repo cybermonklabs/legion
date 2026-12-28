@@ -68,7 +68,7 @@ When the head boot starts a role again in A's kept pod, it tells the role the di
 
 The driver checks Agent Sandbox installation and each launch's pod UID, requested image, actual imageID, gVisor runtime and zero container restarts explicitly.
 On each captured pod of the older image (A's first launch, its adoption and its retry) it also requires that older layout.
-The pod's roles container must run the written image, command and arguments, so the same `--role` list, and mount exactly what the first boot wrote for its Sandbox, with no mount added; the template turns off the service account token mount, so Kubernetes adds none.
+The pod's roles container must run the written image, command and arguments, so the same `--role` list, and mount exactly what the first boot wrote for its Sandbox, with no mount added and every field of each mount equal once an unset propagation and recursive read-only mode take their documented meanings, none and disabled; the template turns off the service account token mount, so Kubernetes adds none.
 Each Secret, `emptyDir`, projected and ConfigMap volume it mounts must equal the written one once the API server's defaults for file modes and token lifetimes are applied, so the GitHub owners, `role-homes` source, broker key and broker token audiences are the ones the head daemon asked for.
 A disk claim volume must be a claim of the same kind, since the Sandbox controller binds its claims.
 The layout itself must have no head-layout volume.
@@ -80,6 +80,8 @@ The launches are:
 1. `A-new-older`: issue A's implementer starts on Claude Code in a new pod of the pinned older image, in that image's own credential layout.
 
 2. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
+   The driver waits for the head daemon to accept a worker-stream hello from A's first generation.
+   It then checks that A's worker is idle and still has the same generation, session and pod.
    After the restarted daemon adopts A's running process, the operator API stops and retries A.
    The retried launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image in its own layout.
 
@@ -88,6 +90,13 @@ The launches are:
 A and C each start from a seed of a queued implementer that holds no session.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
 A boot may start a seeded claim itself, so the driver sends the operator's retry only while that claim is stopped, and records every response status.
+A's issue is seeded at `testing`, so A's implementer has no open step and is owed no phase task.
+A phase worker's task carries the plugin floor `api.TaskPluginFloor()`, and the daemon holds it from a session whose plugin is older, as the older image's contract 330 is; the operator's delivery would then be refused behind that held task.
+The operator's retry of A relaunches the claim without restarting a phase, and the boot over A's kept pod owes its implementer no phase task.
+C is seeded at `implementing` and takes its phase task on the head image.
+`TestLayoutOlderSeedOwesAnOlderPluginNoTask` exercises both paths with a fake runtime.
+It checks the recorded outbox writes after the workflow handles the retry launch's Ready and the boot's older-plugin task check.
+It also checks that the retried claim registers below the floor and that its first prompt carries the operator's task with a plugin floor of zero.
 Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000` and `LEGION_STALL_REMINDER_MS=7200000`.
 The daemon records those settings before each boot, forwards them through its normal launch path, and the wrapper records their effective values at execution.
 A different effective value fails capture.
@@ -101,13 +110,18 @@ A 204 alone is not the commit barrier: terminal handling reports workflow-applic
 The driver reads the current issue and constructs `record.RunKey`, then uses `record.RoleRuns` to read applicable queued supervise rows before the stored claim.
 The positive Ready mark prevents an empty queue read from preceding Ready's phase-work decision and outbox commit.
 The rows-first order prevents a deleted queued start from being paired with the older claim state from before that start ran.
-Only a snapshot with no queued rows and an idle, pending-free claim can pass.
-After the store snapshot, the driver reads the live operator claim and requires the same generation to be idle and pending-free too.
-Missing readiness or a missing committed mark, a non-idle claim, pending work or queued work keeps the typed wait open.
+A's first launch rests in `ready` before the marker.
+The retried launch also rests in `ready` when the stopped claim has no relaunch record left to tell.
+If the record still needs to be told, the daemon sends an unfloored relaunch notice and the driver waits for its turn to end in `idle`.
+C rests in `idle` after its phase task's turn.
+Only a snapshot with no queued rows and a pending-free claim stored in that resting state can pass.
+After the store snapshot, the driver requires the live operator response to show the same generation as `running`, with no turn in progress and no pending task.
+Missing readiness or a missing committed mark, another stored state, pending work or queued work keeps the typed wait open.
 A store/API read failure, a failed or retired claim, or an unexpected launch generation fails capture and retains its evidence.
 The driver then records `DeliveredAt` and posts the marker once; a refused delivery fails capture without a retry.
 There is no sleep or stability window, no written activity or cleared state, and no driver override of the production missing-report grace timer.
 Capture waits for a model request containing that marker and the same generation's idle claim with no pending task and fresh `LastTurnStart` and `LastTurnEnd` timestamps.
+It saves the stored `idle` state in `capture.json`.
 It never waits for activity or a hook line, so an older-image launch without the plugin can complete capture too.
 The driver reads `Store.ClaimActivity` once the turn ends and saves that generation's report before another generation can clear the activity columns.
 An absent report is recorded as `found: false`; a failed store read fails capture.

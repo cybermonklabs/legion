@@ -479,18 +479,20 @@ func layoutRequireWritten(pod, written corev1.PodSpec) error {
 	for _, volume := range pod.Volumes {
 		podVolumes[volume.Name] = volume
 	}
-	mount := func(m corev1.VolumeMount) string {
-		return fmt.Sprintf("%s at %s (readOnly %t, subPath %q, subPathExpr %q)", m.Name, m.MountPath, m.ReadOnly, m.SubPath, m.SubPathExpr)
+	mounts := func(container *corev1.Container) ([]byte, error) {
+		list := make([]corev1.VolumeMount, 0, len(container.VolumeMounts))
+		for _, m := range container.VolumeMounts {
+			list = append(list, layoutMountDefaulted(m))
+		}
+		return json.Marshal(list)
 	}
-	var gotMounts, wantMounts []string
-	for _, m := range got.VolumeMounts {
-		gotMounts = append(gotMounts, mount(m))
+	gotMounts, gotErr := mounts(got)
+	wantMounts, wantErr := mounts(want)
+	if err := errors.Join(gotErr, wantErr); err != nil {
+		return err
 	}
-	for _, m := range want.VolumeMounts {
-		wantMounts = append(wantMounts, mount(m))
-	}
-	if !slices.Equal(gotMounts, wantMounts) {
-		problems = append(problems, fmt.Errorf("the roles container mounts %q; its written template mounts %q", gotMounts, wantMounts))
+	if !bytes.Equal(gotMounts, wantMounts) {
+		problems = append(problems, fmt.Errorf("the roles container mounts %s; its written template mounts %s", gotMounts, wantMounts))
 	}
 	for _, m := range want.VolumeMounts {
 		wantVolume, gotVolume := layoutDefaulted(writtenVolumes[m.Name]), layoutDefaulted(podVolumes[m.Name])
@@ -511,6 +513,19 @@ func layoutRequireWritten(pod, written corev1.PodSpec) error {
 		}
 	}
 	return errors.Join(problems...)
+}
+
+func layoutMountDefaulted(m corev1.VolumeMount) corev1.VolumeMount {
+	m = *m.DeepCopy()
+	if m.MountPropagation == nil {
+		none := corev1.MountPropagationNone
+		m.MountPropagation = &none
+	}
+	if m.RecursiveReadOnly == nil {
+		disabled := corev1.RecursiveReadOnlyDisabled
+		m.RecursiveReadOnly = &disabled
+	}
+	return m
 }
 
 func layoutDefaulted(volume corev1.Volume) corev1.Volume {
@@ -974,6 +989,14 @@ func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 		}
 		return &pod.Volumes[at]
 	}
+	mount := func(pod *corev1.PodSpec, name string) *corev1.VolumeMount {
+		t.Helper()
+		at := slices.IndexFunc(pod.Containers[0].VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == name })
+		if at < 0 {
+			t.Fatalf("no mount %s", name)
+		}
+		return &pod.Containers[0].VolumeMounts[at]
+	}
 	written := layoutWantOlderSlotsSpec()
 	written.Volumes = append(written.Volumes,
 		corev1.Volume{Name: "config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-config"}}},
@@ -993,10 +1016,13 @@ func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 		token.DefaultMode = &projectedMode
 		token.Sources[0].ServiceAccountToken.ExpirationSeconds = &hour
 		volume(&pod, "workspace").PersistentVolumeClaim.ClaimName = "workspace-legion-a-1"
+		none, disabled := corev1.MountPropagationNone, corev1.RecursiveReadOnlyDisabled
+		workspace := mount(&pod, "workspace")
+		workspace.MountPropagation, workspace.RecursiveReadOnly = &none, &disabled
 		return pod
 	}
 	if err := layoutRequireWritten(live(), written); err != nil {
-		t.Fatalf("a pod that runs its written template, with the API server's defaults and the claim the controller binds: %v", err)
+		t.Fatalf("a pod that runs its written template, with the API server's defaults, the claim the controller binds and mounts that name what an unset propagation means: %v", err)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -1041,6 +1067,10 @@ func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 		{"a workspace in memory", func(pod *corev1.PodSpec) {
 			volume(pod, "workspace").VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 		}, "workspace"},
+		{"a mount that takes the host's mounts", func(pod *corev1.PodSpec) {
+			host := corev1.MountPropagationHostToContainer
+			mount(pod, "workspace").MountPropagation = &host
+		}, "HostToContainer"},
 	} {
 		pod := live()
 		tc.change(&pod)

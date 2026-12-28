@@ -45,7 +45,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 type layoutCaptureRun struct {
@@ -104,14 +103,21 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r := newLayoutCaptureRun(t)
 	defer r.finish()
 
-	a := r.seed(1)
+	a := r.seeds().seed(r.ctx, t, 1, layoutOlderSeedPhase)
 	r.olderTemplates = &layoutOlderTemplates{}
-	r.boot("older", layoutOlderImage, layoutOlderSlotsConfig(r.rc, layoutOlderImage, r.olderTemplates))
-	first := r.capture("A-new-older", a, layoutOlderImage, nil)
+	r.boot("older", layoutOlderImage, layoutOlderSlotsConfig(r.rc, layoutOlderImage, r.olderTemplates), nil)
+	first := r.capture("A-new-older", a, layoutOlderImage, supervise.StateReady, nil)
 
 	r.d.stop()
-	c := r.seed(3)
-	r.boot("head", r.headImage, r.rc)
+	c := r.seeds().seed(r.ctx, t, 3, phase.Implementing)
+	heard := make(chan struct{})
+	var hello sync.Once
+	r.boot("head", r.headImage, r.rc, func(token claim.Token, ev supervise.Event) {
+		if h, ok := ev.(supervise.StreamHello); ok && token == a && h.Claim == a && h.Generation == first.Generation {
+			hello.Do(func() { close(heard) })
+		}
+	})
+	testwait.Receive(t, "the hello of A's first-generation worker to the restarted daemon", heard)
 	kept := testwait.Until(t, "A's running process is adopted by the restarted daemon", func() (api.OperatorClaim, bool) {
 		held := r.d.claim(a)
 		r.requireNotFailed(held)
@@ -122,11 +128,24 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	}
 	r.requirePod(kept, layoutOlderImage, first.Pod.UID)
 	r.stop(a)
+	stopped := testwait.Until(t, "A's stop stored with what it ended", func() (supervise.Claim, bool) {
+		held, found, err := r.st.ClaimOfProject(r.ctx, r.ptoken, a)
+		if err != nil || !found {
+			t.Fatalf("read A's stored claim after the operator's stop: found %t, %v", found, err)
+		}
+		return held, held.State == supervise.StateQueued && held.Locator == nil
+	})
+	resumed := supervise.StateReady
+	if stopped.EndedWork.Tells() {
+		resumed = supervise.StateIdle
+	}
+	fmt.Printf("CAPTURE stop A: stored ended work cause %q, generation %d, reported %t, background %t, told %t; A-resumed-older rests %s before the marker\n",
+		stopped.EndedWork.Cause, stopped.EndedWork.Generation, stopped.EndedWork.Reported, stopped.EndedWork.Background, stopped.EndedWork.Told, resumed)
 	before := filepath.Join(r.dir, "A-resumed-older-before-pod.log")
 	if err := r.keepPodLog(r.ctx, before, first.Pod.Name); err != nil {
 		t.Fatal(err)
 	}
-	second := r.capture("A-resumed-older", a, layoutOlderImage, first)
+	second := r.capture("A-resumed-older", a, layoutOlderImage, resumed, first)
 	beforeFile, err := os.Open(before)
 	if err != nil {
 		t.Fatalf("open the saved pre-resume pod log: %v", err)
@@ -141,7 +160,7 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r.writeJSON(filepath.Join(r.dir, "launches", second.Name, "capture.json"), second)
 	r.stop(a)
 
-	r.capture("C-new-head", c, r.headImage, nil)
+	r.capture("C-new-head", c, r.headImage, supervise.StateIdle, nil)
 	r.stop(c)
 }
 
@@ -260,7 +279,7 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 		podEnv[key] = value
 	}
 	path := writeLayoutCaptureConfig(r.t, layoutCaptureFile{
-		Dir: r.work, Project: r.project, StateDir: filepath.Join(r.work, "state"), DSN: r.storeDSN,
+		Dir: r.work, Project: r.project, StateDir: r.stateDir(), DSN: r.storeDSN,
 		Bind: r.tools.bind, AdvertiseHost: r.tools.host, Port: r.apiPort, WorkerStreamPort: r.streamPort,
 		DaemonURL: r.answers.url, EnvoyURL: r.tools.listener, DispatchURL: r.front.url, NatsURLs: []string{r.tools.natsURL},
 		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, Broker: kindBrokerFromEnv(r.t),
@@ -274,13 +293,14 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 	return cfg
 }
 
-func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config) {
-	r.cfg = r.configuration(image)
-	cfg := r.cfg
+func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config, beforeDecision func(claim.Token, supervise.Event)) {
 	leakCheck, err := liveLeakCheckSettingAt(layoutLeakCheckTag(image, layoutOlderImage))
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.cfg = r.configuration(image)
+	r.cfg.LeakCheck = leakCheck
+	cfg := r.cfg
 	timers := map[string]string{}
 	for _, variable := range layoutStallTimers {
 		timers[variable] = os.Getenv(variable)
@@ -291,7 +311,7 @@ func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config) {
 	})
 	r.d = startDaemonLogging(r.t, cfg, overrides{
 		listen: upgradeSocketListen(r.apiSocket, r.apiPort), streamListen: upgradeSocketListen(r.streamSocket, r.streamPort),
-		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github,
+		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github, beforeDecision: beforeDecision,
 		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 			held func() bool) (runtime.Runtime, error) {
@@ -311,35 +331,13 @@ func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config) {
 	fmt.Printf("CAPTURE boot %s: image %s, daemon contract %d, held API/stream ports %d/%d\n", name, image, api.DaemonAPIVersion(), r.apiPort, r.streamPort)
 }
 
-func (r *layoutCaptureRun) seed(number int) claim.Token {
-	issue := fmt.Sprintf("%s-%d", r.project, number)
-	token, err := claim.NewToken(r.ptoken, issue, claim.RoleImplementer)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	records := record.NewStore()
-	repo := burstableLiveRepository.String()
-	member := record.Issue{Key: issue, Repo: repo, DefaultBranch: "master", GitHubRepo: repo, Project: r.project, Tree: issue,
-		Title: "Claude plugin layout capture", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-		HandedOver: true, Rank: "U"}
-	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, member, phase.Implementing); err != nil {
-			return err
-		}
-		return (&liveProof{records: records}).admit(ctx, tx, issue)
-	}); err != nil {
-		r.t.Fatalf("record issue %s: %v", issue, err)
-	}
-	if _, err := r.st.OpenTreeLifecycle(r.ctx, r.ptoken, issue, treelifecycle.AuthorityWorkflow); err != nil {
-		r.t.Fatalf("open the lifecycle of %s: %v", issue, err)
-	}
-	if _, err := r.st.AdmitClaim(r.ctx, supervise.Claim{Token: token, Project: r.ptoken, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateQueued}); err != nil {
-		r.t.Fatalf("record the queued implementer of %s: %v", issue, err)
-	}
-	writePrompt(r.t, r.cfg, token)
-	r.board.place(issue, "in_progress", "", true)
-	return token
+func (r *layoutCaptureRun) stateDir() string {
+	return filepath.Join(r.work, "state")
+}
+
+func (r *layoutCaptureRun) seeds() layoutSeedPlace {
+	return layoutSeedPlace{st: r.st, board: r.board, stateDir: r.stateDir(), ptoken: r.ptoken, project: r.project,
+		repo: burstableLiveRepository.String(), branch: "master"}
 }
 
 func (r *layoutCaptureRun) operatorAction(token claim.Token, action string, body any) int {
@@ -375,7 +373,7 @@ func (r *layoutCaptureRun) storedState(token claim.Token) func() supervise.Claim
 	return func() supervise.ClaimState { return storedClaimState(r.t, r.st.Pool(), token) }
 }
 
-func (r *layoutCaptureRun) capture(name string, token claim.Token, image string, previous *layoutLaunchCapture) *layoutLaunchCapture {
+func (r *layoutCaptureRun) capture(name string, token claim.Token, image string, settled supervise.ClaimState, previous *layoutLaunchCapture) *layoutLaunchCapture {
 	capture := &layoutLaunchCapture{Name: name, Claim: token, ConfiguredImage: r.cfg.Runtime.Kubernetes.Image}
 	r.launches = append(r.launches, capture)
 	dir := filepath.Join(r.dir, "launches", name)
@@ -383,7 +381,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.t.Fatal(err)
 	}
 	var retried time.Time
-	held := testwait.Until(r.t, name+": registration 200, ready 204 and an idle claim", func() (api.OperatorClaim, bool) {
+	held := testwait.Until(r.t, name+": registration 200, ready 204 and a claim "+string(settled), func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
 		if claimHeldIn(c, supervise.StateQueued, nil) && time.Since(retried) > 10*time.Second {
@@ -391,7 +389,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 			r.operatorAction(token, "retry", nil)
 		}
 		newGeneration := previous == nil || c.Generation > previous.Generation
-		return c, newGeneration && claimHeldIn(c, supervise.StateIdle, r.storedState(token)) && r.answers.ready(token, c.Generation)
+		return c, newGeneration && claimHeldIn(c, settled, r.storedState(token)) && r.answers.ready(token, c.Generation)
 	}, layoutCaptureSpan)
 	capture.Role = held.Role
 	capture.Generation, capture.Session = held.Generation, held.Session
@@ -407,20 +405,24 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.t.Fatal("A's operator retry changed its actual older imageID")
 	}
 	capture.TaskMarker = "claude-layout-" + name + "-" + randomSuffix(r.t)
-	r.awaitStartupDrained(name, held)
+	r.awaitStartupDrained(name, held, settled)
 	capture.DeliveredAt = time.Now().UTC()
 	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
+	var stored supervise.ClaimState
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
 		if c.Generation != capture.Generation {
 			r.t.Fatalf("%s moved from generation %d to %d during capture", name, capture.Generation, c.Generation)
 		}
-		completed := claimHeldIn(c, supervise.StateIdle, r.storedState(token)) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
+		completed := claimHeldIn(c, supervise.StateIdle, func() supervise.ClaimState {
+			stored = r.storedState(token)()
+			return stored
+		}) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
 			!c.LastTurnStart.Before(capture.DeliveredAt) && !c.LastTurnEnd.Before(*c.LastTurnStart)
 		return c, completed && r.model.requestsHolding(capture.TaskMarker) > 0
 	}, testwait.Span(10*time.Minute))
-	capture.LastTurnStart, capture.LastTurnEnd, capture.ClaimState = held.LastTurnStart, held.LastTurnEnd, held.State
+	capture.LastTurnStart, capture.LastTurnEnd, capture.ClaimState = held.LastTurnStart, held.LastTurnEnd, string(stored)
 	capture.MarkerRequests = r.model.requestsHolding(capture.TaskMarker)
 	capture.Pod = r.requirePod(held, image, capture.Pod.UID)
 
@@ -468,7 +470,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	return capture
 }
 
-func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorClaim) {
+func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorClaim, settled supervise.ClaimState) {
 	r.t.Helper()
 	records := record.NewStore()
 	eventID := terminalEventID(supervise.Claim{Token: ready.Token, Generation: ready.Generation}, supervise.StateReady)
@@ -515,8 +517,8 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 		if run.Claim.State == supervise.StateFailed || run.Claim.State == supervise.StateQueued {
 			r.t.Fatalf("%s stored claim %s is %s before marker delivery", name, ready.Token, run.Claim.State)
 		}
-		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&
-			claimHeldIn(held, supervise.StateIdle, nil) && held.Pending == nil
+		return held, len(run.Queued) == 0 && run.Claim.State == settled && run.Claim.Pending == nil &&
+			claimHeldIn(held, settled, nil) && held.Pending == nil
 	}, testwait.Span(10*time.Minute))
 }
 
