@@ -460,6 +460,11 @@ func requireEventsReadThrough(t testing.TB, plan json.RawMessage, subject string
 	if !slices.Equal(called, want) {
 		t.Errorf("%s finds its events by %v, want %v:\n%s", subject, called, want, plan)
 	}
+	requireEventsReadByID(t, plan, subject)
+}
+
+func requireEventsReadByID(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
 	byID := func(scan explaintest.Node) bool {
 		return scan.Index == "events_pkey" && explaintest.CondNamesFirstKey(scan.IndexCond, "id")
 	}
