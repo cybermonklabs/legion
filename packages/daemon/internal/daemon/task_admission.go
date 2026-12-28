@@ -95,6 +95,16 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				w.replayStoppedTodo(ctx, *held, hint)
 				continue
 			}
+			notices, err := w.heldStopNotices(ctx, *recorded, fact.Seq)
+			if err != nil {
+				w.log.Warn("could not read the stop notices after the stopped child's record", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(hint)
+				continue
+			}
+			if len(notices) > 0 {
+				w.replayListedStops(ctx, notices, hint)
+				continue
+			}
 		}
 		if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}

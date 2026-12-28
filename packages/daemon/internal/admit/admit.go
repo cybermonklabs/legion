@@ -1331,7 +1331,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		return nil
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(summary.Status) {
-		o.Status, o.HandedOver = stored.Status, stored.HandedOver
+		o.Status, o.HandedOver, o.Seq = stored.Status, stored.HandedOver, stored.LastDispatchSeq
 		return a.recordObservation(ctx, tx, *stored, o)
 	}
 	orphan, err := a.orphan(ctx, tx, *stored, summary.Status, handed)

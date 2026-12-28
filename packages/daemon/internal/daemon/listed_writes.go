@@ -278,6 +278,37 @@ func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Is
 	return todo, err
 }
 
+func (w *workflowRuntime) heldStopNotices(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
+	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return nil, nil
+	}
+	events, err := w.listedEvents(ctx, recorded, recorded.LastDispatchSeq)
+	if err != nil {
+		return nil, err
+	}
+	notices, err := stopsAfterTodo(recorded, events, 0, upTo)
+	if err != nil || len(notices) == 0 {
+		return nil, err
+	}
+	ids := make([]string, len(notices))
+	for i, notice := range notices {
+		ids[i] = intake.DispatchEventID(notice.Event)
+	}
+	taken, err := store.ReadOnly(ctx, w.pool, "read the stop notices of a held child the issue worker took", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select event_id from processed_events where source = 'dispatch' and event_id = any($1)`, ids)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(notices, func(notice intake.IssueHint) bool {
+		return slices.Contains(taken, intake.DispatchEventID(notice.Event))
+	}), nil
+}
+
 func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
 	queue := w.taskIssues
 	if queue == nil {
@@ -303,7 +334,7 @@ func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake
 			queue.deferRead(listed)
 		}
 	}
-	w.log.Info("workflow: a listing re-admits no issue whose event log holds a stop after the move back to todo it proves; the issue worker applies the move and each stop at their own events",
+	w.log.Info("workflow: a listing takes no issue whose event log holds a stop notice after its record that the listing would pass; the issue worker applies each event at its own sequence",
 		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
 	offer(0)
 }

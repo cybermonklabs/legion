@@ -23,12 +23,34 @@ type listedProofSnapshots struct {
 	dispatch.TaskIssueClient
 	mu       sync.Mutex
 	snapshot dispatch.WorkflowSnapshot
+	reads    map[string]int
+	applied  map[string]int
 }
 
-func (s *listedProofSnapshots) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.reads == nil {
+		s.reads = make(map[string]int)
+	}
+	s.reads[issue]++
 	return s.snapshot, nil
+}
+
+func (s *listedProofSnapshots) apply(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.applied == nil {
+		s.applied = make(map[string]int)
+	}
+	s.applied[hint.Issue+" "+hint.Kind]++
+	return nil
+}
+
+func (s *listedProofSnapshots) counts(read, applied string) (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads[read], s.applied[applied]
 }
 
 func (s *listedProofSnapshots) at(seq int64, handed bool) {
@@ -54,7 +76,7 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	w.engine.UseTaskSynchronize()
 	snaps := &listedProofSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
 		Revision: child.LastDispatchSeq, Labeled: child.HandedOver, Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}}
-	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, snaps, snaps.apply)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,48 +148,134 @@ func (r listedProofRig) child() record.Issue {
 	return *got
 }
 
+func (r listedProofRig) mark(key string) {
+	r.t.Helper()
+	if _, err := r.w.pool.Exec(r.t.Context(), `update issues set stopped_by = $2 where key = $1`, key, listedProofSource); err != nil {
+		r.t.Fatalf("seed the walk's mark of %s: %v", key, err)
+	}
+	if _, err := r.w.pool.Exec(r.t.Context(), `insert into issue_stops_seen (issue, by_key, by_seq, seen_at) values ($1, $2, 9, now())`,
+		key, listedProofSource); err != nil {
+		r.t.Fatalf("seed the receipt of the walk's mark of %s: %v", key, err)
+	}
+}
+
 // TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood: writeChild is an unhanded child at
-// todo of writeRoot's lingering tree, its run done, its move to todo at its own 2 proven. The stop
-// of CAPTURE-860 holds it from its own notice at 3. A listing at 4, where only the Legion label was
-// added, must not re-admit it as an orphan on the old move at 2: it keeps its tree, its generation,
-// its hold, and starts nothing. A person's todo at 5, after the notice at 3, clears the hold, and
-// the next listing re-admits it as an orphan at that todo.
+// todo of writeRoot's lingering tree, its run done, held by the stop of CAPTURE-860: from its own
+// notice at 3, or by the custody walk's mark with that notice only in Dispatch's log. A listing at
+// 4, where only the Legion label was added, must not re-admit it as an orphan: it keeps its tree,
+// its generation, its hold, starts nothing, and leaves its record at 2, so the issue worker takes
+// the notice at 3, and an edit at 3 stays for the issue worker to read. A person's todo at 5 clears
+// the hold, and the next listing re-admits it as an orphan at that todo.
 func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		walked bool
+		third  json.RawMessage
+		notice bool
+	}{
+		{name: "its notice at 3 delivered before the listing", third: listedProofNotice(3, 9), notice: true},
+		{name: "the walk's mark, its notice at 3 only in Dispatch's log", walked: true, third: listedProofNotice(3, 9), notice: true},
+		{name: "the walk's mark, a title edit at 3", walked: true, third: listedProofMove(3, listedProofPerson, "todo", false, "title")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent := writeRoot
+			child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+				Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", TodoMoveSeq: 2, LastDispatchSeq: 2,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			if tc.walked {
+				child.TodoMoveSeq = 0
+			}
+			log := []json.RawMessage{
+				listedProofMove(2, listedProofPerson, "todo", false),
+				tc.third,
+				listedProofMove(4, listedProofPerson, "todo", true, "labels"),
+				listedProofMove(5, listedProofPerson, "todo", true),
+			}
+			r := newListedProofRig(t, log, child, lingeringProofRoot())
+			if tc.walked {
+				r.mark(writeChild)
+			} else {
+				r.notice(3)
+			}
+			before := r.child()
+			if before.StoppedBy != listedProofSource {
+				t.Fatalf("%s before the listing = stopped by %q, want held by %s", writeChild, before.StoppedBy, listedProofSource)
+			}
+
+			r.listing(4, true)
+			got := r.child()
+			if got.Tree != writeRoot || got.Generation != before.Generation || got.StoppedBy != listedProofSource ||
+				got.ReadmittedGeneration != before.ReadmittedGeneration || got.ReadmittedSeq != before.ReadmittedSeq ||
+				got.HandoutSeq != before.HandoutSeq || got.MembersOwed || got.LastDispatchSeq != 2 {
+				t.Fatalf("%s after a label-only listing at 4 = tree %s, generation %d, stopped by %q, re-admitted at generation %d, sequence %d, handout %d, members owed %t, cursor %d; "+
+					"want it in tree %s at generation %d, held by %s, with no re-admission, no start, and its cursor at 2",
+					writeChild, got.Tree, got.Generation, got.StoppedBy, got.ReadmittedGeneration, got.ReadmittedSeq, got.HandoutSeq, got.MembersOwed,
+					got.LastDispatchSeq, writeRoot, before.Generation, listedProofSource)
+			}
+			if tc.notice {
+				var taken bool
+				if err := r.w.pool.QueryRow(t.Context(), `select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
+					intake.DispatchEventID(1003)).Scan(&taken); err != nil {
+					t.Fatalf("read whether the issue worker took the notice at 3 of %s: %v", writeChild, err)
+				}
+				if !taken {
+					t.Fatalf("the notice at 3 of %s after the listing at 4 is not taken; want the issue worker to settle it under the same hold", writeChild)
+				}
+			}
+
+			r.listing(5, true)
+			got = r.child()
+			if got.StoppedBy != "" || got.Tree != writeChild || got.Generation <= before.Generation || got.ReadmittedGeneration != got.Generation ||
+				got.ReadmittedSeq != 5 {
+				t.Fatalf("%s after the person's todo at 5 = tree %s, generation %d, stopped by %q, re-admitted at generation %d, sequence %d; "+
+					"want the hold cleared and it re-admitted as an orphan at its todo at 5", writeChild, got.Tree, got.Generation, got.StoppedBy,
+					got.ReadmittedGeneration, got.ReadmittedSeq)
+			}
+		})
+	}
+}
+
+// TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook: writeChild and its sibling
+// CAPTURE-872 are held by the walk's mark of the stop of CAPTURE-860, and writeChild's notice at 3
+// is only in Dispatch's log. The first listing at 4 hands that notice to the issue worker, which
+// takes it and wakes the sibling. The second listing at 4 finds the notice taken: it offers the
+// issue worker no notice and wakes no other issue the stop holds.
+func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing.T) {
+	t.Parallel()
+	const sibling = "CAPTURE-872"
 	parent := writeRoot
-	child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
-		Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", TodoMoveSeq: 2, LastDispatchSeq: 2,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	held := func(key, rank string) record.Issue {
+		return record.Issue{Key: key, Tree: writeRoot, Project: "CAPTURE", Title: key, Parent: &parent, Phase: phase.Done,
+			Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: rank, LastDispatchSeq: 2,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	}
 	log := []json.RawMessage{
 		listedProofMove(2, listedProofPerson, "todo", false),
 		listedProofNotice(3, 9),
 		listedProofMove(4, listedProofPerson, "todo", true, "labels"),
-		listedProofMove(5, listedProofPerson, "todo", true),
 	}
-	r := newListedProofRig(t, log, child, lingeringProofRoot())
-	r.notice(3)
-	before := r.child()
-	if before.StoppedBy != listedProofSource {
-		t.Fatalf("%s after its notice at 3 = stopped by %q, want held by %s", writeChild, before.StoppedBy, listedProofSource)
+	r := newListedProofRig(t, log, held(writeChild, "B"), lingeringProofRoot(), held(sibling, "C"))
+	for _, key := range []string{writeChild, sibling} {
+		r.mark(key)
+	}
+	notice := writeChild + " " + intake.StopReachedEventType
+
+	r.listing(4, true)
+	wakes, offers := r.snaps.counts(sibling, notice)
+	if wakes == 0 || offers == 0 {
+		t.Fatalf("after the first listing at 4, the issue worker read %s %d times and ran %d notices of %s; want the notice at 3 run and the sibling woken",
+			sibling, wakes, offers, writeChild)
 	}
 
 	r.listing(4, true)
-	got := r.child()
-	if got.Tree != writeRoot || got.Generation != before.Generation || got.StoppedBy != listedProofSource ||
-		got.ReadmittedGeneration != before.ReadmittedGeneration || got.ReadmittedSeq != before.ReadmittedSeq ||
-		got.HandoutSeq != before.HandoutSeq || got.MembersOwed {
-		t.Fatalf("%s after a label-only listing at 4 = tree %s, generation %d, stopped by %q, re-admitted at generation %d, sequence %d, handout %d, members owed %t; "+
-			"want it in tree %s at generation %d, held by %s, with no re-admission and no start",
-			writeChild, got.Tree, got.Generation, got.StoppedBy, got.ReadmittedGeneration, got.ReadmittedSeq, got.HandoutSeq, got.MembersOwed,
-			writeRoot, before.Generation, listedProofSource)
+	if again, more := r.snaps.counts(sibling, notice); again != wakes || more != offers {
+		t.Fatalf("after the second listing at 4, the issue worker read %s %d times (%d before) and ran %d notices of %s (%d before); want no notice offered and no issue woken",
+			sibling, again, wakes, more, writeChild, offers)
 	}
-
-	r.listing(5, true)
-	got = r.child()
-	if got.StoppedBy != "" || got.Tree != writeChild || got.Generation <= before.Generation || got.ReadmittedGeneration != got.Generation ||
-		got.ReadmittedSeq != 5 {
-		t.Fatalf("%s after the person's todo at 5 = tree %s, generation %d, stopped by %q, re-admitted at generation %d, sequence %d; "+
-			"want the hold cleared and it re-admitted as an orphan at its todo at 5", writeChild, got.Tree, got.Generation, got.StoppedBy,
-			got.ReadmittedGeneration, got.ReadmittedSeq)
+	if got := r.child(); got.StoppedBy != listedProofSource || got.LastDispatchSeq != 2 || got.Generation != 2 {
+		t.Fatalf("%s after the second listing at 4 = stopped by %q, cursor %d, generation %d; want it held by %s at generation 2 with its cursor at 2",
+			writeChild, got.StoppedBy, got.LastDispatchSeq, got.Generation, listedProofSource)
 	}
 }
