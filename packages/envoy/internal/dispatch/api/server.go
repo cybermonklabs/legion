@@ -176,6 +176,9 @@ type Deps struct {
 	// row that shares a /api/v1 route's core takes that route's class through (declaredRead); nil
 	// reads the package's own registries.
 	Reads func(name string) Read
+	// JoinOpenAPI is the served /api/v2 document with the modules' operations in it, given the one
+	// of the server's own rows; nil serves the rows' alone.
+	JoinOpenAPI func(rendered []byte) ([]byte, error)
 	// BoundHandlers is the handler of each v1legacy declaration whose handler a module serves, by
 	// the key the declaration names it by (routeDecl.HandlerKey), which the composition binds.
 	BoundHandlers map[HandlerKey]http.HandlerFunc
@@ -1592,7 +1595,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	}
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
 	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, routes))
-	s.openAPI.routes = servedAt(apiV2, table)
+	s.openAPI.routes, s.openAPI.join = servedAt(apiV2, table), s.deps.JoinOpenAPI
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, table)

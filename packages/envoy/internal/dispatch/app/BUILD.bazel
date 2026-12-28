@@ -29,6 +29,7 @@ go_test(
         "absent_fields_test.go",
         "huma_test.go",
         "modules_test.go",
+        "openapi_served_test.go",
         "openapi_test.go",
         "refusal_headers_test.go",
     ],

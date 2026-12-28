@@ -66,6 +66,7 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 		reads[route.Key()] = route.Policy().Read
 	}
 	deps.Reads = func(name string) api.Read { return reads[name] }
+	deps.JoinOpenAPI = func(rendered []byte) ([]byte, error) { return joinOperations(2, rendered, deps.Routes) }
 	background := api.Register(mux, lifetime, deps)
 	if set := deps.ProcessRoles; set == 0 || set.Has(roles.API) {
 		var operations []routing.Binding

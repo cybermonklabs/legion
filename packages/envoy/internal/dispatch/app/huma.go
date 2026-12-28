@@ -18,7 +18,7 @@ import (
 func mountOperations(mux api.RouteMux, background api.Background, testHooks bool, operations []routing.Binding) error {
 	layer := routing.Layer{Chain: background.Chain, Request: background.Request, Needs: api.OperationNeeds, TestHooks: testHooks}
 	for _, version := range []int{1, 2} {
-		served := humago.New(humaMux{mux}, humaconfig.New(routing.NewRegistry(nil)))
+		served := humago.New(humaMux{mux}, humaconfig.New(routing.NewRegistry(api.SchemaNames())))
 		if _, err := routing.Compose(served, version, layer, operations); err != nil {
 			return err
 		}
