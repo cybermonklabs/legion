@@ -131,19 +131,20 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 			missing.Code, contracts.DispatchAsOfHeader, missing.Header().Get(contracts.DispatchAsOfHeader))
 	}
 
-	t.Run("a member AbsentFields does not hold", func(t *testing.T) {
+	t.Run("a member the route's list does not hold", func(t *testing.T) {
+		const route = "GET /api/v1/issues/{key}"
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue.Key, nil)
 		refusal := func() (refused any) {
 			defer func() { refused = recover() }()
-			serveAtCut(recorder, request, "GET /api/v1/issues/{key}", cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+			serveAtCut(recorder, request, route, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
 				WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})
 			return nil
 		}()
 		if refusal == nil || !strings.Contains(fmt.Sprint(refusal), "/title") {
-			t.Fatalf("the writer took an answer that leaves out /title, which AbsentFields does not hold for the route (refusal %v)", refusal)
+			t.Fatalf("the writer took an answer that leaves out /title, which the route's list does not hold (refusal %v)", refusal)
 		}
 		if named := recorder.Header().Get(contracts.DispatchAsOfAbsentHeader); named != "" {
 			t.Errorf("the refused answer names %q absent", named)
@@ -171,7 +172,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 				t.Fatalf("server mode panicked: %v", panicked)
 			}
 		}()
-		serveAtCut(response, request, route, cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+		serveAtCut(response, request, route, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 			leaveOut(r.Context(), "/route_status", "/title")
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("ETag", `"the present answer"`)
@@ -201,7 +202,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
-		answer := &pastAnswer{ResponseWriter: response, route: route, cut: cut, misnamed: func(_, problem string) {
+		answer := &pastAnswer{ResponseWriter: response, route: route, absent: declaredAbsent(route), cut: cut, misnamed: func(_, problem string) {
 			problems = append(problems, problem)
 		}}
 		defer func() { aborted = recover() }()
@@ -220,7 +221,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 		problem string
 	}{
 		{
-			name: "a member AbsentFields does not hold for the route",
+			name: "a member the route's list does not hold",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
 				writeHeaders(w)
@@ -318,4 +319,8 @@ func progressTasks(read map[string]any) string {
 		return "null"
 	}
 	return fmt.Sprintf("%v/%v", tasks["done"], tasks["total"])
+}
+
+func declaredAbsent(name string) []asof.AbsentField {
+	return declared(name).AbsentFields
 }

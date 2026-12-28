@@ -27,8 +27,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"effect and again before each of its transactions that wrote commits: 409 STALE_EPOCH below it, or with none once " +
 			"it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names " +
 			"another project.",
-		Handler:  s.putLegionFence,
-		Resource: "fence", Kind: kindSingleton,
+		Handler:     s.putLegionFence,
+		GoingExempt: "the project's Legion daemon raises its own fence, which no agent's command does",
+		Resource:    "fence", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: putLegionFenceInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
 		Scope: scopeProject, ProjectOf: projectPathProject,
