@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -217,6 +218,16 @@ func (p *keyedAnswerProjection) value(raw json.RawMessage, field string, root bo
 			}
 		}
 		changed := false
+		if field == "superseded_approval" {
+			hidden, err := p.hiddenApprover(text("approved_by"))
+			if err != nil {
+				return nil, false, false, err
+			}
+			if hidden {
+				object["approved_by"] = json.RawMessage(`"` + contracts.DispatchHiddenWorkflowActorID + `"`)
+				changed = true
+			}
+		}
 		if versions, found := object["versions"]; found && text("id") != "" && (object["slug"] != nil || object["kind"] != nil) {
 			fresh, edited, err := p.versions(text("id"), versions)
 			if err != nil {
@@ -263,6 +274,20 @@ func (p *keyedAnswerProjection) value(raw json.RawMessage, field string, root bo
 		return encoded, true, false, err
 	}
 	return raw, false, false, nil
+}
+
+// hiddenApprover judges the bare id of an approver: a person signs in with an email, so an id
+// without one is a session's.
+func (p *keyedAnswerProjection) hiddenApprover(id string) (bool, error) {
+	if id == "" || id == contracts.DispatchHiddenWorkflowActorID || strings.Contains(id, "@") {
+		return false, nil
+	}
+	approver := model.Actor{Kind: "session", ID: id}
+	hides, err := hiddenActorsOf(p.ctx, p.server.deps.Store.Pool, approver)
+	if err != nil {
+		return false, fmt.Errorf("project the approver in a kept answer: %w", err)
+	}
+	return hides(approver), nil
 }
 
 func (p *keyedAnswerProjection) versions(artifact string, raw json.RawMessage) (json.RawMessage, bool, error) {

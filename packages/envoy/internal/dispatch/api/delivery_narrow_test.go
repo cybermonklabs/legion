@@ -149,7 +149,7 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	_, database, deps := newTestServer(t, testServerOptions{})
 	settings := seedNarrowingFixture(t, database)
 	s := directServer(deps)
-	ctx := t.Context()
+	ctx := withHeldViewer(t.Context(), everyProjectViewer)
 	from, to := narrowFrom, narrowFrom.Add(narrowWindow)
 	oldestMerge := narrowFrom.Add(10 * time.Minute)
 	nextMidnight := time.Date(2024, 3, 2, 0, 0, 0, 0, time.UTC)

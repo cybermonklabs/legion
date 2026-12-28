@@ -1169,7 +1169,7 @@ func (s *server) background() Background {
 			s.runCheckStates(store.WithSystemWork(ctx), leases, wake)
 		},
 		PostSystemMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
-			return s.postSystemMessage(store.WithSystemWork(ctx), actor, message)
+			return s.postSystemMessage(withHeldViewer(store.WithSystemWork(ctx), *model.ServerViewer), actor, message)
 		},
 		RelayIntent: s.relayIntent,
 		TimeAuth:    s.timeAuth,
