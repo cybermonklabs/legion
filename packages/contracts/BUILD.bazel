@@ -889,3 +889,18 @@ exports_files(
     ["fixtures/command-reply-outcomes.json"],
     visibility = ["//packages/envoy/internal/dispatch/sessionanswers:__pkg__"],
 )
+
+_MEASURED_NAMES = {"own": ["@bun_checkout//:packages/contracts/names.txt"], "whole": []}
+
+[
+    bun_build(
+        name = "measured_dist_%s_%d" % (side, round),
+        env = {} | {"MEASURED_ROUND": str(round)},
+        install_names = names,
+        srcs = [":srcs"],
+        out_dir = "dist",
+        script = "build",
+    )
+    for side, names in _MEASURED_NAMES.items()
+    for round in range(1, 5)
+]

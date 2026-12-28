@@ -51,8 +51,12 @@ filegroup(
     for workspace, paths in stores.items():
         prefix = "" if workspace == "." else workspace + "/"
         rctx.file(prefix + "members.txt", "\n".join(paths["member"]) + "\n", executable = False)
+        rctx.file(prefix + "names.txt", "".join([name + "\n" for name in sorted({
+            ("/".join(path.split("/")[:3]) if path.startswith("node_modules/.bun/") else path): None
+            for path in paths["tree"] + paths["file"] + paths["link"]
+        })]), executable = False)
         build += """
-exports_files([%r])
+exports_files([%r, %r])
 
 bun_store(
     name = %r,
@@ -62,7 +66,7 @@ bun_store(
     trees = %r,
     remote_cache = %r,
 )
-""" % (prefix + "members.txt", prefix + "store", paths["file"], paths["link"], paths["tree"], rctx.attr.remote_cache_store)
+""" % (prefix + "members.txt", prefix + "names.txt", prefix + "store", paths["file"], paths["link"], paths["tree"], rctx.attr.remote_cache_store)
     rctx.file("BUILD.bazel", build)
 
 bun_checkout = repository_rule(

@@ -568,6 +568,7 @@ def _bun_build_impl(ctx):
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
     overlay = ctx.file.overlay
+    names = ctx.files.install_names
     ctx.actions.run(
         executable = ctx.executable._build,
         arguments = [
@@ -580,9 +581,10 @@ def _bun_build_impl(ctx):
             output.path,
             listing.path,
             overlay.path if overlay else "",
+            ":".join([file.path for file in names]),
         ] + ctx.attr.command,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ([overlay] if overlay else []),
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ([overlay] if overlay else []) + names,
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
@@ -609,6 +611,10 @@ bun_build = rule(
         "overlay": attr.label(
             allow_single_file = True,
             doc = "A directory whose files are copied onto the workspace at their paths from the root.",
+        ),
+        "install_names": attr.label_list(
+            allow_files = [".txt"],
+            doc = "The paths of the install that the build holds, the names.txt of each workspace whose packages it reads; the whole install when empty.",
         ),
         "memory": attr.int(
             default = 0,

@@ -1891,3 +1891,48 @@ exports_files(
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
+
+_MEASURED_NAMES = {"own": ["@bun_checkout//:packages/dispatch/names.txt"], "whole": []}
+
+[
+    bun_build(
+        name = "measured_web_dist_%s_%d" % (side, round),
+        env = {"DISPATCH_BUILD": "bazel", "DISPATCH_TEST_HOOKS": "1"} | {"MEASURED_ROUND": str(round)},
+        install_names = names,
+        srcs = _BUILD_DATA,
+        memory = 5600,
+        out_dir = "web/dist",
+        script = "build:web",
+    )
+    for side, names in _MEASURED_NAMES.items()
+    for round in range(1, 5)
+]
+
+[
+    bun_build(
+        name = "measured_route_budget_%s_%d" % (side, round),
+        env = {"DISPATCH_BUILD": "bazel"} | {"MEASURED_ROUND": str(round)},
+        install_names = names,
+        srcs = _PRODUCTION_BUILD_DATA,
+        memory = 5600,
+        out_dir = "web/dist",
+        command = ["bun", "--bun", "run", "build:web", "--", "--manifest"],
+    )
+    for side, names in _MEASURED_NAMES.items()
+    for round in range(1, 5)
+]
+
+[
+    bun_build(
+        name = "measured_declarations_%s_%d" % (side, round),
+        env = {} | {"MEASURED_ROUND": str(round)},
+        install_names = names,
+        srcs = _TYPECHECK_WEB_DATA,
+        memory = 2300,
+        out_dir = ".tsbuild",
+        overlay = API_GENERATED,
+        script = "typecheck:declarations:emit",
+    )
+    for side, names in _MEASURED_NAMES.items()
+    for round in range(1, 5)
+]

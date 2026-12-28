@@ -10,7 +10,8 @@ out_dir=$6
 output=$PWD/$7
 files=$8
 overlay=$9
-shift 9
+names=${10}
+shift 10
 
 work=$(mktemp -d "$PWD/bun-build.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
@@ -21,7 +22,12 @@ if [[ -n "$overlay" ]]; then
   cp -RLf --no-preserve=mode "$overlay/." "$ws/"
 fi
 
-bash "$publisher" publish "$install" "$ws"
+if [[ -n "$names" ]]; then
+  tr : '\n' <<< "$names" | xargs -d '\n' sort -u > "$work/names"
+  LC_ALL=C TAR_OPTIONS= tar -xpf "$install" -C "$ws" -T "$work/names"
+else
+  bash "$publisher" publish "$install" "$ws"
+fi
 
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 export PATH="$work/bin:$PATH"
