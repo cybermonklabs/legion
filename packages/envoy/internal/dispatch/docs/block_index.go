@@ -155,7 +155,15 @@ func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.L
 		})
 		return
 	}
-	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, pass)
+	first := true
+	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, func(ctx context.Context) time.Duration {
+		if !first {
+			return time.Hour
+		}
+		first = false
+		pass(ctx)
+		return time.Hour
+	})
 }
 
 func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
