@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -272,7 +273,7 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{
 	spec.key, _, _ = strings.Cut(spec.key, "\x00")
 	spec.reader, spec.readerEpoch = nil, nil
 	viewer := reader.Viewer
-	if viewer == nil || viewerSeesEveryRow(*viewer) {
+	if viewer == nil || access.SeesEveryRow(*viewer) {
 		return
 	}
 	key, _ := json.Marshal(viewer)

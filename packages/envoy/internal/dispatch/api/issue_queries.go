@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -95,7 +96,7 @@ var (
 )
 
 func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
-	if viewerSeesEveryRow(viewerFrom(ctx)) {
+	if access.SeesEveryRow(viewerFrom(ctx)) {
 		return everyRow
 	}
 	return limited
@@ -2040,7 +2041,7 @@ var (
 
 func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
 	viewer := viewerFrom(ctx)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return issueRowStatementAt(ctx, progress), []any{key}
 	}
 	_, atCut := asof.CutFrom(ctx)

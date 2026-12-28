@@ -2,11 +2,15 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,12 +52,67 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		return wantStatus(t, "read a completed card", dispatchRequest(t, f.handler, http.MethodGet,
 			"/api/v2/going-requests/"+id+"/stream", nil, "bob"), http.StatusOK).Body.String()
 	}
+	graph := func(id, login string) []model.GraphFrame {
+		t.Helper()
+		reader := recordedReader(t, f.database.Pool, model.Actor{Kind: "user", ID: login})
+		node, found, err := refs.Node(ctx, f.database.Pool, reader, "interaction", id, false)
+		if err != nil || !found {
+			t.Fatalf("interaction %s for %s: found %t, error %v", id, login, found, err)
+		}
+		for _, version := range []string{"v1", "v2"} {
+			for _, direction := range []string{"from", "to"} {
+				for _, trees := range []bool{false, true} {
+					target := "/api/" + version + "/references?" + url.Values{direction: {"dispatch://interaction/" + id}}.Encode()
+					request := httptest.NewRequest(http.MethodGet, target, nil)
+					request.Header.Set("X-Dispatch-User", login)
+					if trees {
+						request.Header.Set("Dispatch-Trees", "1")
+					}
+					response := httptest.NewRecorder()
+					f.handler.ServeHTTP(response, request)
+					if response.Code != http.StatusOK {
+						t.Fatalf("%s with trees=%t: %d %s", target, trees, response.Code, response.Body.String())
+					}
+					var answer struct {
+						Node model.GraphNode `json:"node"`
+					}
+					decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
+					decoder.UseNumber()
+					if err := decoder.Decode(&answer); err != nil {
+						t.Fatal(err)
+					}
+					if !reflect.DeepEqual(answer.Node.Frames, node.Frames) {
+						t.Errorf("%s with trees=%t frames %+v, want direct node frames %+v", target, trees, answer.Node.Frames, node.Frames)
+					}
+				}
+			}
+		}
+		return node.Frames
+	}
+	before := graph(private, "bob")
+	if len(before) != 3 {
+		t.Fatalf("readable interaction frames %+v, want text, item and end", before)
+	}
 	wantStatus(t, "source before revocation", dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/issues/"+key, nil, "bob"), http.StatusOK)
 	if body := read(private); !strings.Contains(body, key) || !strings.Contains(body, "vault answer marker") {
 		t.Fatalf("original public card did not contain its citation: %s", body)
 	}
 	setVaultVisibility(t, f, model.ProjectPrivate)
 	wantStatus(t, "source after revocation", dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/issues/"+key, nil, "bob"), http.StatusNotFound)
+	want := streamedFrames(t, withdrawnGoingStream(3))
+	if got := graph(private, "bob"); !reflect.DeepEqual(got, want) {
+		t.Errorf("before stream replay, the revoked interaction answers %+v, want only %+v", got, want)
+	}
+	if got := graph(public, "bob"); len(got) != 3 || got[0].Data["text"] != "public answer marker" {
+		t.Errorf("readable interaction answers %+v, want its stored public answer", got)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		response := dispatchRequest(t, f.handler, http.MethodGet,
+			"/api/"+version+"/references?from="+url.QueryEscape("dispatch://interaction/"+private), nil, "alice")
+		if response.Code != http.StatusNotFound {
+			t.Errorf("another credential reads the interaction through %s: %d %s", version, response.Code, response.Body.String())
+		}
+	}
 	if body := read(private); strings.Contains(body, key) || strings.Contains(body, "vault answer marker") || !strings.Contains(body, "ANSWER_WITHDRAWN") {
 		t.Fatalf("card replay did not withdraw its newly private citation and answer: %s", body)
 	}
@@ -101,7 +161,7 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 			t.Fatal(err)
 		}
 		c := card{item: item, title: "title-of-" + kind + "-" + id, run: asked.ID}
-		if _, err := f.served.goingBodies(c.run)(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+		if _, err := f.served.goingBodies(c.run, model.BrowserActor("bob"))(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
 		if _, err := appendGoingEvent(ctx, f.database.Pool, c.run, going.Text(opening)); err != nil {

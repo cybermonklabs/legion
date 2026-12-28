@@ -279,7 +279,7 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
 	viewer := viewerFrom(ctx)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return "", arguments
 	}
 	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
@@ -477,7 +477,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer := viewerFrom(ctx); !viewerSeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !access.SeesEveryRow(viewer) {
 		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
 		for i := range events {
 			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {

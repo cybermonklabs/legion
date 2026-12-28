@@ -448,13 +448,6 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			if !ok || kind != refs.BlockNodeKind {
 				continue
 			}
-			unseen, err := farEndUnseen(ctx, q, kind, id)
-			if err != nil {
-				return nil, nil, err
-			}
-			if unseen {
-				continue
-			}
 			target := refs.Target{Kind: kind, ID: id}
 			named[address] = target
 			if !slices.Contains(targets, target) {
@@ -520,12 +513,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-// ConvertPremortem converts for the operator, from whom no project is hidden. The route converts for its caller.
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
-	return convertPremortem(asServer(ctx), tx, proving, recorded, key, slug, entries, dryRun)
-}
-
-func convertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
@@ -570,7 +558,6 @@ func convertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
 	}
-	reader := proving.Recorded()
 	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
 	if err != nil {
 		return PremortemReport{}, nil, err
@@ -756,7 +743,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := convertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, caller.reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *artifactDeletedRefusal

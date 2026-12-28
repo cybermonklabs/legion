@@ -180,7 +180,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
+		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}

@@ -217,7 +217,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		Words:  request.Words,
 		Page:   page,
 		Search: search,
-		Bodies: s.goingBodies(request.ID),
+		Bodies: s.goingBodies(request.ID, caller),
 		Named:  s.goingNamed(request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
 			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
@@ -283,13 +283,17 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 	return result.Owner.Name
 }
 
-func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]going.Body, error) {
+func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
+		viewer, err := s.viewerOf(ctx, caller)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {
+		texts, counted, err := goingItemText(ctx, s.deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.recordGoingSources(ctx, requestID, hits, texts, counted); err != nil {
 			return nil, err
 		}
 		return texts, nil

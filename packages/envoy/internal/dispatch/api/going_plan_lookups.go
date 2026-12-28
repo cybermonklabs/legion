@@ -41,7 +41,7 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 	if err != nil {
 		return nil, err
 	}
-	b.inherits = !viewerSeesEveryRow(b.viewer)
+	b.inherits = !access.SeesEveryRow(b.viewer)
 	return b, nil
 }
 

@@ -487,6 +487,9 @@ every query. A deployment that left `databaseTier` unset moves to the new defaul
 update; one whose instance runs another tier, set by hand, sets `databaseTier` to that tier so the
 update does not resize it.
 
+The component creates the instance in the `ENTERPRISE` edition. The provider's default for PostgreSQL 16
+and later is `ENTERPRISE_PLUS`, which refuses a custom machine type such as `db-custom-4-15360`.
+
 `databaseAvailabilityType` is the Cloud SQL instance's availability type: `ZONAL`, the default and
 the instance's value before the input existed, keeps it in one zone, and `REGIONAL` keeps a
 standby in a second zone that Cloud SQL fails over to. Any other value is refused by name before
@@ -845,9 +848,8 @@ Pulumi input, which a deployment takes from the outputs of the program that runs
 name it adds to the Secret `<hostname>-dispatch`; with the read login, it also sets
 `DISPATCH_CLICKHOUSE_READ_USER` to `readUser`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` from a key
 of that name in the same Secret.
-With `roles`, entries that run `api` or `worker` get the URL and the read login, when configured.
-Only entries that run `worker` get the schema login, since only the `worker` role applies the schema.
-An entry that runs only `rooms` gets none of the event store's settings.
+With `roles`, an entry that runs `worker` gets the URL and the schema login, and the read login when configured, since only the `worker` role applies the schema.
+An entry that runs `api` without `worker` gets the URL and the read login when that login is configured, and nothing otherwise.
 Dispatch applies the schema in the background once its Postgres
 migrations have run, and runs it again every 5 minutes until every migration has applied, so the
 app starts and serves while the store is down or not yet made. With the read login, the Legion
@@ -886,7 +888,8 @@ Before a release serves, Dispatch [repairs existing trees](../../../../docs/site
 List a project only after it requires proven sessions and each Legion daemon that writes to it can read the rule's refusals and accepts an architect's `todo` for an unstarted child.
 Use a Dispatch image that reads the setting.
 During an update that adds a project, a pod of the earlier list can close a newly listed issue over an open one until it stops; the next pod's start repairs it, and with `migrateStep` the next migrate Job or the next start of a pod that runs `worker`.
-With `roles` and `migrateStep`, the `api` pods roll after the `worker` pods, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
+With `roles` and `migrateStep`, where the entry that runs `api` does not run `worker` too, its Deployment is updated after the `worker` one, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
+Under a writer hold Pulumi does not wait until the `worker` pods are ready before it updates the `api` Deployment.
 Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
 Dispatch checks at startup, and the migrate Job before its passes, that each listed project exists.
 An empty list renders no variable, and changing the list replaces the app's pods.
@@ -1286,6 +1289,9 @@ and with `clusterOnly` a `gcp` provider alone. It creates its Kubernetes provide
 cluster's stable exec-plugin kubeconfig, so the machine running Pulumi needs
 `gke-gcloud-auth-plugin`; with `clusterOnly` it creates no Kubernetes provider and needs no
 plugin for one.
+The kubeconfig carries no access token, because one from the `gcp` provider expires in about an
+hour: each preview would then show the Kubernetes provider changing, and the token would be stored
+in the stack's state.
 The kubeconfig is the component's own cluster's, or the one it renders from the lookup of the
 cluster `existingCluster` names. With `existingCluster` the provider also carries
 `clusterIdentifier`, the cluster's issuer. The refusals of `existingCluster`,
@@ -1307,7 +1313,7 @@ identity holds that permission, building the member from the principal's known f
 from the `principal` output, which resolves only once every child has registered, the app
 Deployment's readiness wait included, and that wait needs the grant already in place. Whether IAM
 accepts that member before the project's first Workload Identity cluster creates its pool is
-unproven (`docs/plans/2026-10-14-dispatch-gcp-plan.md`, the hardening ledger); if it refuses it,
+unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
 principal `roles/secretmanager.secretAccessor` only on the NATS seed secret (and on the Azure key

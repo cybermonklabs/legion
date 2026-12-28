@@ -268,7 +268,7 @@ func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, erro
 	default:
 		viewer = viewerFrom(d.ctx)
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return viewer, nil, nil
 	}
 	return viewer, d.server.eventSeesUnknownReplySource(d.ctx, viewer), nil

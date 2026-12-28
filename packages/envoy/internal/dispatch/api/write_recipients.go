@@ -217,7 +217,7 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 
 func (s *server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
 	viewer := viewerFrom(ctx)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return ids, nil
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id
