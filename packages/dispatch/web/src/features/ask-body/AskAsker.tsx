@@ -26,14 +26,12 @@ const ON_PAGE = {
 
 export function AskAsker({
   ask,
-  framed = false,
   label,
   onOpenChange,
   open,
   thread,
 }: {
   ask: Ask;
-  framed?: boolean;
   label: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -88,7 +86,7 @@ export function AskAsker({
   return (
     <PanelTrigger
       appearance={{
-        className: `flex min-w-0 items-center gap-1 ${framed ? "text-start [overflow-wrap:normal]" : ""} ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`,
+        className: `flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`,
         kind: "class",
       }}
       label={

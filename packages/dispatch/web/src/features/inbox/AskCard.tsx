@@ -261,7 +261,7 @@ export const AskCard = memo(function AskCard({
         owner={askOwner}
         quote={threadQuote}
         replyBody={replyBody}
-        replyCount={head !== undefined}
+        framed={head !== undefined}
         replyIds={replyIds}
         thread={threadQuery}
         threadOn={threadOn}

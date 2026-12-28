@@ -1,9 +1,28 @@
 import type { ReactNode } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
+import { useTooltips } from "../../components/tooltips";
+import { pageAvatar, surfaceMutedStrongBg } from "../../theme/classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "../refs/AgentName";
 import { authored, type TextMarks } from "./ask-text";
+
+export function AskAvatar({ actor }: { actor: Actor }): ReactNode {
+  const tooltips = useTooltips();
+  const text = useAgentText(actor);
+  return (
+    <span
+      aria-hidden="true"
+      className={`grid size-[20px] shrink-0 place-items-center text-xs font-semibold ${actor.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`}
+      data-ask-avatar=""
+    >
+      {actor.kind === "session" && text.label(actor).startsWith("session:")
+        ? "✦"
+        : text.initials(actor)}
+    </span>
+  );
+}
 
 export function AskAgent({
   actor,

@@ -10,15 +10,17 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
+import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
-import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
+import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
   pageInkText,
   pageLineBorder,
   pageQuietText,
   surfaceMutedBg,
+  textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -30,6 +32,7 @@ import {
 } from "../conversation/MentionField";
 import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
 import { resetTextareaHistory } from "../conversation/textarea-history";
+import { AskAvatar } from "../ask-body/ask-agent";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -47,7 +50,7 @@ import {
   useQuotePlacement,
 } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
-import type { ThreadOrder } from "../threads/thread-order";
+import { THREAD_ORDER_LABELS, type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
@@ -82,6 +85,7 @@ export type AskReplyBody = (comment: CommentWithTrees, words: ReactNode) => Reac
 const AskReply = memo(function AskReply({
   comment,
   current = false,
+  framed = false,
   markRef,
   owner,
   replyBody,
@@ -89,12 +93,14 @@ const AskReply = memo(function AskReply({
 }: {
   comment: CommentWithTrees;
   current?: boolean;
+  framed?: boolean;
   markRef?: DwellRef;
   owner?: DocumentOwner;
   replyBody?: AskReplyBody;
   threadOn?: OpenAskOwner | null;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
+  const tooltips = useTooltips();
   const words = (
     <PostBody
       taskComments={WHOLE_TEXT}
@@ -106,6 +112,34 @@ const AskReply = memo(function AskReply({
       wholeText
     />
   );
+  if (framed) {
+    return (
+      <li
+        aria-current={current ? "true" : undefined}
+        className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
+        data-reply=""
+        ref={markRef}
+      >
+        <p
+          className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : pageQuietText}`}
+          data-quote-skip=""
+        >
+          <AskAvatar actor={comment.author} />
+          <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
+            <AgentName actor={comment.author} inline />
+            <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
+            <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
+          </span>
+          {reference === undefined ? null : (
+            <CopyRefButton className="ml-auto" route={reference} />
+          )}
+        </p>
+        <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
+          {replyBody === undefined ? words : replyBody(comment, words)}
+        </div>
+      </li>
+    );
+  }
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -445,7 +479,7 @@ export interface AskThreadProps {
   unread?: ReadonlySet<string>;
   repliesWhileOpen?: boolean;
   replyBody?: AskReplyBody;
-  replyCount?: boolean;
+  framed?: boolean;
   replyIds?: ReadonlySet<string>;
   threadOn?: OpenAskOwner | null;
 }
@@ -465,10 +499,10 @@ export function AskThread({
   repliesWhileOpen = false,
   threadOn,
   replyBody,
-  replyCount = false,
+  framed = false,
   replyIds,
 }: AskThreadProps): ReactNode {
-  const tooltips = useTooltips();
+  const [, setOrder] = useThreadOrder();
   const replies = (thread.data?.replies ?? []).filter(
     (reply) => replyIds === undefined || replyIds.has(reply.id)
   );
@@ -484,11 +518,12 @@ export function AskThread({
 
   const replyList =
     shown.length === 0 ? null : (
-      <ul className="space-y-2">
+      <ul className={framed ? "space-y-4" : "space-y-2"}>
         {shown.map((comment) => (
           <AskReply
             comment={comment}
             current={comment.id === currentReplyId}
+            framed={framed}
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
@@ -504,11 +539,12 @@ export function AskThread({
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
       replies={(id) => (
-        <ul className="space-y-2" id={id}>
+        <ul className={framed ? "space-y-4" : "space-y-2"} id={id}>
           {folded.map((comment) => (
             <AskReply
               comment={comment}
               current={comment.id === currentReplyId}
+              framed={framed}
               key={comment.id}
               owner={owner}
               replyBody={replyBody}
@@ -534,13 +570,24 @@ export function AskThread({
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
-      {!replyCount || replies.length === 0 ? null : (
-        <p
-          className={`text-xs ${tooltips ? textSecondaryOnCanvas : pageQuietText}`}
-          data-quote-skip=""
-        >
-          {replies.length} {replies.length === 1 ? "reply" : "replies"}
-        </p>
+      {!framed || replies.length === 0 ? null : (
+        <div className="flex flex-wrap items-center gap-2" data-quote-skip="" data-thread-head="">
+          <span className={`text-xs font-semibold ${pageQuietText}`}>
+            {replies.length} {replies.length === 1 ? "reply" : "replies"}
+          </span>
+          {replies.length < 2 ? null : (
+            <button
+              aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
+              className={`${dsGhostControl} ${pageQuietText}`}
+              data-thread-order={order}
+              onClick={() => setOrder(order === "oldest" ? "newest" : "oldest")}
+              type="button"
+            >
+              <OrderIcon />
+              {THREAD_ORDER_LABELS[order]}
+            </button>
+          )}
+        </div>
       )}
       {composerFirst ? composer : fold}
       {replyList}

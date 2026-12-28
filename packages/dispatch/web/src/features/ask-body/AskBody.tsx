@@ -15,13 +15,14 @@ import { createPortal } from "react-dom";
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskRead, AskRewriteAnswer } from "../../api/types";
+import type { Ask, AskRewriteAnswer } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { UrgencyWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
+import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
@@ -31,12 +32,10 @@ import {
   askQuestionProse,
   growingField,
   inlineWarningText,
-  pageAvatar,
   pageKindBullet,
   pageKindTag,
   pageStateText,
   primaryButtonDisabled,
-  surfaceMutedStrongBg,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
@@ -57,6 +56,7 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
+import { AskRecipients } from "../inbox/AskRecipients";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { focusAnswerField } from "../inbox/answer-place";
 import { clarificationFailure } from "../inbox/answer-failure";
@@ -69,8 +69,7 @@ import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { isIndefinite } from "../inbox/snooze";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
-import { AgentName, useAgentText } from "../refs/AgentName";
-import { issueKeyPattern } from "../refs/page-routes";
+import { AgentName, } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -88,7 +87,7 @@ import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCom
 import { AskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
-import { AskAgent } from "./ask-agent";
+import { AskAgent, AskAvatar } from "./ask-agent";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -201,77 +200,32 @@ function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode
   );
 }
 
-const BYLINE_ISSUE_KEY = new RegExp(`^${issueKeyPattern}(?:[.,:;!?)]|$)`, "u");
-
 /** The framed card's byline keeps its status cell the same size in every state. */
 function AskByline({
   agentNames,
-  ask,
   author,
   at,
   marks,
-  onOpenChange,
-  open,
   rewrite,
   status,
-  thread,
 }: {
   agentNames: AgentNames;
-  ask: Ask;
   author: Ask["author"];
   at: string;
   marks?: TextMarks;
-  onOpenChange: (open: boolean) => void;
-  open: boolean;
   rewrite?: ComponentProps<typeof RewriteBadge>;
   status?: AskBodyStatusLine;
-  thread: AskRead | undefined;
 }): ReactNode {
   const tooltips = useTooltips();
-  const text = useAgentText(author);
-  const asker = author === ask.author ? ask : { ...ask, author };
-  const title =
-    author.kind === "session" ? `${text.author(author)} · ${author.id}` : text.author(author);
-  const labelled = (name: ReactNode) => (
-    <AskAsker
-      ask={asker}
-      framed
-      label={
-        <span
-          className="min-w-0 [overflow-wrap:break-word]"
-          data-ask-asker-name=""
-          title={tooltips ? title : undefined}
-        >
-          {typeof name === "string" && name.includes("-")
-            ? Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
-                BYLINE_ISSUE_KEY.test(word) ? (
-                  <span className="inline-block whitespace-pre" key={index}>
-                    {word}
-                  </span>
-                ) : (
-                  word
-                )
-              )
-            : name}
-        </span>
-      }
-      onOpenChange={onOpenChange}
-      open={open}
-      thread={thread}
-    />
-  );
   const named =
     agentNames === "live" ? (
-      // The name starts at the avatar's text inset; the state mark takes room after its text.
       <AgentName
         actor={author}
-        className="flex min-w-0 max-w-full items-baseline [overflow-wrap:normal] [&>[role=img]]:order-1 [&>[role=img]]:self-center [&>a]:order-2 [&>a]:shrink-0 [&>a]:justify-center"
-        control={labelled}
+        className={`flex min-w-0 max-w-full items-baseline [overflow-wrap:normal] [&_a]:py-0! ${tooltips ? "[&_a]:no-underline" : ""}`}
         inline
-        kind="control"
       />
     ) : (
-      labelled(<AskAgent actor={author} agentNames={agentNames} inline marks={marks} />)
+      <AskAgent actor={author} agentNames={agentNames} inline marks={marks} />
     );
   return (
     <div
@@ -281,15 +235,7 @@ function AskByline({
     >
       {author.id === "" ? null : (
         <span className="flex h-(--byline-box) items-center">
-          <span
-            aria-hidden="true"
-            className={`grid size-[20px] shrink-0 place-items-center text-xs font-semibold ${author.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`}
-            data-ask-avatar=""
-          >
-            {author.kind === "session" && text.label(author).startsWith("session:")
-              ? "✦"
-              : text.initials(author)}
-          </span>
+          <AskAvatar actor={author} />
         </span>
       )}
       <span className="flex min-w-0 flex-wrap items-start gap-x-2" data-byline-line="">
@@ -682,15 +628,28 @@ export function AskBody({
       </div>
     ) : framed ? (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
+        <AskRecipients
+          askId={displayedAsk.id}
+          claimant={threadQuery.data?.claimant ?? null}
+          disclosure
+          followers={threadQuery.data?.followers ?? []}
+          owner={displayedAsk}
+          route={threadQuery.data?.route ?? null}
+          routeHolder={threadQuery.data?.route_holder ?? null}
+          routeStatus={threadQuery.data?.route_status ?? null}
+        />
         {menu.openDecline === undefined ? null : (
           <button
-            className={`ds-control inline-flex h-7 shrink-0 items-center rounded-md px-2 text-sm font-medium pointer-coarse:h-9 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            aria-label={ASK_MENU_WORDS.decline}
+            className={`${dsGhostControl} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
             data-ask-decline=""
             onClick={menu.openDecline}
+            title={tooltips ? ASK_MENU_WORDS.decline : undefined}
             type="button"
             {...marks?.pageChrome}
           >
-            {ASK_MENU_WORDS.decline}
+            <DeclineIcon className="hidden max-md:block" />
+            <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
           </button>
         )}
         <div className="ml-auto flex items-center gap-2">
@@ -803,15 +762,11 @@ export function AskBody({
   const sourceLine = framed ? (
     <AskByline
       agentNames={agentNames}
-      ask={displayedAsk}
       at={time?.createdAt ?? displayedAsk.created_at}
       author={who?.author ?? displayedAsk.author}
       marks={marks}
-      onOpenChange={setAskerOpen}
-      open={askerOpen}
       rewrite={isApproval ? undefined : rewriting.badge}
       status={statusLine}
-      thread={threadQuery.data}
     />
   ) : null;
   const byline =

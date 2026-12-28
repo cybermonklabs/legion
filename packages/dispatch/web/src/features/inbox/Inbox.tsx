@@ -48,10 +48,7 @@ import {
   type ShortRowPart,
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
-import { PriorityControl } from "../../components/list/priority";
-import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
-import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
@@ -62,7 +59,6 @@ import {
   type SelectionOverflow,
   useLastMarkedPlace,
 } from "../../components/SelectionBar";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
@@ -91,7 +87,6 @@ import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
-import { issuePriority } from "../issue/issue-priority";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
@@ -109,7 +104,6 @@ import {
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
-  itemRoute,
   NO_FILTER_VALUE,
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -131,7 +125,7 @@ import {
   roveFocus,
   roveIndex,
 } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import {
   defineSelectionKey,
@@ -159,7 +153,6 @@ import {
   AssignToMe,
   useAskAssign,
 } from "./AssignToMe";
-import { CardReferenceMenu } from "./CardReferenceMenu";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { focusAnswerField } from "./answer-place";
@@ -393,26 +386,6 @@ function menuOptions<T extends string>(
  *  value type is a plain `string`; this is where the page reads its own word back out of one. */
 function pick<T extends string>(values: readonly T[], next: string): T | undefined {
   return values.find((value) => value === next);
-}
-
-/** When an agent replied last on a row that still needs the viewer, that reply is surfaced so
- *  the viewer knows to look before answering. Whose turn it is ("Waiting on you" / "Waiting on
- *  <agent>") is the card's own status line. The chip is a label pill's colours in a shape that
- *  may be narrower than its words: it takes at most two fifths of the card head's first line,
- *  so the issue's key and title keep the rest, and a long agent name ends in an ellipsis
- *  inside it, the whole of it in the title. */
-function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
-  const agentText = useAgentText(ask.last_reply?.author, ask.waiting_on);
-  if (ask.waiting_on === "human" && ask.last_reply?.author.kind === "session") {
-    return (
-      <span className={`${pillClassName("label")} min-w-0 max-w-[40%]`} data-inbox-reply-chip="">
-        <TruncatedText title={`${agentText.label(ask.last_reply.author)} replied`}>
-          <AgentName actor={ask.last_reply.author} inline /> replied
-        </TruncatedText>
-      </span>
-    );
-  }
-  return null;
 }
 
 const BULK_PICKER_ATTRIBUTE = "data-inbox-bulk-snooze";
