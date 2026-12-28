@@ -415,7 +415,7 @@ func lookStartsAfterTheEnd(t *testing.T, rig *waitRig, check record.ProductionCh
 func takeMergeAndOpenCheck(t *testing.T, rig *waitRig, key string, number int, merge, head string) {
 	t.Helper()
 	takeMergeIssue(t, rig.pool, rig.engine, key, waitRepo, number, merge, head)
-	rig.stands(key, phase.Verifying, "testing")
+	rig.stands(key, phase.Verifying, "in_progress") // R47: only the architect uses testing/needs_review
 	issue := rig.issue(key)
 	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return rig.engine.openCheck(ctx, tx, issue, record.Merge{Repo: waitRepo, Number: number, SHA: merge}, false)
@@ -578,7 +578,7 @@ func TestAControllersOwnDispatchParkOfAVerifyingIssueHoldsItsStop(t *testing.T) 
 		rig := newHeldParkRig(t)
 		rig.fact(controllersOwnMove(t, 2, waitChild, "backlog", "controller", true, waitRoot))
 		rig.fact(controllersOwnMove(t, 3, waitChild, "todo", "controller", true, waitRoot))
-		if got := rig.issue(waitChild); got.StoppedBy != "" || got.Phase != phase.Verifying || got.Status != "testing" {
+		if got := rig.issue(waitChild); got.StoppedBy != "" || got.Phase != phase.Verifying || got.Status != "in_progress" { // R47: only the architect uses testing/needs_review
 			t.Fatalf("the controller's own todo of %s left it at %s/%s, stopped by %q; want it verifying again, its stop cleared", waitChild, got.Phase, got.Status, got.StoppedBy)
 		}
 		if got := rig.issue(parkGrandchild); got.StoppedBy != waitChild {

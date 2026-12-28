@@ -93,7 +93,7 @@ func TestAVerifyingRootResumesOnlyOnItsOwnPersonTodo(t *testing.T) {
 		}
 	}
 	move("todo", rig.issue(waitRoot).LastDispatchSeq+1, "smoke", true)
-	if got := rig.issue(waitRoot); got.StoppedBy != "" || got.Phase != phase.Verifying || got.Status != "testing" {
+	if got := rig.issue(waitRoot); got.StoppedBy != "" || got.Phase != phase.Verifying || got.Status != "in_progress" { // R47: only the architect uses testing/needs_review
 		t.Fatalf("person todo left %s at %s/%s, stopped by %q; want verifying/testing with no stop", got.Key, got.Phase, got.Status, got.StoppedBy)
 	}
 }

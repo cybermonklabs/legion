@@ -151,7 +151,7 @@ func TestDispatchChildCloseReplacesSuspensionOnlyWhenVerified(t *testing.T) {
 					after, tc.wantSuspensions, before[0].id, !tc.wantVerifiedAt)
 			}
 			if tc.stale {
-				rig.stands(waitChild, phase.Verifying, "testing")
+				rig.stands(waitChild, phase.Verifying, "in_progress") // R47: only the architect uses testing/needs_review
 				if got := supervisesSince(t, rig.pool, waitChild, mark); len(got) != 0 {
 					t.Fatalf("the stale close queued supervision requests %+v, want none", got)
 				}
@@ -377,7 +377,7 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 			if check := rig.check(waitChild); check.Open() || check.Outcome != record.CheckRecorded {
 				t.Fatalf("the member's production check after its pass = %+v, want it closed as recorded", check)
 			}
-			rig.stands(waitChild, phase.Verifying, "testing")
+			rig.stands(waitChild, phase.Verifying, "in_progress") // R47: only the architect uses testing/needs_review
 			if got := rowsSince(t, rig.pool, waitChild, string(record.OutboxKindIssueSuspend), checked); len(got) != 0 {
 				t.Fatalf("the check closed with a retro open and queued suspensions %+v, want none", got)
 			}
@@ -388,7 +388,7 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 				Claim:      claim.Token(treeRoleToken(t, waitChild, claim.RoleImplementer)),
 				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."},
 			}))
-			rig.stands(waitChild, phase.Verifying, "testing")
+			rig.stands(waitChild, phase.Verifying, "in_progress") // R47: only the architect uses testing/needs_review
 			stops := stopsOf(supervisesSince(t, rig.pool, waitChild, reported), claim.RoleImplementer)
 			suspensions := rowsSince(t, rig.pool, waitChild, string(record.OutboxKindIssueSuspend), reported)
 			if tc.lingers && (len(stops) != 1 || stops[0].Op != "issue_close" || len(suspensions) != 1) {

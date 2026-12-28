@@ -419,7 +419,7 @@ func TestARecordedParkedRootRestartsItsCheckOnlyOnItsOwnPersonTodo(t *testing.T)
 			}
 			apply(3, tc.status, tc.session, tc.person, tc.requester, tc.changed)
 			if tc.resumes {
-				assertObserved(3, "testing", "todo", 1)
+				assertObserved(3, "in_progress", "todo", 1) // R47: only the architect uses testing/needs_review
 			} else {
 				assertObserved(3, "backlog", tc.status, 0)
 				restarted := newWaitRigOn(t, rig.pool, claim.RoleTester)
@@ -432,7 +432,7 @@ func TestARecordedParkedRootRestartsItsCheckOnlyOnItsOwnPersonTodo(t *testing.T)
 					assertObserved(4, "backlog", "backlog", 0)
 				}
 				apply(5, "todo", "", "a-person", "", true)
-				assertObserved(5, "testing", "todo", 1)
+				assertObserved(5, "in_progress", "todo", 1) // R47: only the architect uses testing/needs_review
 			}
 		})
 	}

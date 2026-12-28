@@ -23,7 +23,7 @@ func TestDispatchsCloseOfTheDaemonsOwnRequestIsNoPersonsClose(t *testing.T) {
 			// The merge read the daemon took from GitHub is gone, so the merge reaches the record
 			// through Engine.TakeMerge, the path takeMergeAndOpenCheck uses.
 			takeMergeIssue(t, rig.pool, rig.engine, waitRoot, waitRepo, waitRootNumber, waitRootMerge, headOne)
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress") // R47: only the architect uses testing/needs_review
 		}},
 		{name: "an issue on its next change", seed: func(rig *waitRig) {
 			seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",

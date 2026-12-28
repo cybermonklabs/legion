@@ -108,7 +108,7 @@ func TestTheCloseSurvivesAnOutstandingTestingEchoFromThePredecessor(t *testing.T
 		t.Fatalf("Dispatch's last event after the merge is %+v with the record at sequence %d, want the daemon's testing, not yet applied", echo, r.applied)
 	}
 	r.catchUpThrough(echo.seq)
-	if child := storedIssueOf(t, t.Context(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Verifying || child.Status != "testing" || child.LastDispatchSeq != echo.seq {
+	if child := storedIssueOf(t, t.Context(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Verifying || child.Status != "in_progress" || child.LastDispatchSeq != echo.seq { // R47: only the architect uses testing/needs_review
 		t.Fatalf("after the late testing echo the child stands in %s at %s and sequence %d, want verifying at testing and sequence %d",
 			child.Phase, child.Status, child.LastDispatchSeq, echo.seq)
 	}
