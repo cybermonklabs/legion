@@ -10,53 +10,73 @@ import (
 )
 
 type natsHub struct {
-	dialled  chan struct{}
-	conn     *nats.Conn
-	failed   error
-	statuses chan nats.Status
-	changed  chan struct{}
-	deliver  func(*nats.Msg)
-	pending  int
+	dialled chan struct{}
+	conn    *nats.Conn
+	failed  error
+	changed chan struct{}
+	deliver func(*nats.Msg)
+	pending int
 
-	mu      sync.Mutex
-	stopped bool
-	subs    map[*natsSub]struct{}
-	dropped int
+	mu             sync.Mutex
+	stopped        bool
+	up, keyRefused bool
+	subs           map[*natsSub]struct{}
+	dropped        int
 }
 
-func newNATSHub(dial func() (*nats.Conn, error), pending int, deliver func(*nats.Msg)) *natsHub {
-	h := &natsHub{dialled: make(chan struct{}), changed: make(chan struct{}, 1), deliver: deliver, pending: pending, subs: make(map[*natsSub]struct{})}
-	go func() {
-		if !h.take(dial()) {
-			return
-		}
-		for range h.statuses {
-			h.wake()
-		}
-	}()
-	return h
+func newNATSHub(pending int) *natsHub {
+	return &natsHub{dialled: make(chan struct{}), changed: make(chan struct{}, 1), pending: pending, subs: make(map[*natsSub]struct{})}
 }
 
-func (h *natsHub) take(conn *nats.Conn, err error) (follow bool) {
-	var statuses chan nats.Status
-	if err == nil {
-		statuses = conn.StatusChanged()
+func (h *natsHub) start(dial func() (*nats.Conn, error), deliver func(*nats.Msg)) {
+	h.deliver = deliver
+	go func() { h.take(dial()) }()
+}
+
+func (h *natsHub) follow(o *nats.Options) error {
+	down := func(then nats.ConnErrHandler) nats.ConnErrHandler {
+		return func(conn *nats.Conn, err error) {
+			h.hear(false, errors.Is(err, nats.ErrAuthorization))
+			if then != nil {
+				then(conn, err)
+			}
+		}
 	}
+	up := func(then nats.ConnHandler) nats.ConnHandler {
+		return func(conn *nats.Conn) {
+			h.hear(true, false)
+			if then != nil {
+				then(conn)
+			}
+		}
+	}
+	o.DisconnectedErrCB, o.ReconnectErrCB = down(o.DisconnectedErrCB), down(o.ReconnectErrCB)
+	o.ConnectedCB, o.ReconnectedCB = up(o.ConnectedCB), up(o.ReconnectedCB)
+	return nil
+}
+
+func (h *natsHub) hear(up, keyRefused bool) {
+	h.mu.Lock()
+	h.up, h.keyRefused = up, keyRefused
+	h.mu.Unlock()
+	h.wake()
+}
+
+func (h *natsHub) take(conn *nats.Conn, err error) {
 	h.mu.Lock()
 	stopped := h.stopped
 	if !stopped {
-		h.conn, h.failed, h.statuses = conn, err, statuses
+		h.conn, h.failed = conn, err
 	}
 	h.mu.Unlock()
 	if stopped {
 		if err == nil {
 			conn.Close()
 		}
-		return false
+		return
 	}
 	close(h.dialled)
 	h.wake()
-	return err == nil
 }
 
 func (h *natsHub) wake() {
@@ -77,28 +97,32 @@ func (h *natsHub) firstTry() (ended bool, failed error) {
 
 func (h *natsHub) stop() {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.stopped = true
-	h.mu.Unlock()
-	if h.conn != nil {
-		h.conn.RemoveStatusListener(h.statuses)
-	}
 }
 
 func (h *natsHub) Changed() <-chan struct{} { return h.changed }
 
-// Connection reads the count of reconnects as the epoch. nats.go raises it before it sends the
-// subscriptions again, and both before the connection reads as connected. nats-server answers a key that
-// its file does not list with an authorization violation. Its authentication timeout says that the key
-// came too late to be judged, so it is no refusal.
+// Connection reads nats.go's connection only while its callbacks say that it is up. nats.go keeps the
+// connection's lock for the whole of each try to connect, 2 seconds where the hub refuses the key, so a
+// read between two tries waits for the next one to end.
+//
+// It reads the count of reconnects as the epoch. nats.go raises it before it sends the subscriptions
+// again, and both before the connection reads as connected. nats-server answers a key that its file does
+// not list with an authorization violation. Its authentication timeout says that the key came too late to
+// be judged, so it is no refusal.
 func (h *natsHub) Connection() (epoch uint64, connected, keyRefused bool) {
+	h.mu.Lock()
+	up, keyRefused := h.up, h.keyRefused
+	h.mu.Unlock()
+	if !up {
+		return 0, false, keyRefused
+	}
 	if ended, failed := h.firstTry(); !ended || failed != nil {
 		return 0, false, false
 	}
 	epoch = h.conn.Stats().Reconnects
-	if h.conn.IsConnected() {
-		return epoch, true, false
-	}
-	return epoch, false, errors.Is(h.conn.LastError(), nats.ErrAuthorization)
+	return epoch, h.conn.IsConnected(), false
 }
 
 const roundTripBound = 10 * time.Second

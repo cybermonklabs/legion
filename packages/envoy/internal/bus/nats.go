@@ -32,8 +32,8 @@ type ConnectOption interface{ apply(*connectOpts) }
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
-// WithRedialWait and WithRefusedSubscriptions. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// WithRedialWait, WithRefusedSubscriptions and WithCallbacks. Dial's name and environment are its
+// parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -83,6 +83,7 @@ type connectOpts struct {
 	consumerNames               consumernames.Mode
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	refusedSubscriptions        bool
+	callbacks                   nats.Option
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	remoteNATSAuthorized        bool
@@ -121,6 +122,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.refusedSubscriptions {
 		settings = append(settings, refusedSubscriptions())
+	}
+	if o.callbacks != nil {
+		settings = append(settings, o.callbacks)
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -268,6 +272,12 @@ func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialO
 // accepted, the client connects again, since the new file can accept one that the hub refused before.
 func WithRefusedSubscriptions() DialOption {
 	return func(o *connectOpts) { o.refusedSubscriptions = true }
+}
+
+// WithCallbacks runs wrap over nats.go's options once the bus has set its own callbacks there. wrap
+// calls the callback that it takes the place of.
+func WithCallbacks(wrap nats.Option) DialOption {
+	return func(o *connectOpts) { o.callbacks = wrap }
 }
 
 func WithWriteDeadline(d time.Duration) DialOption {

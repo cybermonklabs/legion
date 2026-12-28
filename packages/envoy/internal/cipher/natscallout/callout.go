@@ -193,7 +193,8 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
 		return nil, err
 	}
-	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(), bus.WithRefusedSubscriptions()}
+	hub := newNATSHub(rs.maxWaiting + rs.maxRefusing + 1)
+	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(), bus.WithRefusedSubscriptions(), bus.WithCallbacks(hub.follow)}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
@@ -202,6 +203,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		return nil, connectError(settings.URLs, err)
 	}
 	s := &Service{
+		hub:   hub,
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
@@ -218,18 +220,18 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		settings:     rs,
 	}
 	s.beat.Store(s.clock.Now().UnixNano())
-	s.hub = newNATSHub(func() (*nats.Conn, error) {
+	hub.start(func() (*nats.Conn, error) {
 		conn, err := dial()
 		if err != nil {
 			return nil, connectError(settings.URLs, err)
 		}
 		return conn, nil
-	}, s.settings.maxWaiting+s.settings.maxRefusing+1, s.deliver)
+	}, s.deliver)
 	ctx, stopLogin := context.WithCancel(context.Background())
 	s.stopLogin = stopLogin
 	go func() {
 		defer close(s.loginStopped)
-		(&loginLoop{hub: s.hub, offered: offered, report: s.takeLoginAnswer}).run(ctx)
+		(&loginLoop{hub: hub, offered: offered, report: s.takeLoginAnswer}).run(ctx)
 	}()
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
@@ -300,7 +302,7 @@ func (s *Service) close() {
 	for _, sub := range s.hub.left() {
 		_ = sub.sub.Unsubscribe()
 	}
-	if now, _, _ := s.hub.Connection(); connected && now != reconnects {
+	if connected && s.hub.conn.Stats().Reconnects != reconnects {
 		s.hub.conn.Close()
 	}
 	s.awaitDelivered()

@@ -4,15 +4,18 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -25,6 +28,13 @@ const (
 	loginPending   = 10 * time.Second
 	hubSilence     = 15 * time.Second
 )
+
+func TestLoginLevelHealthBeforeTheAuthServiceStarts(t *testing.T) {
+	t.Parallel()
+	if err := loginReady(new(atomic.Pointer[natscallout.Service]))(); !errors.Is(err, natscallout.ErrLoginPending) {
+		t.Fatalf("the health check before the auth service starts: %v, want %v", err, natscallout.ErrLoginPending)
+	}
+}
 
 type loginHub struct {
 	keys   testnats.CalloutKeys
