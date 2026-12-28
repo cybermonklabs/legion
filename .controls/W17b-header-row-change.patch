@@ -1,5 +1,5 @@
 diff --git a/packages/dispatch/e2e/inbox-document-place.e2e.ts b/packages/dispatch/e2e/inbox-document-place.e2e.ts
-index 1e1473ba52e..48fd3a51c83 100644
+index 1e1473ba52e..1e029a81f9c 100644
 --- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
 +++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
 @@ -2675,6 +2675,42 @@ test("a retired decision's present read let go after the reader moved to a live
@@ -8,7 +8,7 @@ index 1e1473ba52e..48fd3a51c83 100644
  
 +// SLOW(>=2s): a retired and a live decision seeded, both readiness reads refused, the retired
 +// document's present read held across the move to the live one.
-+test("a retired decision's present read let go after the reader moved to a live decision, both readiness reads refused, draws nothing there: the live one takes the base's path and shows no notice", async ({
++test("a retired decision's present read let go after the reader moved to a live decision, both readiness reads refused, draws nothing there: the live one takes the base's path and shows no notice (row as run dc-b1 ran it)", async ({
 +  browser,
 +}) => {
 +  const alice = await asUser(browser, "alice");
