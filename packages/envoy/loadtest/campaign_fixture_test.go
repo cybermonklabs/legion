@@ -298,6 +298,7 @@ type fakeCampaignCluster struct {
 	loseAt           func(j *campaignJob, before bool) bool
 	loseResume       bool
 	deleteFails      int
+	cloneTakes       time.Duration
 }
 
 func (f *fakeCampaignCluster) loses(j *campaignJob, before bool) bool {
@@ -379,6 +380,13 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 		f.t.Errorf("the run of the Job %s was made again as the Job %s", other, name)
 	}
 	f.runs[run] = name
+	if source := argAfter(args, "--prepared"); source != "" {
+		for other, o := range f.jobs {
+			if argAfter(o.args, "--prepared") == source && f.cloning(o) {
+				f.t.Errorf("Cloud SQL loses the clone of the Job %s: the Job %s's clone of %s has not its shape yet", name, other, source)
+			}
+		}
+	}
 	j := &fakeCampaignJob{args: slices.Clone(args), role: rec.Role, shape: rec.Shape, kind: rec.Kind, outcome: "pass", createdAt: f.clock.now(),
 		snapshot: st.Dumps[rec.Dump-1].Snapshot, copy: rec.Copy}
 	who := rec.Shape + "/" + string(rec.Kind)
@@ -427,7 +435,17 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 	return nil
 }
 
+func (f *fakeCampaignCluster) cloning(j *fakeCampaignJob) bool {
+	return !j.ended && argAfter(j.args, "--prepared") != "" && f.clock.now().Before(j.createdAt.Add(f.cloneTakes))
+}
+
 func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJobStatus, error) {
+	if run, ok := f.jobs[strings.TrimSuffix(name, campaignRunnerJob)]; ok && strings.HasSuffix(name, campaignRunnerJob) {
+		if f.cloning(run) {
+			return campaignJobStatus{State: jobAbsent}, nil
+		}
+		return campaignJobStatus{State: jobRunning}, nil
+	}
 	j, ok := f.jobs[name]
 	if !ok {
 		return campaignJobStatus{State: jobAbsent}, nil
@@ -447,7 +465,7 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	case j.ended:
 	case paused && j.outcome == "ends-paused":
 		j.ended, j.endedAt = true, f.clock.now()
-	case paused:
+	case paused || f.cloning(j):
 		return campaignJobStatus{State: jobRunning}, nil
 	case j.reads < polls:
 		j.reads++
@@ -1142,8 +1160,11 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 				}
 			}
 		}
-		return write(argAfter(args, "-out"), map[string]any{"monthly_usd": map[string]any{
-			"zonal": map[string]any{"total": price / 2}, "regional": map[string]any{"total": price}}})
+		out := map[string]any{"monthly_usd": map[string]any{"zonal": map[string]any{"total": price / 2}, "regional": map[string]any{"total": price}}}
+		if ruling := argAfter(args, "-neighbour-tier-ruling"); ruling != "" {
+			out["neighbour_tier"] = map[string]any{"ruled": "the highest minute is 1.127 of its target: allowed by " + ruling}
+		}
+		return write(argAfter(args, "-out"), out)
 	case "shapes-report":
 		if f.reportFails {
 			return 1, nil

@@ -106,3 +106,19 @@ func TestTheResultSetsARunsBytesOverItsInstancesNetworkLimit(t *testing.T) {
 		t.Errorf("a run that sent 3e9 bytes a second of 4e9 reads %q", s)
 	}
 }
+
+func TestCampaignNamesTheRulingOnItsCalibration(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(append(testDryRunStart(tc.start), "-neighbour-tier-ruling", "1.13,dispatch://EX-1/comment/1")...); err != nil {
+		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	const want = "the highest minute is 1.127 of its target: allowed by 1.13,dispatch://EX-1/comment/1"
+	b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tc.stateNow().NeighbourRuled; got != want || !strings.Contains(string(b), want) {
+		t.Errorf("state.json holds %q and the result page names the miss and its ruling: %t; want both to hold %q", got, strings.Contains(string(b), want), want)
+	}
+}

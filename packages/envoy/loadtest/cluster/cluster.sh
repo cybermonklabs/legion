@@ -2141,10 +2141,11 @@ SCRATCH_SQL_VERBS=" create clone set restart failover stop start delete "
 SCRATCH_SQL_WAIT_SECONDS=7200
 SCRATCH_SQL_MARGIN_SECONDS=$POD_WAIT_SECONDS
 SCRATCH_SQL_POLL_SECONDS=10
+SCRATCH_CLONE_TRIES=3 SCRATCH_CLONE_PAUSE_SECONDS=300
 SCRATCH_DELETE_AFTER_MAX_HOURS=36
 SCRATCH_PART_MAX=39
 SCRATCH_CHECK_ADDRESS=192.0.2.1
-SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFIX="" SCRATCH_SQL_RECORD="" SCRATCH_SQL_NAME=""
+SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFIX="" SCRATCH_SQL_RECORD="" SCRATCH_SQL_NAME="" SCRATCH_SQL_RETRY="" SCRATCH_SQL_DIR=""
 SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="" SCRATCH_DELETE_AFTER=""
 SCRATCH_DEFAULT_FLAGS=" shared_buffers effective_cache_size "
 CATALOG_SECONDS=900
@@ -4402,7 +4403,7 @@ scratch_sql_check() {
 }
 
 scratch_sql_run() {
-  local verb=$1 name="" part="" label args dir job manifest log cond="" code="" deadline requested returned line session="" lost=""
+  local verb=$1 name="" part="" label args dir job manifest log cond="" code="" deadline requested returned line session="" lost="" why
   shift
   scratch_sql_check "$CMD" "$verb" "$@"
   case $verb in
@@ -4420,7 +4421,7 @@ scratch_sql_run() {
     dir=$CLUSTER_ROOT/instances
     (umask 077 && mkdir -p -- "$dir") || die "$CMD: cannot create $dir"
   fi
-  log=$dir/scratch-sql-$verb-$label.log
+  SCRATCH_SQL_DIR=$dir log=$dir/scratch-sql-$verb-$label.log
   job=${P}scratch-sql-$(random_hex 4)
   manifest=$(render_manifest "$MANIFESTS/scratch-sql.yaml" "NAMESPACE=$NS" "SCRATCH_SQL_JOB=$job" "SCRATCH_SQL_RUN=${RUN:-}" \
     "OMP_SESSION=$session" "RESTORE_SERVICE_ACCOUNT=$RESTORE_SERVICE_ACCOUNT_DEFAULT" "SCRATCH_SQL_IMAGE=$SCRATCH_SQL_IMAGE" \
@@ -4457,8 +4458,12 @@ scratch_sql_run() {
   fi
   [ -z "$part" ] ||
     lost=" It is not retried: an instance it made before it failed is deleted by the deployment's sweeper at its DELETE_AFTER."
-  [ "$cond" = Complete ] ||
-    die "$CMD: the scratch-instance tool's $verb of $label $([ -n "$cond" ] && echo "ended $cond" || echo "did not end within $((SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS)) s") (exit ${code:-unknown}); the last lines of $log: $(tail -n 5 -- "$log" | tr '\n' ' ')$lost"
+  if [ "$cond" != Complete ]; then
+    why="the scratch-instance tool's $verb of $label $([ -n "$cond" ] && echo "ended $cond" || echo "did not end within $((SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS)) s") (exit ${code:-unknown}); the last lines of $log: $(grep -vE '^[][{},[:space:]]*$' -- "$log" | tail -n 8 | tr -s '[:space:]' ' ')"
+    [ -n "$SCRATCH_SQL_RETRY" ] && [ "$cond" = Failed ] || die "$CMD: $why$lost"
+    note "$CMD: $why"
+    return 1
+  fi
   case $verb in
     create | clone | set | start)
       line=$(sed -n 's/^instance //p' -- "$log" | tail -n1)
@@ -4470,6 +4475,26 @@ scratch_sql_run() {
       note "$CMD: scratch instance $name: $line"
       ;;
   esac
+}
+
+# scratch_clone SOURCE PART DELETE_AFTER is the tool's clone, asked for up to SCRATCH_CLONE_TRIES
+# times: Cloud SQL refuses a clone beside another operation of its source, and it can take one and
+# leave the new instance FAILED, which is deleted before the next try.
+scratch_clone() {
+  local try left
+  for ((try = 1; try < SCRATCH_CLONE_TRIES; try++)); do
+    SCRATCH_SQL_RETRY=1
+    if scratch_sql_run clone "$@"; then
+      SCRATCH_SQL_RETRY=""
+      return 0
+    fi
+    left=$(sed -nE "s/^($SCRATCH_PREFIX$2-[a-z0-9]{6}): operation .*/\\1/p" -- "$SCRATCH_SQL_DIR/scratch-sql-clone-$2.log" | tail -n1)
+    [ -z "$left" ] || scratch_sql_run delete "$left" || true
+    SCRATCH_SQL_RETRY=""
+    note "$CMD: Cloud SQL made no clone of $1 for $2 at try $try of $SCRATCH_CLONE_TRIES; the next is in $SCRATCH_CLONE_PAUSE_SECONDS s"
+    sleep "$SCRATCH_CLONE_PAUSE_SECONDS"
+  done
+  scratch_sql_run clone "$@"
 }
 
 scratch_delete_command() {

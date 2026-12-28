@@ -651,6 +651,59 @@ func TestShapePricePricesTheNeighboursTier(t *testing.T) {
 	}
 }
 
+// A calibration whose load missed its limit in the highest minute alone is priced where a ruling reaches that
+// minute, and the output names the miss and who allowed it. A ruling reaches no other miss.
+func TestShapePriceTakesARulingOnTheHighestMinuteAlone(t *testing.T) {
+	tierPath, profilePath := neighbourTierFiles(t, neighbourDecidedTier, neighbourTierTestProfile())
+	b, err := os.ReadFile(tierPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const highest, blocks = "the highest minute (minute 46) is 1.127 of its target", "ledger: 130 blocks a call"
+	calibration := func(hour, p95 bool, peak float64, misses ...string) string {
+		var f map[string]any
+		if err := json.Unmarshal(b, &f); err != nil {
+			t.Fatal(err)
+		}
+		f["meets"], f["misses"] = len(misses) == 0, misses
+		f["load"] = map[string]any{"cpu_hour_within": hour, "cpu_p95_within": p95, "cpu_peak_within": len(misses) == 0, "cpu_peak_of_target": peak}
+		out, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return priceTestFile(t, "calibration.json", string(out))
+	}
+	const ruling = "1.13,dispatch://EX-1/comment/1"
+	for _, c := range []struct {
+		name, tier, ruling, refusal string
+	}{
+		{"the ruling reaches it", calibration(true, true, 1.127, highest), ruling, ""},
+		{"no ruling", calibration(true, true, 1.127, highest), "", "missed a limit"},
+		{"past the ruling's value", calibration(true, true, 1.131, highest), ruling, "missed a limit"},
+		{"below its target", calibration(true, true, 0.99, highest), ruling, "missed a limit"},
+		{"the hour missed too", calibration(false, true, 1.127, "the hour is 1.11", highest), ruling, "the hour is 1.11"},
+		{"the p95 minute missed alone", calibration(true, false, 1.127, "the p95 minute is 1.11"), ruling, "missed a limit"},
+		{"blocks missed too", calibration(true, true, 1.127, highest, blocks), ruling, blocks},
+		{"every limit met", calibration(true, true, 1.05), ruling, "nothing to allow"},
+		{"no reference", calibration(true, true, 1.127, highest), "1.13", "VALUE,REFERENCE"},
+	} {
+		args := []string{"-neighbour-tier", c.tier, "-neighbour-profile", profilePath}
+		if c.ruling != "" {
+			args = append(args, "-neighbour-tier-ruling", c.ruling)
+		}
+		got, err := shapePriceRun(t, args...)
+		if c.refusal != "" {
+			if err == nil || !strings.Contains(err.Error(), c.refusal) {
+				t.Errorf("%s: the error is %v, want a refusal that says %q", c.name, err, c.refusal)
+			}
+			continue
+		}
+		if err != nil || got.NeighbourTier == nil || got.NeighbourTier.Ruled != highest+": allowed up to 1.13 by dispatch://EX-1/comment/1" {
+			t.Errorf("%s: priced %+v (%v), want the miss with the ruling that allows it", c.name, got.NeighbourTier, err)
+		}
+	}
+}
+
 // A neighbour-cpu.json that posts no tier or no tier yet, or a tier that is no Enterprise db-custom
 // tier of the vCPUs and memory it posts, a profile other than the one it names, a profile with no
 // database size, and a mix of -neighbour-tier with the flags of another mode are refused by name.

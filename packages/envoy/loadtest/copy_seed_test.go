@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,5 +57,50 @@ func TestACopyOfARestoredSeedNamesTheSeedAndTakesNoBuildBoundFromItsSnapshot(t *
 	asDump.Kind = copySourceDump
 	if _, err := read(asDump); err == nil || !strings.Contains(err.Error(), "more than 24h0m0s") {
 		t.Errorf("a dump's record of the same times answered %v; want the build refused as more than 24 hours after its snapshot", err)
+	}
+}
+
+// The seed's events are days younger than its manifest's snapshot. The copy counts its write targets
+// in the day to its newest event and moves that event to the copy's start, so no row lies ahead.
+func TestACopyOfARestoredSeedEndsAtItsNewestEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	src := testRestoredSeedSource(t)
+	database := storetest.Open(t)
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = writeRestoreSource(ctx, conn.Conn(), src)
+	conn.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newCopyTestServer(t, database)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"SEED","name":"Seed"}`)
+	copyTestPost(t, handler, "/api/v1/issues", `{"project":"SEED","title":"Harbor bridge telemetry","spec":"A seeded issue."}`)
+	newest := src.SnapshotTime.Add(44 * time.Hour)
+	if _, err := database.Pool.Exec(ctx, `update events e set created_at = $1::timestamptz - (select max(id) - e.id from events) * interval '1 minute'`, newest); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rec.Source.SnapshotTime.Equal(src.SnapshotTime) {
+		t.Errorf("the copy names the snapshot %s, want the manifest's %s", rec.Source.SnapshotTime, src.SnapshotTime)
+	}
+	w := rec.WriteTargets
+	if !slices.ContainsFunc(w.Targets, func(t copyWriteTarget) bool {
+		return t.EventType == "issue.created" && t.Project == "SEED" && t.Count == 1
+	}) {
+		t.Errorf("the copy's write targets from %s to %s are %+v, want the seed's issue among them", w.From, w.To, w.Targets)
+	}
+	var last time.Time
+	if err := database.Pool.QueryRow(ctx, `select max(created_at) from events`).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	if ahead := last.Sub(rec.StartedAt); ahead > 0 || ahead < -time.Second {
+		t.Errorf("the seed's newest event lies %s from the copy's start, want it at the start", ahead)
 	}
 }

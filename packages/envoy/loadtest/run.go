@@ -1032,7 +1032,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		lg.Printf("population %s: seed %s, %g events/s with mix %s, %g requests/s over %s, streams %d and %d",
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
-	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	a := newAPI(cfg.ep.dispatch, cfg.ep.token, driverIdleConns)
 	defer a.client.CloseIdleConnections()
 	if cfg.mixReplay != nil {
 		if err := st.prepareMix(ctx); err != nil {

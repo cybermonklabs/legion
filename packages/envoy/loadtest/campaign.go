@@ -120,6 +120,7 @@ type campaignConfig struct {
 	NeighbourProfile    string            `json:"neighbour_profile,omitempty"`
 	NeighbourSchemaArgs []string          `json:"neighbour_schema_args,omitempty"`
 	NeighbourTier       string            `json:"neighbour_tier,omitempty"`
+	NeighbourTierRuling string            `json:"neighbour_tier_ruling,omitempty"`
 	FirstWaveWaits      string            `json:"first_wave_waits"`
 	CopyTier            string            `json:"copy_tier"`
 	HyperdiskTier       string            `json:"hyperdisk_copy_tier,omitempty"`
@@ -184,6 +185,7 @@ type campaignState struct {
 	InstancesAfter  string                   `json:"instances_after,omitempty"`
 	CheckFault      string                   `json:"check_fault,omitempty"`
 	AloneExtra      string                   `json:"alone_extra,omitempty"`
+	NeighbourRuled  string                   `json:"neighbour_ruled,omitempty"`
 	HeldRulings     []string                 `json:"held_rulings,omitempty"`
 	WindowRulings   []string                 `json:"window_rulings,omitempty"`
 	WindowQuestions []campaignWindowQuestion `json:"window_questions,omitempty"`
@@ -1509,12 +1511,25 @@ func (c *campaign) estimate(ctx context.Context) error {
 	}
 	if cfg.NeighbourTier != "" {
 		out := c.path("prices", "alone-extra.json")
-		code, err := c.tools.Loadgen(ctx, []string{"shape-price", "-catalog", c.st.Catalog.File, "-neighbour-tier", cfg.NeighbourTier,
-			"-neighbour-profile", cfg.NeighbourProfile, "-out", out})
+		args := []string{"shape-price", "-catalog", c.st.Catalog.File, "-neighbour-tier", cfg.NeighbourTier, "-neighbour-profile", cfg.NeighbourProfile, "-out", out}
+		if cfg.NeighbourTierRuling != "" {
+			args = append(args, "-neighbour-tier-ruling", cfg.NeighbourTierRuling)
+		}
+		code, err := c.tools.Loadgen(ctx, args)
 		if err := commandFailed("shape-price -neighbour-tier", code, err); err != nil {
 			return err
 		}
 		c.st.AloneExtra = out
+		if cfg.NeighbourTierRuling != "" {
+			price, _, err := readStepFile[struct {
+				NeighbourTier shapeNeighbourTier `json:"neighbour_tier"`
+			}](out, "neighbours' price", "shape-price's output", false)
+			if err != nil {
+				return err
+			}
+			c.st.NeighbourRuled = price.NeighbourTier.Ruled
+			c.say("the neighbour load's calibration missed a limit that a ruling lets stand: %s", c.st.NeighbourRuled)
+		}
 	}
 	var runs []campaignPlannedRun
 	for _, s := range c.table.Shapes {
@@ -2051,6 +2066,9 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	}
 	if cp.Instance == "" || !placed {
 		return false, nil
+	}
+	if held, err := c.cloning(ctx, cp.Instance); err != nil || held {
+		return false, err
 	}
 	args, sessions, step4, err := c.shapeArgs(d, *j.Planned, j.Wave, store, c.pausesForCheck(d, cp, j.Kind))
 	if err != nil {
@@ -4407,6 +4425,25 @@ func (c *campaign) madeInstance(j *campaignJob, name string) bool {
 	return part != "" && ok && len(random) == randomChars
 }
 
+// cloning is whether a run or a move this campaign made still holds source from the next clone.
+// Google Cloud copies a disk or any of its clones once in 30 seconds and fails a copy asked for
+// sooner, and an instance's move to its shape can copy its disk too, so each holds source until its
+// runner Job stands, which cluster.sh makes once the clone has its shape.
+func (c *campaign) cloning(ctx context.Context, source string) (bool, error) {
+	for _, j := range c.st.Jobs {
+		if (j.State != jobCreating && j.State != jobRunning) || j.Measured || argAfterFlag(j.Args, "--prepared") != source {
+			continue
+		}
+		runner, err := c.kube.Status(ctx, j.Name+campaignRunnerJob)
+		if err != nil || runner.State == jobAbsent {
+			return true, err
+		}
+	}
+	return false, nil
+}
+
+const campaignRunnerJob = "-runner"
+
 func (c *campaign) instancesAfter(ctx context.Context) error {
 	if c.st.InstancesAfter != "" {
 		return nil
@@ -6546,6 +6583,9 @@ func (c *campaign) writeResults() error {
 	if checks := c.st.Checks; checks != nil && checks.BaseImage != "" {
 		fmt.Fprintf(&b, "Base control image: `%s:%s`, served as `%s`.\n\n", campaignEnvoyImages, checks.BaseImageTag, checks.BaseImage)
 	}
+	if c.st.NeighbourRuled != "" {
+		b.WriteString("The neighbour load's calibration missed a limit, and a ruling lets it stand: " + c.st.NeighbourRuled + ".\n\n")
+	}
 	b.WriteString("## Stops for the architect\n\n")
 	if len(c.st.Stops) == 0 {
 		b.WriteString("None.\n")
@@ -7380,6 +7420,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	neighbourProfile := fs.String("neighbour-profile", "", "neighbour-profile's output, which the copies' neighbour databases and the shared runs' load take, made from the catalog snapshot pair the campaign reads, or from the dry run's seed sizes where it reads none (required with a shared shape)")
 	neighbourSchemaArgs := fs.String("neighbour-schema-args", "", "a JSON array of neighbour-schema's flags but -profile, -repo, -out and -catalog-snapshots, such as -schema-at COMMIT and -release SET=COMMIT: the releases whose schemas the neighbour databases take (required with a shared shape)")
 	neighbourTier := fs.String("neighbour-tier", "", "the calibration's final neighbour-cpu.json, whose tier shape-price -neighbour-tier prices as the alone case's neighbours' own instance, beside -neighbour-profile (required with a shape alone)")
+	neighbourTierRuling := fs.String("neighbour-tier-ruling", "", "the ruling on a -neighbour-tier whose calibration missed its CPU limit in the target's highest minute alone, VALUE,REFERENCE as shape-price takes it; state.json and shapes-result.md then name the miss and the ruling (default: such a calibration is refused)")
 	firstWaveWaits := fs.String("first-wave-waits", "prod-32", "the shape whose first run takes its place last of the runs whose copy is ready (campaign-plan's -seventh), so it waits for the first place to free where those runs outnumber the places")
 	var heldRulings repeatedValues
 	fs.Var(&heldRulings, "held-ruling", "with -resume, the database owner's ruling on a held shape as SHAPE=RULING:REFERENCE, RULING stop, first (its owed run goes first on the next dump) or window (its window goes to the window's ruling, posted with its basis, and it runs on no dump until -window-ruling), and the ruling's reference (repeated, each of a shape's holds taking the next)")
@@ -7848,7 +7889,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
-				NeighbourTier: *neighbourTier, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
+				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
 				HeadroomDuration: campaignDuration(*headroomDuration), PrewarmDuration: campaignDuration(*prewarmDuration),
 				PrewarmAt: campaignDuration(*prewarmAt), PrewarmSessionMiBps: *sessionMiBps, PrewarmProbeMs: *probeMs,
@@ -8076,6 +8117,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		needs("aprime-sql", aprime && in.aprimeSQL == "", "the table holds an A' shape, whose copy turns A into A' before its multiply"),
 		needs("neighbour-profile", (shared || alone) && in.neighbourProfile == "", "the table holds a shared shape, whose run carries the neighbour load, or a shape alone, whose neighbours' instance is priced from it"),
 		needs("neighbour-schema-args", shared && in.neighbourSchemaArgs == "", "the table holds a shared shape, whose copy's neighbour databases take the neighbours' schemas"),
+		needs("neighbour-tier", cfg.NeighbourTierRuling != "" && cfg.NeighbourTier == "", "-neighbour-tier-ruling is a ruling on that calibration"),
 		needs("neighbour-tier", alone && cfg.NeighbourTier == "", "the table holds a shape alone, priced with the instance its neighbours would take"),
 		needs("hyperdisk-copy-tier", hyperdisk && cfg.HyperdiskTier == "", "the table holds a Hyperdisk shape, whose copy is built on the largest tier of its series"),
 		needs("prewarm-duration and -prewarm-at", restarts && (cfg.PrewarmDuration <= 0 || cfg.PrewarmAt <= 0), "the table holds a shape with restarts, each a step of -prewarm-duration restarted -prewarm-at into it"),

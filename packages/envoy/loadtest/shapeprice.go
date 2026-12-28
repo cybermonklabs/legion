@@ -273,12 +273,20 @@ type shapeNeighbourTier struct {
 	Unsized        []string `json:"unsized_databases,omitempty"`
 	StorageGB      int64    `json:"storage_gb"`
 	StorageRule    string   `json:"storage_rule"`
+	Ruled          string   `json:"ruled,omitempty"`
 }
 
 type neighbourCPUTier struct {
-	ProfileSHA256 string `json:"profile_sha256"`
-	Meets         bool   `json:"meets"`
-	Tier          *struct {
+	ProfileSHA256 string   `json:"profile_sha256"`
+	Meets         bool     `json:"meets"`
+	Misses        []string `json:"misses"`
+	Load          struct {
+		HourWithin bool    `json:"cpu_hour_within"`
+		P95Within  bool    `json:"cpu_p95_within"`
+		PeakWithin bool    `json:"cpu_peak_within"`
+		PeakOf     float64 `json:"cpu_peak_of_target"`
+	} `json:"load"`
+	Tier *struct {
 		Tier      string `json:"tier"`
 		VCPUs     int    `json:"vcpus"`
 		MemoryMiB int    `json:"memory_mib"`
@@ -293,6 +301,28 @@ type neighbourProfileSizes struct {
 			Bytes int64 `json:"bytes"`
 		} `json:"relations"`
 	} `json:"databases"`
+}
+
+func parseNeighbourTierRuling(text string) (*neighbourRuling, error) {
+	if text == "" {
+		return nil, nil
+	}
+	value, reference, _ := strings.Cut(text, ",")
+	v, err := strconv.ParseFloat(value, 64)
+	if err != nil || v <= 1 || reference == "" {
+		return nil, fmt.Errorf("-neighbour-tier-ruling %q is no VALUE,REFERENCE with VALUE above 1, such as 1.12,dispatch://KEY/comment/ID", text)
+	}
+	return &neighbourRuling{Limit: "highest minute", Value: v, Reference: reference}, nil
+}
+
+// ruledMiss is the calibration's one miss with the ruling that lets it stand, "" where the ruling does not
+// reach it: another figure is missed too, or the highest minute lies below its target or past the value.
+func (f neighbourCPUTier) ruledMiss(r *neighbourRuling) string {
+	l := f.Load
+	if r == nil || len(f.Misses) != 1 || !l.HourWithin || !l.P95Within || l.PeakWithin || l.PeakOf < 1 || l.PeakOf > r.Value {
+		return ""
+	}
+	return fmt.Sprintf("%s: allowed up to %g by %s", f.Misses[0], r.Value, r.Reference)
 }
 
 const neighbourDiskHeadroom = 0.30
@@ -310,6 +340,7 @@ func shapePriceCommand(args []string, stdout, stderr io.Writer) error {
 	instanceFile := fs.String("instance", "", "the instance to price: the scratch tool's instance line (instance.json) or gcloud sql instances describe --format=json's output (this, -cpu-target or -neighbour-tier)")
 	cpuTarget := fs.Float64("cpu-target", 0, "size a db-custom tier in place of -instance: the CPU-seconds a second it must serve, which it serves at 65% of its vCPUs")
 	neighbourTier := fs.String("neighbour-tier", "", "price the neighbours' own instance in place of -instance, for a shape that runs Dispatch alone: the neighbour-cpu.json of the calibration's hour, whose tier it prices; with -neighbour-profile")
+	tierRuling := fs.String("neighbour-tier-ruling", "", "with -neighbour-tier, a ruling on a calibration that missed its CPU limit in the target's highest minute alone, VALUE,REFERENCE: how far over the target that minute may lie, and where that is written; neighbour_tier.ruled then holds the miss and the ruling")
 	profile := fs.String("neighbour-profile", "", "with -neighbour-tier, the profile that file names by its profile_sha256, whose databases' total size plus 30% is the instance's PD-SSD")
 	storageGB := fs.Int64("storage-gb", 0, "with -cpu-target, the sized tier's PD-SSD in GB, at least 10 (required with it)")
 	name := fs.String("name", "", "with -cpu-target or -neighbour-tier, the label the output names the instance by (default sized, or neighbours)")
@@ -406,6 +437,8 @@ JSON fields:
 		return errors.New("-instance is refused beside -cpu-target or -neighbour-tier: price an instance, or size a tier")
 	case given["neighbour-profile"] != given["neighbour-tier"]:
 		return errors.New("-neighbour-profile and -neighbour-tier go together: the profile whose databases' sizes give the neighbours' disk")
+	case given["neighbour-tier-ruling"] && !given["neighbour-tier"]:
+		return errors.New("-neighbour-tier-ruling goes with -neighbour-tier: the calibration it rules on")
 	case given["storage-gb"] && !given["cpu-target"]:
 		return errors.New("-storage-gb goes with -cpu-target; the neighbours' disk is their databases' total size plus 30%")
 	case given["name"] && !sizing:
@@ -435,10 +468,13 @@ JSON fields:
 	var inst cloudSQLDescribe
 	var why *shapeSizing
 	var neighbours *shapeNeighbourTier
-	var err error
+	ruling, err := parseNeighbourTierRuling(*tierRuling)
+	if err != nil {
+		return err
+	}
 	switch {
 	case given["neighbour-tier"]:
-		inst, neighbours, err = pricedNeighbourInstance(*neighbourTier, *profile, cmp.Or(*name, "neighbours"))
+		inst, neighbours, err = pricedNeighbourInstance(*neighbourTier, *profile, cmp.Or(*name, "neighbours"), ruling)
 	case sizing:
 		inst, why, err = sizeShape(*cpuTarget, *storageGB, cmp.Or(*name, "sized"))
 	default:
@@ -558,7 +594,7 @@ func sizeShape(target float64, storageGB int64, name string) (cloudSQLDescribe, 
 	}, nil
 }
 
-func pricedNeighbourInstance(tierPath, profilePath, name string) (cloudSQLDescribe, *shapeNeighbourTier, error) {
+func pricedNeighbourInstance(tierPath, profilePath, name string, ruling *neighbourRuling) (cloudSQLDescribe, *shapeNeighbourTier, error) {
 	tb, err := os.ReadFile(tierPath)
 	if err != nil {
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier: %w", err)
@@ -567,14 +603,17 @@ func pricedNeighbourInstance(tierPath, profilePath, name string) (cloudSQLDescri
 	if err := json.Unmarshal(tb, &f); err != nil {
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s does not decode as a neighbour-cpu.json: %w", tierPath, err)
 	}
-	t := f.Tier
+	t, ruled := f.Tier, f.ruledMiss(ruling)
 	switch {
 	case t == nil:
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s posts no tier: it is not of a calibration's whole hour", tierPath)
 	case t.Tier == "":
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s decides no tier yet: %s", tierPath, t.Why)
-	case !f.Meets:
-		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s is of a calibration that missed a limit (its misses), so the load is not production's", tierPath)
+	case f.Meets && ruling != nil:
+		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s is of a calibration that met every limit, so -neighbour-tier-ruling has nothing to allow", tierPath)
+	case !f.Meets && ruled == "":
+		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s is of a calibration that missed a limit, so the load is not production's: %s; a -neighbour-tier-ruling allows a miss of the highest minute alone, up to its value",
+			tierPath, strings.Join(f.Misses, "; "))
 	}
 	if m := customTier.FindStringSubmatch(t.Tier); m == nil || m[1] != "" || m[2] != strconv.Itoa(t.VCPUs) || m[3] != strconv.Itoa(t.MemoryMiB) {
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s posts tier %q with %d vCPUs and %d MiB, which is no Enterprise db-custom tier of those", tierPath, t.Tier, t.VCPUs, t.MemoryMiB)
@@ -591,7 +630,7 @@ func pricedNeighbourInstance(tierPath, profilePath, name string) (cloudSQLDescri
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-profile %s does not decode: %w", profilePath, err)
 	}
 	n := &shapeNeighbourTier{File: tierPath, Tier: t.Tier, VCPUs: t.VCPUs, MemoryMiB: t.MemoryMiB, Why: t.Why,
-		Profile: profilePath, ProfileSHA256: f.ProfileSHA256}
+		Profile: profilePath, ProfileSHA256: f.ProfileSHA256, Ruled: ruled}
 	for _, d := range p.Databases {
 		var bytes int64
 		for _, r := range d.Relations {

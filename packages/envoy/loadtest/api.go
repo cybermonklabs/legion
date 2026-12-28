@@ -32,13 +32,21 @@ const (
 )
 
 func newAPI(base, token string, maxIdle int) *api {
-	tr := &http.Transport{
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: keepingTransport(maxIdle), Timeout: apiRequestTimeout}}
+}
+
+// driverIdleConns is more connections than one address has local ports for, so the driver closes none
+// that a slow moment of the server made it open. A closed one holds its port for a minute, and a
+// driver that closed those over a limit ran out of ports and could not send again.
+const driverIdleConns = 1 << 16
+
+func keepingTransport(maxIdle int) *http.Transport {
+	return &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: apiDialTimeout}).DialContext,
 		MaxIdleConns:        maxIdle,
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: apiRequestTimeout}}
 }
 
 type who struct {

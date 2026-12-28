@@ -51,6 +51,16 @@ const seedHeadsColumnQuery = `
 		exists (select 1 from information_schema.columns
 			where table_schema = 'public' and table_name = 'pull_request_heads' and column_name = 'read_inputs_digest')`
 
+// placeSeedIssues gives each issue of a seed's copy that names no repository the one its head is in.
+// A seed names none, and Dispatch credits a pull request to an issue its title names only where
+// that issue's repository is the pull request's own.
+func placeSeedIssues(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `update issues i set repo = h.repo from pull_request_heads h where h.issue_key = i.key and i.repo is null`); err != nil {
+		return fmt.Errorf("give each issue of the seed its head's repository: %w", err)
+	}
+	return nil
+}
+
 func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan, repos []string) (int, error) {
 	var held bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_request_heads)`).Scan(&held); err != nil {
@@ -296,7 +306,8 @@ func runPRHeads(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "holds them, at the shas the GitHub fake answers, and lists every head with its check runs. A copy")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again. On the copy of a seed (copy.json's source), which")
 		_, _ = fmt.Fprintln(fs.Output(), "holds no head since no GitHub intake ran on it, it first writes one head for each clone issue in the")
-		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed.")
+		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed,")
+		_, _ = fmt.Fprintln(fs.Output(), "and gives each of its issues that names no repository the one its head is in.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -364,6 +375,11 @@ func runPRHeads(args []string) error {
 	seeded, err := seedPullRequestHeads(ctx, tx, spans, rec.Multiple, sample)
 	if err != nil {
 		return err
+	}
+	if seedCopy {
+		if err := placeSeedIssues(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the seed of heads: %w", err)

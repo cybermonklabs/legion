@@ -127,7 +127,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if rec != nil {
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	} else {
-		rec, err = runCopyCensus(ctx, database.Pool, source.SnapshotTime, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
+		end, err := copyDataEnd(ctx, database.Pool, source)
+		if err != nil {
+			return nil, err
+		}
+		rec, err = runCopyCensus(ctx, database.Pool, end, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
 		if err != nil {
 			return nil, fmt.Errorf("census: %w", err)
 		}
