@@ -2,6 +2,9 @@ package session
 
 import (
 	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,9 +20,11 @@ import (
 
 func givenUpOptions(t testing.TB) []bus.ConnectOption {
 	t.Helper()
+	wait := untilGiveUp(t)
 	return []bus.ConnectOption{
-		bus.WithRequestWait(untilGiveUp(t)),
-		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
+		bus.WithStartHangGuard(wait),
+		bus.WithRequestWait(wait),
+		bus.WithClock(givenUpStartClock(t)),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 	}
 }
@@ -28,20 +33,11 @@ func givenUpWallOptions(t testing.TB) []bus.ConnectOption {
 	t.Helper()
 	wait := untilGiveUp(t)
 	return []bus.ConnectOption{
+		bus.WithStartHangGuard(wait),
 		bus.WithRequestWait(wait),
 		bus.WithBucketReadTimeout(wait),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 	}
-}
-
-func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
-	t.Helper()
-	return setupNATS(t, append(givenUpOptions(t), options...)...)
-}
-
-func givenUpStartClient(t *testing.T) *bus.Client {
-	t.Helper()
-	return givenUpClient(t, bus.WithStartHangGuard(untilGiveUp(t)), bus.WithClock(givenUpStartClock(t)))
 }
 
 func givenUpStartClock(t testing.TB) envoyclock.Clock {
@@ -73,14 +69,34 @@ func newJetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (jetstream.JetStre
 
 func givenUpRegistryOptions(t testing.TB) []SessionRegistryOption {
 	t.Helper()
-	held := &heldClock{now: time.Now()}
+	now := registryNow(t)
 	return []SessionRegistryOption{
 		WithSessionReplicas(1),
 		WithSessionRequestWait(untilGiveUp(t)),
-		WithSessionTTL(0),
-		WithSessionClock(held.Now),
-		withSessionTimerClock(clocktest.New(held.Now())),
+		WithSessionClock(now),
+		withSessionTimerClock(clocktest.New(now())),
 	}
+}
+
+type steppedClock struct {
+	start time.Time
+	reads atomic.Int64
+}
+
+func (c *steppedClock) now() time.Time {
+	return c.start.Add(time.Duration(c.reads.Add(1)) * time.Millisecond)
+}
+
+var registryClocks sync.Map
+
+func registryNow(t testing.TB) func() time.Time {
+	t.Helper()
+	test, _, _ := strings.Cut(t.Name(), "/")
+	held, shared := registryClocks.LoadOrStore(test, &steppedClock{start: time.Now()})
+	if !shared {
+		t.Cleanup(func() { registryClocks.Delete(test) })
+	}
+	return held.(*steppedClock).now
 }
 
 func givenUpRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) *SessionRegistry {
@@ -111,8 +127,13 @@ func rebuildWatcher(t *testing.T, owner watcherOwner, kv bus.KeyValue, cache kvw
 	rebuilt := kvwatch.New(previous.Name(), kv, cache, append([]kvwatch.Option{kvwatch.WithRequestWait(previous.RequestWait())}, options...)...)
 	owner.installWatcher(rebuilt)
 	rebuilt.Start()
-	if err := rebuilt.WaitFollowing(testwait.Context(t)); err != nil {
+	ctx := testwait.Context(t)
+	if err := rebuilt.WaitFollowing(ctx); err != nil {
 		t.Fatalf("the rebuilt watcher's first read: %v", err)
+	}
+	waitFor(t, "the rebuilt watcher's Following to answer true", rebuilt.Following)
+	if err := rebuilt.WaitReady(ctx); err != nil {
+		t.Fatalf("the rebuilt watcher to report that its first read ended: %v", err)
 	}
 }
 

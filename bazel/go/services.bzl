@@ -9,6 +9,7 @@ their test in a rules_itest service_test.
 load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
 
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
+_POSTGRES17_URL = "postgres://dispatch_test:ci@127.0.0.1:$${@@//bazel/postgres:server17}/postgres?sslmode=disable"
 
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
@@ -31,14 +32,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "postgres_daemon": struct(
-        label = "//bazel/postgres:server_daemon",
-        local_execution = True,
+    "postgres17": struct(
+        label = "//bazel/postgres:server17",
         env = {
-            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_daemon",
-            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_daemon",
-            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_daemon",
-            "LEGION_TEST_PG_SNAPSHOT": "1",
+            "BROKER_TEST_DATABASE_URL": _POSTGRES17_URL,
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES17_URL,
+            "LEGION_TEST_PG_DSN": _POSTGRES17_URL,
         },
         data = [],
     ),
@@ -68,6 +67,15 @@ SERVICES = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_bun",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_bun",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_bun",
+        },
+        data = [],
+    ),
+    "postgres_large": struct(
+        label = "//bazel/postgres:server_large",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_large",
         },
         data = [],
     ),
@@ -153,6 +161,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_migrated_in_memory": struct(
+        label = "//bazel/clickhouse:server_migrated_in_memory",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.http}",
         },
         data = [],
     ),
@@ -336,15 +353,14 @@ def service_test_tags(tags, services):
     This tag is for a test that starts its own servers and builds or runs host programs from the
     checkout. For example, it can build a binary with the host's Go or run Claude Code under the
     runner's HOME. Once those reads are declared inputs, the test drops no-sandbox and runs in
-    the sandbox."""
-    kept = without(tags, SANDBOX_EXITS + ["block-network"])
+    the sandbox.
 
-    # A prepared PostgreSQL cluster uses the Bazel client's collation runtime.
-    if "no-remote-exec" not in kept:
-        for service in services:
-            if getattr(SERVICES[service], "local_execution", False):
-                kept.append("no-remote-exec")
-                break
+    A target with a service that restores the prepared PostgreSQL archive also takes no-remote-exec:
+    the archive holds the collation version of the machine that runs Bazel, and PostgreSQL refuses
+    to clone its template on an executor with another GNU libc."""
+    kept = without(tags, SANDBOX_EXITS + ["block-network"])
+    if "no-remote-exec" not in kept and any([getattr(SERVICES[service], "local_execution", False) for service in services]):
+        kept.append("no-remote-exec")
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
     if _REQUIRES_DOCKER in tags:

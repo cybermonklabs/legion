@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,7 +18,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
@@ -43,6 +46,22 @@ var openSet = struct {
 
 const bazelTemplateEnv = "DISPATCH_TEST_BAZEL_TEMPLATE"
 
+// BazelTemplateTime is the time that the clock of the snapshot action's server stands at: the newest
+// migration's. So a row that a migration writes with now() is later than every row that a migration
+// dates itself, as in a served database.
+func BazelTemplateTime() (time.Time, error) {
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		return time.Time{}, err
+	}
+	newest := slices.MaxFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) })
+	at, err := time.Parse("20060102150405", strconv.Itoa(newest.Version))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the time in the name of the newest migration %s: %w", newest.Name, err)
+	}
+	return at, nil
+}
+
 // BuildBazelTemplate makes Open's template on the snapshot action's private PostgreSQL server.
 func BuildBazelTemplate(socketDir string) (string, error) {
 	server := url.URL{
@@ -55,6 +74,8 @@ func BuildBazelTemplate(socketDir string) (string, error) {
 		return "", err
 	}
 	defer c.conn.Close(context.Background())
+	// The catalog's files keep the build's name.
+	c.suffix = func() (string, error) { return "snapshot", nil }
 	digest, err := openSet.digest()
 	if err != nil {
 		return "", err
@@ -72,7 +93,9 @@ func BuildBazelTemplate(socketDir string) (string, error) {
 	return name, nil
 }
 
-var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps()), "\n")
+var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps(), []string{textTreePartitionStep}), "\n")
+
+var textTreePartitionStep = fmt.Sprintf("partition text_trees for version %d", pmdoc.DisplayTreeVersion)
 
 func searchIndexStatements() []string {
 	var statements []string
@@ -142,6 +165,7 @@ type templateConn struct {
 	server url.URL
 	conn   *pgx.Conn
 	held   map[string]bool
+	suffix func() (string, error)
 }
 
 func openTemplateConn(server url.URL, end time.Time, bounded bool) (*templateConn, error) {
@@ -149,7 +173,7 @@ func openTemplateConn(server url.URL, end time.Time, bounded bool) (*templateCon
 	if err != nil {
 		return nil, err
 	}
-	return &templateConn{server: server, conn: conn, held: map[string]bool{}}, nil
+	return &templateConn{server: server, conn: conn, held: map[string]bool{}, suffix: randomSuffix}, nil
 }
 
 func connectTemplate(server url.URL, end time.Time, bounded bool) (*pgx.Conn, error) {
@@ -257,7 +281,7 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	if err := c.dropUnfinishedBuilds(s, login); err != nil {
 		return false, err
 	}
-	suffix, err := randomSuffix()
+	suffix, err := c.suffix()
 	if err != nil {
 		return false, err
 	}

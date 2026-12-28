@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -58,27 +56,6 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	return s.pool.pg.Migrate(ctx, all)
-}
-
-// SchemaDigest identifies the embedded migrations and the claim indexes built after them.
-func SchemaDigest() (string, error) {
-	all, err := migrations.All()
-	if err != nil {
-		return "", err
-	}
-	return schemaDigest(all, claimIndexes), nil
-}
-
-func schemaDigest(all []migrations.Migration, indexes []claimIndex) string {
-	h := sha256.New()
-	for _, m := range all {
-		fmt.Fprintf(h, "migration %d %s\x00%d\x00", m.Version, m.Name, len(m.SQL))
-		h.Write([]byte(m.SQL))
-	}
-	for _, index := range indexes {
-		fmt.Fprintf(h, "index %s\x00%s\x00", index.name, index.build)
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {

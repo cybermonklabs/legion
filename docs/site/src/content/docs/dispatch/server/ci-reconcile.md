@@ -2,7 +2,7 @@
 title: Legacy CI reconcile
 ---
 
-Dispatch runs the legacy CI reconcile and verify loops while it serves legacy CI evidence, with NATS and a GitHub App private key configured.
+A Dispatch process whose roles include `worker` runs the legacy CI reconcile and verify loops while it serves legacy CI evidence, with NATS and a GitHub App private key configured.
 The loops stop after [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches the current generation to the event-fed record and start again after `ci-lane legacy`.
 The [CI-results repair](/legion/dispatch/server/ci-results-repair/) runs separately, under delivery reconcile, in either mode.
 
@@ -23,7 +23,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A pass that finds no bucket says so and reads GitHub nothing.
 
 - **A head an event left unread.**
-  Every 5 minutes ([`cireconcile.Interval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/cireconcile.go)) one Dispatch process, under the lease `ci-reconcile`, takes up open pull request heads that do not have a read stamp for their current commit and head version (`cireconcile.unreadHeadsQuery`).
+  Every 5 minutes ([`cireconcile.Interval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/cireconcile.go)) one Dispatch process whose roles include `worker`, under the lease `ci-reconcile`, takes up open pull request heads that do not have a read stamp for their current commit and head version (`cireconcile.unreadHeadsQuery`).
   PostgreSQL advances the head version and clears its read stamp when the head changes or the pull request reopens.
   `delivery.upsertHeadQuery` is the only writer of `synchronize` deliveries with a `before` commit.
   It also advances the version and clears the stamp when it accepts such a delivery, even if Dispatch missed the push away and the stored commit does not change.
@@ -277,8 +277,13 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A record that a listener of the release before writes again loses the suite's `no_pull_request` and the record's `webhook` mark, and Dispatch's next read writes the suite's back; that write moves neither the settlement nor the quiet period (`recordSuite`), so it voids no claim of that listener and starts no read loop.
   A record that lost the mark is read by the pass as a head the pass reads again (above), which costs reads and loses no CI.
 
-- A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), read unconditionally, one request after another with `cireconcile.RequestPace` (500ms) between two of them.
+- A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), one request after another with `cireconcile.RequestPace` (500ms) between two of them.
   Before it, the App client looks the repository's installation up where its cache lacks it, and mints a token where it holds no live one for that installation, first reading the installation's grant where that has left its cache (`githubapp.Client.RepositoryTokenWithStatuses`); it keeps an installation and a grant `installationsCacheTTL` (10 minutes) and a token until shortly before it expires.
+  Each read is still made, but where the client kept the page's last answer, it makes the request conditional on that answer's `ETag` (`githubapp.ConditionalReads`), so an unchanged page is answered `304`, which GitHub charges nothing for, and the read answers the page as GitHub last gave it.
+  The client keeps no answer over 1 MiB, even when the reader accepts a larger body, so such a page costs a full, charged request each time.
+  A `304` whose own `ETag` selects that cached answer under RFC 9111 §4.3.4 updates the stored headers and validator for later reads, within the same byte bound; an unmatched or late validation leaves the cache unchanged and cannot overwrite an answer replaced or evicted while it was in flight.
+  The comment, close-event, commit, file, commit-pull, suite-check-run, annotation and App-installation listings check the page after a full replayed page even when its kept Link is stale.
+  A head's own readers, including its workflow-run listing, need no extra probe: growth changes the page's `total_count` or its newest-first body, so GitHub answers with the new page rather than a `304`.
   Where the record lacks the facts of a GitHub Actions suite of the head's runs, it also lists the head's workflow runs (`/repos/{owner}/{repo}/actions/runs?head_sha=`, at most 10 pages, `readWorkflowRuns`) and writes each suite's workflow file, event, run id and attempt before the runs.
 
 - Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record, with three exceptions: it restores the `app_id` and `started_at` an earlier writer dropped; where a check keeps no concluded run while its own run is skipped or unfinished, as a record written before that field or rewritten by an earlier release holds none, it records the older concluded run it reads as that check's concluded run (`cistore.Check.Concluded`); and on a check of ci-ok's whose own run began at or after `contracts.CIOKEvidenceEnd`, it keeps the newest completed run of that name that began before then (`cistore.Check.BeforeCIOKEnd`, `foldBeforeCIOKEnd`).
@@ -313,7 +318,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A record cannot tell "no more checks" from "their webhooks never reached me": on 2026-11-22 the listener answered GitHub 503 for about a minute while NATS moved, a pass then wrote the runs that had finished in that minute, and the store announced `checks settled` on heads whose CI GitHub was still running.
   When a head is ready to settle and the listener holds its claim, the listener publishes nothing yet: it writes a verify request, the key `verify.<the record's key>` of the CI bucket, naming the claim's random ID as `claim_id` and its generation as `generation`, and keeps the KV revision that write got.
 
-- The verify loop (`cireconcile.Reconciler.Verify`) runs every 5 seconds (`cireconcile.VerifyInterval`) in each Dispatch process: it lists the verify requests, each at the revision the bucket holds it at and with the identity of the stream it was read in, and at most once a minute the read requests (below), with no lease; a pass that lists none takes no lease and logs nothing.
+- The verify loop (`cireconcile.Reconciler.Verify`) runs every 5 seconds (`cireconcile.VerifyInterval`) in each Dispatch process whose roles include `worker`: it lists the verify requests, each at the revision the bucket holds it at and with the identity of the stream it was read in, and at most once a minute the read requests (below), with no lease; a pass that lists none takes no lease and logs nothing.
   It lists the verify requests from the process's one watch of the verify keys (`cistore.VerifyWatch`), which the first pass makes and which follows every put and delete of the bucket for the process's life: a new watch of the bucket's last message on each key starts at the stream's first sequence, and every answered request leaves a delete marker for the bucket's 7-day TTL, so the server serves each new watch by walking the stream from its oldest verify message.
   Six events make a new watch, a walk of the bucket whole: the bucket deleted and created again; the watcher ended (its connection closed, or nats.go met a failure it does not retry while it made its ordered consumer again); a read whose scan delivers nothing for 8 seconds; a read whose completion check cannot read the bucket's stream; reads of the stream failing without a break for 30 minutes; and a read of the stream answered "stream not found" for the stream the watch reads.
   The watcher's own re-reads wait a backoff of 5 seconds, doubled at each up to 2 minutes and from 5 seconds again once a read completes (`kvwatch.WithRereadBackoff`, which also sets the 8-second scan idle timeout, `kvwatch.BackoffScanIdleTimeout`), and the watcher stops the read it is to re-read when it arms one, which deletes that read's consumer, so no consumer of the watch is left to nats.go in the wait; a listing makes the watcher again when it ended, when its connection closed while a re-read waited, or when a read of the stream was answered "stream not found", by the same backoff: at once, then after 5 seconds, doubled at each up to 2 minutes, and at once again after a listing has found the watch following.
@@ -330,8 +335,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A second handling of it writes no second stop or answer and deletes no newer request, since those writes are guarded, but it can read the head from GitHub again or, for a former head, mark the pull request's issues again.
 
 - Under the lease, the pass answers the verify requests first, and reads each head from GitHub whole:
-  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
-  Where the record lacks the facts of a GitHub Actions suite of the head's runs, it lists the head's workflow runs too, as the pass does (`readWorkflowRuns`).
+  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, sending the ETag of the last kept answer for a repeated GET.
+  Where the record lacks the facts of a GitHub Actions suite of the head's runs, it lists the head's workflow runs too, as the pass does (`readWorkflowRuns`), with the same conditional-read behavior.
   Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do:
   the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
   The listings under the lease each wait at most `cistore.RecordWait` (4 s), before the pass's 30 seconds start.
@@ -364,7 +369,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   [`judgeSuites`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/verify.go) defines the hold reasons and the next read's wait.
   A held head is read again at that wait, unless the loop retires its episode as obsolete (below).
   The INFO line `ci verify held its answer: GitHub still runs a check suite of the head` names the suite, the reason and the wait.
-  Each Dispatch process keeps a head's last-read run ids with its other verify state until it answers the head or retires its episode, or until `verifyForget` after its last held or failed read.
+  Each process whose roles include `worker` keeps a head's last-read run ids with its other verify state until it answers the head or retires its episode, or until `verifyForget` after its last held or failed read.
   The `ci-verify` lease goes to whichever process wins it at each pass, so a read compares against its own process's ids.
   After a restart, after answering the head or retiring its episode, or before that process has read the head, it has no prior set.
   A set older than another process's holds the answer at least as often, since the run listing keeps every attempt (`filter=all`), and the times still hold the head whatever the set holds.
@@ -378,8 +383,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   This path requires a running-suite hold; Dispatch also retires requests for recorded former heads without reading GitHub.
   The request must name a nonempty claim ID, and Dispatch must have a readable `pull_request_heads` row for its own repository and number.
   Neither the row's state or SHA nor a list of pull requests at the SHA proves currentness.
-  Dispatch makes one unconditional `GET /repos/{owner}/{repo}/pulls/{number}` of that request's own pull request, with the whole verify read's installation token, client and counter (`readNamedPull`).
-  Each Dispatch process makes at most one such attempt each 30 minutes for the exact owner, repository, number, SHA, request revision, episode and stream, failed attempts included (`verifyCurrentnessInterval`).
+  Dispatch makes one unconditional `GET /repos/{owner}/{repo}/pulls/{number}` of that request's own pull request, with the whole verify read's installation token, client and counter (`readNamedPull`, under `githubapp.Unconditional`): the conditional-read cache keeps none of its answers, so each such read is GitHub's whole answer of that moment.
+  Each process whose roles include `worker` makes at most one such attempt each 30 minutes for the exact owner, repository, number, SHA, request revision, episode and stream, failed attempts included (`verifyCurrentnessInterval`).
   It remembers attempts only while their requests remain listed.
   After a restart or a lease handover, the new process can make one more read of each held request at its first pass, and then keeps the same 30-minute bound.
   The held request's whole verify reads still run as the suite hold above times them.

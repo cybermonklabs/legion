@@ -1,15 +1,32 @@
+import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
+  DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
 
+const ACCEPT_TIMEOUT_MS = 10_000;
+
+/** How long a take waits on Dispatch before its frame arrives as a card. A comment's take alone can
+ *  reach a process of a build without its route, so it alone has time for the waits between sends. */
+export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<DispatchDelivery["resource"], number>> = {
+  message: ACCEPT_TIMEOUT_MS,
+  comment:
+    ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0),
+};
+
+/** Dispatch's refusal of a take of an attempt that a Stop of this session withdrew first. */
+export const ACCEPT_WITHDRAWN = "ACCEPT_WITHDRAWN";
+
 export type UserTurnRefusal =
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
+  | { readonly reason: "withdrawn"; readonly delivery: DispatchDelivery }
   | { readonly reason: "no-body"; readonly delivery: DispatchDelivery }
   | {
       readonly reason: "landed";
@@ -31,10 +48,12 @@ export type UserTurnAcceptFrame = Pick<
 export interface RetainedUserTurnRequest {
   readonly key: string;
   readonly proof?: string | undefined;
-  readonly timing?: {
-    readonly envoy_stored_at: string;
-    readonly plugin_receipt_to_accept_ms: number;
-  } | undefined;
+  readonly timing?:
+    | {
+        readonly envoy_stored_at: string;
+        readonly plugin_receipt_to_accept_ms: number;
+      }
+    | undefined;
 }
 
 export interface UserTurnAcceptance {
@@ -50,7 +69,7 @@ export interface UserTurnAcceptOptions {
   readonly frame?: UserTurnAcceptFrame | undefined;
   readonly handled: (key: string) => boolean;
   readonly handle: (key: string, delivery: DispatchDelivery) => void | Promise<void>;
-  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly dispatch: (timeoutMs: number) => Promise<DispatchClient | undefined>;
   readonly actorId: string;
   readonly checkRecipient: () => void;
   readonly warn: (refusal: UserTurnRefusal) => void;
@@ -61,9 +80,12 @@ export function isUserTurnCandidate(
   rendered: RenderInboundResult
 ): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
   const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
   return (
     rendered.envelope?.source === "dispatch" &&
-    delivery?.resource === "message" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
     delivery.issueKey === null &&
     delivery.broadcastId === undefined &&
     rendered.dispatchActor?.kind === "user" &&
@@ -71,17 +93,22 @@ export function isUserTurnCandidate(
   );
 }
 
-const AcceptedDeliverySchema = z.object({
-  message_id: z.string(),
-  body: z.string(),
-  delivery: z.enum(["aside", "steer"]),
-});
-const RetainedAccept = AcceptedDeliverySchema.extend({
-  session_id: z.string(),
-  attempt: z.number().int(),
-  accepted_at: z.string().min(1),
-  accepted_as: z.literal("user_turn"),
-});
+const AcceptedPostSchema = /* @__PURE__ */ lazySchema("AcceptedPostSchema", () =>
+  z.object({
+    id: z.string(),
+    body: z.string(),
+    delivery: z.enum(["aside", "steer"]),
+  })
+);
+
+const RetainedAccept = /* @__PURE__ */ lazySchema("RetainedAccept", () =>
+  AcceptedPostSchema.extend({
+    session_id: z.string(),
+    attempt: z.number().int(),
+    accepted_at: z.string().min(1),
+    accepted_as: z.literal("user_turn"),
+  })
+);
 
 const acceptDidNotLand: Readonly<Record<string, true>> = {
   ACCEPT_FAILED: true,
@@ -93,24 +120,49 @@ const acceptDidNotLand: Readonly<Record<string, true>> = {
   ACCEPT_STALE: true,
   ACCEPT_SUPERSEDED: true,
   ACCEPT_WRITTEN_BY_AGENT: true,
+  COMMENT_HAS_NO_OWNER: true,
 };
 
-function acceptanceTiming(frame: UserTurnAcceptFrame | undefined): RetainedUserTurnRequest["timing"] {
-  const elapsedMs = frame === undefined ? undefined : performance.now() - frame.receivedAtMonotonicMs;
-  return frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
+function takeDidNotLand(error: unknown, firstHandling: boolean): boolean {
+  return (
+    (firstHandling && error instanceof DispatchNoRouteError) ||
+    (error instanceof DispatchServiceError &&
+      error.fromDispatch &&
+      Object.hasOwn(acceptDidNotLand, error.code))
+  );
+}
+
+function acceptanceTiming(
+  frame: UserTurnAcceptFrame | undefined
+): RetainedUserTurnRequest["timing"] {
+  const elapsedMs =
+    frame === undefined ? undefined : performance.now() - frame.receivedAtMonotonicMs;
+  return frame !== undefined &&
+    elapsedMs !== undefined &&
+    Number.isFinite(elapsedMs) &&
+    elapsedMs >= 0
     ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
     : undefined;
 }
 
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
-  const parsed = AcceptedDeliverySchema.safeParse(accepted);
+  const parsed = AcceptedPostSchema.safeParse(accepted);
   if (!parsed.success) return undefined;
-  return { body: parsed.data.body, messageId: parsed.data.message_id, mode: parsed.data.delivery };
+  return { body: parsed.data.body, messageId: parsed.data.id, mode: parsed.data.delivery };
 }
 
+/**
+ * Takes a person's direct Send or Aside as this session's turn. It answers the turn Dispatch
+ * accepted; `"withdrawn"` when Dispatch refused the take because a Stop of this session withdrew
+ * the attempt first, so the session dropped the post and shows it neither as a turn nor as a card;
+ * and undefined for any other refusal or failure, after which the frame arrives as a card. A
+ * retained request is forgotten only when Dispatch surely stored no take of it. No route proves
+ * that for the attempt's first handling alone: a take sent for an earlier delivery of the frame can
+ * be stored though its answer was lost.
+ */
 export async function acceptUserTurn(
   options: UserTurnAcceptOptions
-): Promise<AcceptedUserTurnDelivery | undefined> {
+): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> {
   const { rendered } = options;
   if (!isUserTurnCandidate(rendered)) return undefined;
   const { delivery } = rendered;
@@ -121,11 +173,13 @@ export async function acceptUserTurn(
     options.checkRecipient();
     request = await options.retained.request(
       delivery,
-      handled ? undefined : () => {
-        const timing = acceptanceTiming(options.frame);
-        const proof = options.frame?.claimFirstHandling?.();
-        return { key: proof?.key ?? crypto.randomUUID(), proof: proof?.token, timing };
-      }
+      handled
+        ? undefined
+        : () => {
+            const timing = acceptanceTiming(options.frame);
+            const proof = options.frame?.claimFirstHandling?.();
+            return { key: proof?.key ?? crypto.randomUUID(), proof: proof?.token, timing };
+          }
     );
   }
   if (handled && request === undefined) {
@@ -135,33 +189,46 @@ export async function acceptUserTurn(
   if (!handled) await options.handle(key, delivery);
   try {
     options.checkRecipient();
-    const dispatch = await options.dispatch();
+    const dispatch = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS[delivery.resource]);
     if (dispatch === undefined) {
-      if (request !== undefined) throw new Error("The retained Dispatch acceptance has no session credential");
+      if (request !== undefined)
+        throw new Error("The retained Dispatch acceptance has no session credential");
       return undefined;
     }
     options.checkRecipient();
     const timing = request === undefined ? acceptanceTiming(options.frame) : request.timing;
-    const firstHandling = request === undefined
-      ? options.frame?.claimFirstHandling?.()
-      : request.proof === undefined ? undefined : { token: request.proof, key: request.key };
-    const accepted = await dispatch.acceptMessageDelivery(
+    const firstHandling =
+      request === undefined
+        ? options.frame?.claimFirstHandling?.()
+        : request.proof === undefined
+          ? undefined
+          : { token: request.proof, key: request.key };
+    const take = {
+      actor: { id: options.actorId, kind: "session" as const },
+      ...(firstHandling === undefined ? {} : { firstHandling }),
+    };
+    const args = [
       delivery.id,
       delivery.attempt,
-      {
-        actor: { id: options.actorId, kind: "session" },
-        ...(firstHandling === undefined ? {} : { firstHandling }),
-      },
+      take,
       options.checkRecipient,
       timing,
-      request?.key
-    );
+      request?.key,
+    ] as const;
+    let accepted: unknown;
+    if (delivery.resource === "comment") {
+      const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(...args);
+      accepted = { id, ...answer };
+    } else {
+      const { message_id: id, ...answer } = await dispatch.acceptMessageDelivery(...args);
+      accepted = { id, ...answer };
+    }
     if (request !== undefined) {
       const owner = RetainedAccept.safeParse(accepted);
       if (
         !owner.success ||
         owner.data.session_id !== options.actorId ||
-        owner.data.message_id !== delivery.id ||
+        owner.data.id !== delivery.id ||
         owner.data.attempt !== delivery.attempt
       ) {
         throw new Error("The retained Dispatch acceptance does not prove this session's attempt");
@@ -174,10 +241,18 @@ export async function acceptUserTurn(
     }
     return { delivery, turn };
   } catch (error) {
+    if (
+      error instanceof DispatchServiceError &&
+      error.fromDispatch &&
+      error.status === 409 &&
+      error.code === ACCEPT_WITHDRAWN
+    ) {
+      if (request !== undefined) await options.retained?.forget(delivery);
+      options.warn({ delivery, reason: "withdrawn" });
+      return "withdrawn";
+    }
     if (request !== undefined) {
-      if (!(error instanceof DispatchServiceError) || !error.fromDispatch || !Object.hasOwn(acceptDidNotLand, error.code)) {
-        throw error;
-      }
+      if (!takeDidNotLand(error, !handled)) throw error;
       await options.retained?.forget(delivery);
     }
     options.warn(

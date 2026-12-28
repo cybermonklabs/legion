@@ -14,7 +14,6 @@ CI_ONLY = {"requires-docker", "requires-userns"}
 POSTGRES_SERVICES = {
     "//bazel/postgres:server",
     "//bazel/postgres:server_bun",
-    "//bazel/postgres:server_daemon",
     "//bazel/postgres:server_dispatch",
     "//bazel/postgres:server_pg_stat",
 }

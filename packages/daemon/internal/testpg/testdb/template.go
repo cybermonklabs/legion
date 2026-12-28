@@ -18,11 +18,9 @@ import (
 )
 
 type Template struct {
-	prefix     string
-	initialize func(context.Context, string) error
-	prepared   string
-	digest     func() (string, error)
-	dropSlots  chan struct{}
+	prefix    string
+	migrate   func(context.Context, string) error
+	dropSlots chan struct{}
 
 	once     sync.Once
 	err      error
@@ -53,7 +51,7 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	return s.clone(t, prefix, "")
 }
 
-// PreparedName returns the immutable template for this run without starting spare clones.
+// PreparedName returns the immutable database that Main drops after the run.
 func (s *Template) PreparedName(t testing.TB) string {
 	t.Helper()
 	s.prepareFor(t, "")
@@ -71,7 +69,7 @@ func (s *Template) ClonePrepared(t testing.TB, prefix, name string) string {
 
 func (s *Template) prepareFor(t testing.TB, borrowed string) {
 	t.Helper()
-	if s.initialize == nil {
+	if s.migrate == nil {
 		t.Fatal("enclose the package's test run with testdb.Template.Main or testpg.Main before cloning a database")
 	}
 	dsn := ServerDSN(t)
@@ -129,9 +127,9 @@ func (s *Template) newClone(prefix string) (string, error) {
 	ctx := context.Background()
 	source := s.template
 	if s.borrowed != "" {
-		source = s.borrowed
+		source = pgx.Identifier{s.borrowed}.Sanitize()
 	}
-	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+pgx.Identifier{source}.Sanitize()+" strategy file_copy"); err != nil {
+	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+source+" strategy file_copy"); err != nil {
 		return "", fmt.Errorf("clone %s from the template: %w", name, err)
 	}
 	if _, err := s.admin.Exec(ctx, WithoutJIT(name)); err != nil {
@@ -160,13 +158,8 @@ func (s *Template) makeSpares() {
 	}
 }
 
-func (s *Template) MainPrepared(prefix, name string, digest func() (string, error), load func(context.Context, string) error, run func() int) int {
-	s.prepared, s.digest = name, digest
-	return s.Main(prefix, load, run)
-}
-
-func (s *Template) Main(prefix string, initialize func(context.Context, string) error, run func() int) int {
-	s.prefix, s.initialize = prefix, initialize
+func (s *Template) Main(prefix string, migrate func(context.Context, string) error, run func() int) int {
+	s.prefix, s.migrate = prefix, migrate
 	s.dropSlots = make(chan struct{}, templateAdminConns/2)
 	s.spare, s.stopSpares = make(chan spareClone), make(chan struct{})
 	code := run()
@@ -186,7 +179,7 @@ func (s *Template) Main(prefix string, initialize func(context.Context, string) 
 			code = 1
 		}
 	}
-	if s.template == "" || s.prepared != "" {
+	if s.template == "" {
 		return code
 	}
 	ctx, cancel := templateTeardownContext()
@@ -248,27 +241,7 @@ func (s *Template) prepare(dsn string) error {
 		return fmt.Errorf("open the admin pool: %w", err)
 	}
 	s.admin = admin
-	if s.prepared != "" {
-		digest, err := s.digest()
-		if err != nil {
-			return fmt.Errorf("identify prepared template %s: %w", s.prepared, err)
-		}
-		var current bool
-		err = admin.QueryRow(ctx, `select exists (
-			select from pg_database
-			where datname = $1 and datconnlimit <> -2 and datallowconn = $2
-				and shobj_description(oid, 'pg_database') = $3
-		)`, s.prepared, s.borrowed == "", digest).Scan(&current)
-		if err != nil {
-			return fmt.Errorf("read the Bazel snapshot's template %s: %w", s.prepared, err)
-		}
-		if !current || (s.borrowed != "" && s.borrowed != s.prepared) {
-			return fmt.Errorf("Bazel snapshot has no current template %s", s.prepared)
-		}
-		if s.borrowed != "" {
-			return nil
-		}
-	} else if s.borrowed != "" {
+	if s.borrowed != "" {
 		var immutable bool
 		if err := admin.QueryRow(ctx, "select not datallowconn from pg_database where datname = $1", s.borrowed).Scan(&immutable); err != nil {
 			return fmt.Errorf("read prepared template %s: %w", s.borrowed, err)
@@ -279,12 +252,9 @@ func (s *Template) prepare(dsn string) error {
 		return nil
 	}
 	started := time.Now()
-	name := s.prepared
-	if name == "" {
-		name, err = RandomName(s.prefix + "_template")
-		if err != nil {
-			return err
-		}
+	name, err := RandomName(s.prefix + "_template")
+	if err != nil {
+		return err
 	}
 	templateURL, err := DatabaseURL(dsn, name)
 	if err != nil {
@@ -293,35 +263,27 @@ func (s *Template) prepare(dsn string) error {
 	if templateURL, err = PoolBounded(dsn, templateURL); err != nil {
 		return err
 	}
-	if s.prepared == "" {
-		if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
-			return fmt.Errorf("create the template database: %w", err)
-		}
-		s.template = name
-		if _, err := admin.Exec(ctx, WithoutJIT(name)); err != nil {
-			return fmt.Errorf("turn JIT off on the template database: %w", err)
-		}
-	}
-	if err := s.initialize(ctx, templateURL); err != nil {
-		return fmt.Errorf("initialize template database %s: %w", name, err)
-	}
-	if s.prepared == "" {
-		took := time.Since(started)
-		fmt.Fprintf(os.Stderr, "testdb: migrated template %s in %s\n", s.prefix, took.Round(time.Millisecond))
-		server := ""
-		if config.ConnConfig.Host != "" {
-			server = net.JoinHostPort(config.ConnConfig.Host, strconv.FormatUint(uint64(config.ConnConfig.Port), 10))
-		}
-		if err := testservicetiming.Template(took, server); err != nil {
-			return err
-		}
-	}
-	if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" with allow_connections false"); err != nil {
-		return fmt.Errorf("close the template database to connections: %w", err)
+	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+		return fmt.Errorf("create the template database: %w", err)
 	}
 	s.template = name
-	if s.prepared != "" {
-		fmt.Fprintf(os.Stderr, "testdb: restored template %s for %s\n", name, s.prefix)
+	if _, err := admin.Exec(ctx, WithoutJIT(name)); err != nil {
+		return fmt.Errorf("turn JIT off on the template database: %w", err)
+	}
+	if err := s.migrate(ctx, templateURL); err != nil {
+		return fmt.Errorf("migrate the template database: %w", err)
+	}
+	took := time.Since(started)
+	fmt.Fprintf(os.Stderr, "testdb: migrated template %s in %s\n", s.prefix, took.Round(time.Millisecond))
+	server := ""
+	if config.ConnConfig.Host != "" {
+		server = net.JoinHostPort(config.ConnConfig.Host, strconv.FormatUint(uint64(config.ConnConfig.Port), 10))
+	}
+	if err := testservicetiming.Template(took, server); err != nil {
+		return err
+	}
+	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
+		return fmt.Errorf("close the template database to connections: %w", err)
 	}
 	return nil
 }

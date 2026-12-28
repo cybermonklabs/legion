@@ -17,7 +17,7 @@ A test holds one pooled server of either pool: a second take, by the test or one
 `URL`'s pool is the servers `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name, comma-separated in the same order: nats-server 2.15.4 with JetStream, which the target's service starts before the tests and stops after (`bazel/go/services.bzl`).
 A target whose tests take the pool one at a time names `nats_jetstream`, one server; one whose tests hold servers at once names `nats_jetstream_pool`, eight, and each test still holds one server alone.
 A `go test` outside Bazel names one running server in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` instead; with no variable set, `URL` fails the test, naming the services.
-A test whose subject is a published release itself takes `StartContainer(t, release, users...)`: 2.15.4 (`testnats.Release`, the clustered hub's) or 2.10.29.
+A test whose subject is a published release itself takes `StartRelease(t, release, users...)`: 2.15.4 (`testnats.Release`, the clustered hub's) or 2.10.29.
 That release's nats-server runs as a process of one helper per test binary, `//packages/envoy/internal/testnats/cmd/natsimage`, which the target holds in its `data` and names in `LEGION_TEST_NATS_IMAGE_HELPER`; it owns each server's start, its wait, its ports, its log and its stop.
 The helper runs the nats-server binary that `TESTNATS_SERVER_<release>` (dots as underscores) names by absolute path, with JetStream, its debug and protocol trace, a monitoring endpoint and the test's configuration, on loopback ports the server chooses, and reads both listener URLs from the server's ports file.
 Where that variable is unset or empty, the helper refuses the start, naming the variable, and starts nothing.
@@ -37,6 +37,13 @@ a loaded machine may delay the signal after the acknowledgement without losing t
 A test whose claim is the `404 No Messages` answer of an empty consumer still uses `no_wait`.
 
 For requests about a stream or consumer just deleted on a cluster, follow [A request after a delete on a cluster](a-request-after-a-delete-on-a-cluster.md).
+
+For a snapshot restore on a cluster, `testnats.RestoreStream` takes one open connection per member, all in the restore request's account.
+The helper refuses a connection that advertises a cluster when no member connections were supplied.
+Open those connections before calling the helper: the restore member's upload subscription is ready before its reply, but the other members may not have learned that subscription yet.
+The helper tries the first message through each member only on `no responders`, then sends every later message through the first member that answered.
+A server error in a chunk reply ends the helper at that chunk, before it sends another chunk or the end of the data.
+It does not wait for route news or start another restore; nats-server ends a restore after five seconds without a message.
 
 ## Envoy bus clients and their connections
 
@@ -69,5 +76,8 @@ nats.go pings every 2 minutes by default and drops the connection once a third p
 A publish or request made while the client reconnects sends nothing: it waits for the connection, or the client refuses it (`bus.ErrReconnecting`).
 So a test makes the send it waits for soon after its freeze, in the same test body, not in a parallel subtest that go test may start minutes later, and a wait for that send fails at once when the client has left the connection (`bus.Client.Connected`), as `cmd/listener`'s `sentOnFrozenConnection` does.
 
-The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe.
+The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe, except those that nats.go pools.
+`Request`, `NextMsg` and `FlushTimeout` take their timer from one pool that the whole process shares.
+Such a call in a bubble can leave its timer there, and a test outside the bubble that then takes it ends the test binary: "reset of synctest timer from outside bubble".
+In a bubble, use their forms that take a context (`RequestWithContext`, `NextMsgWithContext`, `FlushWithContext`), which take no timer from the pool.
 That connection needs no bus client, but one that can dial a socket or leave the bubble still does.

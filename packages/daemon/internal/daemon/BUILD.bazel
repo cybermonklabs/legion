@@ -187,7 +187,7 @@ go_test(
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",
-        "postgres_daemon",
+        "postgres",
     ],
     shards = 112,  # keep
     shared_inner = True,  # keep
@@ -393,6 +393,14 @@ go_tagged_inner(
         "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+# keep
+alias(
+    name = "rig_executable",
+    testonly = True,
+    actual = ":rig_binary",
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # keep
