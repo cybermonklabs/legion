@@ -9,7 +9,9 @@ body: |-
   the caller sees, a parent it does not see reading as none, as `roots=true` reads it on
   `GET /api/v2/issues`; `root=` descends through no such issue, and `/api/v1/me/reviews` gives
   `parent_issue_key` only where the caller sees that issue. Before, both could name an issue of a
-  project the caller does not see.
+  project the caller does not see. On a page past the end, `GET /api/v1/me/answers`,
+  `GET /api/v1/me/agreements` and `GET /api/v1/me/reviews` now give the whole `total` of the rows
+  the caller sees, as `GET /api/v2/me/answers` does, where they gave 0.
 time: 2026-12-28T14:46:09Z
 custom:
   Issue: INFRA-9398

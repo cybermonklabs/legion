@@ -116,5 +116,15 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		row.Ref += "@v" + strconv.Itoa(row.Version)
 		response.Rows = append(response.Rows, row)
 	}
-	return response, rows.Err()
+	if err := rows.Err(); err != nil {
+		return response, err
+	}
+	if len(response.Rows) == 0 && offset > 0 {
+		first, err := s.readMyReviews(r, caller, 1, 0)
+		if err != nil {
+			return response, err
+		}
+		response.Total = first.Total
+	}
+	return response, nil
 }

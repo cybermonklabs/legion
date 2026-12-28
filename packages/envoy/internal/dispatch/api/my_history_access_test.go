@@ -163,7 +163,8 @@ func reviewAs(t *testing.T, handler http.Handler, login, artifact string) string
 
 // GET /api/v1/me/reviews lists and counts a review only while the caller's credential sees its
 // document's project. A full member who reviewed two documents of HUSH and one of OPEN while on
-// HUSH's list and was then taken off it reads the OPEN review alone, with total 1, on every page;
+// HUSH's list and was then taken off it reads the OPEN review alone, with total 1, on every page,
+// the page past the last review too;
 // a person token that does not list HUSH reads none of the keeper's HUSH reviews; the keeper at a
 // browser and through a token listing HUSH (control) reads both.
 func TestTheReviewsReadHoldsEachRowToTheProjectsItsCallerSees(t *testing.T) {
@@ -222,9 +223,6 @@ func TestTheReviewsReadHoldsEachRowToTheProjectsItsCallerSees(t *testing.T) {
 		for offset := 0; offset <= len(reader.want); offset++ {
 			page, pageTotal, pageBody := historyRowsOf(t, reader.read, "/api/v1/me/reviews?limit=1&offset="+strconv.Itoa(offset))
 			wantTotal := len(reader.want)
-			if offset == len(reader.want) {
-				wantTotal = 0
-			}
 			if len(held(pageBody)) != 0 || pageTotal != wantTotal || len(page) != min(1, len(reader.want)-offset) {
 				t.Errorf("%s's reviews at offset %d = %s, want %d rows with total %d and nothing of HUSH", reader.name, offset, pageBody,
 					min(1, len(reader.want)-offset), wantTotal)

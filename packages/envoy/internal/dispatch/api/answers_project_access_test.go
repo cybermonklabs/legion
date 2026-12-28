@@ -330,8 +330,7 @@ func TestAMemberWhoKeepsAPrivateProjectStillReadsItsAnswersAndMarks(t *testing.T
 // The answers and agreements reads count and page only the rows their reader sees: the leaver's
 // rows of HUSH lie between the OPEN ones, the whole read holds OPEN's rows alone with their count
 // as its total, every page of one or two items is the whole read's items at its offset with that
-// total, and the page past the last item holds none. GET /api/v1/me/answers and GET
-// /api/v1/me/agreements answer that last page with total 0, as they did before.
+// total, and the page past the last item holds none with that total too, on every route.
 func TestTheAnswersReadsCountAndPageOnlyTheRowsTheReaderSees(t *testing.T) {
 	t.Parallel()
 	f := newAnswersAccessFixture(t)
@@ -349,9 +348,6 @@ func TestTheAnswersReadsCountAndPageOnlyTheRowsTheReaderSees(t *testing.T) {
 					t.Errorf("%s at limit %d offset %d reads %v of HUSH", read.path, size, offset, held)
 				}
 				wantTotal := total
-				if offset == len(whole) && read.path != "/api/v2/me/answers" {
-					wantTotal = 0
-				}
 				got, _ := json.Marshal(page)
 				wanted, _ := json.Marshal(whole[offset:min(offset+size, len(whole))])
 				if string(got) != string(wanted) || pageTotal != wantTotal {

@@ -272,6 +272,13 @@ func (s *server) readMyAgreements(ctx context.Context, login string, credential 
 	if err != nil {
 		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
 	}
+	if len(rows) == 0 && offset > 0 {
+		first, err := s.readMyAgreements(ctx, login, credential, askIDs, 1, 0)
+		if err != nil {
+			return model.MyAgreementsResponse{}, err
+		}
+		total = first.Total
+	}
 	return model.MyAgreementsResponse{Rows: rows, Total: total, Limit: limit, Offset: offset}, nil
 }
 

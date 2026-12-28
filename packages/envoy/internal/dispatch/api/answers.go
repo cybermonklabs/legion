@@ -214,6 +214,13 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, credentia
 	if err := rows.Err(); err != nil {
 		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
+	if len(response.Rows) == 0 && offset > 0 {
+		first, err := readMyAnswers(ctx, q, caller, credential, 1, 0, filters, nil)
+		if err != nil {
+			return displaymodel.MyAnswersResponse{}, err
+		}
+		response.Total = first.Total
+	}
 	if err := myAnswerTokens(ctx, q, response.Rows, unscoped); err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}

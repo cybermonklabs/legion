@@ -279,13 +279,6 @@ func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query page
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(answers.Rows) == 0 && query.Offset > 0 {
-		first, err := readMyAnswers(ctx, tx, caller, credential, 1, 0, historyFilters{}, nil)
-		if err != nil {
-			return nil, 0, err
-		}
-		answers.Total = first.Total
-	}
 	var events []int64
 	for _, row := range answers.Rows {
 		if row.EventID != nil {
