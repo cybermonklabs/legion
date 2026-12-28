@@ -24,7 +24,7 @@ import { recordTakenMessage } from "../taken-messages"
 
 const JOURNAL_BUSY_MS = 500
 const JOURNAL_RETRY_MS = 50
-const JOURNAL_PAUSE_MS = 5
+export const JOURNAL_PAUSE_MS = 5
 
 export function codexPhaseNewsDirectory(home: string, threadId: string): string {
   if (!isAbsolute(home) || !threadIdShape(threadId)) {

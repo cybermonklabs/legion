@@ -300,6 +300,51 @@ describe("createCodexDelivery", () => {
     }
   })
 
+  test("polls during a check that lasts add no sweep behind it, and polling then goes on", async () => {
+    const directory = inbox()
+    const every = spyOn(globalThis, "setInterval")
+    const first = Promise.withResolvers<boolean>()
+    let checks = 0
+    let landed = false
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 3_600_000,
+      prepareManagedHandoff: async (handoff, item) => ({ ...handoff, item, stage: false }),
+      async managedHandoffTaken() {
+        checks += 1
+        return checks === 1 ? first.promise : landed
+      },
+      queue: async () => undefined,
+      warn: () => undefined,
+    })
+    const poll = every.mock.calls[0]?.[0]
+    if (typeof poll !== "function") throw new Error("the delivery set no poll")
+    try {
+      delivery.turnStarted()
+      const taken = delivery.deliver({
+        content: "A person's message",
+        dispatchMessageId: "managed",
+        take: { sessionId: "session/1", messageId: "managed" },
+      })
+      await until("the first check", () => {
+        if (checks === 0) poll()
+        return checks > 0
+      })
+      for (let i = 0; i < 20; i++) poll()
+      first.resolve(false)
+      await delivery.turnEnded()
+      expect(checks).toBe(2)
+      landed = true
+      poll()
+      await settledBeforeDeadline("the next poll to find the take", taken)
+      expect(checks).toBe(3)
+    } finally {
+      first.resolve(false)
+      await delivery.stop()
+    }
+  })
+
   test("an idle session whose rollout was put back at its path handles no turn twice and takes a line as a new turn", async () => {
     const transcript = join(root, `transcript-${count++}.jsonl`)
     const row = (type: string, turn: string): string =>

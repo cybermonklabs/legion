@@ -99,9 +99,10 @@ function parseTurnEvent(line: string): z.output<typeof TurnEvent> {
   }
   const event = TurnEvent.safeParse(sent)
   if (event.success) return event.data
-  throw new Error(
-    `the bridge sent an event that this program does not know: ${event.error.message}`,
+  const faults = event.error.issues.map(({ path, message }) =>
+    path.length === 0 ? message : `${path.join(".")}: ${message}`,
   )
+  throw new Error(`the bridge sent an event that this program does not know: ${faults.join("; ")}`)
 }
 
 /** Run the phase reminder for root turn events supplied by the native bridge on stdin. */
@@ -123,9 +124,11 @@ export async function runCodexPhaseLifecycle(deps: {
   delete queueEnv["LEGION_CODEX_CLAIM_FILE"]
   const command = { executable: deps.executable, codexHome: deps.home, env: queueEnv }
   const restored = await readPrivateRoleState(deps.stateFile, "Codex phase state").catch(
-    (error) => {
+    (error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) return undefined
-      throw new Error("The Codex phase reminder could not read its private state")
+      throw new Error(
+        `The Codex phase reminder could not read ${deps.stateFile}: ${messageFor(error)}`,
+      )
     },
   )
   const { claim, daemon } = deps
