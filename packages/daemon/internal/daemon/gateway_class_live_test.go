@@ -629,10 +629,11 @@ func (r *markLive) caseSuspended(t *testing.T) {
 	if !ok {
 		t.Fatalf("the daemon's log shows no write of %s on Suspended Sandbox %s within 30 seconds of the commit at %s", gatewayLiveHigh, name, stamp(row.at))
 	}
-	_, appeared := r.pods.await(t, liveSettle, func(e liveEvent) bool { return e.Name == name })
+	ofTheSandbox := func(e liveEvent) bool { return e.Name == name }
+	r.pods.await(t, liveSettle, ofTheSandbox)
 	after := r.sandbox(t, name)
 	_, err := r.kube.CoreV1().Pods(r.namespace).Get(r.ctx, name, metav1.GetOptions{})
-	if appeared || !apierrors.IsNotFound(err) {
+	if !apierrors.IsNotFound(err) || slices.ContainsFunc(r.pods.all(), ofTheSandbox) {
 		t.Fatalf("a pod %s exists (read: %v) after the promotion of %s, whose Sandbox was Suspended", name, err, key)
 	}
 	r.observe("case=6 issue=%s sandbox=%s uid=%s sent=%s committed=%s written=%s mode=%s template_label=%q template_counter=%s pods=none", key, name, reached.target.SandboxUID,
@@ -1566,9 +1567,14 @@ func (r *markLive) unlabelledFor(t *testing.T, name string, d time.Duration) {
 	t.Helper()
 	pod, _ := r.keptOf(name)
 	since := time.Now()
-	if seen, ok := r.pods.await(t, d, func(e liveEvent) bool {
+	labelled := func(e liveEvent) bool {
 		return e.Name == name && e.UID == pod.podUID && !e.At.Before(since) && e.Labelled
-	}); ok {
+	}
+	seen, ok := r.pods.await(t, d, labelled)
+	if !ok {
+		seen, ok = r.pods.await(t, 0, labelled)
+	}
+	if ok {
 		t.Fatalf("pod %s (uid %s) carried %s=%q at %s while the policy refuses every change of it", name, pod.podUID, gatewayLiveLabel, seen.Label, stamp(seen.At))
 	}
 	if last, ok := r.pods.last(name); ok && last.Labelled {

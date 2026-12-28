@@ -1095,18 +1095,16 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 		go func() { defer close(done); l.keepPanes(stop) }()
 		defer func() { close(stop); testwait.Receive(r.t, "the pane keeper to stop", done) }()
 	}
-	sent := func() bool {
-		first = w.first()
-		return first != nil && first.seq > mark
-	}
+	sent := false
 	testwait.Holds(bound, time.Second, func() bool {
-		if sent() {
+		first = w.first()
+		if sent = first != nil && first.seq > mark; sent {
 			return true
 		}
 		held = l.listed(w.token)
 		return held != nil && claimHeldIn(operatorClaimOf(held), supervise.StateFailed, nil)
 	})
-	if sent() {
+	if sent {
 		l.misses = 0
 		w.result.Request = first.file
 		w.promptFile = l.keepPromptFile(w)
