@@ -79,6 +79,9 @@ test("person input UUID retains the recipient id attempt and mode tuple", () => 
   expect(personInputUuid("recipient", id, 2, "aside")).not.toBe(first);
   expect(personInputUuid("recipient", id, 1, "steer")).not.toBe(first);
   expect(personInputUuid("other", id, 1, "aside")).not.toBe(first);
+  const card = personInputUuid("recipient", id, 1, "aside", "card");
+  expect(personInputUuid("recipient", id, 1, "aside", "card")).toBe(card);
+  expect([first, personInputUuid("recipient", id, 2, "aside", "card")]).not.toContain(card);
   expect(() => personInputUuid("recipient", "not-a-dispatch-id", 1, "aside")).toThrow();
   expect(() => personInputUuid("recipient", id, 0, "aside")).toThrow();
 });

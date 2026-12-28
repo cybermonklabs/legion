@@ -666,6 +666,58 @@ describe("a Stop names a message by where it is, and only once that is saved", (
       expect(await machine.shown()).toBe(shown)
     },
   )
+
+  test.each(
+    FORMS.flatMap((form) => [
+      [form, "Claude Code may have the first copy"] as const,
+      [form, "Claude Code may have the second copy, and never got the first"] as const,
+    ]),
+  )(
+    "a message that went to the bridge %s, and comes again after a first Stop, is not called withdrawn by a second Stop while %s, and a Retry is a message of its own",
+    async (form, given) => {
+      const isSecond = given !== "Claude Code may have the first copy"
+      const { machine, process, raw, again } = await waitingOnce(form, !isSecond)
+      await process.link.lose("given")
+      expect(await process.settled(again)).toBe("nak")
+      if (isSecond) {
+        process.link.withdraw()
+        process.harness("took it and lost its row")
+        const second = process.relay(raw)
+        await until("the bridge to hold the second copy", process.holds)
+        await process.link.lose("given")
+        expect(await process.settled(second)).toBe("nak")
+      }
+      expect(await process.stop()).toEqual([])
+
+      process.startTurn()
+      process.harness("has not written it")
+      const last = process.relay(raw)
+      await until("the bridge to hold the last copy", process.holds)
+      expect(await process.stop()).toEqual([])
+      expect(await process.settled(last)).toBe("done")
+      expect(await machine.outcome()).toBe("stop-not-known")
+      expect(process.dispatch.replies).toEqual([notice(CLAUDE_STOP_NOT_KNOWN)])
+
+      process.startTurn()
+      const stopped = personMail({ attempt: 2 })
+      storesFor(form, machine, stopped)
+      const retry = process.relay(stopped, 20)
+      await until("the bridge to hold the Retry", process.holds)
+      const named = await process.stop()
+      expect(named).toEqual([MESSAGE])
+      machine.dispatch.takesStop(named)
+      expect(await process.settled(retry)).toBe("done")
+      expect(await machine.shown()).toBe(0)
+
+      process.startTurn()
+      process.harness("writes its row")
+      const running = personMail({ attempt: 3 })
+      storesFor(form, machine, running)
+      expect(await process.settled(process.relay(running, 21))).toBe("done")
+      expect(await machine.shown()).toBe(1)
+      expect(process.dispatch.replies).toHaveLength(1)
+    },
+  )
 })
 
 describe("a withdrawal that was saved and never told is told at the next start", () => {
