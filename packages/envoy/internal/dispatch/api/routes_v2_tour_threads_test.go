@@ -300,8 +300,7 @@ func threadsTourSteps() []tourStep {
 			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/handoff-clears", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				id := tour.acceptedDirectMessage(t)
-				if recorded := sessionRequest(t, tour.handler, http.MethodPost, "/api/v2/messages/"+id+"/deliveries/1/handoffs",
-					map[string]any{"actor": asRecipient}); recorded.Code != http.StatusOK {
+				if recorded := tour.receiptSetupAsRecipient(t, "/api/v2/messages/"+id+"/deliveries/1/handoffs"); recorded.Code != http.StatusOK {
 					t.Fatalf("record the handoff: %d %s", recorded.Code, recorded.Body.String())
 				}
 				return tourRequest{
@@ -449,11 +448,21 @@ func (tour *routeTour) directMessage(t *testing.T) string {
 func (tour *routeTour) acceptedDirectMessage(t *testing.T) string {
 	t.Helper()
 	id := tour.directMessage(t)
-	if accepted := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries/1/accept?write_receipt=required",
-		map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}}); accepted.Code != http.StatusOK {
+	if accepted := tour.receiptSetupAsRecipient(t, "/api/v1/messages/"+id+"/deliveries/1/accept?write_receipt=required"); accepted.Code != http.StatusOK {
 		t.Fatalf("accept direct message: %d %s", accepted.Code, accepted.Body.String())
 	}
 	return id
+}
+
+func (tour *routeTour) receiptSetupAsRecipient(t *testing.T, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	token := "a-tour-receipt-recipient-" + uuid.NewString()
+	answer := personScopedTokenAnswer(caller.jkt)
+	answer.Session, answer.Person = tourRecipient, "alice"
+	tour.brokerSays(token, answer)
+	return tour.serve(caller.presenting(t, http.MethodPost, target, token,
+		map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}}))
 }
 
 func (tour *routeTour) broadcast(t *testing.T) string {

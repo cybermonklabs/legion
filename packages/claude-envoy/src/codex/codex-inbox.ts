@@ -300,6 +300,7 @@ export const QUEUE_RUN_MAX_MS = 30_000
 
 export interface CodexQueuedDelivery {
   readonly eventId?: string
+  readonly clientId?: string
   readonly dispatchMessageId?: string
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
@@ -308,7 +309,6 @@ export interface CodexQueuedDelivery {
 
 interface SentRecord extends CodexQueuedDelivery {
   readonly at: number
-  readonly clientId?: string
 }
 
 export interface CodexDeliveries {
@@ -418,13 +418,15 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       return inboxContext(read) === text ? read : undefined
     },
     queued(text, clientId) {
-      const made = clientId === undefined ? undefined : uuidV7Time(clientId)
+      if (clientId === undefined) return undefined
+      const made = uuidV7Time(clientId)
       if (made === undefined) return undefined
       const sent = record(readRecord(join(directory, "sent", `${digestOf(text)}.json`)))?.["sent"]
       if (!Array.isArray(sent)) return undefined
       const records = sent.map(record)
+      const exact = records.find((entry) => entry?.["clientId"] === clientId)
       const fields =
-        records.find((entry) => entry?.["clientId"] === clientId) ??
+        exact ??
         records.findLast((entry) => {
           const at = entry?.["at"]
           return (
@@ -440,6 +442,7 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       const cardDispatchMessageId = fields["cardDispatchMessageId"]
       const take = takenMessage(fields["take"])
       return {
+        ...(exact === undefined ? {} : { clientId }),
         ...(fields["cut"] === true ? { cut: true as const } : {}),
         ...(typeof eventId === "string" ? { eventId } : {}),
         ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),

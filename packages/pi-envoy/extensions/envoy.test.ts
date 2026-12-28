@@ -20893,9 +20893,9 @@ describe("envoy OMP extension", () => {
         expect(fixture.userMessages).toEqual([]);
         expect(inputs).toEqual([]);
         expect(posts).toEqual([]);
-        expect(warnings.some((warning) =>
-          warning.includes("Dispatch recorded") && warning.includes("gave no copy of its answer")
-        )).toBe(true);
+        expect(warnings).toContain(
+          "envoy: Dispatch recorded this session's take of a direct post and gave no copy of its answer; the post arrives as a card"
+        );
       } finally {
         stopSink();
       }
@@ -20913,15 +20913,28 @@ describe("envoy OMP extension", () => {
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
         if (reply === "done" || reply === "nak") answered.resolve(reply);
       };
-      original.agent.push(frame, inbox);
-      expect(await settled("the committed acceptance to remain deferred", answered.promise)).toBe(
-        "nak"
+      const warnings: string[] = [];
+      const stopSink = logger.registerLogSink((entry) => {
+        if (entry.level === "warn") warnings.push(entry.message);
+      });
+      try {
+        original.agent.push(frame, inbox);
+        expect(await settled("the committed acceptance to remain deferred", answered.promise)).toBe(
+          "nak"
+        );
+      } finally {
+        stopSink();
+      }
+      expect(warnings).toContain(
+        "envoy: Dispatch recorded this session's accept of a direct message and gave no copy of its answer; the delivery waits for recovery"
       );
+      expect(warnings.filter((warning) => warning.includes("did not accept"))).toEqual([]);
       expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
       expect(original.accepts.map(({ path }) => path)).toEqual([
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
       ]);
       expect(original.sends).toEqual([]);
+      expect(original.posts).toEqual([]);
       expect(requestedWriteReceipts(original.context.sessionManager.getEntries())).toContain(
         handledAttemptKey(DIRECT_MESSAGE_ID, 1)
       );

@@ -92,7 +92,6 @@ import {
 } from "../src/codex/codex-session-record"
 import {
   CODEX_ADMISSION_REFUSAL,
-  codexCommandRefusal,
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
@@ -1775,7 +1774,10 @@ test("a Codex / Send a dead process reserved and never queued is refused by the 
   const died = userTurnState(file, await readUserTurnState(file))
   await died.handle(key)
   const state = userTurnState(file, await readUserTurnState(file))
-  const refusal = codexCommandRefusal()
+  const refusal = {
+    body: "This command was not run: a Codex session runs only commands typed at its own terminal. Nothing was sent.",
+    command_outcome: "refused",
+  }
   const posted: DeliveryReplyArgs[] = []
   const accepting: (string | undefined)[] = []
   const takes: TakenMessage[] = []
@@ -1889,7 +1891,12 @@ for (const status of ["started", "queued"] as const) {
     expect(posted).toEqual([
       {
         id: MESSAGE,
-        reply: { actor: { kind: "session", id: "s1" }, attempt: 1, ...codexCommandRefusal() },
+        reply: {
+          actor: { kind: "session", id: "s1" },
+          attempt: 1,
+          body: "This command was not run: a Codex session runs only commands typed at its own terminal. Nothing was sent.",
+          command_outcome: "refused",
+        },
       },
     ])
     expect(state.command(key)).toBe("answered")

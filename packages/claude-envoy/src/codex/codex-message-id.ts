@@ -41,6 +41,11 @@ export function hookMessageIds(text: string): string[] {
 export function messageIdsOf(event: CodexTranscriptEvent): readonly string[] {
   if (event.kind === "hook-context") return hookMessageIds(event.text)
   if (event.kind !== "user" && event.kind !== "native-user") return []
+  if (event.kind === "user" && event.clientId !== undefined) {
+    return event.dispatchMessageId === undefined || event.card !== undefined
+      ? []
+      : [event.dispatchMessageId]
+  }
   const id = dispatchMessageId(event.text)
   return id === undefined ? [] : [id]
 }

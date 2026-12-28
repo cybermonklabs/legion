@@ -2030,6 +2030,9 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         : capacity ? [original, original] : [original])
     }
     expect(reports).toEqual([])
+    if (acceptCrash) {
+      await until("the original session to post its Dispatch write receipt", () => writtenPosts.length > 0)
+    }
     await role.stop()
     generation = 2
     activeSecret = fixtureSecret("resumed")

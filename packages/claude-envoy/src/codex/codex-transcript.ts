@@ -35,6 +35,7 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly text: string
       readonly at: number
+      readonly clientId?: string
       readonly dispatchMessageId?: string
       readonly card?: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
       readonly take?: TakenMessage
@@ -348,7 +349,13 @@ function queuedEvent(
           cut === undefined ? "" : spilledEnding(cut.bytes, "[local path]"),
         )
   const take = queued.take === undefined ? {} : { take: queued.take }
-  return row.kind === "user" ? { ...row, ...userInput(content), ...take } : { ...row, ...take }
+  if (row.kind !== "user") return { ...row, ...take }
+  return {
+    ...row,
+    ...userInput(content),
+    ...take,
+    ...(queued.clientId === undefined ? {} : { clientId: queued.clientId }),
+  }
 }
 
 function hookEvents(

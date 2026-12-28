@@ -450,16 +450,15 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
           const { delivery } = rendered
           const body = await retained.preparedBody(delivery)
           check()
-          if (body === undefined) return undefined
-          const turn = { body, messageId: delivery.id, mode: delivery.mode === "aside" ? "aside" : "steer" } as const
-          return state.canRecover(handledAttemptKey(delivery.id, delivery.attempt))
-            ? {
-                delivery,
-                turn,
-                receipt: "unwritten",
-                confirmWrite: () => confirmWrite(() => options.dispatch(ACCEPT_TIMEOUT_MS), actorId, delivery.id, delivery.attempt),
-              }
-            : { delivery, turn, receipt: "legacy" }
+          if (body === undefined || !state.canRecover(handledAttemptKey(delivery.id, delivery.attempt)))
+            return undefined
+          return {
+            delivery,
+            turn: { body, messageId: delivery.id, mode: delivery.mode === "aside" ? "aside" : "steer" },
+            receipt: "unwritten",
+            confirmWrite: () =>
+              confirmWrite(() => options.dispatch(ACCEPT_TIMEOUT_MS), actorId, delivery.id, delivery.attempt),
+          }
         }
         const accepted = (await prepared()) ?? await acceptUserTurn({
           actorId,
@@ -484,6 +483,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
             }
             if (refusal.reason === "landed") {
               warn(acceptLanded(refusal.delivery.id, refusal.error))
+              return
+            }
+            if (refusal.reason === "handled") {
+              warn(`Dispatch message ${refusal.delivery.id} arrives as a card (handled)`)
               return
             }
             warn(
