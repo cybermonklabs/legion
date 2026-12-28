@@ -683,6 +683,9 @@ func confirmCommitAbsent(ctx context.Context, client *githubapp.Client, token, o
 	if !RepositoryUnreadable(err) || !pairFailure(err) && !errors.Is(err, githubapp.ErrCommitNotFound) {
 		return err
 	}
+	if ctx != nil {
+		return err
+	}
 	probe := accesslog.WithRepositoryProbes(ctx)
 	if token == "" {
 		minted, mintErr := mintToken(probe, client, owner, repo)
