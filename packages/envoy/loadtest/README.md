@@ -5661,7 +5661,8 @@ each, and for each first page that made no continuation of a list that holds mor
 group's limit, by the count before the timing or by the page's own `total`. It holds each such
 group, and each with a first page that did not answer, to the same p95 and p99, and fails it for
 each first page that did not answer; a group counted at one page or fewer, whose first pages all
-answered as few, is shown and judged by nothing but its total (`addFilteredGroups`). It fails a group whose request without `continuation=true`, where
+answered as few, is shown and held to its total, its count of access lines and answers of 200, not
+to the times (`addFilteredGroups`). It fails a group whose request without `continuation=true`, where
 the run sent one, answered another `total`, or none, and the
 whole verdict where a reading of `issue_list_times` holds other than one row for each issue
 (`requireIssueListTimes`). `continuation-judge` alone reads no

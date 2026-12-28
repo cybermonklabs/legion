@@ -119,7 +119,7 @@ func TestOnePassOfTheContinuationSweepDeletesAtMostOneThousandOldestFirst(t *tes
 // TestAFailedContinuationSweepStillLetsTheNextSweepRun: where the continuation sweep fails, here
 // because the test's own database has renamed issue_continuations away, so the sweep's statement
 // names no table, the maintenance pass logs the failure and still runs the sweeps after it: the same
-// pass deletes a search record past its 90 days (sweepSearchRecords, the pass's last sweep) and
+// pass deletes a search record past its 90 days (sweepSearchRecords, a later sweep of the pass) and
 // keeps one inside them.
 func TestAFailedContinuationSweepStillLetsTheNextSweepRun(t *testing.T) {
 	t.Parallel()
