@@ -668,7 +668,7 @@ func readerFills(columns []readerColumn) map[string][]readerFill {
 		}
 		fill := readerFill{set: quoted + " = " + plantedValue(column), names: map[string]bool{"PUB": true, plantedProject: false}, probe: plantedProject}
 		if strings.Contains(fill.set, plantedIssue) {
-			fill.names, fill.probe = map[string]bool{"PUB-1": true, plantedIssue: false}, plantedIssue
+			fill.names, fill.probe = map[string]bool{"PUB-1001": true, plantedIssue: false}, plantedIssue
 		}
 		fill.set = strings.ReplaceAll(fill.set, fill.probe, "NAME")
 		switch {
@@ -783,7 +783,7 @@ func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 	readerExec(t, tx, `insert into public.agent_sessions (id, project_key, owner, parties) values ('public-agent', 'PUB', null, null),
 			('private-agent', '`+plantedProject+`', null, null), ('projectless-agent', null, 'session:projectless-agent', '{}');
 		insert into public.issues (key, project_key, number, title, created_by, rank)
-			values ('PUB-1', 'PUB', 1, 'A public issue', '{"kind":"user","id":"owner"}', '00000001')`)
+			values ('PUB-1001', 'PUB', 1001, 'A public issue', '{"kind":"user","id":"owner"}', '00000001')`)
 	readerExec(t, tx, readerRules(t)+readerNames(t))
 
 	// read fills the column with name and answers how many rows with the name the login reads, and in which columns of any
