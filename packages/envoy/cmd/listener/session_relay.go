@@ -2918,7 +2918,7 @@ func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt,
 	m.lines.Add()
 	go func() {
 		defer m.lines.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), directSendProofWriteBudget)
+		ctx, cancel := clock.WithShownTimeout(m.cfg.clk(), context.Background(), directSendProofWriteBudget)
 		defer cancel()
 		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
 			!errors.Is(err, bus.ErrCursorMoved) {
