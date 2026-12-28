@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -32,25 +33,39 @@ type checkResultSupersessionInput struct {
 	AttestLegacyBranches bool                                 `json:"attest_legacy_branches" description:"Attest to missing run branches of measurements recorded before Dispatch captured run branches. Only a signed-in person can attest."`
 }
 
+func (s *server) gateResultSupersession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok || !s.requireResultV2(w, r, r.PathValue("id")) {
+			return
+		}
+		if !human && (!credentialProvesSession(caller) || !caller.Proven) {
+			echoSupersessionRefusalKey(w, r)
+			s.refuseCaller(w, r, route.Caller)
+			return
+		}
+		if v2Body[checkResultSupersessionInput](r).AttestLegacyBranches && !human {
+			echoSupersessionRefusalKey(w, r)
+			writeError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
+	if key, present, err := requestKeyHeader(r); present && err == nil {
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+	}
+}
+
 func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireResultV2(w, r, id) {
-		return
-	}
-	if !human && (!credentialProvesSession(caller) || !caller.Proven) {
-		writeError(w, r, apicode.ResultSupersessionForbidden, "a signed-in person or a credential that proves its session must record the explanation")
-		return
-	}
 	input := v2Body[checkResultSupersessionInput](r)
-	if input.AttestLegacyBranches && !human {
-		writeError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
-		return
-	}
 	actor, err := recordedActor(r, caller, human, input.Actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -77,7 +92,11 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		EarlierContext: earlierContext, LaterContext: laterContext,
 		LegacyBranchesAttested: input.AttestLegacyBranches,
 	}
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

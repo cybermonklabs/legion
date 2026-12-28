@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -335,6 +336,64 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 
 	const explanation = "The replay used the same branch after the gateway recovered."
 	path := "/api/v2/results/" + later.ID + "/supersession"
+	const countKey = `select count(*) from request_keys where idempotency_key = $1`
+	const countClaims = `select case when is_called then last_value else 0 end from supersession_key_claims`
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		create sequence supersession_key_claims;
+		create function count_supersession_key_claim() returns trigger language plpgsql as $$
+		begin
+			perform nextval('supersession_key_claims');
+			return new;
+		end;
+		$$;
+		create trigger count_supersession_key_claim before insert on request_keys for each row
+			when (new.idempotency_key like 'supersession-%')
+			execute function count_supersession_key_claim();
+	`); err != nil {
+		t.Fatalf("track insert attempts for supersession request keys: %v", err)
+	}
+	for _, scenario := range []struct {
+		name           string
+		resolvedCaller bool
+	}{
+		{"session_named_by_the_shared_bearer", false},
+		{"resolved_session_without_proof", true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			const session = "ses_0000000000bb"
+			body := supersessionBody(earlier.ID, explanation)
+			body["actor"] = map[string]string{"kind": "session", "id": session}
+			request := newDispatchRequest(t, http.MethodPut, path, body, "")
+			key := "supersession-" + scenario.name
+			request.Header.Set("Idempotency-Key", key)
+			if scenario.resolvedCaller {
+				control := newDispatchRequest(t, http.MethodPut, path, body, "")
+				control.Header.Set("Idempotency-Key", key)
+				if got := rig.serve(control); got.Code != http.StatusUnauthorized {
+					t.Fatalf("without the resolved caller, got %d %s, want 401", got.Code, got.Body.String())
+				}
+				caller := resolvedCaller{actor: model.Actor{
+					Kind: "session", ID: session, Credential: &model.Credential{Session: session},
+				}}
+				request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, caller))
+			} else {
+				request.Header.Set("Authorization", "Bearer agent-token")
+			}
+			response := rig.serve(request)
+			if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != "RESULT_SUPERSESSION_FORBIDDEN" {
+				t.Fatalf("the caller without session proof got %d %s, want 403 RESULT_SUPERSESSION_FORBIDDEN", response.Code, response.Body.String())
+			}
+			if got := response.Header().Get("Idempotency-Key"); got != key {
+				t.Errorf("the refusal echoed key %q, want %q", got, key)
+			}
+			if got := countRows(t, rig.database, countKey, key); got != 0 {
+				t.Errorf("the refusal left %d request-key rows, want 0", got)
+			}
+			if got := countRows(t, rig.database, countClaims); got != 0 {
+				t.Errorf("the refusal tried to claim a key %d times, want 0", got)
+			}
+		})
+	}
 	response := rig.serve(writer.presenting(t, http.MethodPut, path, writerToken, supersessionBody(earlier.ID, explanation)))
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("a proved writer reviewed its own measurement: %d %s, want 403", response.Code, response.Body.String())
@@ -357,13 +416,33 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	rig.broker.Says(reviewerToken, reviewerIdentity)
 	attestation := supersessionBody(earlier.ID, explanation)
 	attestation["attest_legacy_branches"] = true
-	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, attestation))
+	const key = "supersession-attestation"
+	request := reviewer.presenting(t, http.MethodPut, path, reviewerToken, attestation)
+	request.Header.Set("Idempotency-Key", key)
+	response = rig.serve(request)
 	if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != "RESULT_SUPERSESSION_FORBIDDEN" {
 		t.Fatalf("a distinct authenticated session submitted an attestation: %d %s, want 403 for a non-person", response.Code, response.Body.String())
 	}
-	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, supersessionBody(earlier.ID, explanation)))
+	if got := response.Header().Get("Idempotency-Key"); got != key {
+		t.Errorf("refused attestation echoed Idempotency-Key %q, want %q", got, key)
+	}
+	if got := countRows(t, rig.database, countKey, key); got != 0 {
+		t.Errorf("refused attestation left %d request key rows, want 0", got)
+	}
+	if got := countRows(t, rig.database, countClaims); got != 0 {
+		t.Errorf("refusing the attestation tried to claim a key %d times, want 0", got)
+	}
+	request = reviewer.presenting(t, http.MethodPut, path, reviewerToken, supersessionBody(earlier.ID, explanation))
+	request.Header.Set("Idempotency-Key", key)
+	response = rig.serve(request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("the distinct proved reviewer was refused: %d %s", response.Code, response.Body.String())
+	}
+	if got := countRows(t, rig.database, countKey, key); got != 1 {
+		t.Fatalf("accepted supersession left %d request key rows, want 1", got)
+	}
+	if got := countRows(t, rig.database, countClaims); got != 1 {
+		t.Fatalf("accepting the same key triggered %d claim attempts, want 1", got)
 	}
 }
 
