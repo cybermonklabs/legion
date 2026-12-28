@@ -21,40 +21,42 @@ import (
 
 const LockTimeout = 5 * time.Second
 
+// FirstLockTimeout must exceed deadlock_timeout, or PostgreSQL cancels not even a routine autovacuum
+// for the waiting lock.
 const FirstLockTimeout = 2 * time.Second
 
 // IndexBuildLockTimeout bounds each lock wait of a non-transactional migration's concurrent index
-// build or drop, and of the drop of the INVALID index an earlier build left
-// (ExecNonTransactional): it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as
-// a ShareLock on a virtualxid, for every transaction in its database whose snapshot is older than
-// its own, and a DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock
-// on its table. Serving pods run search statements of up to 15 s all the time
-// (searchStatementBound in internal/dispatch/api/search.go), and production records statements of
-// up to 165.2 s (max_exec_time in pg_stat_statements), so the bound is five minutes, above both.
-// It does not bound a transaction: one that runs several statements, or one of the serving
-// process's loops whose transactions no statement_timeout bounds, can outlast it, and the build
-// then gives up.
-// It blocks no read or write: while it waits, a concurrent build or drop holds only SHARE
-// UPDATE EXCLUSIVE on its table, which no plain read or write conflicts with, and the drop's last
-// ACCESS EXCLUSIVE is on an index no session can use any more. The cost is that it holds SHARE
-// UPDATE EXCLUSIVE longer, which holds up an autovacuum, an ANALYZE, another index build or DDL on
-// that table, and that it delays the boot. Each wait is bounded, not the attempt: a build waits
-// more than once (for the table's writers, then for older snapshots), and an attempt that follows
-// a timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
+// build or drop, and of the drop of the INVALID index an earlier build left (ExecNonTransactional):
+// it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as a ShareLock on a
+// virtualxid, for every transaction in its database whose snapshot is older than its own, and a
+// DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
+// Serving pods run search statements of up to 15 s all the time (searchStatementBound in
+// internal/dispatch/api/search.go), and production records statements of up to 165.2 s
+// (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
+// bound a transaction: one that runs several statements, or one of the serving process's loops
+// whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
+// blocks no read or write: while it waits, a concurrent build or drop holds only SHARE UPDATE
+// EXCLUSIVE on its table, which no plain read or write conflicts with, and the drop's last ACCESS
+// EXCLUSIVE is on an index no session can use any more. The cost is that it holds SHARE UPDATE
+// EXCLUSIVE longer, which holds up an autovacuum, an ANALYZE, another index build or DDL on that
+// table, and that it delays the boot. Each wait is bounded, not the attempt: a build waits more
+// than once (for the table's writers, then for older snapshots), and an attempt that follows a
+// timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
 // more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
 // next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
 // budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
-// that holds readers (the package doc), so a concurrent build's wait for older snapshots is not
-// cancelled once its attempt would take the run past the budget: the build still makes each of its
-// remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
-// IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
-// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and a
-// drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
-// declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
-// (indexBuildSettings). Where that is longer than what is left of the app container's startup probe of 30 minutes
-// (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first, and the
-// backend runs the statement on: pgx closes the connection and sends no cancel.
+// for ACCESS EXCLUSIVE or of a backend that holds it, so a concurrent build's wait for older
+// snapshots is not cancelled once its attempt would take the run past the budget: the build still
+// makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover),
+// each up to IndexBuildLockTimeout, but for the build of a deferred index. Nothing stops a build or
+// drop of a boot at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build
+// or drop runs past it as failed, and a drop goes on up to its statement_timeout
+// (buildStatementTimeout: the bound the migration declares, then Locking.StatementTimeout, else
+// IndexBuildStatementTimeout), a build until it ends (indexBuildSettings). Where that is longer than what is left of the app
+// container's startup probe of 30 minutes (dispatchAppStartupPeriodSeconds ×
+// dispatchAppStartupFailures in packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the
+// container first: pgx's cancel request can then end the statement and leave the index INVALID, or
+// the backend runs it on.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
@@ -494,10 +496,9 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // first statement.
 //
 // Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
-// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Why that wait
-// outwaits a routine autovacuum, why no plain read or write can wait for it or deadlock with it,
-// and what it costs are FirstLockTimeout's doc. Exec then sets lock_timeout back to l's Timeout
-// and runs the migration's statements while a watch reads what tx's backend waits for, at the
+// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Where that
+// changed lock_timeout, Exec then sets it back to l's Timeout.
+// It runs the migration's statements while a watch reads what tx's backend waits for, at the
 // ticks of l's Clock (watch). Once they have run without an error, Exec pins tx again. Stored code
 // that the migration ran can change a setting for the rest of tx, as set_config(name, value, true)
 // does, and the runner's next statements in tx, its insert of the migration's version among them,
@@ -507,9 +508,9 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // but a runner takes that lock.
 //
 // A migration that declares its own statement bound (Migration.StatementTimeout) runs its
-// statements under that bound instead of MigrationStatementTimeout. Exec sets it transaction-local
+// statements under that bound instead of l's StatementTimeout. Exec sets it transaction-local
 // after its first Pin and first lock, around the migration's statements alone. Its second Pin
-// restores MigrationStatementTimeout for the runner's statements after them. All these settings
+// restores l's StatementTimeout for the runner's statements after them. All these settings
 // end with tx, leaving the connection's session bound unchanged. A statement that outlasts the
 // bound in force fails the migration with Postgres's SQLSTATE 57014, prefixed with the migration's
 // file name.
@@ -527,7 +528,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
 // watch last saw them. Where l is a run's (ForRun), the watch also cancels, from the attempt's cut
 // on (budgetCut: once the attempt would take the run past its retry budget) and while it can
-// read, each lock wait it sees that holds readers (the package doc), and Exec reports that as a
+// read, a lock wait that holds readers, and Exec reports that as a
 // *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
 // rolled back (watchExec says why). Any other error comes back prefixed with the migration's file

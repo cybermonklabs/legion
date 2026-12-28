@@ -963,10 +963,10 @@ const IdempotencyLease = 60000 * time.Millisecond
 const IdempotencyRunLimit = 600000 * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
-// that holds no history answers only the present, and it refuses every as_of with this code. A
-// route that answers as_of refuses with this code a filter parameter that it cannot evaluate at
-// that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
-// packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
+// that answers as_of can refuse
+// with this code a filter parameter that it cannot evaluate at that time. The message names that
+// parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in packages/contracts so the server's
+// refusal and every client's reading of it cannot drift apart.
 const DispatchAsOfNotServed = "AS_OF_NOT_SERVED"
 
 // DispatchInvalidAsOf is the code of the 400 for an as_of that Dispatch cannot read: a value that
@@ -1139,11 +1139,8 @@ const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
-// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
-// that answers as_of answers as of the cut, the two identity reads name the cut, and
-// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
-// answers as_of. The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to a read or a socket that does not serve one, which the constant's comment
+// in packages/contracts names. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"

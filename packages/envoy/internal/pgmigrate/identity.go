@@ -42,6 +42,8 @@ func (m Migration) AppliedChecksum() string {
 	return m.Checksum
 }
 
+// EarlierTexts takes FirstText only for a store that StatementRule holds: under ReplacesRule an edit
+// can change a statement, so a file's first text need not hold the file's statements.
 type EarlierTexts struct {
 	FirstText bool
 	Versions  map[int]string
@@ -281,14 +283,14 @@ func (r *Refusal) Error() string {
 		}
 		declared = ", whose replaces lines name only " + strings.Join(names, ", ")
 	}
-	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it)"
-	const replacesSafe = "a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead"
+	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, and need not keep its data, reset it (drop it, create it empty and let the server migrate it); otherwise start a release that ran on it before"
+	const replacesSafe = "a replaces line is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's tests show; otherwise put the landed file back, or reset a database that need not keep its data"
 	if r.Text {
 		line, ok := replacesLineFor(Identity{Name: file.Name, Checksum: r.Recorded.Applied}, version)
-		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s, which is also the remedy where a later release created this database from empty",
+		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s",
 			version, r.Recorded.Identity, version, file.Identity(), declared, r.Recorded.Applied, reset)
 		if !ok {
-			return head + "; no replaces line can name that text, so a reset is the one remedy"
+			return head + "; no replaces line can name that text"
 		}
 		if first := file.RecordedIdentity(); first == file.Identity() {
 			firstLine, _ := replacesLineFor(first, version)
@@ -298,7 +300,7 @@ func (r *Refusal) Error() string {
 	}
 	line, ok := replacesLineFor(r.Recorded.Identity, version)
 	if !ok {
-		return fmt.Sprintf("version %d is recorded as %q sha256 %q, and this build's file of version %d is %s%s: %s; no replaces line can name what this row records, so a reset is the one remedy",
+		return fmt.Sprintf("version %d is recorded as %q sha256 %q, and this build's file of version %d is %s%s: %s; no replaces line can name what this row records",
 			version, r.Recorded.Identity.Name, r.Recorded.Identity.Checksum, version, file.Identity(), declared, reset)
 	}
 	return fmt.Sprintf("version %d is recorded as %s, and this build's file of version %d is %s%s: %s; if the edit is intended (%s), add this line to %s, after the replaces lines it has (its first replaces line names the identity version %d first shipped with): %s",

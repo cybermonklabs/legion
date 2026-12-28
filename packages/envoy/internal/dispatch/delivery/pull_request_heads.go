@@ -150,20 +150,22 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 }
 
 // ErrHeadNotStored marks a failure that left a pull request's head row unwritten and that
-// making the same attempt again may get past, as against a failure to attribute one: nothing
-// else in Dispatch repairs a head row that write did not reach — the reconcile's passes read only
-// the rows a write left unread (ListStalePullRequestHeads), so a row no write ever made is offered
-// to nothing, and a row the write did not reach keeps the head of the write before it until the
-// pull request's next event. The `pull_request` envelope's handler tests for it and hands the
-// envelope back for redelivery rather than acking it (Intake.handlePullRequestEnvelope,
-// Intake.deliver), up to headWriteMaxDeliveries deliveries of it, since the write claims the
+// making the same attempt again may get past, as against a failure to attribute one:
+// the reconcile's head pass reads stored rows alone (ListStalePullRequestHeads), so it never makes a
+// missing row, and a row the write did not reach keeps the head of the write before it until a
+// later event or read of the pull request writes it. The `pull_request` envelope's handler tests
+// for it and hands the envelope back for redelivery rather than acking it
+// (Intake.handlePullRequestEnvelope,
+// Intake.deliver), up to headWriteMaxDeliveries deliveries of it (twice that where it cannot save
+// the envelope for replay), since the write claims the
 // envelope's delivery in its own transaction before it writes anything (claimEffect,
 // effectPullRequestHead): a redelivery writes the head whole where the failed attempt wrote
 // nothing, and nothing where that attempt had in fact landed.
 //
 // It marks every database failure on the way to that write and not the write alone, because
 // they all end the same way and a connection-level outage reaches the earlier ones first.
-// recordPullRequestHead's path to the write is at most three reads and the write: where the
+// recordPullRequestHead's path to the write is the read of the claim, a few more reads and the write:
+// where the
 // commits can decide the issue, the read of the commit keys a write stored at the envelope's head
 // and base (storedCommitKeys) and the read of whether the row's read stands for the envelope
 // (keptHeadRead); and the attribution's own read of the issues its candidates name

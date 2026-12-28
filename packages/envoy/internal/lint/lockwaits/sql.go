@@ -77,6 +77,13 @@ var (
 // split with pgmigrate.Statements. A later definition of a name replaces the earlier one. api's
 // TestTheLockFunctionsAreTheLockWaitsAnalyzersList (internal/dispatch/api/lock_wait_functions_test.go)
 // holds LockFunctions to LockFunctionsIn of the store's migrations.
+//
+// It reads top-level create function statements in one forward pass, so it misses a procedure; a
+// function that a do block creates, or that alter function renames or moves; one with a quoted
+// name, a $ in its name or a schema other than public; a body that is not dollar-quoted, or that has
+// a declare, a return, control flow, a row lock or an advisory lock with a from; and one that calls a
+// lock function defined later. It keeps one entry for each name whatever the argument types, so a
+// later overload that does other work hides an earlier lock function.
 func LockFunctionsIn(migrations []string) []string {
 	functions := map[string]bool{}
 	for _, migration := range migrations {
