@@ -206,8 +206,9 @@ func draftSkippedRun(run delivery.FetchedRun, jobs []delivery.FetchedJob) bool {
 		return false
 	}
 	return !slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool {
-		return job.Name == mergebot.CICheck || job.RunAttempt != *run.RunAttempt || job.HeadSHA != run.HeadSHA ||
-			job.Status != "completed" || job.Conclusion == nil || !cievidence.Conclusion(*job.Conclusion).RanNothing()
+		return job.Name == mergebot.CICheck || job.RunAttempt == nil || *job.RunAttempt != *run.RunAttempt ||
+			job.HeadSHA != run.HeadSHA || job.Status != "completed" || job.Conclusion == nil ||
+			!cievidence.Conclusion(*job.Conclusion).RanNothing()
 	})
 }
 

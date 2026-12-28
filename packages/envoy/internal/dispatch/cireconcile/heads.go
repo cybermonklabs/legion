@@ -246,7 +246,9 @@ func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held head
 			c.restRequests++
 			jobs, total, err := delivery.DecodeJobsPage(body)
 			for _, job := range jobs {
-				remember(&answer.attempts, job.CheckRunID, job.RunAttempt)
+				if job.RunAttempt != nil {
+					remember(&answer.attempts, job.CheckRunID, *job.RunAttempt)
+				}
 			}
 			return len(jobs), total, err
 		})
