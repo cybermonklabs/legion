@@ -1,10 +1,10 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
+On a GitHub pull request, `ci` runs affected small tests as their prerequisites finish, then builds the full affected selection until the first build failure.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-After a build that let no test start, `bep.json` holds the build's records.
-If a pull request's first build did not pass, `test-build.json` holds its records.
+When a build-first job stops before tests start, `bep.json` holds the build's records.
+If the artifact includes `test-build.json`, it holds the separate build of the small tests' prerequisites.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
@@ -25,11 +25,11 @@ This step fails the job on its own, and does not change the result of `Build and
 ## Failed targets and interruptions
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
-If a pull request's first build did not pass, `ci-failed-targets-test-build.json` describes it, and `ci-failed-targets.json` also names its failures.
-`bazel test` builds a failed part again.
-If that second attempt succeeds, the job still fails, and the target's row has the phase `test-build`.
+For a pull request, the step returns the first failing command's exit code, including a compilation failure in `bazel test` even if the later build passes.
+Exit code 4 from `bazel test` means no eligible tests and the full build still runs.
+If the artifact includes `ci-failed-targets-test-build.json`, the test record also includes the failures from that preliminary build.
 After an interruption or a passed deadline, no later command starts.
-On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
+When a build-first job stops before tests start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
@@ -51,8 +51,8 @@ If the job did not save the file's size at that moment, no event counts.
 `events_read` is false if no event of the file counts: then an empty list does not say that nothing failed.
 
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
-The `phase` of a row is `test-build` for a pull request's first build, `test` or `build`.
-A build failure that `bazel test` repeats has one row, with the phase `test`.
+The `phase` of a row is `test`, `build` or `test-build` for a separate build of the small tests' prerequisites.
+If `test-build` and `test` report a build failure for the same target, the test record includes one row with the phase `test`.
 `first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
 It is null if there is none: Bazel prints no such text for a failed test.
 A text over 4,000 characters loses its middle.

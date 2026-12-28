@@ -90,9 +90,8 @@ var (
 	flagsList     = regexp.MustCompile(`(?s)\n +bazel_flags=\((.*?)\)\n`)
 	patternsWord  = regexp.MustCompile(`\n +patterns=(.*)\n`)
 	ciCommands    = map[string]*regexp.Regexp{
-		"build":      regexp.MustCompile(`(?s)\n +bazel build (.*?)\|\| status=\$\?`),
-		"test-build": regexp.MustCompile(`(?s)\n +ci_bazel_phase=test-build bazel build (.*?)\|\| status=\$\?`),
-		"test":       regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
+		"build": regexp.MustCompile(`(?s)\n +bazel build (.*?)\|\| status=\$\?`),
+		"test":  regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
 	}
 	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
 	leavesAnalysis = regexp.MustCompile(`^(config|jobs|keep_going|sandbox_base|test_output|test_timeout|test_size_filters|(build|test)_tag_filters|build_tests_only|` +
@@ -125,6 +124,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 					configs[config] = append(configs[config], option{at, file, "config " + value})
 				}
 			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}"):
+			case source == "the job" && text == "${test_jobs:+--jobs=$test_jobs}":
 			case i > 0 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(text, "-"):
 			default:
 				unread = append(unread, fmt.Sprintf("%s: %s", file, text))
@@ -167,7 +167,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 		if !strings.Contains(file, "/workflows/") {
 			continue
 		}
-		if command != "test" && sandboxLine.MatchString(text) && strings.Count(text, "sandbox_line") == 4 && len(sandboxLines) == 1 {
+		if command != "test" && sandboxLine.MatchString(text) && strings.Count(text, "sandbox_line") == 3 && len(sandboxLines) == 1 {
 			if passed, ofTest := strings.CutPrefix(sandboxLines[0], "test "); ofTest {
 				text = strings.ReplaceAll(text, `"${sandbox_line#test }"`, passed)
 			}

@@ -60,17 +60,22 @@ record_phase() {
 
 record() {
   local build_bep=$BEP_DIR/build.json test_bep=$BEP_DIR/bep.json status=0
+  local test_record=$BEP_DIR/ci-failed-targets.json
   mkdir -p "$BEP_DIR"
-  # After a build that let no test start, the one record and the one event file are the build's.
-  if [[ ! -s "$state/test.exit" && -s "$state/command" && $(<"$state/command") == build ]]; then
+  # On build-first runs, if no test started, the one record and the one event file are the build's.
+  if [[ ${GITHUB_EVENT_NAME:-} != pull_request && ! -s "$state/test.exit" &&
+        -s "$state/command" && $(<"$state/command") == build ]]; then
     if [[ ! -f "$test_bep" && -f "$build_bep" ]]; then mv -- "$build_bep" "$test_bep"; fi
-    record_phase build "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@"
+    record_phase build "$test_bep" "$test_record" "$@"
     return
   fi
   if [[ -f "$BEP_DIR/test-build.json" || $(cat "$state/test-build.exit" 2> /dev/null || echo 0) != 0 ]]; then
     record_phase test-build "$BEP_DIR/test-build.json" "$BEP_DIR/ci-failed-targets-test-build.json" "$@" || status=$?
   fi
-  record_phase test "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@" || status=$?
+  # Keep the record saved before the build when the test command's exit status is missing.
+  if [[ ${GITHUB_EVENT_NAME:-} != pull_request || -s "$state/test.exit" || ! -s "$test_record" ]]; then
+    record_phase test "$test_bep" "$test_record" "$@" || status=$?
+  fi
   record_phase build "$build_bep" "$BEP_DIR/ci-failed-targets-build.json" "$@" || status=$?
   return "$status"
 }
