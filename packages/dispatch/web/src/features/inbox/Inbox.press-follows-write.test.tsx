@@ -40,6 +40,7 @@ import {
   renderInbox,
   rowIds,
   selectedIds,
+  selectionActions,
   setInboxViewport,
   shortRow,
   soon,
@@ -821,6 +822,8 @@ test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch r
 type Landed = <T>(answer: T) => Promise<T>;
 
 interface RereadWrite {
+  /** The reading view draws the control in the menu of its strip. */
+  readonly inMore?: boolean;
   readonly stored?: Partial<InboxRow>;
   readonly press: (user: UserEvent, host: HTMLElement) => Promise<void>;
   readonly write: (landed: Landed, ask: InboxRow) => { readonly mockRestore: () => void };
@@ -898,6 +901,7 @@ const REREAD_WRITES = {
     write: questionsBack,
   },
   Snooze: {
+    inMore: true,
     press: async (user, host) => {
       await pressFromKeys(user, within(host).getByLabelText("Snooze CORE-1: Which approach?"));
       await user.keyboard("tom{Enter}");
@@ -918,6 +922,7 @@ const REREAD_WRITES = {
     write: answers,
   },
   "Un-snooze": {
+    inMore: true,
     press: (user, host) =>
       pressFromKeys(
         user,
@@ -931,7 +936,8 @@ const REREAD_WRITES = {
       act(() => shortRow("ask-a").focus());
       await user.keyboard("x");
       await screen.findByText("1 selected");
-      await pressFromKeys(user, screen.getByLabelText("Snooze selected asks"));
+      const bar = await selectionActions(user, "Snooze selected asks");
+      await pressFromKeys(user, bar.getByLabelText("Snooze selected asks"));
       await user.keyboard("tom{Enter}");
     },
     write: snoozes,
@@ -955,6 +961,7 @@ const REREAD_WRITES = {
       answerAskHandOns().mockImplementation((_id, { asked_of }) => landed({ ...ask, asked_of })),
   },
   "Assign to me": {
+    inMore: true,
     press: (user, host) =>
       pressFromKeys(user, within(host).getByRole("button", { name: "Assign CORE-1 to me" })),
     stored: { issue: { assignee: null, key: "CORE-1", title: "Nobody's issue" } },
@@ -1009,7 +1016,7 @@ test.each([
   async (control, layout, end) => {
     const user = userEvent.setup();
     const restoreWidth = setInboxViewport({ width: INBOX_LAYOUTS[layout] });
-    const { press, stored, write }: RereadWrite = REREAD_WRITES[control];
+    const { inMore, press, stored, write }: RereadWrite = REREAD_WRITES[control];
     const x = issueAsk(stored, null);
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
@@ -1033,11 +1040,15 @@ test.each([
       pane: !drawer,
     });
     try {
-      if (layout === "the reading view") await screen.findByTestId("inbox-reading-view");
       const host = drawer
         ? (await screen.findByTestId("ask-ask-a")).closest<HTMLElement>("[data-inbox-row]")
-        : await screen.findByTestId("inbox-pane");
+        : await screen.findByTestId(
+            layout === "the reading view" ? "inbox-reading-view" : "inbox-pane"
+          );
       if (host === null) throw new Error("ask-a stands in no row");
+      if (inMore && layout === "the reading view") {
+        await user.click(within(host).getByRole("button", { name: "More" }));
+      }
       await press(user, host);
       await landing.land();
       await act(async () => {
