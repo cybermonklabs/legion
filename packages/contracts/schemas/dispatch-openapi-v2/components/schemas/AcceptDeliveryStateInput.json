@@ -15,6 +15,12 @@
     },
     "state": {
       "type": "string"
+    },
+    "write_receipt": {
+      "enum": [
+        "required"
+      ],
+      "type": "string"
     }
   },
   "type": "object"

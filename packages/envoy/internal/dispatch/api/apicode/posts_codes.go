@@ -110,6 +110,11 @@ var (
 )
 
 var (
+	WriteReceiptInput      = both("WRITE_RECEIPT_INPUT", http.StatusBadRequest)
+	WriteReceiptUnaccepted = v2Only("WRITE_RECEIPT_UNACCEPTED", http.StatusConflict)
+)
+
+var (
 	AskThread = both("ASK_THREAD", http.StatusConflict)
 
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")

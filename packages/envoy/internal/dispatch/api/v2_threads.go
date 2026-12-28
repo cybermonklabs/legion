@@ -157,6 +157,7 @@ type acceptDeliveryStateInput struct {
 	State         string       `json:"state"`
 	Actor         *model.Actor `json:"actor"`
 	FirstHandling string       `json:"first_handling,omitempty"`
+	WriteReceipt  string       `json:"write_receipt,omitempty" enum:"required"`
 }
 
 type messageRepliesV2Query struct {
@@ -634,16 +635,24 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	body := v2Body[acceptDeliveryStateInput](r)
-	if !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
+	if !s.requireAnsweredMessageV2(w, r, id, deliveryStateActor(r)) {
 		return
 	}
 	attempt, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt"))
 	if !ok {
 		return
 	}
+	if s.putWrittenDeliveryV2(w, r, id, attempt.Attempt) {
+		return
+	}
+	body := v2Body[acceptDeliveryStateInput](r)
 	actor, ok := s.requireActor(w, r, body.Actor)
 	if !ok {
+		return
+	}
+	promise, err := writeReceiptPromise(body.WriteReceipt)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn {
@@ -654,6 +663,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		present := body
 		present.State = "accepted"
+		present.WriteReceipt = promisedAs(attempt)
 		accepter := setBy("")
 		if attemptIsFor(attempt.SessionID, actor.ID) {
 			accepter = setBy(actorIdentity(actor))
@@ -663,7 +673,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, body.FirstHandling)
+	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, acceptReceipt{token: body.FirstHandling, promise: promise})
 }
 
 func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {

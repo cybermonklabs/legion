@@ -277,6 +277,8 @@ function describe(
       return "took a message as its own turn";
     case "message.withdrawn":
       return "withdrew a queued message";
+    case "message.written":
+      return "saved a message in its conversation";
     case "message.answered":
       return "answered a message";
     case "message.edited":

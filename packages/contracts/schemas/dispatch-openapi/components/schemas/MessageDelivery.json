@@ -77,6 +77,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "write_receipt": {
+      "type": "string"
+    },
+    "write_receipt_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

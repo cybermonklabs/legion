@@ -1,0 +1,121 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type writtenDeliveryStateInput struct {
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor"`
+}
+
+const writeReceiptRequired = "required"
+
+func writeReceiptPromise(member string) (bool, error) {
+	switch member {
+	case "":
+		return false, nil
+	case writeReceiptRequired:
+		return true, nil
+	}
+	return false, errorf(apicode.WriteReceiptInput, "write_receipt is %q, and an accept promises a receipt with required or leaves the member out", member)
+}
+
+func promisedAs(attempt model.MessageDelivery) string {
+	if attempt.WriteReceipt == nil {
+		return ""
+	}
+	return writeReceiptRequired
+}
+
+func deliveryStateActor(r *http.Request) *model.Actor {
+	if written, ok := v2BodyArm(r).(writtenDeliveryStateInput); ok {
+		return written.Actor
+	}
+	return v2Body[acceptDeliveryStateInput](r).Actor
+}
+
+func (s *server) putWrittenDeliveryV2(w http.ResponseWriter, r *http.Request, messageID string, number int) bool {
+	written, ok := v2BodyArm(r).(writtenDeliveryStateInput)
+	if !ok {
+		return false
+	}
+	if actor, ok := s.requireActor(w, r, written.Actor); ok {
+		s.recordWrittenDelivery(w, r, actor, messageID, number)
+	}
+	return true
+}
+
+func (s *server) recordWrittenDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, messageID string, number int) {
+	ctx := r.Context()
+	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", messageID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDeliveredMessage(ctx, tx, message.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
+		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2 for update
+	`, message.ID, number))
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.DeliveryNotFound, fmt.Sprintf("message %s has no delivery attempt %d", message.ID, number))
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	switch {
+	case attempt.AcceptedAt == nil:
+		writeError(w, r, apicode.WriteReceiptUnaccepted,
+			fmt.Sprintf("no session accepted attempt %d, so none has its row to report", number))
+		return
+	case !attemptIsFor(attempt.SessionID, actor.ID):
+		writeError(w, r, apicode.AcceptForbidden, "only the session that accepted the attempt reports its row written")
+		return
+	}
+	written, err := scanMessageDelivery(tx.QueryRow(ctx, `
+		update message_deliveries set `+model.WriteReceiptStepSQL("$3")+`
+		where message_id = $1 and attempt = $2
+		returning `+messageDeliveryColumns,
+		message.ID, number, model.WriteReceiptWritten,
+	))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if deref(written.WriteReceipt) == deref(attempt.WriteReceipt) {
+		WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
+		return
+	}
+	appended, err := s.appendEvent(ctx, tx, messageEvent(message, "message.written", actor, model.MessageWrittenEventPayload{
+		MessageID: message.ID, Attempt: number, SessionID: written.SessionID, Target: messageTarget(message.Target),
+		WriteReceipt: model.WriteReceiptWritten, WriteReceiptAt: *written.WriteReceiptAt,
+	}))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(ctx, appended)
+	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: written, Body: message.Body})
+}

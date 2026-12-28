@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -256,5 +257,50 @@ func TestTheV2AcceptRepeatedWithItsPromiseChangesNothing(t *testing.T) {
 	}
 	if n := len(acceptedEvents(t, database, root.ID)); n != 1 {
 		t.Fatalf("the repeat left %d message.accepted events, want one", n)
+	}
+}
+
+// A receipt only goes forward. An accept that promises a receipt again after the session reported
+// the row written, as a second build can send during a roll, leaves it written.
+func TestAReceiptAlreadyWrittenStaysWrittenAfterAnotherPromisingAccept(t *testing.T) {
+	t.Parallel()
+	handler, database, root, _, _ := directConversationFrom(t, "alice")
+	promise := map[string]any{"state": "accepted", "actor": receiptActor("s1"), "write_receipt": "required"}
+
+	if accepted := putDeliveryState(t, handler, root.ID, 1, promise); accepted.Code != http.StatusOK {
+		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
+	}
+	written := putDeliveryState(t, handler, root.ID, 1, map[string]any{"state": "written", "actor": receiptActor("s1")})
+	if written.Code != http.StatusOK {
+		t.Fatalf("receipt: status=%d body=%s", written.Code, written.Body.String())
+	}
+	stored := decodeBody[receiptAttempt](t, written)
+
+	for _, again := range []*httptest.ResponseRecorder{
+		putDeliveryState(t, handler, root.ID, 1, promise),
+		bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/1/accept", root.ID), map[string]any{
+			"actor": receiptActor("s1"), "write_receipt": "required",
+		}),
+	} {
+		if again.Code != http.StatusOK && responseCode(t, again) != "ACCEPT_ALREADY_ACCEPTED" {
+			t.Fatalf("a promising accept after the receipt: status=%d body=%s, want 200 or 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
+		}
+		if got := readAttempt(t, handler, root.ID, "s1"); receiptOf(got) != "written" || got.WriteReceiptAt == nil ||
+			!got.WriteReceiptAt.Equal(*stored.WriteReceiptAt) {
+			t.Fatalf("after another promising accept attempt 1 reads %+v, want written at %v", got, stored.WriteReceiptAt)
+		}
+	}
+	var stepped string
+	if err := database.Pool.QueryRow(context.Background(), `
+		update message_deliveries set `+model.WriteReceiptStepSQL("'pending'")+`
+		where message_id = $1 and attempt = 1 returning write_receipt
+	`, root.ID).Scan(&stepped); err != nil {
+		t.Fatalf("propose pending over written: %v", err)
+	}
+	if stepped != "written" {
+		t.Fatalf("the receipt rule moved written to %q, want written kept", stepped)
+	}
+	if events := writtenEvents(t, database, root.ID); len(events) != 1 {
+		t.Fatalf("message.written events = %d, want the one receipt", len(events))
 	}
 }

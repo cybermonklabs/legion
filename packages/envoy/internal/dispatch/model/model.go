@@ -1749,6 +1749,18 @@ type MessageAcceptedEventPayload struct {
 	Target     string `json:"target"`
 }
 
+// MessageWrittenEventPayload is `message.written`: the write receipt of an attempt changed
+// (MessageDelivery.WriteReceipt). WriteReceipt is its new value and WriteReceiptAt when the
+// database stored it. Target is the message's own, as in MessageAcceptedEventPayload.
+type MessageWrittenEventPayload struct {
+	MessageID      string    `json:"message_id"`
+	Attempt        int       `json:"attempt"`
+	SessionID      string    `json:"session_id"`
+	Target         string    `json:"target"`
+	WriteReceipt   string    `json:"write_receipt"`
+	WriteReceiptAt time.Time `json:"write_receipt_at"`
+}
+
 // MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
 // Target is the original message target, including the session owning an issue-less event.
 type MessageWithdrawnEventPayload struct {

@@ -411,6 +411,14 @@ var (
 	AcceptOfStaleAttempt         = Condition{"accept of an attempt older than a minute"}
 )
 
+// The conditions of an accept's promise of a receipt, and of the receipt the accepting session
+// gives (PUT /api/v2/messages/{id}/deliveries/{attempt}/state with the state written).
+var (
+	WriteReceiptPromiseUnknown      = Condition{"accept promising a receipt by a value other than required"}
+	WriteReceiptOfUnacceptedAttempt = Condition{"receipt for an attempt no session accepted"}
+	WriteReceiptNotTheAccepter      = Condition{"receipt from a session other than the one that accepted the attempt"}
+)
+
 // The conditions of a write another write changed the ground under.
 var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or

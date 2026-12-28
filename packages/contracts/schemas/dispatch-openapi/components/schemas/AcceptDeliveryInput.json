@@ -23,6 +23,12 @@
       "maximum": 60000,
       "minimum": 0,
       "type": "number"
+    },
+    "write_receipt": {
+      "enum": [
+        "required"
+      ],
+      "type": "string"
     }
   },
   "type": "object"

@@ -25,8 +25,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"session. Dispatch must verify that handoff occurred within the past minute. Connected-only deliveries " +
 			"(connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses " +
 			"an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as " +
-			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The same " +
-			"session accepting an attempt it already accepted answers 200 the same and writes nothing. 400 STATE_INVALID " +
+			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. " +
+			"write_receipt required promises the session's receipt: the attempt answers write_receipt pending and " +
+			"write_receipt_at, and any other value is 400 WRITE_RECEIPT_INPUT. A build that predates receipts ignores the " +
+			"member and answers no write_receipt, so a caller counts on a receipt only where the answer says pending. An " +
+			"accept without it leaves write_receipt null, which says nothing of whether the session has the message. The " +
+			"same session accepting an attempt it already accepted, with the same promise, answers 200 the same and writes " +
+			"nothing. {state: written}, from the session that accepted the attempt, records that the message's row is " +
+			"saved in its conversation, never only that its host took it: write_receipt written at write_receipt_at, " +
+			"whether or not the accept promised it, appends message.written, and answers as the accept does; again once " +
+			"written, 200 the same and writes nothing. A receipt for an attempt no session accepted is 409 " +
+			"WRITE_RECEIPT_UNACCEPTED, and one from another session 403 ACCEPT_FORBIDDEN; a build that predates receipts " +
+			"answers it 400 STATE_INVALID. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
 			laterPostDescription,
@@ -34,6 +44,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
 			"accepted": acceptDeliveryStateInput{},
+			"written":  writtenDeliveryStateInput{},
 		}},
 		Shape: routeShape{Status: http.StatusOK, Response: acceptedDelivery{}},
 		Scope: scopeSession,
@@ -51,6 +62,9 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.AcceptOfAttemptAnotherAsked, Code: apicode.AcceptNotRequestedByAuthor},
 			{Condition: apicode.AcceptOfFailedAttempt, Code: apicode.AcceptFailed},
 			{Condition: apicode.AcceptOfStaleAttempt, Code: apicode.AcceptStale},
+			{Condition: apicode.WriteReceiptPromiseUnknown, Code: apicode.WriteReceiptInput},
+			{Condition: apicode.WriteReceiptOfUnacceptedAttempt, Code: apicode.WriteReceiptUnaccepted},
+			{Condition: apicode.WriteReceiptNotTheAccepter, Code: apicode.AcceptForbidden},
 		},
 	}
 })

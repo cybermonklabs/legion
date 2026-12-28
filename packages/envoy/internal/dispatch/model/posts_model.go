@@ -475,24 +475,56 @@ type RenamedVersion struct {
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
+//
+// WriteReceipt is the receiving session's own word on whether the message is saved in its
+// conversation, and WriteReceiptAt when the database stored its present value. Nil where no
+// receipt was promised, which says nothing either way: WriteReceiptPending once the accepting
+// session promised one, WriteReceiptWritten once it reported the message's row saved.
 type MessageDelivery struct {
-	MessageID   string     `json:"message_id"`
-	Attempt     int        `json:"attempt"`
-	Delivery    string     `json:"delivery"`
-	SessionID   string     `json:"session_id"`
-	EnvelopeID  *string    `json:"envelope_id"`
-	Duplicate   bool       `json:"duplicate"`
-	State       string     `json:"state"`
-	Error       *string    `json:"error"`
-	ReplyID     *string    `json:"reply_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	RequestedBy *Actor     `json:"requested_by"`
-	AcceptedAt  *time.Time `json:"accepted_at"`
-	AcceptedAs  *string    `json:"accepted_as"`
-	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	MessageID      string     `json:"message_id"`
+	Attempt        int        `json:"attempt"`
+	Delivery       string     `json:"delivery"`
+	SessionID      string     `json:"session_id"`
+	EnvelopeID     *string    `json:"envelope_id"`
+	Duplicate      bool       `json:"duplicate"`
+	State          string     `json:"state"`
+	Error          *string    `json:"error"`
+	ReplyID        *string    `json:"reply_id"`
+	CreatedAt      time.Time  `json:"created_at"`
+	RequestedBy    *Actor     `json:"requested_by"`
+	AcceptedAt     *time.Time `json:"accepted_at"`
+	AcceptedAs     *string    `json:"accepted_as"`
+	WithdrawnAt    *time.Time `json:"withdrawn_at,omitempty"`
+	WriteReceipt   *string    `json:"write_receipt,omitempty"`
+	WriteReceiptAt *time.Time `json:"write_receipt_at,omitempty"`
 
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
+}
+
+// The values of MessageDelivery.WriteReceipt.
+const (
+	WriteReceiptPending = "pending"
+	WriteReceiptWritten = "written"
+)
+
+// WriteReceipts are the values message_deliveries.write_receipt holds.
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten}
+
+// WriteReceiptStepSQL is the one rule by which a write moves message_deliveries.write_receipt:
+// the assignments of write_receipt and write_receipt_at for an update of that table that proposes
+// the SQL value proposed, a text or null. A receipt only goes forward, from null to pending to
+// written, so a proposal at or below the stored step, null included, leaves both columns as they
+// are, and one above it stores it with the transaction's now(). Two builds that write one attempt
+// during a roll therefore never take a receipt back.
+func WriteReceiptStepSQL(proposed string) string {
+	advances := "(" + writeReceiptStep("("+proposed+")::text") + " > " + writeReceiptStep("write_receipt") + ")"
+	return "write_receipt = case when " + advances + " then (" + proposed + ")::text else write_receipt end, " +
+		"write_receipt_at = case when " + advances + " then now() else write_receipt_at end"
+}
+
+func writeReceiptStep(value string) string {
+	return "(case " + value + " when '" + WriteReceiptPending + "' then 1 when '" + WriteReceiptWritten + "' then 2 else 0 end)"
 }
 
 const connectedOnlyMark = "connected_only"

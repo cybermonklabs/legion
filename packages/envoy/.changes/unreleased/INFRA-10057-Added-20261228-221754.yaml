@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  A Send's attempt carries the receiving session's write receipt: `write_receipt` and
+  `write_receipt_at` on every delivery attempt a message read, an agent conversation read and an
+  accept's answer give. An accept that asks with `write_receipt: "required"`, at
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` or at
+  `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, holds the attempt `pending`; the
+  accepting session's `{"state": "written"}` at the same PUT records that the message's row is
+  saved in its conversation and appends `message.written`. Any other promise is
+  `400 WRITE_RECEIPT_INPUT`; a receipt for an attempt no session accepted is
+  `409 WRITE_RECEIPT_UNACCEPTED`, and one from another session `403 ACCEPT_FORBIDDEN`. A receipt only
+  goes forward, from null to `pending` to `written`, so an accept repeated after the receipt leaves
+  it written. An accept without the member, as every plugin sends today, leaves `write_receipt` null,
+  which says nothing of whether the session has the message; `state` keeps its meaning as the
+  transport's receipt. A build before this one ignores the member and refuses `written` with
+  `400 STATE_INVALID`. Migration `20261229041745_message_write_receipts` adds the two nullable columns
+  and a `NOT VALID` check in one `ALTER TABLE`, which rewrites and scans no row. An image rollback
+  leaves them in place unread; its `.down.sql` drops them and every stored receipt.
+time: 2026-12-28T22:17:54Z
+custom:
+    Issue: INFRA-10057
