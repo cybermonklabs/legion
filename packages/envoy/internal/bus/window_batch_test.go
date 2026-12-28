@@ -58,15 +58,23 @@ func requireBatchCovered(t *testing.T, outcome bus.BatchOutcome, count int) {
 
 func requireBatchPrefix(t *testing.T, client *bus.Client, items []contracts.Envelope, count int) {
 	t.Helper()
-	info, err := client.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatal(err)
+	state := testwait.Until(t, fmt.Sprintf("the stream to hold %d messages", count), func() (nats.StreamState, bool) {
+		info, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.State, info.State.Msgs >= uint64(count)
+	})
+	if state.Msgs != uint64(count) {
+		t.Fatalf("stream holds %d messages, want %d", state.Msgs, count)
 	}
-	if info.State.Msgs != uint64(count) {
-		t.Fatalf("stream holds %d messages, want %d", info.State.Msgs, count)
-	}
-	for i := range count {
-		msg, err := client.JS().GetMsg(bus.Stream, info.State.FirstSeq+uint64(i))
+	requireItemsInOrder(t, client, items, state)
+}
+
+func requireItemsInOrder(t *testing.T, client *bus.Client, items []contracts.Envelope, state nats.StreamState) {
+	t.Helper()
+	for i := range int(state.Msgs) {
+		msg, err := client.JS().GetMsg(bus.Stream, state.FirstSeq+uint64(i))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,7 +259,7 @@ func TestAFastBatchWhoseConnectionIsCutAnswersUnavailable(t *testing.T) {
 	if info.State.Msgs < uint64(outcome.Stored) || info.State.Msgs > 20 {
 		t.Fatalf("stored %d, outcome %+v", info.State.Msgs, outcome)
 	}
-	requireBatchPrefix(t, client, items, int(info.State.Msgs))
+	requireItemsInOrder(t, client, items, info.State)
 }
 
 func TestAFastBatchThatStopsLeavesNoSubscription(t *testing.T) {

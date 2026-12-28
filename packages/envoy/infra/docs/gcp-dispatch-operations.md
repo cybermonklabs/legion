@@ -43,7 +43,8 @@ the variable sends one publish at a time, and `/healthz` reports `outbox_one_at_
 
 With more than one replica, one step comes before a rollback of the image, on a stream that allows fast batches
 (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment, and wait until no pod
-with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each. Dispatch then sends one publish at a time while the two builds take turns
+with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each pod that runs `worker`, and
+null on a pod of `roles` without it, which runs no outbox. Dispatch then sends one publish at a time while the two builds take turns
 at the outbox.
 
 Both Envoy containers mount the NATS
@@ -173,7 +174,8 @@ Nothing bounds the rest of an apply, so a job with a finite deadline can still s
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
 with three failures allowed. With the step on, the app uses `/readyz` as described above.
-Both answer `503` while the NATS server refuses the outbox's inbox to a pod it has never confirmed
+On a pod that runs `worker`, as every app pod does without `roles`, both answer `503` while the NATS
+server refuses the outbox's inbox to a pod it has never confirmed
 (`outbox_inbox_refused` on `/healthz`, `"missing":["outbox_inbox"]` on `/readyz`): Dispatch's NATS
 grant lacks its reply-prefix row, and that process sends nothing. A row lost later stops the outbox
 of each running pod and leaves both at `200`, with one line at `ERROR`, `dispatch outbox: the server
@@ -183,7 +185,9 @@ while a new pod is refused, and the apply fails at its wait.
 At one replica, or with `replaceUnderHold: true`, the app is `Recreate`: the earlier pod is gone
 before the new one starts, so no probe can hold such a release back, and the hub must serve
 Dispatch's grant with that row before a release that takes it rolls out; until it does, the new
-pod leaves the app's Service with no endpoint.
+pod is not ready, which leaves the app's Service with no endpoint where the app runs without `roles`.
+A pod of `roles` without `worker` opens no connection for the outbox, so a refused inbox does not
+hold it back.
 Liveness stays on `/livez`, so a refused inbox restarts no pod.
 A NATS outage does not make the app unready in either mode.
 `envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5 seconds, two

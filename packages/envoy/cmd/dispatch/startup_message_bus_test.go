@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ type windowSender interface {
 // natsgrant.DispatchOutboxInbox of ENVOY_MACHINE_ID, and one through Dispatch's other publishing connection under nats.go's
 // _INBOX., so the outbox's answers come where no session's grant publishes while the watches and
 // the rest keep their inboxes. Each row reads the reply subject of its send as the server carries
-// it, and its send is acknowledged.
+// it, and its send is acknowledged. The exit's close ends both connections.
 func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -46,11 +47,12 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
 	closeStream, closeNATS := state.connectMessageBus()
-	t.Cleanup(func() {
+	exit := sync.OnceFunc(func() {
 		cancel()
 		closeStream()
 		closeNATS()
 	})
+	t.Cleanup(exit)
 	for _, row := range []struct {
 		name   string
 		sender windowSender
@@ -72,5 +74,10 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 		if !strings.HasPrefix(msg.Reply, row.prefix) {
 			t.Errorf("%s's send is answered on %q, want a reply subject under %q", row.name, msg.Reply, row.prefix)
 		}
+	}
+	exit()
+	if !state.natsClient.Connection().IsClosed() || state.replyPath.Status().Up {
+		t.Fatalf("after the exit's close the publishing connection is closed %t and the reply path's is up %t, want both closed",
+			state.natsClient.Connection().IsClosed(), state.replyPath.Status().Up)
 	}
 }
