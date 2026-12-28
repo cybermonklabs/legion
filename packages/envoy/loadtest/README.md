@@ -148,7 +148,7 @@ same step before and after its change, and compares the two rows.
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). The seed's writes in their order (`seed_writes`, with `run_dispatch_seed` and `dispatch_seed_tree` for `--corpus dispatch-seed`, and the corpora `--corpus` takes, `SEED_CORPORA`: `dispatch-seed` and `issue-lists`; The seed, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
-| `*_test.go` | Unit tests, conditional reads, route-cost reporting and the credential and private-name protection tests among them. They need no NATS, and no Postgres but the tests that read `DISPATCH_TEST_DATABASE_URL` or `LEGION_TEST_PG_DSN`; the two that read Production's corpus also skip without `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `scale-tests` mode sets and CI never does; `heaponly_test.go` runs `job/issue-list-run.sh` with `bash` and `jq`: `cd packages/envoy && go test ./loadtest/`, but for the three files that only Bazel builds |
+| `*_test.go` | Unit tests, conditional reads, route-cost reporting and the credential and private-name protection tests among them. They need no NATS, and no Postgres but the tests that read `DISPATCH_TEST_DATABASE_URL` or `LEGION_TEST_PG_DSN`; the two that read Production's corpus also skip without `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `scale-tests` mode sets and CI never does; `heaponly_test.go` runs `job/issue-list-run.sh` with `bash` and `jq`: `cd packages/envoy && go test -tags testhooks ./loadtest/`, but for the three files that only Bazel builds |
 | `testdata/opendocs/` | Captured, scrubbed fixtures used by credential and private-name protection checks: Cloud Logging and Cloud Monitoring pages and an artifact answer. Its `README.md` gives the capture commands and what the scrub replaced. |
 | `testdata/route-cost/` | The `route-cost` tests' fixtures: access lines of a real stack step on the synthetic seed, priming's 304s among them, the fields of its `meta.json` the reducer reads, a priming window drawn around the real lines, and expected rows computed apart from the reducer; its `README.md` gives the capture, the selection and the versions. |
 | `stack.test.sh` | The stack's migration, startup, readiness, seed-reuse and replay-manifest checks, and the shell readers of Dispatch build records, using fake Dispatch, Postgres, NATS and curl. |
@@ -937,8 +937,7 @@ request line.
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
-(`dispatch: request`, `internal/dispatch/accesslog`), in its JSON form or an older build's text
-form, whose time is in `[--from, --to]`
+(`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
 the 5xx count (a status of 500 to 599, or a line with `aborted=true`, an answer that ended before
@@ -4517,9 +4516,8 @@ unresponsive session.
 
 ## The access-log report
 
-`loadgen accesslog` reads Dispatch's own access lines (`dispatch: request`,
-`internal/dispatch/accesslog`), one JSON object each in a step's `dispatch.log` and in production's
-`jsonPayload`, or the text form that an older build wrote and that production's log keeps as
+`loadgen accesslog` reads Dispatch's own access lines (`msg="dispatch: request"`,
+`internal/dispatch/accesslog`), the same slog text in a step's `dispatch.log` and in production's
 `textPayload`, and reports each route:
 
 ```bash
@@ -4690,21 +4688,18 @@ agents list's 503 with `roster_wait_ms`, a session's write with `credential=`, a
 --location=global --format='value(textPayload)' --freshness=4d --limit=2`, the filter
 `resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\""`
 and a condition for each shape (`textPayload:"status=499"`, `textPayload:"credential="`, ...),
-on 2026-12-03, before the line was JSON. A later line is in `jsonPayload`: select it with
-`jsonPayload.message="dispatch: request"` and `jsonPayload.status=499`, and read it with
-`--format=json | jq -c '.[].jsonPayload'`. Each host, caller, address, peer and credential is a placeholder
+on 2026-12-03. Each host, caller, address, peer and credential is a placeholder
 (`<name>.<tailnet>.ts.net`, `person@example.com`, `192.0.2.1`), and each issue key and id one of
 the stack's. `TestTheAccessLogReaderReadsEveryShapeOfLine` reads every file of that directory.
 
 `testdata/accesslog/issue-list-production.txt` holds production's lines of the issue list, read
 the same way on 2026-12-03: six of `GET /api/v1/issues`, at least one in each size class, and one
-of `GET /api/v2/issues`. `issue-list-new-shapes-json.txt` holds a line of each shape the request
-line gained for the issue list (a stream with `first_byte_ms`, an early end of each cause, a stream
-its client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them,
-and `issue-list-new-shapes.txt` the same lines in the text form of an older build:
+of `GET /api/v2/issues`. `issue-list-new-shapes.txt` holds a line of each shape the request line
+gained for the issue list (a stream with `first_byte_ms`, an early end of each cause, a stream its
+client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them:
 
 ```bash
-cd packages/envoy && go test -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep '"message":"dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes-json.txt
+cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
 ```
 
 `issue-list-advances-forms.txt` holds the lines of `advances=<id>`, `advances=any`,
@@ -4894,7 +4889,7 @@ mode, which the script's header describes in full:
   From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
   the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
-  of the access log's request lines between the two snapshots,
+  of the access log's `msg="dispatch: request"` lines between the two snapshots,
   the mixed window's exact LSN range, its WAL bytes (the LSN difference) and records, each per write request too, its full-page images,
   and all its records by resource manager and by record type, workload and background writes alike (null without `pg_walinspect`),
   for each table its updates, its heap-only (HOT) updates and their share, its measured autovacuum and autoanalyze runs and their time,
@@ -5101,7 +5096,7 @@ mode, which the script's header describes in full:
   It checks the title-mutation control, rejects the one-sided timestamp change and restores equal clock inputs.
   These clock requirements apply only to the issue-list proof.
   `TestTheSharedV1ReadsAnswerTheBaseBytes` keeps its ordinary local head build, writes and real-time cut;
-  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build.
+  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build with `-tags testhooks`.
 
   The full comparison retains trees/no-trees, identity/gzip, present/cut, filters, roster partitions and refused rows.
   Decoded bodies are compared without rewriting any byte.
@@ -5129,8 +5124,8 @@ mode, which the script's header describes in full:
   bash packages/envoy/loadtest/job/v1-evidence-build.sh "$h" "$head" "$now" "$e/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns"
   export DISPATCH_HEAD_SERVER="$h/envoy-dispatch" DISPATCH_BASE_SERVER="$b/envoy-dispatch"
   export DISPATCH_LATER_SERVER="$h/envoy-dispatch-plus-1ns"
-  GOWORK=off go -C packages/envoy test -count=1 -v -run '^TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange$' ./cmd/dispatch/ &&
-    ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go -C packages/envoy test -count=1 -v -timeout 3h20m \
+  GOWORK=off go -C packages/envoy test -tags testhooks -count=1 -v -run '^TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange$' ./cmd/dispatch/ &&
+    ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go -C packages/envoy test -tags testhooks -count=1 -v -timeout 3h20m \
       -run '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$' ./cmd/dispatch/
   ```
 
