@@ -12,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -29,17 +32,19 @@ const (
 )
 
 type reloadFailureCase struct {
-	name      string
-	roles     []string
-	running   string
-	finished  bool
-	result    [3]string
-	elsewhere bool
-	restart   bool
-	launched  claim.Agent
-	team      string
-	recipient string
-	alsoRepos []string
+	name          string
+	roles         []string
+	running       string
+	finished      bool
+	result        [3]string
+	elsewhere     bool
+	restart       bool
+	launched      claim.Agent
+	launchesLater claim.Agent
+	team          string
+	recipient     string
+	alsoRepos     []string
+	alsoPassed    bool
 }
 
 var reloadFailureFailed = [3]string{"no", "fail", "failure"}
@@ -51,7 +56,7 @@ var reloadFailureFailed = [3]string{"no", "fail", "failure"}
 // merger handles the failure, so no one hears of it then, and the implementer hears of it once the merger has finished.
 // A pending or unknown result, a job that ended with no result, a case outside the event's schema and a failure at a
 // head that is not the pull request's tell no one. A running implementer hears of it through its own launch's claim. The
-// same event again, a second identical event and a restart tell no one again.
+// same event again, a second identical event, a restart and the implementer's launch after the notice tell no one again.
 func TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range []reloadFailureCase{
@@ -71,6 +76,8 @@ func TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce(t *testin
 		{name: "a restart tells no one again", roles: []string{"implementer"}, restart: true, recipient: "implementer"},
 		{name: "the implementer's running launch hears of it", roles: []string{"implementer"}, running: "implementer",
 			launched: "fix-author", recipient: "implementer"},
+		{name: "a failure told before the implementer launched is not told again to its launch", roles: []string{"implementer"},
+			running: "implementer", launchesLater: "fix-author", recipient: "implementer"},
 	} {
 		if c.result == [3]string{} {
 			c.result = reloadFailureFailed
@@ -87,13 +94,14 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 	issue := r.key(3)
 	r.seedRoot(r.rootAt(issue, phase.Implementing))
 	recordOutboxWrites(t, r.st.Pool())
-	var launchedClaim claim.Token
-	if c.launched != "" {
+	var mu sync.Mutex
+	launch := func(agent claim.Agent) claim.Token {
 		project, err := claim.ProjectToken(r.rootAt(issue, phase.Implementing).Project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if launchedClaim, err = claim.AgentToken(project, issue, c.launched); err != nil {
+		token, err := claim.AgentToken(project, issue, agent)
+		if err != nil {
 			t.Fatal(err)
 		}
 		key := issue + "/plan-md#implementer-0@1"
@@ -106,12 +114,18 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 			t.Fatalf("record the take of the implementer task of %s: %v", issue, err)
 		}
 		if _, err := r.st.ReserveTaskLaunch(t.Context(), claim.TaskLaunch{Issue: issue, Task: key, Attempt: attempt, Launch: 1},
-			take.TeamRun, launchedClaim); err != nil {
+			take.TeamRun, token); err != nil {
 			t.Fatalf("record the running launch of the implementer task of %s: %v", issue, err)
 		}
+		mu.Lock()
 		c.team = take.TeamRun
+		mu.Unlock()
+		return token
 	}
-	var mu sync.Mutex
+	var launchedClaim claim.Token
+	if c.launched != "" {
+		launchedClaim = launch(c.launched)
+	}
 	failed, reads := false, 0
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		if !cutoverSnapshot(req, issue) {
@@ -169,6 +183,18 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		testwait.Eventually(t, what, func() bool { return readsNow() > from })
 	}
 	toldTwice := func() bool { return len(told()) > 1 }
+	marks := func() []string {
+		rows, err := r.st.Pool().Query(context.Background(), `select event_id from processed_events where source = $1 and starts_with(event_id, $2) order by event_id`,
+			workflow.TaskCheckFailureSource, issue+":")
+		if err != nil {
+			t.Fatalf("read the marks of the failures told for %s: %v", issue, err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the marks of the failures told for %s: %v", issue, err)
+		}
+		return got
+	}
 
 	r.boot()
 	testwait.Eventually(t, "the daemon's boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 1 })
@@ -197,6 +223,20 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 	} else if !strings.HasPrefix(message.Body, want) || !strings.HasSuffix(message.Role, "-"+c.recipient) {
 		t.Fatalf("the daemon told %s %q, want the %s told %q", message.Role, message.Body, c.recipient, want)
 	}
+	key := workflow.TaskCheckFailureKey(issue, liveRepo, reloadFailureHead, reloadFailureCheck, claim.Token(message.Role))
+	if got := marks(); !slices.Equal(got, []string{key}) {
+		t.Fatalf("the daemon marked %q after it told %s, want the one mark %q", got, message.Role, key)
+	}
+	if c.launchesLater != "" {
+		launched := launch(c.launchesLater)
+		from = readsNow()
+		publishFailure()
+		reloadAfter("the daemon to reload the workflow after the implementer launched", from)
+		if testwait.Holds(5*time.Second, testwait.Poll, toldTwice) {
+			t.Fatalf("after the implementer launched as %s the same check and revision told %d times: %+v", launched, len(told()), told())
+		}
+		return
+	}
 	if c.restart {
 		r.restart(nil)
 		testwait.Eventually(t, "the daemon's second boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 2 })
@@ -205,6 +245,9 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		reloadAfter("the restarted daemon to reload the workflow", from)
 		if testwait.Holds(5*time.Second, testwait.Poll, toldTwice) {
 			t.Fatalf("after a restart the same check and revision told %d times: %+v", len(told()), told())
+		}
+		if got := marks(); !slices.Equal(got, []string{key}) {
+			t.Fatalf("after a restart the daemon marked %q, want the one mark %q", got, key)
 		}
 		return
 	}
@@ -215,31 +258,39 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 	if testwait.Holds(5*time.Second, testwait.Poll, toldTwice) {
 		t.Fatalf("the same check and revision told %d times: %+v", len(told()), told())
 	}
+	if got := marks(); !slices.Equal(got, []string{key}) {
+		t.Fatalf("after the same failure twice more the daemon marked %q, want the one mark %q", got, key)
+	}
 }
 
 // TestACIFailureAtOneHeadAndCheckReachesEachIssueAndEachRepository boots the daemon through run. While it runs, Dispatch
 // records that the check "build" failed at one head sha for two issues of one repository, or for the pull requests of
-// one issue in two repositories. Each issue and each repository is told: one notice does not stand for another.
+// one issue in two repositories. Each issue and each repository is told: one notice does not stand for another. A
+// failure in one repository does not tell the pull request of another repository whose check passed at the same head.
 func TestACIFailureAtOneHeadAndCheckReachesEachIssueAndEachRepository(t *testing.T) {
 	t.Parallel()
 	t.Run("two issues of one repository are both told", func(t *testing.T) {
 		t.Parallel()
-		testCIFailureKeyScope(t, true)
+		testCIFailureKeyScope(t, true, false)
 	})
 	t.Run("two repositories of one issue are both told", func(t *testing.T) {
 		t.Parallel()
-		testCIFailureKeyScope(t, false)
+		testCIFailureKeyScope(t, false, false)
+	})
+	t.Run("a failure in one repository does not tell the pull request of another that passed at the same head", func(t *testing.T) {
+		t.Parallel()
+		testCIFailureKeyScope(t, false, true)
 	})
 }
 
-func testCIFailureKeyScope(t *testing.T, twoIssues bool) {
+func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	r := newBusRig(t)
 	c := reloadFailureCase{roles: []string{"implementer"}, result: reloadFailureFailed}
 	issues := []string{r.key(3)}
 	if twoIssues {
 		issues = append(issues, r.key(4))
 	} else {
-		c.alsoRepos = []string{reloadFailureOtherRepo}
+		c.alsoRepos, c.alsoPassed = []string{reloadFailureOtherRepo}, otherPassed
 	}
 	for _, issue := range issues {
 		r.seedRoot(r.rootAt(issue, phase.Implementing))
@@ -293,11 +344,16 @@ func testCIFailureKeyScope(t *testing.T, twoIssues bool) {
 		failed[issue] = true
 		mu.Unlock()
 		for i, repo := range append([]string{liveRepo}, c.alsoRepos...) {
-			want = append(want, fmt.Sprintf("%s: The CI job for check %q failed for %s#%d at %s.", issue, reloadFailureCheck, repo, reloadFailurePull+i, reloadFailureHead))
+			state, reason, ciCase := "no", "fail", "failure"
+			if i > 0 && c.alsoPassed {
+				state, reason, ciCase = "yes", "pass", "job_recorded"
+			} else {
+				want = append(want, fmt.Sprintf("%s: The CI job for check %q failed for %s#%d at %s.", issue, reloadFailureCheck, repo, reloadFailurePull+i, reloadFailureHead))
+			}
 			seq++
 			event := r.event(issue, "check.state_changed", seq, busSession, map[string]any{
-				"issue": issue, "repo": repo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": "no",
-				"reason": "fail", "ci_case": "failure", "checks": []string{reloadFailureCheck}, "roles": []string{},
+				"issue": issue, "repo": repo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": state,
+				"reason": reason, "ci_case": ciCase, "checks": []string{reloadFailureCheck}, "roles": []string{},
 				"pull_requests": []int{reloadFailurePull + i},
 			})
 			r.store(event)
@@ -313,8 +369,16 @@ func testCIFailureKeyScope(t *testing.T, twoIssues bool) {
 	if twoIssues && !testwait.Holds(time.Minute, testwait.Poll, toldEach) {
 		t.Fatalf("two issues of %s with check %s failed at %s were told %q, want each told once: %q", liveRepo, reloadFailureCheck, reloadFailureHead, told(), want)
 	}
-	if !twoIssues && !testwait.Holds(time.Minute, testwait.Poll, toldEach) {
+	if !twoIssues && !c.alsoPassed && !testwait.Holds(time.Minute, testwait.Poll, toldEach) {
 		t.Fatalf("one issue with check %s failed at %s in two repositories was told %q, want each repository told once: %q", reloadFailureCheck, reloadFailureHead, told(), want)
+	}
+	if c.alsoPassed {
+		if !testwait.Holds(time.Minute, testwait.Poll, toldEach) {
+			t.Fatalf("one issue with check %s failed at %s in %s was told %q, want %q", reloadFailureCheck, reloadFailureHead, liveRepo, told(), want)
+		}
+		if testwait.Holds(5*time.Second, testwait.Poll, func() bool { return len(told()) > len(want) }) {
+			t.Fatalf("the pull request of %s, whose check %s passed at %s, was told it failed: %q", reloadFailureOtherRepo, reloadFailureCheck, reloadFailureHead, told())
+		}
 	}
 }
 
@@ -354,8 +418,12 @@ func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bo
 	}
 	sets, pulls := []any{}, []any{}
 	for i, repo := range append([]string{liveRepo}, c.alsoRepos...) {
+		st, re, ca := state, reason, ciCase
+		if i > 0 && c.alsoPassed && failed {
+			st, re, ca = "yes", "pass", "job_recorded"
+		}
 		sets = append(sets, map[string]any{"repository": repo, "head": head, "serial": revision, "current": !c.elsewhere,
-			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": state, "reason": reason, "ci_case": ciCase, "event_cursor": revision}}})
+			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": st, "reason": re, "ci_case": ca, "event_cursor": revision}}})
 		pulls = append(pulls, map[string]any{"repository": repo, "number": reloadFailurePull + i, "head": reloadFailureHead,
 			"state": "open", "base": "main", "protected": false})
 	}

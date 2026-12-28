@@ -1448,8 +1448,6 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	return errors.Join(outsideErr, errors.Join(failures...))
 }
 
-const taskCheckFailureSource = "task-check-failure"
-
 func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	if !snapshot.Open || snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot) {
 		return nil
@@ -1459,7 +1457,7 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 			continue
 		}
 		for _, set := range snapshot.Checks {
-			if set.Head != pull.Head {
+			if set.Head != pull.Head || !strings.EqualFold(set.Repository, pull.Repository) {
 				continue
 			}
 			for _, check := range set.Checks {
@@ -1537,7 +1535,6 @@ func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx
 }
 
 func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) error {
-	key := snapshot.Issue + ":" + strings.ToLower(pull.Repository) + ":" + pull.Head + "/" + check
 	role, slots := taskCheckFailureRecipient(snapshot)
 	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
 	if err != nil {
@@ -1549,13 +1546,18 @@ func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dis
 		if err != nil || issue == nil || !record.InWorkflow(*issue) {
 			return err
 		}
+		told, err := workflow.ToldTaskCheckFailure(ctx, tx, snapshot.Issue, pull.Repository, pull.Head, check)
+		if err != nil || told {
+			return err
+		}
 		worker := launched
 		if worker == "" {
 			if worker, err = w.taskCheckFailureRoleWorker(ctx, tx, *issue, role); err != nil {
 				return err
 			}
 		}
-		first, err := w.records.MarkProcessed(ctx, tx, taskCheckFailureSource, key)
+		first, err := w.records.MarkProcessed(ctx, tx, workflow.TaskCheckFailureSource,
+			workflow.TaskCheckFailureKey(snapshot.Issue, pull.Repository, pull.Head, check, worker))
 		if err != nil || !first {
 			return err
 		}
