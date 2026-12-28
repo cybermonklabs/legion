@@ -122,8 +122,8 @@ exit 1
 	}
 }
 
-//nolint:paralleltest // each case changes the working directory, and signal.Notify the signals, of the whole process.
 func TestCodexBridgeReportsItsOwnStopWhenCodexEndsFirst(t *testing.T) {
+	// Not parallel: each case changes the working directory, and signal.Notify the signals, of the whole process.
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
 	defer signal.Stop(interrupts)
