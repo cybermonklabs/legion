@@ -122,6 +122,7 @@ if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
 fi
 IFS= read -r -d '' TMPDIR < <(realpath -mz -- "$TMPDIR") ||
   refuse 'cannot resolve TMPDIR; set it to a directory the client can write'
+[[ $TMPDIR != *$'\n'* ]] || refuse 'TMPDIR must not contain a newline'
 daemon_go_remove() {
   chmod -R u+w -- "$1" 2>/dev/null || true
   find -P "$1" -mindepth 1 -maxdepth 1 ! -name client.lock -exec rm -rf -- {} + && rm -rf -- "$1"
