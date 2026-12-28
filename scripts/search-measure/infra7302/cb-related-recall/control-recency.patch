@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/dispatch/api/related_statements.go
++++ b/packages/envoy/internal/dispatch/api/related_statements.go
+@@ -75,13 +75,13 @@
+ }
+ 
+ func relatedKeywordCoordination() string {
+-	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
++	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, 0::float8 as c
+       from term_weights w
+       join search_items s on s.search @@ w.tq
+      where ` + searchOneProject.of("s.project_key") + relatedRawStatusCommentExclusion + `
+      group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
+     union all
+-    select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
++    select s.kind, s.id, s.written_at, s.node_kind, s.node_id, 0::float8
+       from (select c.id, c.body from public.comments c
+              where ` + searchStatusProjectFilterSQL(searchViewer) + `
+                and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
