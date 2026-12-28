@@ -226,6 +226,47 @@ func TestAnEventNumberedOtherwiseIsNamed(t *testing.T) {
 	}
 }
 
+// Each owner numbers its own events, so the numbers of two events that one transaction wrote for two
+// owners say nothing of which came first. Their ids do, and a reader of the feed gets them in that
+// order. Two transactions can commit in either order, so the events of two are held to none.
+func TestTwoEventsATransactionWroteInTheOtherOrderAreNamed(t *testing.T) {
+	t.Parallel()
+	wrote := func(removedIn, addedIn string, removed, added int) []change {
+		events := []change{event(removed, "issue_key", "ACME-1", 4, "issue.child_removed", `{}`), event(added, "issue_key", "ACME-2", 7, "issue.child_added", `{}`)}
+		events[0].Xact, events[1].Xact = removedIn, addedIn
+		return events
+	}
+	got := onePlainRequest().rows(0, tableKeys, wrote("700", "700", 41, 42), wrote("900", "900", 52, 51))
+	want := []difference{{Request: 0, Where: "event issue.child_added #7 of issue ACME-2 column id",
+		Base: "after issue.child_removed #4 of issue ACME-1", Head: "before issue.child_removed #4 of issue ACME-1"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if shifted := onePlainRequest().rows(0, tableKeys, wrote("700", "700", 41, 42), wrote("900", "900", 51, 52)); len(shifted) != 0 {
+		t.Fatalf("the same order under later ids: got %+v, want no difference", shifted)
+	}
+	if apart := onePlainRequest().rows(0, tableKeys, wrote("700", "701", 41, 42), wrote("901", "900", 52, 51)); len(apart) != 0 {
+		t.Fatalf("two transactions that committed in the other order: got %+v, want no difference", apart)
+	}
+}
+
+// graph_tuples numbers its rows as it takes them, and that number matches through the map too, so the order
+// one transaction wrote two rows in is held as an event's is.
+func TestTwoRowsATransactionWroteInTheOtherOrderAreNamed(t *testing.T) {
+	t.Parallel()
+	shapes := map[string]tableShape{"graph_tuples": {Name: "graph_tuples", Key: []string{"seq"}, Serial: map[string]string{"seq": "graph_tuples.seq"}}}
+	wrote := func(state, answer int) []change {
+		return []change{{Table: "graph_tuples", Op: "INSERT", Xact: "700", New: row("seq", state, "kind", "state")},
+			{Table: "graph_tuples", Op: "INSERT", Xact: "700", New: row("seq", answer, "kind", "answer")}}
+	}
+	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(1, 2), wrote(5, 6)))
+	got := onePlainRequest().rows(0, shapes, wrote(1, 2), wrote(6, 5))
+	want := []difference{{Request: 0, Where: "table graph_tuples column seq", Row: "seq=2", Base: `after {"kind":"state"}`, Head: `before {"kind":"state"}`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestASerialNumberMatchesThroughTheMapOnceAnEarlierRowShiftedIt(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()

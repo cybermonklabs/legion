@@ -437,12 +437,14 @@ type Change struct {
 	New   json.RawMessage `json:"new,omitempty"`
 	// Depth is the trigger depth the row was written at: 1 where a statement wrote it itself.
 	Depth int `json:"depth"`
+	// Xact is the transaction that wrote the row.
+	Xact string `json:"-"`
 }
 
 // Next answers the rows of the change log the cursor has not read, in the order they were logged.
 func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
 	rows, err := q.Query(ctx, `
-		select shown.snapshot::text, logged.tbl, logged.op, logged.old, logged.new, logged.depth
+		select shown.snapshot::text, logged.tbl, logged.op, logged.old, logged.new, logged.depth, logged.xact::text
 		from (select pg_current_snapshot() as snapshot) shown
 		left join side_by_side.changes logged
 			on logged.xact >= pg_snapshot_xmin($1::text::pg_snapshot) and not pg_visible_in_snapshot(logged.xact, $1::text::pg_snapshot)
@@ -454,14 +456,14 @@ func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
 	var changes []Change
 	var snapshot string
 	for rows.Next() {
-		var table, op *string
+		var table, op, xact *string
 		var depth *int
 		var old, new []byte
-		if err := rows.Scan(&snapshot, &table, &op, &old, &new, &depth); err != nil {
+		if err := rows.Scan(&snapshot, &table, &op, &old, &new, &depth, &xact); err != nil {
 			return nil, fmt.Errorf("read the change log: %w", err)
 		}
 		if table != nil {
-			changes = append(changes, Change{Table: *table, Op: *op, Old: old, New: new, Depth: *depth})
+			changes = append(changes, Change{Table: *table, Op: *op, Old: old, New: new, Depth: *depth, Xact: *xact})
 		}
 	}
 	if err := rows.Err(); err != nil {

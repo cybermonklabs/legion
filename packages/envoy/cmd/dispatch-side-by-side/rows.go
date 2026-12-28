@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -16,6 +18,8 @@ type change struct {
 	Op    string         `json:"op"`
 	Old   map[string]any `json:"old,omitempty"`
 	New   map[string]any `json:"new,omitempty"`
+	// Xact is the transaction that wrote the row.
+	Xact string `json:"xact,omitempty"`
 }
 
 // tableShape is what the catalog says of a table: its primary key, and each column that holds a
@@ -244,7 +248,61 @@ func (p *pairing) differences(c *comparer) []difference {
 			found = append(found, c.unpaired(p.at, p.table, p.shape, written, head))
 		}
 	}
+	return append(found, p.disordered()...)
+}
+
+// ownNumber is the column of the table that its own sequence fills, if it has one.
+func (p *pairing) ownNumber() (string, bool) {
+	for column, domain := range p.shape.Serial {
+		if domain == p.table+"."+column {
+			return column, true
+		}
+	}
+	return "", false
+}
+
+// disordered names each inserted row that the head wrote before a row the base wrote it after, where one
+// transaction wrote both on each side. The number a table's sequence gives a row matches through the map
+// whatever it is, so the map alone would pass two rows in the other order. Two transactions can commit in
+// either order, so the rows of two are held to none.
+func (p *pairing) disordered() []difference {
+	column, numbered := p.ownNumber()
+	if !numbered {
+		return nil
+	}
+	number := func(written change) int64 {
+		n, _ := strconv.ParseInt(render(written.New[column]), 10, 64)
+		return n
+	}
+	type written struct{ base, head change }
+	var rows []written
+	for l, row := range p.left {
+		if r := p.pair[l]; r >= 0 && row.Op == "INSERT" && row.Xact != "" {
+			rows = append(rows, written{row, p.right[r]})
+		}
+	}
+	slices.SortFunc(rows, func(a, b written) int { return cmp.Compare(number(a.base), number(b.base)) })
+	last := map[[2]string]written{}
+	var found []difference
+	for _, row := range rows {
+		of := [2]string{row.base.Xact, row.head.Xact}
+		if before, held := last[of]; held && number(before.head) > number(row.head) {
+			where, key, other := "table "+p.table+" column "+column, rowKey(p.shape, row.base.New), render(p.unnumbered(before.base.New))
+			if p.table == eventsTable {
+				where, key, other = "event "+eventName(row.base.New)+" column "+column, "", eventName(before.base.New)
+			}
+			found = append(found, difference{Request: p.at, Where: where, Row: key, Base: "after " + other, Head: "before " + other})
+		}
+		last[of] = row
+	}
 	return found
+}
+
+// unnumbered answers the row without the numbers of sequences, which name it on one side alone.
+func (p *pairing) unnumbered(row map[string]any) map[string]any {
+	row = maps.Clone(row)
+	maps.DeleteFunc(row, func(column string, _ any) bool { _, serial := p.shape.Serial[column]; return serial })
+	return row
 }
 
 func image(written change) map[string]any {
@@ -348,11 +406,17 @@ func (c *comparer) unpaired(at int, table string, shape tableShape, written chan
 	return found
 }
 
+// noRow is what a column that names a row by its number holds where it names none: no sequence gives it.
+const noRow = "0"
+
 func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
 	if _, out := leftOutColumns[shape.Name+"."+column]; out {
 		return kindOf(l) == kindOf(r)
 	}
 	if domain, serial := shape.Serial[column]; serial && l != nil && r != nil {
+		if render(l) == noRow || render(r) == noRow {
+			return render(l) == render(r)
+		}
 		return c.match(domain+"#"+render(l), domain+"#"+render(r))
 	}
 	if spec, ok := segmentedColumns[shape.Name+"."+column]; ok {

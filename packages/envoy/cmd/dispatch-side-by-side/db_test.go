@@ -136,3 +136,35 @@ func TestTheSeedIsCopiedWithoutEndingTheRecordersSessions(t *testing.T) {
 		}
 	}
 }
+
+// A row of the graph names the event that wrote it by the event's id, and no foreign key says so. Each side
+// numbers its own events, so the number is held to the event it names on that side: 0 names none.
+func TestARowThatNamesAnEventWithoutAForeignKeyIsHeldToThatEvent(t *testing.T) {
+	t.Parallel()
+	pool, err := pgxpool.New(t.Context(), testpg.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, pool.Close)
+	if _, err := pool.Exec(t.Context(), `
+		create table events (id bigserial primary key, issue_key text, seq int not null, type text not null);
+		create table graph_tuples (seq bigserial primary key, kind text not null, source_event bigint not null)`); err != nil {
+		t.Fatal(err)
+	}
+	shapes, err := tableShapes(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote := func(first, names int) []change {
+		return []change{
+			{Table: "events", Op: "INSERT", New: row("id", first, "issue_key", "ACME-1", "seq", 4, "type", "ask.answered")},
+			{Table: "events", Op: "INSERT", New: row("id", first+1, "issue_key", "ACME-1", "seq", 5, "type", "ask.edited")},
+			{Table: "graph_tuples", Op: "INSERT", New: row("seq", 9, "kind", "answer", "source_event", names)},
+		}
+	}
+	const column = "table graph_tuples column source_event"
+	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(41, 41), wrote(57, 57)))
+	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(41, 41), wrote(57, 58)), column)
+	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(41, 41), wrote(57, 0)), column)
+	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(41, 0), wrote(57, 0)))
+}
