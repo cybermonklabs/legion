@@ -27,14 +27,14 @@ func TestAReleasedWriteVersionsAndCommitsNothing(t *testing.T) {
 		editAsPeer(t, service, artifactID, readPointCommitOfOneParagraph(t, service, artifactID, "Bravo paragraph",
 			"Bravo paragraph holds enough words to edit without touching its neighbours", browsed))
 		released := readPointApply(ctx, service, artifactID, readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds")...)
+		if released == nil {
+			failAsExpectedAtBase(t, check, "the released operation",
+				"the second operation took the block a browser changed since the read point; the head releases it with errForkReleased")
+		}
 		if !errors.Is(released, errForkReleased) {
 			t.Fatalf("the second operation answered %v, want errForkReleased", released)
 		}
 		_, versionErr := service.SnapshotVersion(ctx, artifactID, readPointAgent)
-		if errors.As(versionErr, new(*ErrEditLost)) {
-			failAsExpectedAtBase(t, check, "the version",
-				"the released write's version judged the released operation's text lost (%v); the head answers errForkReleased", versionErr)
-		}
 		if !errors.Is(versionErr, errForkReleased) {
 			t.Fatalf("the released write's version answered %v, want errForkReleased", versionErr)
 		}

@@ -60,10 +60,11 @@ func TestAMoveToTheStartLandsBesideABrowserKeystrokeInABlockItPasses(t *testing.
 	if !strings.HasPrefix(live, "Delta paragraph holds") {
 		t.Errorf("the room renders\n%s\nwant the moved Delta paragraph first", live)
 	}
-	for _, want := range []string{"Alpha paragraph as the browser holds", "Charlie paragraph now holds"} {
-		if !strings.Contains(live, want) {
-			t.Errorf("the room renders\n%s\nwant %q in it: both writers' edits land", live, want)
-		}
+	if !strings.Contains(live, "Charlie paragraph now holds") {
+		t.Errorf("the room renders\n%s\nwant the write's Charlie edit in it", live)
+	}
+	if !strings.Contains(live, "Alpha paragraph as the browser holds") {
+		failAsExpectedAtBase(t, check, row, "the room renders\n%s\nwant the browser's keystroke in it: both writers' edits land", live)
 	}
 }
 

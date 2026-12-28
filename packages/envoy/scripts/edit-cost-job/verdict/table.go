@@ -121,7 +121,7 @@ var plannedTests = []plannedTest{
 		"a delete by block, alone",
 		"a delete by block, beside a browser keystroke in another paragraph",
 	}},
-	{"TestAReleasedWriteVersionsAndCommitsNothing", docsPkg, newBehaviour, "the version", nil},
+	{"TestAReleasedWriteVersionsAndCommitsNothing", docsPkg, newBehaviour, "the released operation", nil},
 	{"TestAMoveToTheStartLandsBesideABrowserKeystrokeInABlockItPasses", docsPkg, newBehaviour, "a move to the start past the block a browser typed into", nil},
 	{"TestAVersionStripsUnderTheSchemaItsCaptureTook", docsPkg, headOnly, "", nil},
 	{"TestTheVersionsOfAPinnedOperationKeepItsSchemaAcrossAnInstall", docsPkg, headOnly, "", nil},
