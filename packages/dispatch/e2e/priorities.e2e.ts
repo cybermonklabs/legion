@@ -2107,7 +2107,6 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a table drawn before the page's font arrives takes the widths of that font once it does", async ({
   browser,
 }) => {
@@ -2157,6 +2156,7 @@ test("a table drawn before the page's font arrives takes the widths of that font
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("on a phone 360 px wide the status strip under a priority's work draws every status's name whole in its legend", async ({
   browser,
 }) => {
