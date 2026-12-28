@@ -938,7 +938,9 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read public table names: %v", err)
 	}
-	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
+	tables = slices.DeleteFunc(tables, func(table string) bool {
+		return table == "duty_holds" || table == "duty_lease_generations" || table == "event_recipients_catch_up"
+	})
 	slices.Sort(tables)
 	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
 		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
