@@ -913,6 +913,7 @@ _BROWSER_BUILT_RUNFILES = {
             "LC_ALL",
         ],
         overlay = ":e2e_%s_closure" % group["id"],
+        own_packages = True,
         tags = [
             "browser",
             "cpu:%d" % group.get("workers", _FULL_SHARD_WORKERS),
@@ -1017,6 +1018,7 @@ filegroup(
             "LC_ALL": "C.UTF-8",
         },
         overlay = ":" + project.replace("-", "_") + "_closure",
+        own_packages = True,
         tags = [
             "browser",
             "cpu:%d" % _STUB_ENGINE_CPUS[project],
@@ -1070,6 +1072,7 @@ bun_script_test(
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "cpu:4",
         "e2e-project:chromium-alone",
@@ -1098,6 +1101,7 @@ bun_script_test(
     env = _BROWSER_BUILT_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "cpu:2",
         "e2e-project:chromium-bus",
@@ -1126,6 +1130,7 @@ bun_script_test(
     env = _SEALED_TEMPLATE_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "browser",
         "cpu:3",
@@ -1159,6 +1164,7 @@ bun_script_test(
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "browser",
         "cpu:4",
@@ -1194,6 +1200,7 @@ bun_script_test(
     env = _WITNESS_SERVER_ENV,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "cpu:2",
         "x86_64",
@@ -1223,6 +1230,7 @@ bun_script_test(
     env = _SEALED_TEMPLATE_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "cpu:2",
         "requires-userns",
@@ -1303,6 +1311,7 @@ bun_script_test(
         "LC_ALL",
     ],
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -1399,6 +1408,7 @@ _MULTIPROCESS_PHASES = [
         }),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
+        own_packages = True,
         tags = [
             "cpu:2",
             "x86_64",
@@ -1449,6 +1459,7 @@ bun_script_test(
         "LC_ALL",
     ],
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "cpu:9",
         "x86_64",
@@ -1596,6 +1607,7 @@ _CROSS_BUILD_PHASES = [
         },
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = ":e2e_cross_build_closure",
+        own_packages = True,
         tags = [
             "cpu:2",
             "release-comparison",
@@ -1635,6 +1647,7 @@ bun_script_test(
     },
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "cpu:2",
         "x86_64",
@@ -1679,6 +1692,7 @@ bun_script_test(
     },
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
+    own_packages = True,
     tags = [
         "cpu:2",
         "x86_64",
@@ -1735,6 +1749,7 @@ _LAYOUT_SHARDS = 26
         env = _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
+        own_packages = True,
         tags = [
             "browser",
             "cpu:8",

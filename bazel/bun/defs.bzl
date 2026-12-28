@@ -61,8 +61,8 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-_INSTALL_STORE = "@bun_checkout//:store"
-_INSTALL_MEMBERS = "@bun_checkout//:members.txt"
+_INSTALL_STORE = "@bun_checkout//:%sstore"
+_INSTALL_MEMBERS = "@bun_checkout//:%smembers.txt"
 _INSTALL_ARCHIVE = "@bun_checkout//:install.tar"
 
 _MANIFESTS = {
@@ -181,7 +181,7 @@ _case_script = rule(
     },
 )
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, own_packages = False, **kwargs):
     options = []
     run_directory = (directory if directory != None else native.package_name()) or "."
     case_script = None
@@ -255,12 +255,15 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
 
     # The manifest of the directory the command runs in, where it is one of the install's.
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
-    install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS
+    if own_packages and (store_in_copy or not manifest or run_directory == "."):
+        fail("%s: own_packages needs the install's declared store and a run in a workspace's directory" % name)
+    owner = run_directory + "/" if own_packages else ""
+    install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS % owner
     install_data = []
     if install:
         install_data = [install_file, "//:bun_install_key"] + manifest
         if not store_in_copy:
-            install_data.append(_INSTALL_STORE)
+            install_data.append(_INSTALL_STORE % owner)
 
     named = {}
     case_data = ([_CASE_CHECKER, _CASE_PRELOAD, _CASE_TIMEOUT] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
@@ -378,6 +381,7 @@ def bun_test(
         tools = [],
         images = [],
         overlay = None,
+        own_packages = False,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -425,10 +429,13 @@ def bun_test(
       overlay: the label of a directory whose files are each at their path from the root (a test
         group's import closure, packages/dispatch/e2e/import-closure.bzl), copied onto the copy's
         root in place of the directory itself; it joins data.
+      own_packages: hold only the packages that the run directory's workspace, those below it and
+        the root declare, not the whole install, for a target whose start is a large part of its
+        time.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, case_caps = case_caps, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, case_caps = case_caps, own_packages = own_packages, **kwargs)
 
 def bun_script_test(
         name,
@@ -446,6 +453,7 @@ def bun_script_test(
         tools = [],
         images = [],
         git_index = None,
+        own_packages = False,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -470,13 +478,16 @@ def bun_script_test(
       images: the registered Docker image loaders of the containers the step starts, with the
         tag requires-docker, as in bun_test.
       git_index: index the declared source files in the copy for a script that runs git ls-files.
+      own_packages: hold only the packages that the run directory's workspace, those below it and
+        the root declare, not the whole install, for a target whose start is a large part of its
+        time.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, own_packages = own_packages, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}

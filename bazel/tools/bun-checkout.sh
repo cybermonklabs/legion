@@ -63,9 +63,12 @@ archive() {
 layout() {
   python3 - "$@" <<'PY'
 import os
+import re
 import sys
+from collections import defaultdict
 
 root, *members = sys.argv[1:]
+HOISTED = "node_modules/.bun/node_modules"
 
 
 def walk(relative):
@@ -88,10 +91,48 @@ def walk(relative):
     return has_link, entries
 
 
+def owner(path):
+    package = re.match(r"node_modules/\.bun/[^/]+", path)
+    if package:
+        return package[0]
+    holders = [member for member in members if f"{path}/".startswith(member.removesuffix("node_modules"))]
+    return max(holders, key=len)
+
+
+def target(link):
+    return owner(os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(os.path.join(root, link)))))
+
+
+entries = []
 for member in members:
-    has_link, entries = walk(member)
-    for kind, path in entries if has_link else [("tree", member)]:
-        print(f"{kind}\t{path}")
+    has_link, below = walk(member)
+    entries.extend(below if has_link else [("tree", member)])
+
+# A workspace, like a package of Bun's isolated install, links to what its manifest declares. Two
+# directories declare nothing for it: the root's, whose links reach every workspace, and the one
+# where Bun links every package for the programs that resolve what they do not declare.
+uses = defaultdict(set)
+for kind, path in entries:
+    if kind == "link" and owner(path) != HOISTED:
+        uses[owner(path)].add(target(path))
+uses["node_modules"] = {used for used in uses["node_modules"] if used not in members}
+
+for store in members:
+    directory = store.removesuffix("node_modules")
+    held, found = set(), ["node_modules", HOISTED, *(member for member in members if member.startswith(directory))]
+    while found:
+        name = found.pop()
+        if name not in held:
+            held.add(name)
+            found.extend(uses[name])
+    whole = store == "node_modules"
+    label = os.path.dirname(store) or "."
+    for member in members:
+        if whole or member in held:
+            print(f"{label}\tmember\t{member}")
+    for kind, path in entries:
+        if whole or owner(path) in held:
+            print(f"{label}\t{kind}\t{path}")
 PY
 }
 
