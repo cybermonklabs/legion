@@ -1405,6 +1405,8 @@ _RELEASE_WEB_PHASES = [
     ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
 ]
 
+_MULTIPROCESS_DASHBOARD_EXCLUDED = "cross-build\\.multiprocess\\.e2e\\.ts "
+
 _MULTIPROCESS_PHASES = [
     (
         "dashboard_%d" % shard,
@@ -1734,6 +1736,39 @@ _CROSS_BUILD_PHASES = [
     )
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
 ]
+
+bun_script_test(
+    name = "e2e_cross_build_roster",
+    size = "small",
+    command = [
+        "bun",
+        "e2e/cross-build-roster.ts",
+    ],
+    data = _MULTIPROCESS_DASHBOARD_SPECS + [
+        "e2e/cross-build-roster.ts",
+        "e2e/multiprocess-shard-weights.json",
+        ":e2e_harness_data",
+        "//packages/contracts:dist",
+    ],
+    directory = "packages/dispatch",
+    env = {
+        "DISPATCH_E2E_CROSS_BUILD_PHASES": json.encode([
+            (
+                "e2e_cross_build_previous" + suffix,
+                flag,
+                pattern,
+            )
+            for suffix, flag, pattern in _CROSS_BUILD_PHASES
+        ]),
+        "DISPATCH_E2E_DASHBOARD_SHARDS": str(_MULTIPROCESS_DASHBOARD_SHARDS),
+    },
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = ["node"],
+)
 
 bun_script_test(
     name = "e2e_github_bodies",
