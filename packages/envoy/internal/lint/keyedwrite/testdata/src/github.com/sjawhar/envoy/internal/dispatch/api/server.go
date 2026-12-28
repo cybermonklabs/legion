@@ -71,7 +71,7 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	_ = s.pool.Begin(ctx)                                                     // allowed: a transaction of the shared pool, which the commit step joins
 	_ = s.other.BeginTx(ctx, pgxpool.TxOptions{AccessMode: pgxpool.ReadOnly}) // allowed: a read-only transaction refuses every write
 	_ = s.other.BeginTx(ctx, pgxpool.TxOptions{})
-	s.resolveBroadcastSessions(ctx)
+	s.resolveSessions(ctx)
 	s.commitRetryIntent(ctx)
 	queueLatestEventDeliveryIntent(ctx, s)
 	s.lanes.Go(func() { s.sender.serve(ctx) })
@@ -87,7 +87,7 @@ func (s *server) commitRetryIntent(ctx context.Context) { _ = s.pool.Begin(ctx) 
 
 func queueLatestEventDeliveryIntent(ctx context.Context, s *server) { _ = s.pool.Begin(ctx) }
 
-func (s *server) resolveBroadcastSessions(ctx context.Context) {
+func (s *server) resolveSessions(ctx context.Context) {
 	var g group
 	g.Go(func() error { return s.pool.Begin(ctx) })
 }

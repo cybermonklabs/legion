@@ -266,10 +266,10 @@ var ReadThroughCallers = []Function{
 }
 
 // GoroutineWork are functions that start a keyed handler's work on a goroutine of their own: the
-// broadcast's resolution reads each session in an errgroup's Go callback, and a document room's
-// failure is handled in a go statement. A function literal of each must be reached.
+// resolution of sessions reads each one in an errgroup's Go callback, and a document room's failure
+// is handled in a go statement. A function literal of each must be reached.
 var GoroutineWork = []Function{
-	{"internal/dispatch/api/broadcasts.go", "server.resolveBroadcastSessions"},
+	{"internal/dispatch/api/broadcasts.go", "server.resolveSessions"},
 	{"internal/dispatch/docs/service.go", "Service.failRoomLocked"},
 }
 
