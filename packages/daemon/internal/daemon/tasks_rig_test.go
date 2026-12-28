@@ -855,7 +855,7 @@ func (r *tasksRig) observe() {
 	}
 }
 
-func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
+func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep, beforeCopy ...func(*stepClaimant, taskStep)) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
 		c.awaitTurn(prompt, before)
@@ -864,6 +864,9 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 		c.startTurn(prompt)
 	}
 	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
+	for _, report := range beforeCopy {
+		report(c, step)
+	}
 	r.startChange(c, step)
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
@@ -990,7 +993,7 @@ func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 	return r.stepWhere(what, func(taskStep) bool { return true })
 }
 
-func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaimant, taskStep) {
+func (r *tasksRig) stepWhere(what string, want func(taskStep) bool, beforeCopy ...func(*stepClaimant, taskStep)) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	var held []takenPrompt
 	for {
@@ -1001,7 +1004,7 @@ func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaima
 			r.passOver(c, prompt)
 		case want(step):
 			r.queue = append(held, r.queue...)
-			r.take(c, prompt, step)
+			r.take(c, prompt, step, beforeCopy...)
 			return c, step
 		default:
 			held = append(held, takenPrompt{agent: c, prompt: prompt})

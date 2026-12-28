@@ -14,6 +14,7 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
+  LEGION_RETAINED_INPUT_RESULTS,
   LEGION_REVIEW_EVENTS,
   LegionInstant,
   type LegionIssue,
@@ -21,6 +22,7 @@ import {
   legionPlanRatingLoneField,
   legionPlanRatingScale,
   legionPlanReasonRules,
+  legionRetainedInputBaseHeadMatches,
   legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
 import { z } from "zod";
@@ -52,6 +54,7 @@ export const PHASE_OPS = [
   "read_build",
   "report_defect",
   "submit_review",
+  "report_retained_input",
 ] as const;
 export type PhaseOp = (typeof PHASE_OPS)[number];
 
@@ -284,6 +287,25 @@ export const PhaseOpArguments = z.discriminatedUnion(
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
       error: "submit_review's body is required for request_changes and comment",
     }),
+    operation("report_retained_input", {
+      comparison_id: requiredString("report_retained_input", "comparison_id"),
+      input_head: z.string().regex(COMMIT_ID_PATTERN, {
+        error: `report_retained_input's input_head is a full commit ID (${COMMIT_ID_RULE_WORDS})`,
+      }),
+      base_ref: requiredString("report_retained_input", "base_ref"),
+      base_head: z
+        .string()
+        .regex(COMMIT_ID_PATTERN, {
+          error: `report_retained_input's base_head is a full commit ID (${COMMIT_ID_RULE_WORDS})`,
+        })
+        .optional(),
+      result: z.enum(LEGION_RETAINED_INPUT_RESULTS, {
+        error: "report_retained_input's result is equal, changed or unreadable",
+      }),
+    }).refine((args) => legionRetainedInputBaseHeadMatches(args.result, args.base_head), {
+      path: ["base_head"],
+      error: "report_retained_input requires base_head for equal and changed and omits it for unreadable",
+    }),
   ],
   {
     error: (issue) =>
@@ -396,6 +418,11 @@ export const PHASE_OP_SENTENCES = {
     "On `GITHUB_WRITE_FAILED`, resend the same review at the same head. Legion first checks whether GitHub already posted it. " +
     "On `REVIEW_SUBMISSION_AMBIGUOUS`, check the refusal. If the review is not visible yet, retry the same review at the same head after the two-minute wait. " +
     "For different inline findings or several matches, inspect the pull request. If either remains unresolved, tell the architect and end the turn without completing.\n\n",
+  reportRetainedInput:
+    "report_retained_input records the comparison requested in your retained review task. " +
+    "Use it as the reviewer assigned that comparison. Copy `comparison_id`, `input_head` and `base_ref` from the task. " +
+    "Read the Git objects in the task's working copy and report `result` as `equal`, `changed` or `unreadable`. " +
+    "Send the full `base_head` you read for `equal` or `changed`. Omit `base_head` for `unreadable`.\n\n",
 } as const;
 
 export function legionToolDescription(host: {
@@ -746,6 +773,23 @@ export async function executePhaseOp(
         runtime.restart
       );
     }
+    case "report_retained_input":
+      if (claim.role !== "reviewer") {
+        throw new Error("report_retained_input requires the reviewer assigned that comparison");
+      }
+      return retryWhileDaemonRestarts(
+        "report_retained_input",
+        async () =>
+          daemon.reportRetainedInput({
+            grantId: await mintClaimGrant(daemon, claim),
+            comparisonId: args.comparison_id,
+            inputHead: args.input_head,
+            baseRef: args.base_ref,
+            ...(args.base_head === undefined ? {} : { baseHead: args.base_head }),
+            result: args.result,
+          }),
+        runtime.restart
+      );
   }
 }
 

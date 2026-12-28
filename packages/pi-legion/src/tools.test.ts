@@ -139,6 +139,7 @@ function recordingDaemon(options: {
     "intakeDiscard",
     "handoffComplete",
     "reviewSubmit",
+    "reportRetainedInput",
   ];
   const daemon = {
     grant: async (input: object) => {
@@ -1870,6 +1871,39 @@ test("submit_review posts the review through the daemon and answers its id and h
         body: "The test misses the empty case.",
         comments,
         pullRequest: { repo: "acme/widgets", number: 1247 },
+      },
+    ],
+  ]);
+});
+
+test("the Pi Legion tool accepts a retained input report from the reviewer", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  const tool = defectTool(daemon, claimSession("reviewer"));
+  const input = {
+    op: "report_retained_input",
+    comparison_id: "comparison-208",
+    input_head: TIP,
+    base_ref: "refs/remotes/origin/main",
+    result: "unreadable",
+  };
+  expect((tool.parameters as z.ZodType).parse(input)).toEqual(input);
+  const result = await tool.execute("", input, undefined, undefined, context());
+
+  expect(result.isError).toBeUndefined();
+  expect(result).toMatchObject({ details: {} });
+  expect(calls).toEqual([
+    [
+      "grant",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
+    ],
+    [
+      "reportRetainedInput",
+      {
+        grantId: "grant-208",
+        comparisonId: "comparison-208",
+        inputHead: TIP,
+        baseRef: "refs/remotes/origin/main",
+        result: "unreadable",
       },
     ],
   ]);

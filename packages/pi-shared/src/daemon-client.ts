@@ -56,6 +56,7 @@ import {
   type LegionReadyRequest,
   LegionRegisterResponse,
   type LegionRegistration,
+  LegionRetainedInputRequest,
   LegionReviewAssignRequest,
   LegionReviewSubmitRequest,
   LegionReviewSubmitResponse,
@@ -163,6 +164,9 @@ export interface LegionDaemonClient {
   readonly reviewSubmit: (
     input: z.input<typeof LegionReviewSubmitRequest>
   ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
+  readonly reportRetainedInput: (
+    input: z.input<typeof LegionRetainedInputRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -782,6 +786,13 @@ export function createLegionDaemonClient(
         "/legion/v1/reviews/submit",
         LegionReviewSubmitRequest,
         LegionReviewSubmitResponse,
+        input
+      ),
+    reportRetainedInput: (input) =>
+      post(
+        "/legion/v1/reviews/retained-input",
+        LegionRetainedInputRequest,
+        LegionEmptyResponse,
         input
       ),
     issueStatus: (input) =>

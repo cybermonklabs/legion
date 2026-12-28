@@ -127,7 +127,7 @@ func (o mergeOutcome) hold() string {
 }
 
 func readOnlyReviewHead(t Task) string {
-	if t.PullState != "" || len(t.Needs) != 1 || implements(t) || Merges(t) {
+	if t.PullState != "" || len(t.Needs) != 1 || implements(t) || Merges(t) && !t.RetainedReviewEqual {
 		return ""
 	}
 	return headOf(t.JoinedInputs, t.Needs[0])
@@ -290,7 +290,7 @@ func (st *stepping) reportReviewed(ti int, r Report, row Row, before round, pr P
 		if len(row.FailedTasks) > 0 {
 			st.returnWork(ti, 0, carried, "", ended, worked)
 		} else if st.approveAttestation(t, row, r.Commit) {
-			st.moveOn(ti, carried, ended, worked)
+			st.advance(ti, carried, ended, worked, t.RetainedReviewEqual)
 		}
 	default:
 		st.settleRound(ti, row, before, st.at, carried, ended, worked)

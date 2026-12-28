@@ -792,7 +792,7 @@ func passHead(rows []Row, t Task, step LineStep, row Row) string {
 	return head
 }
 
-func (st *stepping) passAttested(ti int) bool {
+func (st *stepping) passAttested(ti int, noMerge bool) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
 	implemented := t.At == lastImplementation(t)
@@ -806,7 +806,7 @@ func (st *stepping) passAttested(ti int) bool {
 		}
 		t.JoinedHead, changed = head, true
 	}
-	if st.s.Attests && Merges(t) && lastStep && t.At < int64(len(t.Line)) {
+	if !noMerge && st.s.Attests && Merges(t) && lastStep && t.At < int64(len(t.Line)) {
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		if !st.mergeAttested(ti) {
 			st.waitAttestation(ti)

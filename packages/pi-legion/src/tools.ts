@@ -112,6 +112,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_build",
     "report_defect",
     "submit_review",
+    "report_retained_input",
   ],
   controller: [
     "read_build",
@@ -472,7 +473,7 @@ function toolSchema(pi: PiApi): unknown {
   const z = pi.zod;
   const phaseOp = phaseOpParameters(z);
   return z.object({
-    op: z.enum([...new Set([...OPERATIONS.architect, ...OPERATIONS.controller])]),
+    op: z.enum([...new Set(Object.values(OPERATIONS).flat())]),
     issue: phaseOp.issue,
     artifactId: z
       .string()
@@ -528,6 +529,11 @@ function toolSchema(pi: PiApi): unknown {
     event: phaseOp.event,
     body: phaseOp.body,
     comments: phaseOp.comments,
+    comparison_id: phaseOp.comparison_id,
+    input_head: phaseOp.input_head,
+    base_ref: phaseOp.base_ref,
+    base_head: phaseOp.base_head,
+    result: phaseOp.result,
     pull_request: z
       .unknown()
       .describe(
@@ -808,6 +814,7 @@ export function createLegionTool(deps: {
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
         PHASE_OP_SENTENCES.submitReview +
+        PHASE_OP_SENTENCES.reportRetainedInput +
         PHASE_OP_SENTENCES.readBuild +
         "\n\n### Architect operations\n\n" +
         "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. Copy the ID from `report_defect`. " +

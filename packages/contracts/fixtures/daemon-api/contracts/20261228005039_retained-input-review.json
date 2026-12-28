@@ -1,0 +1,33 @@
+{
+  "answers": [
+    {
+      "answer": "retained-review",
+      "change": "add",
+      "noBody": false
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/reviews/retained-input",
+      "change": "add",
+      "addFieldPaths": [
+        "baseHead",
+        "baseRef",
+        "comparisonId",
+        "grantId",
+        "inputHead",
+        "result"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "retained-review",
+      "routes": [
+        "POST /legion/v1/reviews/retained-input"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

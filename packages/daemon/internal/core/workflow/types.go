@@ -161,6 +161,9 @@ type Task struct {
 
 	AgentHeldByChildren bool
 
+	RetainedReviewHead  string
+	RetainedReviewEqual bool
+
 	PullMergedToProtectedBase bool
 
 	PassedHeadOnMain  bool

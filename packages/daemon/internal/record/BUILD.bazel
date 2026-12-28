@@ -97,6 +97,7 @@ go_library(
         "record_store.go",
         "release_retries.go",
         "rename.go",
+        "retained_review.go",
         "review_assignments.go",
         "run_entries.go",
         "run_retro.go",

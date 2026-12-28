@@ -28,6 +28,7 @@ export function legionToolDefinition() {
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
         PHASE_OP_SENTENCES.submitReview +
+        PHASE_OP_SENTENCES.reportRetainedInput +
         PHASE_OP_SENTENCES.readBuild,
     }),
     inputSchema: z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) })),

@@ -2164,6 +2164,33 @@ export const LegionReviewSubmitResponse = /* @__PURE__ */ lazySchema(
     })
 );
 
+export const LEGION_RETAINED_INPUT_RESULTS = ["equal", "changed", "unreadable"] as const;
+
+export function legionRetainedInputBaseHeadMatches(
+  result: (typeof LEGION_RETAINED_INPUT_RESULTS)[number],
+  baseHead: string | undefined
+): boolean {
+  return (baseHead === undefined) === (result === "unreadable");
+}
+
+export const LegionRetainedInputRequest = /* @__PURE__ */ lazySchema(
+  "LegionRetainedInputRequest",
+  () =>
+    z
+      .strictObject({
+        grantId: nonEmptyString,
+        comparisonId: z.string().refine((id) => !goBlankPattern.test(id)),
+        inputHead: z.string().regex(COMMIT_ID_PATTERN),
+        baseRef: z.string().refine((ref) => !goBlankPattern.test(ref)),
+        baseHead: z.string().regex(COMMIT_ID_PATTERN).optional(),
+        result: z.enum(LEGION_RETAINED_INPUT_RESULTS),
+      })
+      .refine((request) => legionRetainedInputBaseHeadMatches(request.result, request.baseHead), {
+        path: ["baseHead"],
+        message: "baseHead is required for equal and changed and must be omitted for unreadable",
+      })
+);
+
 export const LegionIssueStatusRequest = /* @__PURE__ */ lazySchema("LegionIssueStatusRequest", () =>
   z.strictObject({
     grantId: nonEmptyString,

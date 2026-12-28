@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -360,6 +363,10 @@ func TestAMigratedLaterReviewerPreparesItsBranchOrReadsItsBoundPullRequest(t *te
 
 			c, step := r.stepWhere("the migrated reviewer's saved start", func(step taskStep) bool {
 				return step.task == "join"
+			}, func(c *stepClaimant, step taskStep) {
+				if !tc.bound {
+					r.reportChangedRetainedInput(c, step, input)
+				}
 			})
 			if c.token != reviewer || step.place != 2 || step.phase != string(phase.Reviewing) || step.branch != branch ||
 				!strings.Contains(step.text, "Keep the saved review instructions.") {
@@ -505,7 +512,12 @@ func TestAnOpenV34ReviewerResumesAtItsSavedStep(t *testing.T) {
 				t.Fatalf("the original open reviewer's preparation branch = %q, %v; want %q", grant, err, wantGrant)
 			}
 
-			c, step := r.stepWhere("the original open reviewer's brief", func(step taskStep) bool { return step.task == "join" })
+			c, step := r.stepWhere("the original open reviewer's brief", func(step taskStep) bool { return step.task == "join" },
+				func(c *stepClaimant, step taskStep) {
+					if !tc.bound {
+						r.reportChangedRetainedInput(c, step, input)
+					}
+				})
 			if c.token != reviewer || step.place != 2 || step.phase != string(phase.Reviewing) || step.branch != branch ||
 				!strings.Contains(step.text, "Keep the saved review instructions.") {
 				t.Fatalf("the saved review went to %s: %+v; want %s at step 2 on %s with its saved instructions", c.token, step, reviewer, branch)
@@ -570,9 +582,9 @@ func TestAnOpenV34ReviewerResumesAtItsSavedStep(t *testing.T) {
 	}
 }
 
-func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int) {
+func seedMigratedReviewerJoin(t *testing.T, bound bool, seedInput ...func(*tasksRig, string) string) (*tasksRig, string, int) {
 	t.Helper()
-	r, input, attempt := seedV34LaterReviewer(t, bound, false)
+	r, input, attempt := seedV34LaterReviewer(t, bound, false, seedInput...)
 	ctx, st := t.Context(), r.st
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database with its saved reviewer: %v", err)
@@ -587,7 +599,7 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 	return r, input, attempt
 }
 
-func seedV34LaterReviewer(t *testing.T, bound, openRun bool) (*tasksRig, string, int) {
+func seedV34LaterReviewer(t *testing.T, bound, openRun bool, seedInput ...func(*tasksRig, string) string) (*tasksRig, string, int) {
 	t.Helper()
 	ctx := t.Context()
 	later := migrationsFrom(t, "20261223125516_pull_request_merge_read_fence.up.sql")[1:]
@@ -611,7 +623,12 @@ func seedV34LaterReviewer(t *testing.T, bound, openRun bool) (*tasksRig, string,
 	}))
 
 	inputBranch, joinBranch := claim.IssueBranch(r.key), claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
-	input := r.repo.Commit(t, inputBranch, map[string]string{"a.txt": "the input to the saved review\n"}, "a passed before the migration")
+	var input string
+	if len(seedInput) == 0 {
+		input = r.repo.Commit(t, inputBranch, map[string]string{"a.txt": "the input to the saved review\n"}, "a passed before the migration")
+	} else {
+		input = seedInput[0](r, inputBranch)
+	}
 	if bound || openRun {
 		r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+joinBranch, input)
 	}
@@ -949,5 +966,401 @@ func (r *tasksRig) inOnePod() {
 		if call.Method == "ReplacePod" || call.Method == "ReplaceIssuePod" || call.Method == "ReplaceRoundPodAtLaunch" {
 			r.t.Fatalf("Legion asked the runtime for another pod: %s of %s", call.Method, call.PodUID)
 		}
+	}
+}
+
+var retainedInputOffer = regexp.MustCompile(`\{[^{}]*"comparisonId"\s*:\s*"[^"]+"[^{}]*\}`)
+
+type retainedInputComparison struct {
+	ID      string `json:"comparisonId"`
+	Input   string `json:"inputHead"`
+	BaseRef string `json:"baseRef"`
+}
+
+func (r *tasksRig) retainedInputBase(ref string) string {
+	r.t.Helper()
+	fullRef := "refs/heads/" + ref
+	fields := strings.Fields(r.inPod(r.issueDir(), "ls-remote", "--exit-code", "origin", fullRef))
+	if len(fields) != 2 || fields[1] != fullRef {
+		r.t.Fatalf("reviewer's base read returned %v, want one commit at %s", fields, fullRef)
+	}
+	return fields[0]
+}
+
+func (r *tasksRig) reportChangedRetainedInput(c *stepClaimant, step taskStep, input string) {
+	r.t.Helper()
+	var offer retainedInputComparison
+	if example := retainedInputOffer.FindString(step.text); example == "" {
+		r.t.Fatal("the saved reviewer received no retained-input comparison offer")
+	} else if err := json.Unmarshal([]byte(example), &offer); err != nil {
+		r.t.Fatalf("decode the retained-input offer %q: %v", example, err)
+	}
+	if offer.Input != input || offer.BaseRef != "main" {
+		r.t.Fatalf("comparison targets %+v, want input %s and base main", offer, input)
+	}
+	base := r.retainedInputBase(offer.BaseRef)
+	sourceTree := r.inPod(r.issueDir(), "rev-parse", input+"^{tree}")
+	baseTree := r.inPod(r.issueDir(), "rev-parse", base+"^{tree}")
+	if sourceTree == baseTree {
+		r.t.Fatalf("the changed input %s has the base tree %s", input, baseTree)
+	}
+	body := json.RawMessage(fmt.Sprintf(`{"grantId":%q,"comparisonId":%q,"inputHead":%q,"baseRef":%q,"baseHead":%q,"result":"changed"}`,
+		c.grant(), offer.ID, input, offer.BaseRef, base))
+	if status, answer := r.d.request(http.MethodPost, "/legion/v1/reviews/retained-input", body, false); status != http.StatusOK {
+		r.t.Fatalf("report the changed input %s: HTTP %d %s", input, status, answer)
+	}
+}
+
+func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, ahead, path, result string
+		checkStale, retry, stray  bool
+	}{
+		{name: "one-ahead-empty", ahead: "1", result: "equal", checkStale: true},
+		{name: "zero-ahead-exact-base", ahead: "0", result: "equal"},
+		{name: "one-file-change", ahead: "1", path: "a.txt", result: "changed"},
+		{name: "unreadable-then-retry", ahead: "1", result: "equal", retry: true},
+		{name: "equal-after-stray-push", ahead: "1", result: "equal", stray: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, input, attempt := seedMigratedReviewerJoin(t, false, func(r *tasksRig, branch string) string {
+				switch {
+				case tc.path != "":
+					return r.repo.Commit(t, branch, map[string]string{"a.txt": "the input to the saved review\n"}, "one changed file")
+				case tc.ahead == "1":
+					return r.repo.Commit(t, branch, nil, "a distinct commit with the base tree")
+				default:
+					base := r.repo.Head(t, "main")
+					r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, base)
+					return base
+				}
+			})
+			trace := filepath.Join(t.TempDir(), "git-trace.jsonl")
+			r.git = r.git.With("GIT_TRACE2_EVENT=" + trace)
+			receivePack := regexp.MustCompile(`"name"\s*:\s*"receive-pack"`)
+			pushCount := func() int {
+				t.Helper()
+				events, err := os.ReadFile(trace)
+				if err != nil {
+					t.Fatalf("read the Git transport trace: %v", err)
+				}
+				return len(receivePack.FindAllIndex(events, -1))
+			}
+			git := func(args ...string) string {
+				t.Helper()
+				return strings.TrimSpace(r.git.Run(r.repo.Dir(), append([]string{"git"}, args...)...))
+			}
+			const baseRef = "main"
+
+			reviewer, merger := r.token(claim.RoleReviewer), r.token(claim.RoleMerger)
+			branch := claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
+			beforeRefs := git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
+			beforePushes := pushCount()
+			if r.repo.Head(t, branch) != "" || len(r.repo.PullRequests()) != 0 {
+				t.Fatal("the saved reviewer fixture already has a remote task branch or pull request")
+			}
+
+			r.boot()
+			var c *stepClaimant
+			var step taskStep
+			for {
+				agent, prompt := r.nextPrompt("the saved reviewer's step-2 brief")
+				candidate, ok := taskStepOf(prompt)
+				if !ok {
+					r.passOver(agent, prompt)
+					continue
+				}
+				c, step = agent, candidate
+				if before, begun := c.begunAt(prompt); begun {
+					c.awaitTurn(prompt, before)
+				} else {
+					c.answer()
+					c.startTurn(prompt)
+				}
+				break
+			}
+			if c.token != reviewer || step.task != "join" || step.place != 2 || step.phase != "reviewing" || step.branch != branch {
+				t.Fatalf("brief went to %s at %+v, want reviewer %s at join step 2 on %s", c.token, step, reviewer, branch)
+			}
+			var launch runtime.SpawnSpec
+			for _, call := range r.rt.Calls() {
+				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == reviewer {
+					launch = call.Spec
+				}
+			}
+			workerGit := func(args ...string) string {
+				t.Helper()
+				return r.inPod(r.issueDir(), args...)
+			}
+			base := r.retainedInputBase(baseRef)
+			if got := workerGit("rev-parse", input+"^{commit}"); got != input {
+				t.Fatalf("saved input %q is not the full commit %q", input, got)
+			}
+			ahead := workerGit("rev-list", "--count", base+".."+input)
+			paths := workerGit("diff", "--name-only", base, input)
+			baseTree, inputTree := workerGit("rev-parse", base+"^{tree}"), workerGit("rev-parse", input+"^{tree}")
+			result := "changed"
+			if baseTree == inputTree {
+				result = "equal"
+			}
+			if ahead != tc.ahead || paths != tc.path || result != tc.result || (input == base) != (tc.ahead == "0") {
+				t.Fatalf("Git comparison of %s to %s = %s, %s ahead, paths %q; want %s, %s ahead, paths %q", input, base, result, ahead, paths, tc.result, tc.ahead, tc.path)
+			}
+			t.Logf("Git compared input %s (tree %s) to %s (tree %s) in the reviewer's working copy: %s, %s ahead, paths %q", input, inputTree, base, baseTree, result, ahead, paths)
+			post := func(id, head, readBase, verdict string) (int, []byte) {
+				t.Helper()
+				body := json.RawMessage(fmt.Sprintf(`{"grantId":%q,"comparisonId":%q,"inputHead":%q,"baseRef":%q,"baseHead":%q,"result":%q}`,
+					c.grant(), id, head, baseRef, readBase, verdict))
+				return r.d.request(http.MethodPost, "/legion/v1/reviews/retained-input", body, false)
+			}
+			offer := retainedInputOffer.FindString(step.text)
+			if offer == "" {
+				workingBranch, from, offered := workingCopyStart(step.text)
+				if status, body := post("missing-comparison-offer", input, base, result); status != http.StatusNotFound {
+					t.Logf("dummy comparison ID returned HTTP %d %s", status, body)
+				} else {
+					t.Logf("dummy comparison ID confirmed HTTP 404: %s", body)
+				}
+				t.Fatalf("saved reviewer launched at step 2 without a comparison offer: PrepareBranch=%q, commit authority=%t, working-copy offer=%t on %q from %q",
+					launch.PrepareBranch, launch.PhaseCommits.Commits, offered, workingBranch, from)
+			}
+			reportAt := strings.Index(step.text, "report_retained_input")
+			gateAt := strings.Index(step.text, "only after")
+			preparationAt := strings.Index(step.text, "`legion working-copy --branch ")
+			openAt := strings.Index(step.text, "`gh pr create")
+			if reportAt < 0 || gateAt <= reportAt || preparationAt <= gateAt || openAt <= gateAt ||
+				!strings.Contains(step.text[gateAt:preparationAt], "changed") {
+				t.Fatal("the served brief must require reporting, then an accepted changed result, before branch preparation and pull request creation")
+			}
+			if launch.PrepareBranch != branch || !launch.PhaseCommits.Commits {
+				t.Fatalf("the reviewer launched with preparation scope %q and commits=%t, want scoped preparation for %s",
+					launch.PrepareBranch, launch.PhaseCommits.Commits, branch)
+			}
+			var comparison retainedInputComparison
+			if err := json.Unmarshal([]byte(offer), &comparison); err != nil {
+				t.Fatalf("decode retained-input comparison example %q: %v", offer, err)
+			}
+			if comparison.ID == "" || comparison.Input != input || comparison.BaseRef != baseRef {
+				t.Fatalf("comparison offers id %q, input %q and base ref %q, want a comparison ID, %s and %s", comparison.ID, comparison.Input, comparison.BaseRef, input, baseRef)
+			}
+
+			type reviewRun struct {
+				generation, place, start, entry int
+				started                         time.Time
+				mark, end, pullRepo             string
+				pull                            int
+			}
+			readRun := func() reviewRun {
+				t.Helper()
+				var run reviewRun
+				if err := r.st.Pool().QueryRow(t.Context(), `select generation, place, starts, entry, started_at, run, end_commit,
+					coalesce(pr_repo, ''), coalesce(pr_number, 0)
+					from step_starts where issue = $1 and task = 'join' and role = 'reviewer' and kind = 'step'
+					order by generation desc, place desc, starts desc limit 1`, r.key).Scan(
+					&run.generation, &run.place, &run.start, &run.entry, &run.started, &run.mark, &run.end, &run.pullRepo, &run.pull); err != nil {
+					t.Fatal(err)
+				}
+				return run
+			}
+			initial := readRun()
+			var keptAttempt int
+			if err := r.st.Pool().QueryRow(t.Context(), `select join_attempt from plan_tasks
+				where issue = $1 and generation = 1 and task = 'join'`, r.key).Scan(&keptAttempt); err != nil {
+				t.Fatal(err)
+			}
+			if initial.generation != 1 || initial.place != 2 || initial.start != 1 || initial.entry != 1 || initial.started.IsZero() ||
+				initial.mark != "open" || initial.end != "" || initial.pull != 0 || initial.pullRepo != "" || keptAttempt != attempt {
+				t.Fatalf("initial saved review = %+v at join attempt %d, want the original unbound open step 2, start 1, entry 1, join attempt %d", initial, keptAttempt, attempt)
+			}
+			requireRun := func(mark, head, pullRepo string, pull int) {
+				t.Helper()
+				want := initial
+				want.mark, want.end, want.pullRepo, want.pull = mark, head, pullRepo, pull
+				if got := readRun(); got != want || launchesOfToken(r.rt, reviewer) != 1 {
+					t.Fatalf("saved reviewer run = %+v with %d launches, want %+v with one launch", got, launchesOfToken(r.rt, reviewer), want)
+				}
+			}
+			taskState := func() api.TaskView {
+				t.Helper()
+				status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+				var state api.State
+				if status != http.StatusOK {
+					t.Fatalf("GET state = %d %s, want 200", status, body)
+				}
+				if err := json.Unmarshal(body, &state); err != nil {
+					t.Fatal(err)
+				}
+				for _, task := range state.Issues[r.key].Tasks {
+					if task.ID == "join" {
+						return task
+					}
+				}
+				t.Fatalf("GET state has no join task for %s", r.key)
+				return api.TaskView{}
+			}
+			wantRefs, wantPushes := beforeRefs, beforePushes
+			requireNoDelivery := func() {
+				t.Helper()
+				if refs := git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"); refs != wantRefs {
+					t.Fatalf("remote branch refs = %q, want %q", refs, wantRefs)
+				}
+				if got := pushCount(); got != wantPushes {
+					t.Fatalf("Git receive-pack count = %d, want %d", got, wantPushes)
+				}
+				if pulls := r.repo.PullRequests(); len(pulls) != 0 {
+					t.Fatalf("unexpected GitHub pull requests: %+v", pulls)
+				}
+				if rows := textRows(t, r.st.Pool(), `select kind from step_starts where issue = $1 and kind = 'merge'`, r.key); len(rows) != 0 || launchesOfToken(r.rt, merger) != 0 {
+					t.Fatalf("unexpected merger starts %q or launches %d", rows, launchesOfToken(r.rt, merger))
+				}
+			}
+			readPasses := func() []string {
+				t.Helper()
+				return textRows(t, r.st.Pool(), `select task || ' ' || attester || ' ' || source_head || ' ' || read_head
+					from task_attestations where issue = $1 and generation = 1 and verdict = 'pass'`, r.key)
+			}
+			requireWait := func(wait string) {
+				t.Helper()
+				view := taskState()
+				if view.Wait != wait || view.State != "running" || view.Position != 2 || view.PullRequest != nil {
+					t.Fatalf("visible task = %+v, want the running unbound step 2 with wait %q", view, wait)
+				}
+				if passes := readPasses(); len(passes) != 0 {
+					t.Fatalf("the open retained review recorded passes early: %q", passes)
+				}
+			}
+			requirePost := func(id, head, readBase, verdict string, want int) {
+				t.Helper()
+				if status, body := post(id, head, readBase, verdict); status != want {
+					t.Fatalf("POST retained input result %q = %d %s, want %d", verdict, status, body, want)
+				}
+			}
+			handoff := api.HandoffCompleteRequest{
+				Summary: "Reviewed the retained input.", Commit: input, Report: r.report(c.session, "review"),
+			}
+			requireRefusal := func(status int, body, want string) {
+				t.Helper()
+				var refusal struct{ Code string }
+				if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != want {
+					t.Fatalf("request returned %d %s, want 409 %s", status, body, want)
+				}
+			}
+			requireNoPullReview := func() {
+				t.Helper()
+				status, body := r.d.request(http.MethodPost, "/legion/v1/reviews/submit", api.ReviewSubmitRequest{
+					GrantID: c.grant(), Head: input, Event: record.ReviewApprove, Body: "The retained input is present.",
+				}, false)
+				requireRefusal(status, string(body), "REVIEW_NO_PULL_REQUEST")
+			}
+			status, body := r.complete(c, handoff)
+			requireRefusal(status, body, "RETAINED_REVIEW_PENDING")
+			requireNoPullReview()
+			requireWait("")
+			requireRun("open", "", "", 0)
+			id := comparison.ID
+			requireNoDelivery()
+			if tc.checkStale {
+				requirePost(id, base, base, result, http.StatusConflict)
+				requireWait("")
+				requireRun("open", "", "", 0)
+				requireNoDelivery()
+				stale := id[:len(id)-1] + "0"
+				if stale == id {
+					stale = id[:len(id)-1] + "1"
+				}
+				requirePost(stale, input, "", "unreadable", http.StatusConflict)
+				requireWait("")
+				requireRun("open", "", "", 0)
+				requireNoDelivery()
+			}
+			if tc.retry {
+				unavailable := t.TempDir()
+				r.git.Run(unavailable, "git", "init", "--quiet", "--bare")
+				origin := workerGit("remote", "get-url", "origin")
+				workerGit("remote", "set-url", "origin", unavailable)
+				fullRef := "refs/heads/" + baseRef
+				work := r.local(r.key, r.issueDir())
+				if got, err := r.git.Try(work, "git", "ls-remote", "--exit-code", "origin", fullRef); err == nil {
+					t.Fatalf("the reviewer read the unavailable base as %s", got)
+				}
+				requirePost(id, input, "", "unreadable", http.StatusOK)
+				requireWait("retained-input-base")
+				requireRun("open", "", "", 0)
+				requireNoDelivery()
+				workerGit("remote", "set-url", "origin", origin)
+				if got := r.retainedInputBase(baseRef); got != base {
+					t.Fatalf("the reviewer's retried base read = %s, want %s", got, base)
+				}
+			}
+			var strayHead string
+			if tc.stray {
+				strayHead = workerGit("commit-tree", inputTree, "-p", input, "-m", "A stray push before the comparison")
+				ref := "refs/heads/" + branch
+				workerGit("push", "--quiet", "origin", strayHead+":"+ref)
+				if head := r.repo.Head(t, branch); head != strayHead || head == input || pushCount() != beforePushes+1 {
+					t.Fatalf("the control pushed %s at %s with %d receive-pack calls, want one push of a different head",
+						branch, head, pushCount()-beforePushes)
+				}
+				refRows := append(strings.Split(beforeRefs, "\n"), ref+" "+strayHead)
+				slices.Sort(refRows)
+				wantRefs, wantPushes = strings.Join(refRows, "\n"), beforePushes+1
+				payload, err := json.Marshal(map[string]string{
+					"kind": "push", "repo": liveRepo, "ref": ref, "before": strings.Repeat("0", 40), "after": strayHead,
+					"pusher": "legion-implement[bot]", "commit_count": "1", "head_subject": "A stray push before the comparison",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				subject := intake.GitHubRepositoryPrefix(r.issueRepo()) + ".push.branch." + branch
+				r.waitProcessed(r.publish(subject, "github", "stray-retained-push-"+strayHead, string(payload)))
+				requireWait("")
+				requireRun("open", "", "", 0)
+				requireNoDelivery()
+			}
+			requirePost(id, input, base, result, http.StatusOK)
+			requireWait("")
+			requireRun("open", "", "", 0)
+			requireNoDelivery()
+			if result == "changed" {
+				r.startChange(c, step)
+				number := r.prepareTaskBranch(c, step)
+				if got := pushCount(); got <= beforePushes {
+					t.Fatalf("the changed-input control made no Git receive-pack call: count %d before and %d after", beforePushes, got)
+				}
+				requireRun("open", "", liveRepo, number)
+				if pulls := r.repo.PullRequests(); len(pulls) != 1 || pulls[0].Number != number || pulls[0].Head != branch || pulls[0].Base != baseRef {
+					t.Fatalf("GitHub pulls = %+v, want only pull %d on %s against %s", pulls, number, branch, baseRef)
+				}
+				if head := r.repo.Head(t, branch); head != input {
+					t.Fatalf("prepared remote branch %s = %q, want the retained input %s", branch, head, input)
+				}
+				c.endTurn()
+				return
+			}
+
+			requireNoPullReview()
+			if strayHead != "" {
+				stray := handoff
+				stray.Commit = strayHead
+				status, body := r.complete(c, stray)
+				requireRefusal(status, body, "RETAINED_REVIEW_NOT_CURRENT")
+				requireRun("open", "", "", 0)
+				requireNoDelivery()
+			}
+			if status, body := r.complete(c, handoff); status != http.StatusOK {
+				t.Fatalf("complete the equal-tree retained review: %d %s", status, body)
+			}
+			c.endTurn()
+			requireRun("ended", input, "", 0)
+			if passes := readPasses(); len(passes) != 1 || passes[0] != "a join "+input+" "+input {
+				t.Fatalf("passes = %q, want one pass of a by join with both heads %s", passes, input)
+			}
+			requireNoDelivery()
+			if tc.stray {
+				t.Logf("the ignored stray branch stayed at %s; the same run reviewed %s with no pull request, later push or merger", strayHead, input)
+			}
+		})
 	}
 }

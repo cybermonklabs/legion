@@ -135,7 +135,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		task := reportTask(s, e.Report)
+		err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+		if err == nil && e.Report.Role == workflow.Reviewer && s.PullRequest.State == "" {
+			err = c.loadRetainedReview(ctx, tx, *issue, stored, task, e.Report, open, &s)
+		}
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
@@ -312,6 +316,31 @@ func reportTask(s workflow.State, r workflow.Report) string {
 		return s.Tasks[0].ID
 	}
 	return ""
+}
+
+func (c Core) loadRetainedReview(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string,
+	report workflow.Report, runs []record.Run, s *workflow.State) error {
+	at := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == task })
+	if at < 0 {
+		return nil
+	}
+	for _, run := range runs {
+		if run.Ref.Task().String() != task || string(run.Claim) != report.Claim || run.Entry.Entry != report.Entry {
+			continue
+		}
+		target, ok := record.RetainedReviewOf(issue, stored, run)
+		if !ok {
+			continue
+		}
+		receipt, err := c.store.RetainedReview(ctx, tx, run.Ref)
+		if err != nil {
+			return err
+		}
+		s.Tasks[at].RetainedReviewHead = target.InputHead
+		s.Tasks[at].RetainedReviewEqual = target.ResultOf(receipt) == record.RetainedReviewEqual
+		return nil
+	}
+	return nil
 }
 
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {

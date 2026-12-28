@@ -47,6 +47,8 @@ type completionPosition struct {
 	retro           *record.RunRetro
 	plan            *record.StoredPlan
 	refused         []workflowcore.RefusedStart
+	retainedHead    string
+	retainedResult  record.RetainedReviewResult
 }
 
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
@@ -198,6 +200,9 @@ func (s *server) completionPushes(ctx context.Context, tx pgx.Tx, p completionPo
 	if !p.ran || p.run.Mark != record.RunOpen || p.run.Ref.Kind() != record.PlaceStep {
 		return false, nil
 	}
+	if p.retainedResult == record.RetainedReviewEqual {
+		return false, nil
+	}
 	if p.plan == nil {
 		return p.completion == phase.Implementing, nil
 	}
@@ -242,6 +247,13 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		}
 	}
 	pos.ownPhase = ownPhase
+	if target, ok := record.RetainedReviewOf(*issue, stored, pos.run); ok {
+		receipt, err := s.records.RetainedReview(ctx, tx, pos.run.Ref)
+		if err != nil {
+			return completionPosition{}, err
+		}
+		pos.retainedHead, pos.retainedResult = target.InputHead, target.ResultOf(receipt)
+	}
 	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 		return completionPosition{}, err
 	}

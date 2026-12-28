@@ -61,6 +61,11 @@ const ToolInput = ToolOp.extend({ ...phaseOpParameters(z), ...WORKING_COPY_PARAM
   event: true,
   pull_request: true,
   merged_pull_request: true,
+  comparison_id: true,
+  input_head: true,
+  base_ref: true,
+  base_head: true,
+  result: true,
 })
 const tool = {
   name: "legion",

@@ -69,6 +69,16 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 			return nil, true
 		}
 	}
+	if p.retainedHead != "" && p.pullRequest == nil {
+		switch {
+		case p.retainedResult != record.RetainedReviewEqual:
+			s.writeFailure(w, r, http.StatusConflict, "RETAINED_REVIEW_PENDING", "Report the saved input's comparison with the base, and open its pull request if the trees differ. Nothing was recorded.")
+			return nil, false
+		case head != p.retainedHead:
+			s.writeFailure(w, r, http.StatusConflict, "RETAINED_REVIEW_NOT_CURRENT", "Complete this read-only review at the pinned input it compared. Nothing was recorded.")
+			return nil, false
+		}
+	}
 	place := p.attestationPlace()
 	step, ok := record.StepAt(p.steps, place)
 	if !ok || !record.AttestingStep(step) && step.Type != plan.TypeImplementation {

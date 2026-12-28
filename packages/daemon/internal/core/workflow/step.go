@@ -152,6 +152,14 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
+	if current && r.Role == Reviewer && t.RetainedReviewHead != "" && s.PullRequest.State == "" {
+		switch {
+		case !t.RetainedReviewEqual:
+			return st.refuse(409, "RETAINED_REVIEW_PENDING", "Report the saved input's comparison with the base, and open its pull request if the trees differ. Nothing was recorded.")
+		case r.Commit != t.RetainedReviewHead:
+			return st.refuse(409, "RETAINED_REVIEW_NOT_CURRENT", "Complete this read-only review at the pinned input it compared. Nothing was recorded.")
+		}
+	}
 	if r.ReturnTo > 0 {
 		site := stepOfRole(t, r.Role)
 		if current {
@@ -298,11 +306,15 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 }
 
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	st.advance(ti, carried, ended, worked, false)
+}
+
+func (st *stepping) advance(ti int, carried Handoff, ended Notice, worked StepRecord, noMerge bool) {
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
-	if st.passAttested(ti) {
+	if st.passAttested(ti, noMerge) {
 		if !waited {
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		}
@@ -310,7 +322,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	}
 	t := st.s.Tasks[ti]
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
-	if t.At+1 > int64(len(t.Line)) {
+	if t.At+1 > int64(len(t.Line)) || noMerge && !isStepPlace(t, t.At+1) {
 		t.State = doneState(st.s, t)
 		st.forgetRunningAgent(t.ID)
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)

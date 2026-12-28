@@ -343,6 +343,15 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
+				if view.Tasks[i].Wait == "" && prs.Tasks[task.Task] == nil {
+					pending, err := retainedReviewWaiting(ctx, in, issue, *task, issueRuns)
+					if err != nil {
+						return api.State{}, err
+					}
+					if pending {
+						view.Tasks[i].Wait = record.RetainedInputBaseWait
+					}
+				}
 				if view.Tasks[i].Wait == string(record.StepWaitVerifying) {
 					if !verifyingRead {
 						verifying, verifies = (&record.StoredPlan{Tasks: tasks}).VerifyingTask()
@@ -996,6 +1005,18 @@ func mergePassesOwed(ctx context.Context, in Inputs, issue record.Issue, task st
 		owed = append(owed, api.IndependentPassView{Task: id, Head: row.PassedHead})
 	}
 	return owed, nil
+}
+
+func retainedReviewWaiting(ctx context.Context, in Inputs, issue record.Issue, task record.PlanTask, runs []record.Run) (bool, error) {
+	for _, run := range runs {
+		target, ok := task.RetainedReviewOf(issue, run)
+		if !ok {
+			continue
+		}
+		receipt, err := in.Store.RetainedReview(ctx, in.Tx, run.Ref)
+		return target.ResultOf(receipt) == record.RetainedReviewUnreadable, err
+	}
+	return false, nil
 }
 
 func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {

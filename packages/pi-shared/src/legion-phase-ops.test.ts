@@ -93,6 +93,7 @@ function runtime(
     "/legion/v1/grants": daemonFixture("grant.json"),
     "/legion/v1/handoff/complete": daemonFixture("handoff-complete.json"),
     "/legion/v1/reviews/submit": REVIEW_ANSWER,
+    "/legion/v1/reviews/retained-input": {},
   };
   const stub = (async (input, init) => {
     const url = new URL(input.toString());
@@ -335,6 +336,11 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       defect: { type: "string" },
       head: { type: "string" },
       check: { type: "string" },
+      comparison_id: { type: "string" },
+      input_head: { type: "string" },
+      base_ref: { type: "string" },
+      base_head: { type: "string" },
+      result: { enum: ["equal", "changed", "unreadable"] },
     },
     required: ["op"],
   });
@@ -630,6 +636,73 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
     commit: head,
     report,
   });
+});
+
+test("report_retained_input sends the exact retained input comparison through the daemon", async () => {
+  const { ops, routes, posted } = runtime();
+  const reviewer: ClaimCapability = { ...implementer, role: "reviewer" };
+  const inputHead = "a".repeat(40);
+  const baseHead = "b".repeat(40);
+  const report = {
+    op: "report_retained_input",
+    comparison_id: "comparison-208",
+    input_head: inputHead,
+    base_ref: "refs/remotes/origin/main",
+  };
+
+  await expect(
+    executePhaseOp({ ...ops, claim: reviewer }, { ...report, base_head: baseHead, result: "equal" })
+  ).resolves.toEqual({});
+  await expect(
+    executePhaseOp({ ...ops, claim: reviewer }, { ...report, result: "unreadable" })
+  ).resolves.toEqual({});
+  expect(routes).toEqual([
+    "/legion/v1/grants",
+    "/legion/v1/reviews/retained-input",
+    "/legion/v1/grants",
+    "/legion/v1/reviews/retained-input",
+  ]);
+  expect(posted[1]).toEqual({
+    grantId: "grant-for-one-command",
+    comparisonId: "comparison-208",
+    inputHead,
+    baseRef: "refs/remotes/origin/main",
+    baseHead,
+    result: "equal",
+  });
+  expect(posted[3]).toEqual({
+    grantId: "grant-for-one-command",
+    comparisonId: "comparison-208",
+    inputHead,
+    baseRef: "refs/remotes/origin/main",
+    result: "unreadable",
+  });
+});
+
+test("report_retained_input rejects malformed results and other roles before minting a grant", async () => {
+  const { ops, routes } = runtime();
+  const reviewer: ClaimCapability = { ...implementer, role: "reviewer" };
+  const report = {
+    op: "report_retained_input",
+    comparison_id: "comparison-208",
+    input_head: "a".repeat(40),
+    base_ref: "refs/remotes/origin/main",
+    base_head: "b".repeat(40),
+    result: "changed",
+  };
+  await expect(executePhaseOp(ops, report)).rejects.toThrow("reviewer");
+  for (const [fields, message] of [
+    [{ input_head: "aaa" }, "input_head"],
+    [{ base_head: "B".repeat(40) }, "base_head"],
+    [{ base_head: undefined }, "base_head"],
+    [{ result: "unreadable" }, "base_head"],
+    [{ result: "unknown" }, "result"],
+  ] as const) {
+    await expect(executePhaseOp({ ...ops, claim: reviewer }, { ...report, ...fields })).rejects.toThrow(
+      message
+    );
+  }
+  expect(routes).toEqual([]);
 });
 
 test("submit_review mints a grant and posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {

@@ -553,6 +553,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
     readonly reviewAssign: (body: object) => Promise<unknown>;
+    readonly reportRetainedInput: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
   };
@@ -722,6 +723,19 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         head: "51de000000000000000000000000000000000042",
       },
       "review-assign.json",
+    ],
+    [
+      "reportRetainedInput",
+      "/legion/v1/reviews/retained-input",
+      {
+        grantId: "grant-208",
+        comparisonId: "comparison-208",
+        inputHead: "a".repeat(40),
+        baseRef: "refs/remotes/origin/main",
+        baseHead: "b".repeat(40),
+        result: "changed",
+      },
+      "issue-status.json",
     ],
     [
       "planRegister",

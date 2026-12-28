@@ -157,12 +157,36 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 			if err != nil {
 				return "", err
 			}
+			if comparison, ok := record.RetainedReviewOf(*issue, stored, run); ok && own == nil {
+				receipt, err := records.RetainedReview(ctx, tx, run.Ref)
+				if err != nil {
+					return "", err
+				}
+				task = retainedReviewInstructions(comparison, comparison.ResultOf(receipt)) + "\n\n" + task
+			}
 		}
 	}
 	if !addReports || run.Ref.Place() != active.Place.StepPlace(taskID) {
 		return task, nil
 	}
 	return withSharedReturnReports(ctx, tx, records, issue.Key, run.Ref, active.PassedHead, task)
+}
+
+func retainedReviewInstructions(target record.RetainedReviewTarget, result record.RetainedReviewResult) string {
+	const readOnly = "Inspect the pinned input in the issue's working copy. Do not use the branch preparation instructions below, push, or submit a pull request review. Use handoff_complete with your findings and the exact pinned input as the report head."
+	switch result {
+	case record.RetainedReviewEqual:
+		return fmt.Sprintf("The saved input %s has the same tree as the base. %s", target.InputHead, readOnly)
+	case record.RetainedReviewChanged:
+		return "The saved input differs from the base. Use the branch preparation instructions below."
+	}
+	return fmt.Sprintf("Compare the saved input before preparing a branch: {\"comparisonId\":%q,\"inputHead\":%q,\"baseRef\":%q}. "+
+		"In the issue's working copy, use git ls-remote on origin to read the exact commit at refs/heads/ plus baseRef. "+
+		"Fetch that commit and inputHead if missing. Use git rev-parse with ^{tree} on each full commit and compare the two tree IDs. "+
+		"Call report_retained_input using comparison_id, input_head and base_ref from above and give the full base_head you read. "+
+		"Set result to equal or changed. If you cannot read the base, give result unreadable, omit base_head, and retry the comparison when the base is readable. "+
+		"Prepare, push or open a pull request only after the daemon accepts changed. If it accepts equal, %s",
+		target.ComparisonID, target.InputHead, target.BaseRef, readOnly)
 }
 
 func branchBriefPlace(active record.PlanTask, steps []record.PlanStep, run record.Run, queued phase.Phase) (record.TaskPlace, bool) {

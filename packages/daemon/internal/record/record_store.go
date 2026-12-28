@@ -509,6 +509,8 @@ type Store interface {
 	Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error)
 	AddSharedReturnReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, place int64, report string, version int, body string) (bool, error)
 	SharedReturnReports(ctx context.Context, tx pgx.Tx, run StepRef, head string) ([]string, error)
+	RetainedReview(ctx context.Context, tx pgx.Tx, ref StepRef) (*RetainedReviewReceipt, error)
+	KeepRetainedReview(ctx context.Context, tx pgx.Tx, run Run, receipt RetainedReviewReceipt) error
 
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)
 
