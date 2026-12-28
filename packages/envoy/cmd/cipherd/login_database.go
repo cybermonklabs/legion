@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,6 +33,7 @@ type loginDatabase struct {
 	label   atomic.Pointer[func(kind, id string) string]
 	unread  atomic.Pointer[natscallout.ReadResult]
 	ready   chan struct{}
+	due     sync.Once
 }
 
 func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store, metrics *natscallout.Metrics) (*loginDatabase, error) {
@@ -141,6 +143,9 @@ func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
 	if err != nil || !due {
 		return err
 	}
+	l.due.Do(func() {
+		slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema, "limit", loginDatabaseMigration.String())
+	})
 	migrating, cancel := context.WithTimeout(ctx, loginDatabaseMigration)
 	defer cancel()
 	return l.Migrate(migrating)

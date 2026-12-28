@@ -175,6 +175,38 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestEveryCopyWaitsBehindASilentMigrationUntilItsConnectionIsEndedOnTheServer(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.DatabaseURL(t)
+	address, silent, endRelay := silentFrom(t, databaseURL, "create table session_paths")
+	defer endRelay()
+	first, next, operator := open(t, address), open(t, databaseURL), open(t, databaseURL)
+	migrating, cut := context.WithCancel(t.Context())
+	defer cut()
+	firstEnded, nextEnded := make(chan error, 1), make(chan error, 1)
+	go func() { firstEnded <- first.Migrate(migrating) }()
+	testwait.Receive(t, "the first copy's connection to go silent", silent)
+	go func() { nextEnded <- next.Migrate(t.Context()) }()
+
+	var pid uint32
+	var state string
+	require.NoError(t, operator.Pool.QueryRow(t.Context(), `select a.pid, a.state from pg_locks l join pg_stat_activity a using (pid)
+		where l.locktype = 'advisory' and l.objid = 8330001 and l.granted and a.datname = current_database()`).Scan(&pid, &state))
+	require.Equal(t, "idle in transaction", state)
+	testwait.Until(t, "the next copy to wait for the lock of the migrations", func() (int, bool) {
+		waiting := len(storetest.LockWaitersBehind(t, operator.Pool, pid))
+		return waiting, waiting == 1
+	})
+	require.Empty(t, nextEnded, "the next copy did not wait")
+
+	_, err := operator.Pool.Exec(t.Context(), `select pg_terminate_backend($1)`, pid)
+	require.NoError(t, err)
+	require.NoError(t, testwait.Receive(t, "the next copy to make the tables", nextEnded))
+	requireDue(t, operator, false, "after the next copy made the tables")
+	cut()
+	require.Error(t, testwait.Receive(t, "the first copy's migration to end", firstEnded))
+}
+
 func TestTheHoldsTablesAreTheSameInBothLists(t *testing.T) {
 	t.Parallel()
 	own := open(t, storetest.DatabaseURL(t))

@@ -537,9 +537,28 @@ stand in. Unset, they stand in the broker's own database, and rows that are ther
   refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. A start waits 5
   seconds for the database, so that a rollout does not take logins from the older pods too soon.
   Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
-  connection. Only where tables have to be made can a try last longer, 10 minutes at most.
+  connection. Only where tables have to be made can a try last longer (below).
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
   `path` or `label_key` is the login's own database, and under `token` the broker's.
+- **Where tables have to be made**, at the first start with a database and at a release that adds a
+  table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
+  tables and the others wait. If the connection of that one goes silent, all of them wait, and the hub
+  admits the operator alone: a copy is healthy after its first 5 seconds, so a rollout has replaced the
+  older ones by then. In the log each copy that waits has a line `the NATS login's database` with `state`
+  `migrating`, and none with `ready` after it. A restart need not help, since the server can hold the
+  lock for a connection that is gone. End that connection on the database's server. This finds it:
+
+  ```sql
+  select a.pid, a.client_addr, a.state, a.state_change
+  from pg_locks l join pg_stat_activity a using (pid)
+  where l.locktype = 'advisory' and l.objid = 8330001 and l.granted and a.datname = current_database();
+  ```
+
+  `active` says that it still makes the tables: leave it. `idle in transaction`, with a `state_change`
+  that is minutes ago, says that the server waits for a copy that does not answer. Then run
+  `select pg_terminate_backend(<pid>);`. The next copy makes the tables at once, and the others follow.
+  The copy that had the connection may not learn that it is gone, and wait for its 10 minutes: restart
+  the one that still has no line with `ready`.
 - **A database that another build wrote to** stops the start, as the broker's own does, where it records
   another file for a version that this release has. A later version that this release does not have stops
   nothing, so a stack can go back to an older release. Where the database is reached only after the

@@ -258,18 +258,21 @@ func (s Store) replacedPath(ctx context.Context, holder string, names []string) 
 	return "", nil
 }
 
+const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`
+
 // Admit judges a login by the stored path of its session, and stores the path that its token was
 // told where there is none.
 //
 // It reads the path in one statement of its own, with a shared lock: the read waits for each change
 // that has its time and is not committed, and no login keeps a lock that the next change waits for.
+// Postgres logs that lock, which need not outlive a crash, so the statement does not wait for the disk.
 func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
 	if rules.Offer == Restoring {
 		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
 	}
 	programs := l.programs()
 	for {
-		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, " for share")
+		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, sharedLock)
 		if err != nil {
 			return Admission{}, nil, err
 		}

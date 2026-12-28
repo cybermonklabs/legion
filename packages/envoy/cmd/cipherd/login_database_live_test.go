@@ -233,6 +233,10 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 		t.Errorf("the hub refused the operator after a start whose first connection went silent: %v", err)
 	}
 	s.requireEverybodyWithinAMinute(t, began, s.session(t, "ses_new"), "after a start whose first connection went silent")
+	said := s.brokers[0].Output.String()
+	if migrating, ready := strings.Index(said, `"state":"migrating"`), strings.Index(said, `"state":"ready"`); migrating < 0 || ready < migrating {
+		t.Errorf("a start on an empty database logs no migration and then that the database is ready:\n%s", said)
+	}
 }
 
 func TestAStartKeepsTheRowsOfAStopFromBeforeTheLoginsOwnList(t *testing.T) {
