@@ -3,37 +3,29 @@ import {
   type MutationCacheNotifyEvent,
   type QueryClient,
   QueryClientProvider,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { testBoardMoveView } from "../__tests__/board-move-view";
 import { signedInClient } from "../__tests__/reloaded-write";
 import { useComposerSend } from "../features/conversation/useComposerSend";
 import { useBoardMoves } from "../features/project/board-moves";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
-
-// What drawing the app's write hooks again costs the mutation cache. Each holder is written as a
-// surface writes it: options built inline, so each render hands the hook a new options object,
-// new functions and a new `mutationKey` array of the same hash. A hook that hands `useMutation`
-// options of a new identity has its observer tell every subscriber of the mutation cache
-// (`observerOptionsUpdated`) on each render, so each of those subscribers - every reader of pending
-// writes - works once per holder drawn again.
 
 const KEYED_HOLDERS = 500;
 const BOARD_HOLDERS = 250;
 const COMPOSER_HOLDERS = 250;
 const HOLDERS = KEYED_HOLDERS + BOARD_HOLDERS + COMPOSER_HOLDERS;
 
-/** The key of holder `index`'s writes: a new array at each call, of the same hash. */
 const holderKey = (index: number): readonly unknown[] => [
   "write-hook-options-cost",
   `holder-${index}`,
 ];
 
-/** Where each holder counts its draws. */
 type Drawn = (index: number) => void;
 
-/** A surface's keyed write (`useKeyedWrite`), its options written inline. */
 function KeyedWriteHolder({ drawn, index }: { drawn: Drawn; index: number }): null {
   useKeyedWrite({
     inline: true,
@@ -48,14 +40,14 @@ function KeyedWriteHolder({ drawn, index }: { drawn: Drawn; index: number }): nu
   return null;
 }
 
-/** A board's moves (`useBoardMoves`), whose writes the hook builds inline at each render. */
 function BoardMovesHolder({ drawn, index }: { drawn: Drawn; index: number }): null {
-  useBoardMoves(`P${index}`);
+  const client = useQueryClient();
+  const project = `P${index}`;
+  useBoardMoves(project, testBoardMoveView(client, project));
   drawn(index);
   return null;
 }
 
-/** A composer's send (`useComposerSend`), its key and outcomes written inline. */
 function ComposerSendHolder({ drawn, index }: { drawn: Drawn; index: number }): null {
   useComposerSend(holderKey(index), {
     landed: () => undefined,
@@ -98,7 +90,6 @@ test("re-rendering 1,000 write holders whose inline options mean the same notifi
     events.push(event);
   });
   try {
-    // A new element of the same props: every holder draws again and builds its options anew.
     view.rerender(createElement(MixedHolders, { drawn }));
   } finally {
     stopListening();
@@ -114,7 +105,5 @@ test("re-rendering 1,000 write holders whose inline options mean the same notifi
       `${events.length} mutation-cache events${types}`
   );
   expect(draws).toEqual(Array.from({ length: HOLDERS }, () => 2));
-  // Every event the re-render told the cache, by type: none at all, `observerOptionsUpdated` among
-  // them.
   expect(Object.fromEntries(byType)).toEqual({});
 });
