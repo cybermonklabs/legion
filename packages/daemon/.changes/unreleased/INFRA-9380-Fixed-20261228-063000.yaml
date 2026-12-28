@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After a start, one new Dispatch event that keeps failing no longer holds the roots that the start's listing named.
+  The daemon counted its Dispatch consumer as behind until that event ended, for up to an hour, although the consumer had handled every event from before the start.
+  An open event from before the start still holds them.
+  Where the first open event cannot be read, the log says `intake: a Dispatch consumer's first open message could not be read`, and the roots wait as they did.
+time: 2026-12-28T06:30:00Z
+custom:
+  Issue: INFRA-9380

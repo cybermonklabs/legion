@@ -651,7 +651,7 @@ func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, recon
 	if err != nil {
 		return DispatchConsumerPosition{}, err
 	}
-	if c.spec.Scoped && !position.Idle {
+	if !position.Idle {
 		return c.busyLanePosition(ctx, position, info)
 	}
 	if unconfirmed != nil {
@@ -679,7 +679,7 @@ func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsu
 	case ctx.Err() != nil:
 		return DispatchConsumerPosition{}, fmt.Errorf("read the first open message of %s: %w", info.Name, ctx.Err())
 	case err != nil:
-		c.spec.Logger.Warn("intake: a scoped Dispatch consumer's first open message could not be read, so its position is its ack floor, which can hold the roots longer",
+		c.spec.Logger.Warn("intake: a Dispatch consumer's first open message could not be read, so its position is its ack floor, which can hold the roots longer"+c.positionReadDetail(),
 			"consumer", info.Name, "error", err)
 	case first != nil:
 		position.AckFloorStream = int64(first.Sequence) - 1
