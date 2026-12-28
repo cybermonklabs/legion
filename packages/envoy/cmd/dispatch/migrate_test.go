@@ -228,6 +228,7 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 	dsn := releaseDSN(t, db.Pool.Config().ConnString(), "lock_timeout", "750ms")
 	env := migrateEnv(t, dsn)
 	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+	migrateSQL(t, db, `delete from agent_activity_fill`)
 	ctx := testwait.Context(t)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -241,12 +242,14 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 }
 
 var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
-	readiness.PassIssueLastEventFill: {`delete from release_pass_receipts where pass = 'issue-last-event-fill'`, "release_pass_receipts", "insert", "new.pass = 'issue-last-event-fill'", "pass issue-last-event-fill"},
-	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
-	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
-	readiness.PassParentStatusRepair: {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
-	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},
-	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
+	readiness.PassIssueLastEventFill:  {`delete from release_pass_receipts where pass = 'issue-last-event-fill'`, "release_pass_receipts", "insert", "new.pass = 'issue-last-event-fill'", "pass issue-last-event-fill"},
+	readiness.PassVersionCountsFill:   {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
+	readiness.PassAgentProjectionFill: {`delete from release_pass_receipts where pass = 'agent-projection-fill'`, "release_pass_receipts", "insert", "new.pass = 'agent-projection-fill'", "pass agent-projection-fill"},
+	readiness.PassUserAgentUnreadFill: {`delete from release_pass_receipts where pass = 'user-agent-unread-fill'`, "release_pass_receipts", "insert", "new.pass = 'user-agent-unread-fill'", "pass user-agent-unread-fill"},
+	readiness.PassDecisionsPhase1:     {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
+	readiness.PassParentStatusRepair:  {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
+	readiness.PassProjectOwners:       {migrateOwnerless, "projects", "update", "", "pass project-owners"},
+	readiness.PassDashboardAssets:     {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
 }
 
 func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string) {
@@ -475,6 +478,8 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			for sql, want := range map[string]bool{
 				`select count(*) = 1 from release_pass_receipts where pass = 'issue-last-event-fill'`:                true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:                  true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'agent-projection-fill'`:                true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'user-agent-unread-fill'`:               true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:                    true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:                 seeded,
 				`select count(*) = 2 and count(*) filter (where version_count = 1) = 2 from artifact_version_counts`: seeded,
@@ -486,6 +491,81 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+var keptValuePasses = map[string]string{
+	readiness.PassAgentProjectionFill: "agent_activity_fill",
+	readiness.PassUserAgentUnreadFill: "user_agent_unread_fill",
+}
+
+func TestANewBuildsMigrateFillsTheKeptValuesAgainAndLeavesTheirRows(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	seedReleaseFill(t, db, 1)
+	migrateSQL(t, db, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('REL-1', 1, 'comment.created', '{"kind":"session","id":"ses_1"}', '{}', false);
+		insert into messages (issue_key, author, body, target)
+		values (null, '{"kind":"user","id":"alice"}', 'Are you there?', 'session:ses_1');
+		insert into messages (issue_key, author, body, target, in_reply_to)
+		select null, '{"kind":"session","id":"ses_1"}', 'Here.', 'session:ses_1', id
+		from messages where body = 'Are you there?';
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, '[{"session_id":"ses_1","last_seen":1,"state":"live"}]', now(), now() + interval '1 hour');`)
+	written := keptValueRows(t, db)
+	for table, rows := range written {
+		if rows == "[]" {
+			t.Fatalf("the seed wrote no row of %s, so its fill would be compared over nothing", table)
+		}
+	}
+	migrateSQL(t, db, `
+		delete from agent_activity;
+		delete from user_agent_unread;
+		delete from agent_roster;
+		delete from agent_roster_state;`)
+	oweKeptValues(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	filled := keptValueRows(t, db)
+	if !maps.Equal(filled, written) {
+		t.Fatalf("the first migrate's fills wrote %v, want the rows the triggers wrote, %v", filled, written)
+	}
+
+	for pass := range keptValuePasses {
+		migrateSQL(t, db, `delete from release_pass_receipts where pass = $1`, pass)
+	}
+	oweKeptValues(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	for pass, cursor := range keptValuePasses {
+		if !migrateRead[bool](t, db, `select count(*) = 1 from release_pass_receipts where pass = $1`, pass) {
+			t.Errorf("the second migrate recorded no receipt of %s", pass)
+		}
+		if migrateRead[bool](t, db, `select exists (select from `+cursor+`)`) {
+			t.Errorf("%s still holds its cursor row after the second migrate, so its fill did not run to its end", cursor)
+		}
+	}
+	if again := keptValueRows(t, db); !maps.Equal(again, filled) {
+		t.Errorf("the second migrate's fills left %v, want the rows the first left, %v", again, filled)
+	}
+}
+
+func oweKeptValues(t *testing.T, db *store.Store) {
+	t.Helper()
+	for _, cursor := range keptValuePasses {
+		migrateSQL(t, db, `insert into `+cursor+` default values on conflict do nothing`)
+	}
+}
+
+func keptValueRows(t *testing.T, db *store.Store) map[string]string {
+	t.Helper()
+	rows := map[string]string{}
+	for table, key := range map[string]string{
+		"agent_activity": "session_id", "agent_roster": "session_id", "agent_roster_state": "singleton",
+		"user_agent_unread": "login, session_id",
+	} {
+		rows[table] = migrateRead[string](t, db, `select coalesce(jsonb_agg(to_jsonb(kept) order by `+key+`), '[]')::text from `+table+` kept`)
+	}
+	return rows
 }
 
 func waitForReleaseLock(t *testing.T, db *store.Store, kind, query string, count int, processes ...*cmdtest.Process) {

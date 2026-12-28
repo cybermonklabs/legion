@@ -68,7 +68,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
-- Readiness waits for every migration of the build, including optional index builds.
+- Readiness waits for every migration of the build, including optional index builds, and for its release passes.
   With the migrate step off, deferred index builds run after the server starts serving, in a process whose roles include `worker`, without holding the advisory lock another server needs to prepare its schema.
 
 - A finished one-time fill leaves the server before a later release drops its progress table, because earlier builds still read that table during a roll.
@@ -105,6 +105,15 @@ The three share one module, which pins their dependency versions, and one image;
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
+
+- The agent and mark lists read values maintained in the source transaction, including writes from an older server during a rolling release.
+  Release passes fill earlier source rows before the new process serves; readers never depend on a background repair for those values.
+  A page of comments keeps no such value: it reads the comments that its own answer or quote as every other comment list does, so a list's length changes neither.
+  All deferred settlement takes priority locks, at most 256 unread-identity stripes, then sorted activity and unread rows.
+  A connection keeps the settlement's temporary tables for its life: the first use in a transaction empties them, and nothing touches them between a write's begin and its owner's lock, which a write awaits with no transaction id.
+  Writes that owe these stored values require `READ COMMITTED`; a fixed transaction snapshot could miss a change committed while waiting for a guard.
+  Activity, unread and roster triggers are skipped by replica-role bulk loads.
+  Before serving again, clear the stored roster rows, reset the activity and unread fill cursors, and rebuild the values as `internal/dispatch/store/README.md`, "Rebuild after writes that skipped triggers", describes.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.

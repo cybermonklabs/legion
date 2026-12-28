@@ -24,31 +24,34 @@ var listsRoutes = []struct {
 	route      string
 	rate       float64
 	identities []identity
+	trees      bool
 }{
-	{"/api/v1/issues/{key}/comments", 184.0, nil},
-	{"/api/v1/issues/{key}/events", 44.5, nil},
-	{"/api/v1/whoami", 33.3, []identity{identityAgent, identityToken}},
-	{"/api/v1/agents", 12.6, nil},
-	{"/auth/whoami", 10.4, []identity{identityPerson}},
-	{"/api/v1/events/log", 2.0, nil},
-	{"/api/v1/me/agents/state", 1.6, []identity{identityPerson}},
-	{"/api/v1/me/state", 1.0, []identity{identityPerson}},
-	{"/api/v1/artifacts/{id}/comments", 1.0, nil},
-	{"/api/v2/agents", 1.0, nil},
-	{"/api/v2/me/marks", 1.0, []identity{identityPerson}},
-	{"/api/v2/issues/{key}/comments", 1.0, nil},
-	{"/api/v2/artifacts/{id}/comments", 1.0, nil},
-	{"/api/v2/issues/{key}/events", 1.0, nil},
-	{"/api/v2/events", 1.0, nil},
-	{"/api/v2/me", 1.0, []identity{identityPerson, identityAgent, identityToken}},
+	{"/api/v1/issues/{key}/comments", 184.0, nil, true},
+	{"/api/v1/issues/{key}/events", 44.5, nil, true},
+	{"/api/v1/whoami", 33.3, []identity{identityAgent, identityToken}, false},
+	{"/api/v1/agents", 12.6, nil, false},
+	{"/auth/whoami", 10.4, []identity{identityPerson}, false},
+	{"/api/v1/events/log", 2.0, nil, true},
+	{"/api/v1/me/agents/state", 1.6, []identity{identityPerson}, false},
+	{"/api/v1/me/state", 1.0, []identity{identityPerson}, false},
+	{"/api/v1/artifacts/{id}/comments", 1.0, nil, true},
+	{"/api/v2/agents", 1.0, nil, false},
+	{"/api/v2/me/marks", 1.0, []identity{identityPerson}, false},
+	{"/api/v2/issues/{key}/comments", 1.0, nil, true},
+	{"/api/v2/artifacts/{id}/comments", 1.0, nil, true},
+	{"/api/v2/issues/{key}/events", 1.0, nil, true},
+	{"/api/v2/events", 1.0, nil, true},
+	{"/api/v2/me", 1.0, []identity{identityPerson, identityAgent, identityToken}, false},
 }
 
 // TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate holds routes-INFRA-7293.txt to R3's routes:
 // every line is a GET one of them serves, each route's lines add up to its rate a second, each
 // route the table names an identity for is read with each of them, the routes of the list seed's
 // big issue and big document name them by the keys the list seed gives them, and every line
-// renders with no placeholder left. The lines add up to 297.4, the rate the Job's step requests.
+// renders with no placeholder left. The lines add up to 297.4, the rate the Job's step requests. A
+// route that builds display trees is asked for them at half its rate, and no other route is.
 func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
+	t.Parallel()
 	mix, err := loadRouteMix(listsMixName)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +60,7 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 	for i, r := range listsRoutes {
 		patterns[i] = r.route
 	}
-	rates := map[string]float64{}
+	rates, treesRates := map[string]float64{}, map[string]float64{}
 	identities := map[string][]identity{}
 	total := 0.0
 	for _, rt := range mix.Routes {
@@ -67,6 +70,9 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 			continue
 		}
 		rates[pattern] += rt.Weight
+		if rt.Trees {
+			treesRates[pattern] += rt.Weight
+		}
 		if !slices.Contains(identities[pattern], rt.Identity) {
 			identities[pattern] = append(identities[pattern], rt.Identity)
 		}
@@ -78,6 +84,13 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 	for _, r := range listsRoutes {
 		if got := rates[r.route]; math.Abs(got-r.rate) > 1e-9 {
 			t.Errorf("GET %s is driven at %g a second, want %g", r.route, got, r.rate)
+		}
+		wantTrees := 0.0
+		if r.trees {
+			wantTrees = r.rate / 2
+		}
+		if got := treesRates[r.route]; math.Abs(got-wantTrees) > 1e-9 {
+			t.Errorf("GET %s is asked for display trees at %g a second, want %g", r.route, got, wantTrees)
 		}
 		for _, want := range r.identities {
 			if !slices.Contains(identities[r.route], want) {
@@ -96,6 +109,7 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 		"/api/v1/issues/" + listseed.BigIssue + "/comments",
 		"/api/v1/issues/" + listseed.BigIssue + "/comments?artifact=" + listseed.ID("anchor-document", 1),
 		"/api/v1/issues/" + listseed.BigIssue + "/events",
+		"/api/v2/issues/" + listseed.BigIssue + "/comments?offset=5000",
 		"/api/v2/issues/" + listseed.BigIssue + "/comments?offset=9950",
 		"/api/v2/issues/" + listseed.BigIssue + "/events",
 		"/api/v1/artifacts/" + listseed.ID("document", 1) + "/comments",
@@ -113,10 +127,8 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 // the identity header alone, and an agent's with the stack's shared bearer; the tokens file is
 // written readable by its owner alone, and one that lacks a person is refused by that person.
 func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
-	mix, err := parseRouteMix("test", "1 cli token GET /api/v1/whoami\n1 browser person GET /api/v1/me/state\n1 pod agent GET /api/v2/me\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	mix := mustMix(t, "1 cli token GET /api/v1/whoami\n1 browser person GET /api/v1/me/state\n1 pod agent GET /api/v2/me\n")
 	tokens := personTokens{}
 	for n := range routePeople {
 		tokens[routePerson(n)] = "dsp_token_of_" + routePerson(n)
@@ -125,8 +137,12 @@ func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 	if err := writeTokens(path, tokens); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("the tokens file's mode is %v (%v), want 0600", info.Mode().Perm(), err)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("the tokens file's mode is %v, want 0600", info.Mode().Perm())
 	}
 	read, err := readTokens(path)
 	if err != nil || len(read) != routePeople {
@@ -148,6 +164,11 @@ func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 		for i := range mix.Routes {
 			rt := &mix.Routes[i]
 			_ = a.call(context.Background(), "GET", rt.render(seedIssue{}, "", ""), cfg.requestIdentity(rt, rng), nil)
+		}
+	}
+	for _, target := range []string{"/api/v1/whoami", "/api/v1/me/state", "/api/v2/me"} {
+		if len(got[target]) != 50 {
+			t.Fatalf("GET %s was sent %d requests, want the 50 of the loop: the checks below read what arrived", target, len(got[target]))
 		}
 	}
 	people := map[string]bool{}
@@ -202,12 +223,13 @@ func mustMix(t *testing.T, text string) routeMix {
 // rows already there keep their events and counters, and the stored roster is stale, so Dispatch
 // asks the listener's front for its own. listSeedSizes are c-limits' sizes.
 func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
-	want := listseed.TestSizes()
+	t.Parallel()
 	got := listSeedSizes()
 	if got.Sessions != 22890 || got.IssueComments != 10000 || got.IssueEvents != 10000 || got.DocumentComments != 10000 ||
 		len(got.People) != routePeople || got.People[0].Threads != 10000 || got.People[0].IssueMarks != 10000 ||
 		got.People[1].Threads != 10000 || got.People[1].ThreadSessions != 10000 {
-		t.Fatalf("the stack's list seed sizes are %+v, want c-limits' (%+v)", got, want)
+		t.Fatalf("the stack's list seed sizes are %+v, want c-limits': 22,890 sessions; 10,000 comments and 10,000 events on the big issue and 10,000 comments on the big document; "+
+			"7 people, person-0 with 10,000 issue marks and 10,000 threads, person-1 with 10,000 threads to 10,000 sessions", got)
 	}
 
 	ctx := context.Background()
