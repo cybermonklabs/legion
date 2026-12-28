@@ -10,6 +10,7 @@ exports_files(
         "case-hook.ts",
         "case-timeout.sh",
         "ci-fault-proxy.py",
+        "check-optional-packages.mjs",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
         "output.sh",
