@@ -178,11 +178,11 @@ func (c *scanEnds) ended() []kvwatch.Read {
 	return slices.Clone(c.heard)
 }
 
-// A read's wait past its scan's end for its newest record is measured from the scan's end, which
-// consume records before the read arms that wait (completeRead): the wait's first signal, once the
-// clock has moved by the idle timeout, ends the read, which is read again. The clock moves here as
-// the wait is armed, inside its arm (WithScanIdleAfterFunc), so a scan's end recorded once the wait
-// was armed would measure the wait from then and arm it again for the whole timeout.
+// A read's wait past its scan's end for its newest record is measured from the moment that
+// armWait records before it arms the wait: the wait's first signal, once the clock has moved by the
+// idle timeout, ends the read, which is read again. The clock moves here as the wait is armed,
+// inside its arm (WithScanIdleAfterFunc), so a moment recorded once the wait was armed would
+// measure the wait from then and arm it again for the whole timeout.
 func TestAReadsWaitPastItsScanIsMeasuredFromItsScansEnd(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))

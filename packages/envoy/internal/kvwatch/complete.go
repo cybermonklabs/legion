@@ -2,6 +2,7 @@ package kvwatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -21,10 +22,10 @@ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
 	}
 }
 
-func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}) uint64 {
+func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}, got *deliveries) (waits bool) {
 	switch check, state := w.streamBeforeCompletion(generation); check {
 	case streamReplaced, streamUnread:
-		return 0
+		return false
 	case streamSame:
 		w.mu.RLock()
 		caughtUp := w.caughtUp(state)
@@ -37,25 +38,29 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 			w.logger().Warn(w.name+" could not read the newest record of its keys once its scan ended; its cache is read again",
 				slog.String("bucket", w.bucket), slog.String("error", err.Error()))
 			w.readIncomplete(generation, newestUnreadCause, err)
-			return 0
+			return false
 		}
-		w.mu.Lock()
-		if w.completes(generation) && settle > w.applied {
-			w.armIdle(w.scanIdle, idle)
-			w.waitSince = w.now()
-			w.mu.Unlock()
-			return settle
+		if !state.FromLeader || settle < state.LastSeq {
+			return w.awaitHeld(generation, read, state.LastSeq, idle, got)
 		}
-		w.mu.Unlock()
+		if w.armWait(generation, settle, idle, got) {
+			return true
+		}
 	}
 	w.finishRead(generation, read)
-	return 0
+	return false
 }
 
-func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
-	if check, _ := w.streamBeforeCompletion(generation); check == streamReplaced || check == streamUnread {
+func (w *Watcher) finishWaitedRead(generation uint64, read Read, got *deliveries) {
+	switch check, _ := w.streamBeforeCompletion(generation); check {
+	case streamReplaced, streamUnread:
 		w.endWait(generation)
 		return
+	case streamSame:
+		if read.Recreated && got.removed && got.owed != nil {
+			w.readIncomplete(generation, recreatedGapCause, errors.New("its bucket was recreated, and a delete marker may have removed a newer row"))
+			return
+		}
 	}
 	w.finishRead(generation, read)
 }

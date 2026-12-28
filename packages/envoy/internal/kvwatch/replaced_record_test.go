@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,11 +155,19 @@ func TestAReadThatCannotListTheHeldKeysKeepsEveryRowAndIsReadAgain(t *testing.T)
 			closed.Close()
 			r.leader.conn.Store(closed)
 			r.deliver(t, 2)
-			eventually(t, "the read to end", func() bool { return r.w.Ready() })
+			eventually(t, "the read to end", r.w.Ready)
 			r.leader.conn.Store(answering)
 		}},
 		{name: "the leader is behind the read's consumer", fail: func(t *testing.T, r *gapRead) {
 			offerRecord(t, r.ahead, revisedEntry{KeyValueEntry: jetStreamEntry(t, r.other, "j"), revision: 50})
+		}},
+		{name: "the leader is behind the stream's state", fail: func(t *testing.T, r *gapRead) {
+			r.leader.answerState(func(read streamRead) (jetstream.Stream, error) {
+				return restated(read, func(info *jetstream.StreamInfo) { info.State.LastSeq = 50 })
+			})
+			r.deliver(t, 2)
+			eventually(t, "the read to end", r.w.Ready)
+			r.leader.answerState(func(read streamRead) (jetstream.Stream, error) { return read() })
 		}},
 	} {
 		t.Run(list.name, func(t *testing.T) {
@@ -216,6 +225,8 @@ func TestAReadOwedAKeyTheBucketStillHoldsAtItsIdleWaitIsReadAgain(t *testing.T) 
 	if !r.into.has("k") {
 		t.Fatal("the read that ended at its idle wait swept k, which the bucket holds")
 	}
+	r.now.advance(pastTheBound)
+	countedOnce(t, r.w.ReadErr(), nil, "delivered nothing of 1 keys its bucket holds")
 
 	r.timers.last(t, readAgainAfter).fire()
 	eventually(t, "the re-read's completion", r.w.Following)
@@ -234,8 +245,141 @@ func TestReadErrCountsAnOwedReadsWaitFromItsScansEnd(t *testing.T) {
 		t.Fatalf("ReadErr a second before the stale bound = %v, want nil", err)
 	}
 	r.now.advance(time.Second)
-	if err := r.w.ReadErr(); !errors.Is(err, kvwatch.ErrReadIncomplete) {
-		t.Fatalf("ReadErr %v after the scan's end, with a key owed for the last second = %v, want ErrReadIncomplete", bound, err)
+	if err := r.w.ReadErr(); !errors.Is(err, kvwatch.ErrReadIncomplete) || !strings.Contains(err.Error(), "still waiting for keys that its bucket holds") {
+		t.Fatalf("ReadErr %v after the scan's end, with a key owed for the last second = %v, want ErrReadIncomplete, naming the wait for keys", bound, err)
+	}
+}
+
+// The leader takes a whole idle wait to answer, and the wait armed before its answer fires
+// meanwhile. The read learns only from that answer what it waits for, so it waits a whole idle
+// wait from there.
+func TestAReadsIdleWaitStartsOnceASlowLeaderHasAnswered(t *testing.T) {
+	t.Parallel()
+	for _, asked := range []struct {
+		name  string
+		begin bool
+	}{
+		{name: "at the scan's end", begin: true},
+		{name: "after a gap"},
+	} {
+		t.Run(asked.name, func(t *testing.T) {
+			t.Parallel()
+			now := newClock()
+			var slowed atomic.Bool
+			slow := func(r *gapRead) {
+				r.leader.answerState(func(read streamRead) (jetstream.Stream, error) {
+					stream, err := read()
+					if slowed.CompareAndSwap(false, true) {
+						now.advance(kvwatch.ScanIdleTimeout)
+						r.timers.lastIdle(t).fire()
+					}
+					return stream, err
+				})
+			}
+			setup := gapSetup{window: []string{"k", "j"}, options: []kvwatch.Option{kvwatch.WithNow(now.Now)}}
+			if asked.begin {
+				setup.begin = slow
+			}
+			r := startGapRead(t, setup)
+			putKeys(t, r.other, "k")
+			if !asked.begin {
+				slow(r)
+			}
+			r.deliver(t, 2)
+			r.awaitWaits(t, 3, "the read to wait for k")
+			r.requireUncompleted(t, "with k owed")
+			if !slowed.Load() {
+				t.Fatal("UNKNOWN: the slow answer was never asked for, so this test says nothing")
+			}
+			r.deliver(t, 3)
+			eventually(t, "the read to complete, or to be read again", func() bool {
+				return r.w.Following() || len(r.timers.armed(readAgainAfter)) != 0
+			})
+			if rereads := len(r.timers.armed(readAgainAfter)); rereads != 0 {
+				t.Fatalf("the read armed %d re-reads: it ended at a wait that was armed before the leader's answer", rereads)
+			}
+		})
+	}
+}
+
+// The leader cannot be asked which keys the bucket holds once the owed read's consumer has gone
+// quiet. The read cannot tell whether k stands, so it completes nothing and is read again.
+func TestAnOwedReadThatCannotListAtItsIdleWaitIsReadAgain(t *testing.T) {
+	t.Parallel()
+	r := startOwedRead(t, 0)
+	r.leader.conn.Load().Close()
+	r.expireIdleWait(t)
+	r.requireUncompleted(t, "once the idle wait expired and the list failed")
+	if got, want := r.into.keyList(), []string{"gone", "j", "k"}; !slices.Equal(got, want) {
+		t.Fatalf("the read that could not list holds %v, want %v", got, want)
+	}
+}
+
+// The bucket is deleted and created again once the quiet read has listed its keys. The list no
+// longer speaks for the bucket, so the read completes nothing and sweeps nothing.
+func TestAnOwedReadWhoseBucketIsReplacedAfterItsLastListCompletesNothing(t *testing.T) {
+	t.Parallel()
+	r := startOwedRead(t, 0)
+	purgeKey(t, r.conn, "k")
+	var reads atomic.Int32
+	r.leader.answerState(func(read streamRead) (jetstream.Stream, error) {
+		if reads.Add(1) == 2 {
+			recreate(t, r.conn)
+		}
+		return read()
+	})
+	r.now.advance(kvwatch.ScanIdleTimeout)
+	r.timers.lastIdle(t).fire()
+	eventually(t, "the read to complete, or to read the new bucket", func() bool {
+		return len(r.timers.armed(rereadNow)) != 0 || len(r.into.completions()) != 0
+	})
+	r.requireUncompleted(t, "once the bucket was replaced after the list")
+}
+
+// A read that meets a gap and may no longer complete, or cannot confirm its stream, ends its wait
+// there: ReadErr measures nothing from a wait that has ended.
+func TestAWaitThatEndsAtAGapIsMeasuredNoLonger(t *testing.T) {
+	t.Parallel()
+	for _, end := range []struct {
+		name string
+		by   func(t *testing.T, r *gapRead)
+	}{
+		{name: "its bucket was recreated", by: func(t *testing.T, r *gapRead) { recreate(t, r.conn) }},
+		{name: "its stream could not be read", by: func(_ *testing.T, r *gapRead) {
+			r.leader.answerState(func(streamRead) (jetstream.Stream, error) { return nil, errors.New("test: STREAM.INFO did not answer") })
+		}},
+		{name: "its connection dropped", by: func(_ *testing.T, r *gapRead) { r.w.Disconnected() }},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			t.Parallel()
+			now := newClock()
+			r := startGapRead(t, gapSetup{window: []string{"k", "j"}, options: []kvwatch.Option{kvwatch.WithNow(now.Now)}})
+			putKeys(t, r.other, "k")
+			end.by(t, r)
+			r.deliver(t, 2)
+			eventually(t, "the read to end", r.w.Ready)
+			r.requireUncompleted(t, "once the read ended")
+			now.advance(pastTheBound)
+			if err := r.w.ReadErr(); err != nil {
+				t.Fatalf("ReadErr past the stale bound after the read ended at a gap = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// A watcher of a.* holds a.k from its window. a.k and a.j are stored before the read begins, with an
+// unwatched key between them, and a.k is written again before its delivery.
+func TestAWatcherOfSomeKeysKeepsAWindowWriteReplacedBeforeItsDelivery(t *testing.T) {
+	t.Parallel()
+	r := startGapRead(t, gapSetup{before: []string{"a.k"}, window: []string{"a.k", "b.unwatched", "a.j"}, keys: "a.*"})
+	putKeys(t, r.other, "a.k")
+	r.deliver(t, 3)
+	r.awaitWaits(t, 3, "the read to wait for a.k, or to complete")
+	r.requireUncompleted(t, "with a.k owed")
+	r.deliver(t, 4)
+	eventually(t, "the read's completion", r.w.Following)
+	if got, want := r.into.keyList(), []string{"a.j", "a.k"}; !slices.Equal(got, want) {
+		t.Fatalf("the completed read's copy holds %v, want %v", got, want)
 	}
 }
 
@@ -285,13 +429,14 @@ func TestAWatcherOfSomeKeysIsOwedNoKeyItDoesNotWatch(t *testing.T) {
 	}
 }
 
-const heldUnread = "test cache could not list the keys its bucket holds once a record was gone before its delivery; its cache is read again"
+const heldUnread = "test cache could not list the keys its bucket holds; its cache is read again"
 
 type gapSetup struct {
 	before  []string
 	window  []string
 	keys    string
 	options []kvwatch.Option
+	begin   func(r *gapRead)
 }
 
 type gapRead struct {
@@ -333,6 +478,9 @@ func startGapRead(t *testing.T, setup gapSetup) *gapRead {
 	r.w.Start()
 	wait(t, held.created, "the read's watch to make its consumer")
 	putKeys(t, other, setup.window...)
+	if setup.begin != nil {
+		setup.begin(r)
+	}
 	held.let()
 	r.awaitWaits(t, 2, "the read to wait for its newest record, or to complete")
 	r.requireUncompleted(t, "at its scan's end")
@@ -421,12 +569,37 @@ func (r *gapRead) requireUncompleted(t *testing.T, when string) {
 	}
 }
 
+type streamRead func() (jetstream.Stream, error)
+
 type leaderConn struct {
 	jetstream.JetStream
-	conn atomic.Pointer[natsgo.Conn]
+	conn  atomic.Pointer[natsgo.Conn]
+	state atomic.Pointer[func(streamRead) (jetstream.Stream, error)]
 }
 
 func (l *leaderConn) Conn() *natsgo.Conn { return l.conn.Load() }
+
+func (l *leaderConn) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	read := func() (jetstream.Stream, error) { return l.JetStream.Stream(ctx, name) }
+	if answer := l.state.Load(); answer != nil {
+		return (*answer)(read)
+	}
+	return read()
+}
+
+func (l *leaderConn) answerState(answer func(streamRead) (jetstream.Stream, error)) {
+	l.state.Store(&answer)
+}
+
+func restated(read streamRead, change func(*jetstream.StreamInfo)) (jetstream.Stream, error) {
+	stream, err := read()
+	if err != nil {
+		return nil, err
+	}
+	info := *stream.CachedInfo()
+	change(&info)
+	return staleStream{Stream: stream, info: &info}, nil
+}
 
 type revisedEntry struct {
 	jetstream.KeyValueEntry
