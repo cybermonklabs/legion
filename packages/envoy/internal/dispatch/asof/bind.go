@@ -38,8 +38,8 @@ func (e *RefusedError) Error() string {
 // select, values, table or "(", a statement whose own WITH list holds an insert, update, delete
 // or merge, a string that holds more than one statement, whether or not it names a shadowed
 // table, and a statement that holds a U&"..." identifier, whose escapes can spell the name of any
-// table. The store runs each read at a cut in a read-only transaction. A statement that Bind
-// passes unchanged can take a read out of that transaction, so Bind refuses these too:
+// table. The decorator (Decorate) runs each read at a cut in a read-only transaction. A statement
+// that Bind passes unchanged can take a read out of that transaction, so Bind refuses these too:
 //
 //   - A set statement whose next word, after any session or local, is transaction or
 //     characteristics. As a transaction's first statement, set transaction read write makes the

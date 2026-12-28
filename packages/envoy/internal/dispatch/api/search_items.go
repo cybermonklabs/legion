@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"time"
@@ -29,8 +30,8 @@ const (
 // lock, and drains only where it does. Between passes it sends no statement. The boot registers
 // wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
 // hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
-// process while the hub had no connection are drained then. The boot starts it in every process
-// (cmd/dispatch/startup_store_loops.go).
+// process while the hub had no connection are drained then. Every process whose roles include
+// worker starts it (cmd/dispatch/roles.go).
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
 // writer of search_items and of its BM25 counts takes (store's lockSearchItemsQuery), so two
@@ -95,8 +96,9 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 // RunBM25CountsFill makes the BM25 counts fill's pass (store.FillBM25CountsWhen) under
 // bm25CountsFillLease, pausing before each batch while the answers reads latency times are slow
 // (sessionanswers.Pause), and keeps trying for that lease until the fill's record reads done,
-// whichever process finishes it (runLeasedFill). The boot starts it in the background
-// (cmd/dispatch/startup_store_loops.go).
+// whichever process finishes it (runLeasedFill). It tries again every retry (bm25CountsFillRetry when
+// retry is zero), jittered; only a test gives one (the server's DISPATCH_TEST_LEASE_INTERVAL). Every
+// process whose roles include api starts it in the background (cmd/dispatch/roles.go).
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
@@ -104,16 +106,16 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 // registry has not admitted serves none, so before then the pause would never hold the fill back.
 // So it writes nothing in a process the registry refuses or still waits to admit. ctx ending
 // before serving closes returns at once.
-func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
+func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-serving:
 	}
-	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
+	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency, retry)
 }
 
-func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, retry time.Duration) {
 	var pause func(context.Context) error
 	if latency != nil {
 		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
@@ -121,7 +123,7 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 	loop := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
 		done:           database.BM25CountsFillDone,
-		retry:          bm25CountsFillRetry,
+		retry:          cmp.Or(retry, bm25CountsFillRetry),
 		gone:           store.ErrBM25CountsFillGone,
 		table:          "search_items_bm25_terms_fill",
 		failedLine:     "dispatch: BM25 count fill failed",
@@ -155,24 +157,26 @@ const searchWordCountsListEmptyLine = "dispatch: no project is on the search wor
 // RunSearchWordCountsFill walks search_items for the search word counts
 // (store.FillSearchWordCounts) whenever a project is on their list, under
 // searchWordCountsFillLease, so one process of a roll walks, and looks again every
-// searchWordCountsFillInterval, jittered, until ctx ends: the migration lists every project once, and
-// a recount by hand or a statement that finds a count wrong lists one while the server runs. A look
-// takes no lease. It writes searchWordCountsListEmptyLine on the first look that finds the list
+// interval (searchWordCountsFillInterval when interval is zero), jittered, until ctx ends: the
+// migration lists every project once, and a recount by hand or a statement that finds a count wrong
+// lists one while the server runs. A look takes no lease. It writes searchWordCountsListEmptyLine on the first look that finds the list
 // empty, at its start and after each walk, with how many times in all a statement listed a project
 // again, both from one statement (store.SearchWordCountsOwed), so the one line says that the
 // triggers keep every project's counts and whether a statement has ever found one of them wrong.
 //
-// The boot runs it on the goroutine of RunBM25CountsFill, once that fill has returned, and on that
-// fill's reservation of the lease pool (cmd/dispatch/startup_store_loops.go), so the two never hold
-// a connection of the pool at once, and the pool needs no connection more for it.
+// Every process whose roles include worker runs it, as a job with a lease caller of its own
+// (cmd/dispatch/roles.go), since the BM25 counts fill runs in the processes whose roles include api.
+// The two can run at one time: both take the search items lock for one bounded batch at a time, so a
+// worker batch can wait behind one batch of each.
 //
 // A failed walk is logged and the next look tries again from the cursors its committed batches
 // left; ctx ending is no failure.
-func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases)
+func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases, interval time.Duration) {
+	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases, interval)
 }
 
-func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, interval time.Duration) {
+	interval = cmp.Or(interval, searchWordCountsFillInterval)
 	sayEmpty := true
 	warned := map[string]int{}
 	for {
@@ -194,7 +198,7 @@ func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *sto
 			sayEmpty = false
 			slog.Info(searchWordCountsListEmptyLine, "relists", relists)
 		}
-		if c.Sleep(ctx, duty.Jittered(searchWordCountsFillInterval)) != nil {
+		if c.Sleep(ctx, duty.Jittered(interval)) != nil {
 			return
 		}
 	}

@@ -411,7 +411,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		windowClock, worker.clock, r.h.Evaluator.Clock, leases.held = held, held, held, held
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: storetest.Listener(t, r.h.Store.Pool)}
+	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
 	wake := hub.Wake(mergewindow.MergeWindowChannel)
 	journalChanged := hub.Wake("verdict_time_decided")
 	connected := make(chan struct{})

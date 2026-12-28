@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -102,7 +101,7 @@ func measureCorpusSearch(t testing.TB, handler http.Handler, seeded bool) {
 func newRestoredCorpusSearchHandler(t testing.TB, databaseURL string) http.Handler {
 	t.Helper()
 	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator())
+	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open corpus database: %v", err)
 	}
@@ -115,12 +114,11 @@ func newRestoredCorpusSearchHandler(t testing.TB, databaseURL string) http.Handl
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Origins: testOrigins, Settle: time.Hour,
+		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
-		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

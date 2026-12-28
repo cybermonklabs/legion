@@ -8,6 +8,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
+	storetest.SetDefaultDecorators(asof.Decorate)
 	storetest.Main(m)
 }

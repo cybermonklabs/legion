@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -295,7 +294,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off in %s: %v", name, err)
 	}
-	database, err := store.Open(ctx, testdb.DatabaseURL(*server, name), asof.WithCutDecorator())
+	database, err := store.Open(ctx, testdb.DatabaseURL(*server, name))
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}

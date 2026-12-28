@@ -25,7 +25,7 @@ import (
 
 func settingsWake(t *testing.T, pool *store.Pool) <-chan struct{} {
 	t.Helper()
-	hub := &pglisten.Hub{Owner: "delivery settings test", Dial: storetest.Listener(t, pool)}
+	hub := &pglisten.Hub{Owner: "delivery settings test", Dial: pool.Listener}
 	wake := hub.Wake(SettingsChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))

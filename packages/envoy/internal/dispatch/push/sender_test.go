@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -493,7 +494,7 @@ func (f *senderTest) start(cfg Config) func() {
 
 func (f *senderTest) hub() (*pglisten.Hub, func()) {
 	f.t.Helper()
-	hub := &pglisten.Hub{Dial: storetest.Listener(f.t, f.db)}
+	hub := &pglisten.Hub{Dial: f.db.Listener}
 	ctx, cancel := context.WithCancel(f.ctx)
 	ready, done := make(chan struct{}, 1), make(chan struct{})
 	hub.OnConnected(func() {
@@ -798,18 +799,18 @@ func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int
 	people := peoplestore.NewPgPeopleStore(f.db, signing, nil)
 	browser := identity.CookieIdentity{SigningKey: signing, Sessions: sessions, RecordRequest: people.RecordRequest}
 	database, broker := &store.Store{Pool: f.db}, events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(f.t, f.db), Events: broker, Identity: browser})
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: browser})
 	f.t.Cleanup(func() { checkTest(f.t, docstest.Shutdown(f.t, context.WithoutCancel(f.ctx), documents)) })
 	ctx, cancel := context.WithCancel(f.ctx)
 	app, err := routes.BuildAppContext(routes.AppContextOptions{
 		SigningKey: signing, People: people, Sessions: sessions, Identity: browser, Store: database,
-		Listen: storetest.ListenerPool(f.t, f.db), Events: broker, Docs: documents, Lifetime: ctx, ServerURL: canonical,
+		Events: broker, Docs: documents, Lifetime: ctx, ServerURL: canonical,
 	})
 	if err != nil {
 		cancel()
 		f.t.Fatal(err)
 	}
-	handler, background := routes.New(app)
+	handler, background := routes.New(app, roles.All)
 	f.t.Cleanup(func() { cancel(); testwait.Returns(f.t, "router background stopped", background.Wait) })
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(subscriberLogin, generation, signing, true))
 	checkTest(f.t, err)

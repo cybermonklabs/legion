@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -387,7 +386,7 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 	deps := outbox.Deps{
 		Store:   rig.database,
 		Broker:  events.NewBroker(),
-		Listen:  storetest.Listener(t, rig.database.Pool),
+		Listen:  rig.database.Pool.Listener,
 		Intents: rig.served.background().RelayIntent,
 		Clock:   outboxClock,
 	}

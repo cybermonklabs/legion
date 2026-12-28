@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -64,7 +62,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := openConfiguredStore(ctx, boot)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -78,7 +76,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
 	}
-	if err := ensureTextTreePartitionAtBoot(ctx, database, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
+	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
@@ -100,13 +98,8 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	}
 	if rule.On() {
 		broker := events.NewBroker()
-		listen := store.NewPurposePool(database.Pool, listenPurpose)
-		defer listen.Close()
 		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
-			Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
-				return store.Dedicated(ctx, database.Pool, listen, applicationName)
-			},
 		})
 		defer func() { _ = documents.Shutdown(context.Background()) }()
 		form, err := api.NewSpecForm(boot.SpecRoots, origins, documents)
@@ -179,7 +172,7 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 	missing := databaseMissing
 	for ctx.Err() == nil {
 		if database == nil {
-			database, err = store.Open(ctx, boot.DatabaseURL)
+			database, err = openConfiguredStore(ctx, boot)
 		}
 		var report readiness.Report
 		if database != nil {

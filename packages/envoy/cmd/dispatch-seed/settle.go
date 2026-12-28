@@ -240,9 +240,7 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 }
 
 func (r *seedRun) vacuum(ctx context.Context) error {
-	dial := store.NewPurposePool(r.database.Pool, store.Purpose{Name: "dispatch-seed vacuum", Size: 1})
-	defer dial.Close()
-	connection, err := store.Dedicated(ctx, r.database.Pool, dial, "dispatch-seed-vacuum")
+	connection, err := r.database.Pool.Dedicated(ctx, "dispatch-seed-vacuum")
 	if err != nil {
 		return err
 	}

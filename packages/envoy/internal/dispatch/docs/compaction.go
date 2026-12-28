@@ -72,7 +72,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	if err := ctx.Err(); err != nil {
 		return compactResult{}, err
 	}
-	pool, err := p.pools.compaction.Open()
+	pool, err := p.store.Pool.Compaction()
 	if err != nil {
 		return compactResult{}, err
 	}

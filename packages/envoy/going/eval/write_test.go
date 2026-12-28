@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -289,7 +290,7 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		}
 	}
 
-	service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	defer func() { _ = service.Shutdown(ctx) }()
 	read := func(owner, slug, markdown string) {
 		t.Helper()
@@ -402,7 +403,7 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 func seededServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	signingKey := auth.SingleSigningKey("going-eval-test-key")
 	people := peoplestore.NewPgPeopleStore(database.Pool, signingKey, nil)
@@ -411,7 +412,6 @@ func seededServer(t *testing.T, database *store.Store) http.Handler {
 		People:     people,
 		Identity:   identity.HeaderIdentity{People: people},
 		Store:      database,
-		Listen:     storetest.ListenerPool(t, database.Pool),
 		Docs:       documents,
 		Events:     broker,
 		Lifetime:   t.Context(),
@@ -419,7 +419,7 @@ func seededServer(t *testing.T, database *store.Store) http.Handler {
 	if err != nil {
 		t.Fatalf("build the server: %v", err)
 	}
-	handler, background := routes.New(app)
+	handler, background := routes.New(app, roles.All)
 	t.Cleanup(background.Wait)
 	return handler
 }

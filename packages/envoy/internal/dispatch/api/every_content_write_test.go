@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -95,9 +94,7 @@ func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, Deps, *i
 		testHooks:         true,
 		documentTestHooks: true,
 		persistence: func(database *store.Store) docs.VersionedStore {
-			versioned := docs.NewPgVersioned(database)
-			testcleanup.Add(t, versioned.Close)
-			broken = &invalidLoadOnceStore{VersionedStore: versioned, invalid: make(map[string]bool)}
+			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 			return broken
 		},
 	})
