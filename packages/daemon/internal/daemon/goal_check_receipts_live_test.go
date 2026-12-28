@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -278,6 +279,9 @@ func goalLiveCheckGoalHistory(data []byte, key, document string, first, latest, 
 	if latest == first {
 		return nil
 	}
+	changedDecision := slices.ContainsFunc(outcomes[:len(outcomes)-1], func(outcome string) bool {
+		return goalLiveOutcomeVersion(outcome) != selected
+	})
 	var uploaded, refused, accepted int
 	for event := range goalLiveToolEvents(data) {
 		if version := goalLiveGoalUploadVersion(event, key); version != 0 {
@@ -303,11 +307,11 @@ func goalLiveCheckGoalHistory(data []byte, key, document string, first, latest, 
 				refused = int(version)
 			}
 		}
-		if event.answered && refused != 0 && goalLiveAcceptedVersion(event) == selected {
+		if event.answered && (!changedDecision || refused != 0) && goalLiveAcceptedVersion(event) == selected {
 			accepted = selected
 		}
 	}
-	if uploaded != len(outcomes) || refused == 0 || accepted != selected {
+	if uploaded != len(outcomes) || accepted != selected {
 		return fmt.Errorf("goal-check correction: %d writes, refused plan v%d, accepted v%d; want corrected record for v%d", uploaded, refused, accepted, selected)
 	}
 	return nil
@@ -352,6 +356,20 @@ func TestGoalLiveEvalAndDocumentCorrectionControls(t *testing.T) {
 			if (err == nil) != tc.ok {
 				t.Errorf("outcome %q: %v, want success=%t", tc.outcome, err, tc.ok)
 			}
+		}
+	})
+	t.Run("a header correction can keep the confirmed plan", func(t *testing.T) {
+		trace := bytes.Replace(data, []byte("PLAN_REFUSED"), []byte("UNRELATED"), 1)
+		check := func(trace []byte) error {
+			return goalLiveCheckGoalHistory(trace, "T50B6827D1-1", "c1791bac-a835-4c8d-9c29-08346db1d095", 1, 2, 4,
+				[]string{"Change: plan v4 (registered).", "Change: plan v4 (registered)."})
+		}
+		if err := check(trace); err != nil {
+			t.Fatalf("same-plan document correction: %v", err)
+		}
+		withoutWrite := bytes.ReplaceAll(trace, []byte("Uploaded goal-check.md as version 2"), []byte("Upload attempt for goal-check.md v2"))
+		if err := check(withoutWrite); err == nil {
+			t.Fatal("accepted a document version with no confirmed write")
 		}
 	})
 	if err := check(data, "Change: plan v4 (registered)."); err != nil {

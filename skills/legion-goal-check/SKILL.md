@@ -76,6 +76,8 @@ The council studies the plan Legion runs, not a draft.
    Reread the approved spec and running plans as in step 1.
    Read any version that changed.
    Choose a change if it helps the team deliver the approved spec in full.
+   Name the record that contradicts each council finding you set aside.
+   Keep a `needs` entry only when a record shows the dependency, and remove unsupported entries from the plan you register.
    A change adds only work covered by the approved spec.
    If a person asks for work outside the approved spec, send that person a proposed spec change.
 
