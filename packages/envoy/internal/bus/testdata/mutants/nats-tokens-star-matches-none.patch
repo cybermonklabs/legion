@@ -1,0 +1,14 @@
+# nats-tokens-star-matches-none: tokensOverlap reads * as a literal token, which matches no other token.
+# package: ./natsgrant/
+# must fail: TestSubjectsOverlapIsTheServersRelation/overlap
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1351,7 +1351,7 @@
+ 		if aToken == ">" || bToken == ">" {
+ 			return true
+ 		}
+-		if aToken != "*" && bToken != "*" && aToken != bToken {
++		if aToken != bToken {
+ 			return false
+ 		}
+ 	}
