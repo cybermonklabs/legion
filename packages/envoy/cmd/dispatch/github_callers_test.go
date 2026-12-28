@@ -243,9 +243,17 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
-	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil,
+	stopIntakes, err := delivery.StartIntakes(intakeCtx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:       database.Pool,
+		Leases:     intakeLeasesOf(t, database.Pool),
+		GitHub:     appCtx.GitHub(),
+		Broker:     broker,
+		Pushes:     appCtx.Architecture(),
+		Attributor: attributor,
+	},
 		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
@@ -814,6 +822,9 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
 	}
 	repo := "/repos/" + ciResultsRepo
+	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}", func(w http.ResponseWriter, r *http.Request) {
+		encode(w, map[string]any{"path": r.PathValue("file"), "state": "active"})
+	})
 	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
 		listed, total := []any{}, 0
 		if r.PathValue("file") == contracts.CIResultsPath {
