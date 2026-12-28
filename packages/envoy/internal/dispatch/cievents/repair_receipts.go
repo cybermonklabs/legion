@@ -406,7 +406,7 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				return rewindLossCursors(write, tx, c.epoch, released)
+				return rewindLossCursors(write, tx, c.epoch, released[:0])
 			})
 		}
 		cancel()
