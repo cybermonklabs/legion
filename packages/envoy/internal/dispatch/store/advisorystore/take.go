@@ -420,6 +420,15 @@ func LockExternalLink(link string) Take {
 	return take(&ExternalLink, Exclusive, Transaction, link, link)
 }
 
+// LockProvenSessions takes the lock of project's proven-sessions setting in mode, exclusive for a
+// write of the setting and shared for a write that reads it.
+func LockProvenSessions(project string, mode Mode) Take {
+	return take(&ProvenSessions, mode, Transaction, project, project)
+}
+
+// TryEventIDsRaise tries the lock of the event id raise until the transaction it is sent in ends.
+func TryEventIDsRaise() Take { return take(&EventIDsRaise, Tried, Transaction, "") }
+
 // LockMeaningVectorIndexBuild tries the session key of the meaning vector index build.
 func LockMeaningVectorIndexBuild() Take {
 	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)

@@ -262,6 +262,9 @@ const (
 	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingPlanWritesSQL            = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
 	externalLinkSQL               = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
+	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
+	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
+	eventIDsRaiseTry              = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
@@ -622,6 +625,20 @@ var (
 		KeyCapturedAt: "3d5945b4",
 		Statements:    []Statement{{Exclusive, Transaction, externalLinkSQL}},
 	}
+	ProvenSessions = Row{
+		Name: "proven-sessions", Key: pair(hashName("dispatch-proven-sessions"), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One project's proven-sessions setting: a write of the setting holds it exclusive, and an issue's status or parent write holds it shared before it reads the setting, so no write decides by a setting that another write is changing.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "2f20b6e8",
+		Statements:    []Statement{{Exclusive, Transaction, provenSessionsSQL}, {Shared, Transaction, provenSessionsShared}},
+	}
+	EventIDsRaise = Row{
+		Name: "event-ids-raise", Key: single(hashName("dispatch-event-ids")), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The raise of the event id sequence to the database's clock, which a process makes before it writes events.",
+		Why:           "Two raises at once could write an older clock over a newer one, so a raise tries the key until no other raise holds it; event writers never take it.",
+		KeyCapturedAt: "288e6a65",
+		Statements:    []Statement{{Tried, Transaction, eventIDsRaiseTry}},
+	}
 	// Go takes PriorityMembers exclusive (LockPriorityMembers, through priority_members_lock), and
 	// only the SQL function priority_members_lock_shared (migration 20261206010100) takes it
 	// shared, so the row names that mode and its function apart (SQLModes), and the registry times
@@ -778,7 +795,7 @@ var Rows = []*Row{
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink,
+	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

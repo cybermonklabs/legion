@@ -678,4 +678,26 @@ select pg_try_advisory_xact_lock(0x4C4F4F50, hashtext(:'lease')) \g /dev/null
 \echo '# captured at f620396c (internal/dispatch/duty/transaction_lease.go:10)'
 select 'duty-lease', 'tried', 'transaction', 'lease=' || :'lease', * from fixture_advisory_locks;
 rollback;
+
+-- 2f20b6e8 internal/dispatch/api/project_proven_sessions.go:14,21, the lock of one project's
+-- proven-sessions setting, which a write of the setting takes exclusive and an issue's status or
+-- parent write takes shared
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext(:'project')) \g /dev/null
+\echo '# captured at 2f20b6e8 (internal/dispatch/api/project_proven_sessions.go:14)'
+select 'proven-sessions', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext(:'project')) \g /dev/null
+\echo '# captured at 2f20b6e8 (internal/dispatch/api/project_proven_sessions.go:21)'
+select 'proven-sessions', 'shared', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+
+-- 288e6a65 internal/dispatch/events/raise_ids.go:30, the lock of the event id raise, which a raise
+-- tries until no other raise holds it
+begin;
+select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
+\echo '# captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)'
+select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif

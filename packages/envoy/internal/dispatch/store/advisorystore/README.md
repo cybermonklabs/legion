@@ -83,10 +83,12 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `duty-lease`
 - `deploy-program`
 - `migration`
+- `event-ids-raise`
 - `lens-kind`
 - `going-agent`
 - `going-runs`
 - `going-plan-writes`
+- `proven-sessions`
 - `external-link`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`

@@ -466,26 +466,32 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // migration (store's inMigrationLockTx), where a migration's own statements, and the triggers its
 // writes fire, take other classes, as the fill of legion_current takes the observations' lock
 // (migration 20261222194310); and it only ever tries the key, polling on a connection that holds
-// nothing (store's pollSessionKey). A GitHub installation's GraphQL slot comes last: a query holds
-// it on a connection of its lane's pool across its send and the record of GitHub's answer, and
-// takes no other lock while it does (store.Pool.TakeGraphQLSlot). A command-bar run's claim and
-// renewal take its worker instance's lock before the lock of a person's runs, which a create takes
-// first in a transaction of its own (goingrun). A run's reversal takes its reviewed writes' lock
+// nothing (store's pollSessionKey). A boot raises the event ids after its migrations, in a
+// transaction that takes no other lock and only tries the raise's key (events.RaiseIDs). A GitHub
+// installation's GraphQL slot comes last: a query holds it on a connection of its lane's pool
+// across its send and the record of GitHub's answer, and takes no other lock while it does
+// (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
+// lock before the lock of a person's runs, which a create takes first in a transaction of its own
+// (goingrun). A run's reversal takes its reviewed writes' lock
 // (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its dependency, rank
 // and owner locks; an approved call holds it in a separate guard transaction around its canonical
-// write route (api.callApprovedRow). An issue's create and PATCH take the link lock of each GitHub
-// issue they link, in the order of the links' keys, after a reversal's reviewed writes' lock and
-// before their dependency, rank and owner locks (api.lockGitHubIssueLinks).
+// write route (api.callApprovedRow). An issue's PATCH of a status or a parent takes its project's
+// proven-sessions lock, shared, after a reversal's reviewed writes' lock, and a write of the
+// setting takes it exclusive first in its transaction (api.lockProvenSessions). An issue's create
+// and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
+// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	DeployProgram.Name,
 	Migration.Name,
+	EventIDsRaise.Name,
 	LensKind.Name,
 	GoingAgent.Name,
 	GoingRuns.Name,
 	GoingPlanWrites.Name,
+	ProvenSessions.Name,
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
