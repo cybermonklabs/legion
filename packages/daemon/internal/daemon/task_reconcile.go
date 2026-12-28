@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -60,6 +61,10 @@ type taskIssueQueue struct {
 	roster            chan struct{}
 	retryRoster       bool
 	retryReads        map[string]int64
+	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
+	// reconciles that pass offers while it reads the roster.
+	bootPass int64
+	pass     *rosterPass
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -1075,14 +1080,102 @@ func (q *taskIssueQueue) runRoster(ctx context.Context) {
 		}
 		q.mu.Lock()
 		q.retryRoster = false
+		pass := q.beginBootPassLocked()
 		q.mu.Unlock()
-		if err := q.readRoster(ctx); err != nil && ctx.Err() == nil {
+		err := q.readRoster(ctx)
+		q.endBootPass(ctx, pass, err)
+		if err != nil && ctx.Err() == nil {
 			q.work.log.Warn("could not reconcile the task issue roster", "project", q.work.dispatchProject, "error", err)
 			q.mu.Lock()
 			q.retryRoster = true
 			q.mu.Unlock()
 			wake(q.work.issueReconcileWake)
 		}
+	}
+}
+
+// rosterPass is the boot's first roster pass: the boot it marks, and the reconciles it offered.
+type rosterPass struct {
+	boot    int64
+	offered sync.WaitGroup
+	failed  atomic.Int64
+}
+
+const bootPassLine = "legion workflow boot finished its first task roster pass"
+
+// bootPassEvent is the processed event that marks the end of a boot's first roster pass: every issue
+// the pass offered has had its reconcile, its task import among them.
+func bootPassEvent(project string, boot int64) string {
+	return fmt.Sprintf("boot:%s:%d", project, boot)
+}
+
+func (q *taskIssueQueue) beginBootPassLocked() *rosterPass {
+	if q.bootPass == 0 {
+		return nil
+	}
+	q.pass = &rosterPass{boot: q.bootPass}
+	return q.pass
+}
+
+// endBootPass marks the boot's first roster pass once each reconcile it offered has ended. A pass
+// whose roster read failed leaves the mark to the next pass.
+func (q *taskIssueQueue) endBootPass(ctx context.Context, pass *rosterPass, err error) {
+	if pass == nil {
+		return
+	}
+	q.mu.Lock()
+	q.pass = nil
+	if err == nil {
+		q.bootPass = 0
+	}
+	q.mu.Unlock()
+	if err != nil {
+		return
+	}
+	go func() {
+		pass.offered.Wait()
+		if ctx.Err() != nil {
+			return
+		}
+		if err := q.markBootPass(ctx, pass); err != nil && ctx.Err() == nil {
+			q.work.log.Warn("could not mark the end of the boot's first task roster pass", "project", q.work.dispatchProject,
+				"boot", pass.boot, "error", err)
+		}
+	}()
+}
+
+func (q *taskIssueQueue) markBootPass(ctx context.Context, pass *rosterPass) error {
+	event := bootPassEvent(q.work.dispatchProject, pass.boot)
+	if err := store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ('daemon', $1) on conflict do nothing`, event)
+		return err
+	}); err != nil {
+		return err
+	}
+	q.work.log.Info(bootPassLine, "project", q.work.dispatchProject, "boot", pass.boot, "event", event, "failedReconciles", pass.failed.Load())
+	return nil
+}
+
+// countInPass counts a reconcile that the boot's first roster pass offers. The returned func ends it,
+// once, with the reconcile's error.
+func (q *taskIssueQueue) countInPass() func(error) {
+	q.mu.Lock()
+	pass := q.pass
+	if pass != nil {
+		pass.offered.Add(1)
+	}
+	q.mu.Unlock()
+	if pass == nil {
+		return func(error) {}
+	}
+	var once sync.Once
+	return func(err error) {
+		once.Do(func() {
+			if err != nil {
+				pass.failed.Add(1)
+			}
+			pass.offered.Done()
+		})
 	}
 }
 
@@ -1224,10 +1317,16 @@ func (q *taskIssueQueue) discoverOutsideGrants(ctx context.Context, team string)
 
 func (q *taskIssueQueue) offerRosterIssue(ctx context.Context, issue string, revision int64) {
 	hint := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
-	if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
-		q.deferRead(hint)
+	complete, counted := q.retryAfter(ctx, hint), q.countInPass()
+	if !q.offer(ctx, hint, func(err error) { complete(err); counted(err) }) {
+		counted(errTaskRosterOfferRefused)
+		if ctx.Err() == nil {
+			q.deferRead(hint)
+		}
 	}
 }
+
+var errTaskRosterOfferRefused = errors.New("the reconcile queue held two reconciles of the issue")
 
 func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, complete func(error)) error {
 	if !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) && !q.tracksOutsideIssue(hint.Issue) {

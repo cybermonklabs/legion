@@ -269,6 +269,11 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 		insert into workflow_report_launches (issue, run, launch, claim, role, session, binding_id, given)
 		values ('LEGION-209', '1816ef6e-6fec-404e-a875-0676e003dfb2', 3, 'legion-legion-legion-209-implementer',
 			'implementer', 'session-0123456789abcdef', '651c1741-84e5-4161-bdd2-e1b40c4835ef', true);
+		-- Staging holds the live claim of the reporting process, as the daemon's own claim row.
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, given_entry)
+		values ('legion-legion-legion-209-implementer', 'legion', 'LEGION-209', 'LEGION-209', 'implementer', 3,
+			'session-0123456789abcdef', '', 'working', 0, 0, 0, 0, 0, 0, 0);
 	`); err != nil {
 		t.Fatal(err)
 	}

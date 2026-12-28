@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -30,6 +31,11 @@ type IssueResults struct {
 	RecordUndecided    []string
 	RecordKeys         []string
 	CI                 *OwnCI
+	// MissingEvidence is the task evidence that the merge of the pull request lacks (R24), as
+	// workflowstore's MergeEvidence decided it at EvidenceHead. Each task word in Failing is
+	// the FailingName of one item. Both are empty when no task-form decision was made.
+	MissingEvidence []workflowstore.MissingEvidence
+	EvidenceHead    string
 }
 
 type StaleHead struct {

@@ -876,9 +876,29 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
 			strings.EqualFold(live.Repository, repository)
 	}
-	return c.Issue == snapshot.Issue && cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
+	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
 		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue &&
 		(c.WorkingRepository != nil || repository == "")
+}
+
+// issueSessionNeverPlaced answers whether a live session that no task launch holds runs where its
+// claim started it: in its issue's own tree. Once a claim other than an architect holds a task
+// launch, its supervisor starts a process only for a launch (supervise.Machine.launchGated), and
+// that launch stays bound to the process until the process ends. So a live process with no launch
+// bound to its generation started before any task reached the claim. Dispatch must name the
+// session on no launch but this one.
+func issueSessionNeverPlaced(snapshot dispatch.WorkflowSnapshot, c supervise.Claim, launch store.SavedTaskLaunch) bool {
+	if c.Session == "" || c.Tree != snapshot.Issue {
+		return false
+	}
+	for _, attempt := range snapshot.Attempts {
+		for _, row := range attempt.Launches {
+			if row.Session == c.Session && (attempt.ID != launch.Attempt || row.Number != launch.Launch) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunch) *report.Placement {

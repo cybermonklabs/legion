@@ -19,10 +19,10 @@ import (
 // refuse with RUN_REPORT_CONFLICT and record no carried head. The row without a plan write records
 // the carry, so each refusal comes from the plan write.
 //
-// Red controls, in gate_task_workflow.go:
-//   - sameSelectedTaskPlan compares only the plan's id, generation and document, the check before
+// Red controls, in workflowstore/task_merge_evidence.go:
+//   - SameSelectedTaskPlan compares only the plan's id, generation and document, the check before
 //     this test: the row "a production check role set at the selected version" records a carry.
-//   - sameSelectedTaskPlan answers true, which leaves the Revision compare alone: both plan rows
+//   - SameSelectedTaskPlan answers true, which leaves the Revision compare alone: both plan rows
 //     record a carry.
 func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

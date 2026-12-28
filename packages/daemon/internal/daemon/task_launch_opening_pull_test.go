@@ -82,7 +82,7 @@ func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	check := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Type: "review"}
 	acceptance := dispatch.WorkflowTask{ID: "acceptance", Role: "acceptance", Repository: "acme/widgets", PullRequest: 41}
 	snapshot := dispatch.WorkflowSnapshot{

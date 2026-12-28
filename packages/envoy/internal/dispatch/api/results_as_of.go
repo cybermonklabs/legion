@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,7 +54,7 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []displaymodel.CheckResult{}
 		if check.When == docs.CheckWhenBeforeMerge {
-			check.RequiredWords = requiredCheckWords(node)
+			check.RequiredWords = checkapply.RequiredWords(node)
 		}
 		checks = append(checks, check)
 		if trees != nil {

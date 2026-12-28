@@ -34,6 +34,13 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	} else {
+		if e.taskSynchronize {
+			// The task workflow owns every phase worker's step: a ready claim the task path holds no
+			// launch of is a session an earlier release left, and the issue's task reconcile binds or
+			// replaces it. A legacy start here would serve a step the task workflow does not stand at.
+			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskTaskSynchronized)
+			return intake.Result{}, nil
+		}
 		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return intake.Result{}, err
@@ -157,6 +164,8 @@ const (
 	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
 	ReadyNoTaskQueuedRow     = "a queued start or stop covers the role"
 	ReadyNoTaskCompleted     = "this session completed the assignment"
+
+	ReadyNoTaskTaskSynchronized = "the task workflow owns the role's step"
 )
 
 func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,

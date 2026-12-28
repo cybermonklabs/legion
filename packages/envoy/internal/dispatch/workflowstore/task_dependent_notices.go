@@ -5,9 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type TaskDependentNotice struct {
@@ -227,13 +225,12 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 			!strings.EqualFold(pull.Repository, failure.Repository) {
 			continue
 		}
-		set := w.checkSet(failure.Repository, failure.Head)
-		if set == nil || !set.Current || !slices.Contains(w.checkFacts(set).pullRequests, pull.Number) {
+		set, ids, known := w.producerCIChecks(pull)
+		if !known || ids != nil && !slices.Contains(ids, failure.Check) {
 			continue
 		}
 		if slices.ContainsFunc(set.Checks, func(check TaskCheck) bool {
-			return check.ID == failure.Check && check.Cursor != 0 && check.State == model.PassStandsNo &&
-				check.Reason == model.PassSubjectReasonFail && cicase.Ended(check.CI)
+			return check.ID == failure.Check && failedTaskCI(check)
 		}) {
 			unresolved = append(unresolved, failure)
 		}

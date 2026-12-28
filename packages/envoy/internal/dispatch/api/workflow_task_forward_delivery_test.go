@@ -259,7 +259,9 @@ func joinedCarryEvidence(t *testing.T, gate *GateReader, issue, receipt string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return taskGateResult{snapshot: snapshot.TaskWorkflow, sourceTask: "join", carried: []string{receipt}, deciding: []string{receipt}}
+	w := snapshot.TaskWorkflow
+	return taskGateResult{snapshot: w, sourceTask: "join", carried: []string{receipt},
+		basis: w.EvidenceBasis(mergewindowtest.Repo, settlementPull, []string{receipt})}
 }
 
 func TestLateFailedTaskReportRecordsOnlyTheDeliveredDefect(t *testing.T) {

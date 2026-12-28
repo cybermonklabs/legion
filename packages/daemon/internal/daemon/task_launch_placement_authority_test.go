@@ -28,7 +28,7 @@ func TestTaskLaunchKeepsPlacementOnlyInDispatch(t *testing.T) {
 	const repo = "acme/widgets"
 	const head = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
 	client := &custodyPlacementClient{taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	definition := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Repository: repo, PullRequest: 41}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 41, Head: head}},

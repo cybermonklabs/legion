@@ -65,9 +65,17 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
 // A passing task-form result can record proof that the exact head carried the
-// producer's receipt. Before writing, Dispatch rechecks standing under the issue lock.
+// producer's receipt. Before writing, Dispatch rechecks standing under the locks of the issue and
+// of each owner of a deciding report, and decides again from a new snapshot when that owner set
+// changed (restartOnNewOwners).
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
+	return restartOnNewOwners(func() (mergebot.IssueResults, error) {
+		return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
+	})
+}
+
+func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	if !commitid.Valid(head) {
 		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of "+commitid.Words)
 	}
@@ -137,6 +145,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
 	results.Failing = append(results.Failing, taskResult.failing...)
+	results.MissingEvidence, results.EvidenceHead = taskResult.missing, taskResult.evidenceHead
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
@@ -153,9 +162,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 			return results, nil
 		}
 		if admit && taskResult.joinedProof != nil {
-			taskResult.verificationBasis = joinedVerificationBasis{
+			taskResult.verificationBasis = checkapply.VerificationBasis{
 				Artifact: body.VerificationArtifactID, Branch: row.ApplicabilityBranch(),
-				Checks: requiredCheckWordsFor(atHead, applicable),
+				Checks: checkapply.RequiredWordsFor(checkapplyChecks(atHead), applicable),
 			}
 			for _, check := range atHead {
 				if check.When == docs.CheckWhenBeforeMerge && slices.Contains(applicable, check.BlockID) &&

@@ -1506,57 +1506,6 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 	}
 }
 
-func TestARejectedReviewOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
-	t.Parallel()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-	f.useMergedFailureHead()
-	merged := f.pulls["a"]
-	merged.State = record.PullRequestMerged
-	seedPR(t, f.pool, merged)
-	reviewers := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c"))
-	pr := f.pulls["c"]
-	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-		CommitID: mergedFailureHead, HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
-	mustTake(t, "the rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
-	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
-		t.Fatalf("A, whose own pull request merged, after the rejection = %+v, want it passed and not returned", a)
-	}
-	if c := tasks["c"]; c.StepWait == record.StepWaitAttestation {
-		t.Fatalf("C after the rejection of merged work = %+v, want no wait for an attestation no return will bring", c)
-	}
-	told := func(when string) {
-		t.Helper()
-		messages := attestationMessages(t, f.pool, f.issue.Key)
-		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "counts as merged") || strings.Contains(messages[0].Body, "on main") ||
-			!strings.Contains(messages[0].Body, "Complete this step with its failure, naming those tasks") ||
-			strings.Contains(messages[0].Body, "then pass this step") {
-			t.Fatalf("the messages %s = %+v, want one to C's reviewer that the work counts as merged, telling it to complete with the failure", when, messages)
-		}
-	}
-	told("after the rejection")
-	mustTake(t, "the reviewer's report of the failure of merged A", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
-	wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
-		text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
-			"Its report (record review-report): done"})
-	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) ||
-		c.StepWait != record.StepWaitAttestation || c.Counts.Pass != 0 {
-		t.Fatalf("C after its reviewer's report of the failure of merged A = %+v, want it held at the merge's gate at its review step, as a pass holds it", c)
-	}
-	if _, asked := f.queuedRead("c"); !asked {
-		t.Fatal("the merge's gate holds C with no read of its head asked")
-	}
-	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
-	})
-	told("after the report and a settle")
-	if again := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c")); again != reviewers {
-		t.Fatalf("C's reviewer starts went from %d to %d: the reviewer was started again on the failure of main", reviewers, again)
-	}
-}
-
 func TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

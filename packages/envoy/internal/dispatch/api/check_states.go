@@ -322,6 +322,8 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 
 const checkStateIssueBasisOwed = `basis_owed is not null or verification_serial <> serial`
 const checkStatePullScopeOwed = `pull_checks->>'event_seq' is distinct from event_seq::text`
+const deleteCheckStatePullScopeMarks = `delete from check_state_pull_scope_owed
+	where issue_key = $1 and generation in (select id::xid8 from unnest($2::text[]) as observed(id))`
 
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
@@ -335,6 +337,8 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 			select issue_key, null from check_state_sets where verification_serial is null and not issue_key = any($2)
 			union all
 			select issue_key, null from check_state_sets where (`+checkStatePullScopeOwed+`) and not issue_key = any($2)
+			union all
+			select issue_key, null from check_state_pull_scope_owed where not issue_key = any($2)
 			union all
 			select issue_key, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
 			union all
@@ -406,20 +410,27 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 	}
 	var exists bool
 	var basisOwed, parentBasisOwed *string
+	var pullScopeOwed []string
 	var legacySerialMoved bool
 	if err := c.pool.QueryRow(ctx, `
 		select i.key is not null, s.basis_owed::text, s.parent_verification_owed::text,
+		       array(select generation::text from check_state_pull_scope_owed where issue_key = $1),
 		       coalesce(s.verification_serial <> s.serial, false)
 		from (values ($1::text)) target(issue_key)
 		left join issues i on i.key = target.issue_key
 		left join check_state_serials s on s.issue_key = target.issue_key
-	`, issue).Scan(&exists, &basisOwed, &parentBasisOwed, &legacySerialMoved); err != nil {
+	`, issue).Scan(&exists, &basisOwed, &parentBasisOwed, &pullScopeOwed, &legacySerialMoved); err != nil {
 		return false, fmt.Errorf("read the issue and Verification repair stamp of %s: %w", issue, err)
 	}
 	var published []model.Event
 	if !exists {
 		if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 			return false, fmt.Errorf("delete the marks of %s, which no longer exists: %w", issue, err)
+		}
+		if len(pullScopeOwed) != 0 {
+			if _, err := c.pool.Exec(ctx, deleteCheckStatePullScopeMarks, issue, pullScopeOwed); err != nil {
+				return false, fmt.Errorf("delete the scope marks of %s, which no longer exists: %w", issue, err)
+			}
 		}
 	} else {
 		computed, err := c.compute(ctx, issue)
@@ -436,8 +447,18 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 				computed.retry = true
 			}
 		}
+		if c.taskGate != nil && len(marks) != 0 {
+			held, err := c.taskGate.returnUncarriedTaskHeads(ctx, issue)
+			if err != nil {
+				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
+			}
+			// A held return is decided again after the retry delay: the base move it waits for
+			// owes no issue without a non-attesting input.
+			computed.retry = computed.retry || held || err != nil
+		}
 		computed.basisOwed = basisOwed
 		computed.parentBasisOwed = parentBasisOwed
+		computed.pullScopeOwed = pullScopeOwed
 		computed.legacySerialMoved = legacySerialMoved
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
@@ -479,7 +500,8 @@ func (c *checkStatesSettler) dueMarkLeft(ctx context.Context, issue string) (boo
 	var more bool
 	if err := c.pool.QueryRow(ctx, `
 		select exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())
-			or exists (select 1 from workflow_task_github_readiness_owed where issue_key = $1 and pending)`,
+			or exists (select 1 from workflow_task_github_readiness_owed where issue_key = $1 and pending)
+			or exists (select 1 from check_state_pull_scope_owed where issue_key = $1)`,
 		issue).Scan(&more); err != nil {
 		return false, fmt.Errorf("read the marks of %s left: %w", issue, err)
 	}
@@ -504,6 +526,7 @@ func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bo
 			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)
 			or exists (select 1 from check_state_sets where issue_key = $1 and verification_serial is null)
 			or exists (select 1 from check_state_sets where issue_key = $1 and (`+checkStatePullScopeOwed+`))
+			or exists (select 1 from check_state_pull_scope_owed where issue_key = $1)
 			or exists (select 1 from workflow_task_github_readiness_owed where issue_key = $1 and pending)
 			or exists (select 1 from check_state_serials where issue_key = $1 and
 				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null))
@@ -542,6 +565,7 @@ type checkStatesComputed struct {
 	artifact          *string
 	basisOwed         *string
 	parentBasisOwed   *string
+	pullScopeOwed     []string
 	legacySerialMoved bool
 	heads             []headStates
 	retry             bool
@@ -622,11 +646,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		applicable := make(map[string]bool, len(checks))
 		for _, pr := range subject.pullRequests {
 			ids := checkapply.ChecksForPR(doc, subject.repo, pr.branch)
-			if !pr.isFormer {
-				reads[index].pullChecks = append(reads[index].pullChecks, workflowstore.PullCheckScope{
-					Repository: pr.rowRepo, Number: pr.number, Branch: pr.branch, Checks: nonNilStrings(ids),
-				})
-			}
+			reads[index].pullChecks = append(reads[index].pullChecks, workflowstore.PullCheckScope{
+				Repository: pr.rowRepo, Number: pr.number, Branch: pr.branch, Checks: nonNilStrings(ids),
+			})
 			for _, id := range ids {
 				applicable[id] = true
 			}
@@ -1138,6 +1160,16 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
 	var stampLegacy bool
+	var scopeCleared bool
+	if len(computed.pullScopeOwed) != 0 {
+		// CI read failures do not make the computed applicability incomplete.
+		// Keep any generation that arrived after those inputs were read.
+		tag, err := tx.Exec(ctx, deleteCheckStatePullScopeMarks, issue, computed.pullScopeOwed)
+		if err != nil {
+			return nil, fmt.Errorf("settle the observed pull applicability of %s: %w", issue, err)
+		}
+		scopeCleared = tag.RowsAffected() != 0
+	}
 	for _, head := range computed.heads {
 		var setEventSeq int64
 		set := checkSetKey{head.repo, head.head}
@@ -1185,7 +1217,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		keptSets[set] = true
 		if sameSet && setRow.eventSeq != 0 {
 			stampLegacy = stampLegacy || setRow.unstamped
-			if setRow.artifact != derefString(artifact) || !setRow.samePullChecks(head) ||
+			if scopeCleared || setRow.artifact != derefString(artifact) || !setRow.samePullChecks(head) ||
 				!slices.Equal(slices.Sorted(slices.Values(setRow.pullRequests)), slices.Sorted(slices.Values(head.pullRequests))) {
 				seq := setRow.eventSeq
 				if taskWorkflow {

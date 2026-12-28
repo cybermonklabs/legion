@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -13,11 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
-	rig := newPersonHandoverRig(t, 1)
+	natsURL := testnats.URL(t)
+	listener := startIdleRigListener(t, natsURL, "owner-alone")
+	rig := newPersonHandoverRigOn(t, scratchDispatchOptions{
+		natsURL: natsURL, env: []string{"ENVOY_URL=" + listener.url},
+	}, 1)
+	rig.cfg.EnvoyURL = listener.url
 	for _, setting := range sharedScratchBroker().withDaemonIdentity(nil) {
 		name, value, _ := strings.Cut(setting, "=")
 		t.Setenv(name, value)
@@ -35,7 +43,6 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	architect := rig.architects[issue.Key]
 	rig.ready(issue.Key)
 	worker := dialShim(t, "unix://"+filepath.Join(rig.cfg.StateDir, streamSocket), architect.launch.BootToken)
-	defer worker.end()
 	first := worker.prompt()
 	if pending := rig.d.claim(architect.launch.Claim).Pending; pending == nil || pending.ID != first.DeliveryID {
 		t.Fatalf("the architect's first prompt %s did not match the queued delivery %+v", first.DeliveryID, pending)
@@ -45,12 +52,16 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	worker.send(shimwire.AgentEnd{})
 	worker.send(shimwire.PromptResult{ID: first.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
 	stored := rig.d.stored(architect.launch.Claim)
-	testwait.Eventually(t, "the architect's first turn to settle before it takes implementation", func() bool {
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the architect's first turn to settle before it takes implementation", func() bool {
 		c := rig.d.claim(architect.launch.Claim)
 		return claimHeldIn(c, supervise.StateIdle, stored) &&
 			(c.Pending == nil || c.Pending.ID == first.DeliveryID && c.Pending.ConfirmedAt != nil && first.TaskLaunch != nil)
 	})
-	implementation := make(chan shimwire.Prompt, 1)
+	boundPrompts := make(chan shimwire.Prompt, 1)
+	finishTurn := func(frame shimwire.Prompt) {
+		worker.send(shimwire.AgentEnd{})
+		worker.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+	}
 	worker.serve(func() {
 		for {
 			line, err := worker.lines.ReadBytes('\n')
@@ -70,15 +81,14 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 			case shimwire.Prompt:
 				worker.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
 				worker.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
-				if frame.TaskLaunch != nil && strings.Contains(frame.Message, " as implementer.") {
-					select {
-					case implementation <- frame:
-					case <-t.Context().Done():
-						return
-					}
-				} else {
-					worker.send(shimwire.AgentEnd{})
-					worker.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+				if frame.TaskLaunch == nil {
+					finishTurn(frame)
+					continue
+				}
+				select {
+				case boundPrompts <- frame:
+				case <-t.Context().Done():
+					return
 				}
 			}
 		}
@@ -91,11 +101,11 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	rig.approve(issue.PrimaryArtifactID)
 	var selected dispatch.WorkflowSnapshot
 	var delivered api.ClaimTaskResponse
-	testwait.Eventually(t, "owner-alone selected and actual work delivered to the architect", func() bool {
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to select the recorded owner-alone plan", func() bool {
 		dispatchCall(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &selected)
-		if selected.Plan == nil || selected.Plan.Group != "owner-alone" || len(selected.Plan.Tasks) != 2 {
-			return false
-		}
+		return selected.Plan != nil && selected.Plan.Group == "owner-alone" && len(selected.Plan.Tasks) == 2
+	})
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the original architect to receive the exact owner-alone implementation", func() bool {
 		for _, method := range []string{"Spawn", "Resume"} {
 			for _, call := range rig.rt.CallsOf(method) {
 				if call.Spec.Issue != issue.Key || call.Spec.Claim == architect.launch.Claim || call.Spec.Role != claim.RoleImplementer {
@@ -110,19 +120,32 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 		}
 		var frame shimwire.Prompt
 		select {
-		case frame = <-implementation:
+		case frame = <-boundPrompts:
 		default:
 			return false
 		}
-		bound := false
-		for _, slot := range selected.Tasks {
-			if slot.Role == "implementer" {
-				bound = frame.TaskLaunch.Issue == issue.Key && frame.TaskLaunch.Task == slot.Key &&
-					frame.TaskLaunch.Attempt == slot.Attempt
+		dispatchCall(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &selected)
+		if frame.TaskLaunch.Issue != issue.Key {
+			t.Fatalf("the original architect received a launch for a different issue: %+v", frame.TaskLaunch)
+		}
+		var implementation *dispatch.WorkflowTaskSlot
+		for i := range selected.Tasks {
+			slot := &selected.Tasks[i]
+			if slot.Key == frame.TaskLaunch.Task && slot.Role == string(claim.RoleImplementer) {
+				implementation = slot
+				break
 			}
 		}
-		if !bound {
-			t.Fatalf("the architect received implementation for the wrong attempt: %+v", frame.TaskLaunch)
+		if implementation == nil {
+			finishTurn(frame)
+			return false
+		}
+		attempt, found := taskAttemptOf(selected, implementation.Attempt)
+		launchedToOwner := slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return !launch.Retired && launch.Number == frame.TaskLaunch.Launch && launch.Session == architect.session
+		})
+		if frame.TaskLaunch.Attempt != implementation.Attempt || !found || attempt.Definition.Role != string(claim.RoleImplementer) || !launchedToOwner {
+			t.Fatalf("the original architect received a different implementation launch: frame %+v, selected attempt %+v", frame.TaskLaunch, attempt)
 		}
 		status, body := rig.d.request(http.MethodPost, "/legion/v1/claims/task", api.ClaimTaskRequest{
 			BootToken: architect.launch.BootToken, Generation: architect.launch.Generation,
@@ -134,29 +157,45 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 		if err := json.Unmarshal(body, &delivered); err != nil {
 			t.Fatal(err)
 		}
-		return strings.Contains(delivered.Task, "Work on task ") && strings.Contains(delivered.Task, " as implementer.")
+		if delivered.DeliveryID != frame.DeliveryID {
+			t.Fatalf("launcher authorization named %q, want delivery %q", delivered.DeliveryID, frame.DeliveryID)
+		}
+		return true
 	})
 	if delivered.DeliveryID == "" {
 		t.Fatal("the architect was given task text with no delivery identity")
 	}
 	t.Logf("owner-alone delivered implementation to original architect session=%s delivery=%s", architect.session, delivered.DeliveryID)
 
-	requireAssignment := func() {
+	requireAssignment := func() time.Time {
 		t.Helper()
 		assignments := rig.d.state().Issues[issue.Key].Assignments
-		if len(assignments) != 1 || assignments[0].Experiment != "planning" || assignments[0].Variant != "c" ||
-			assignments[0].Plan != string(config.PlanGroupOwnerAlone) || assignments[0].DrawnAt == nil {
-			t.Fatalf("the issue lost its recorded owner-alone assignment: %+v", assignments)
+		var drawnAt time.Time
+		for _, assignment := range assignments {
+			if assignment.Experiment != "planning" {
+				continue
+			}
+			if !drawnAt.IsZero() || assignment.Variant != "c" ||
+				assignment.Plan != string(config.PlanGroupOwnerAlone) || assignment.DrawnAt == nil || assignment.DrawnAt.IsZero() {
+				t.Fatalf("the issue changed or repeated its owner-alone assignment: %+v", assignments)
+			}
+			drawnAt = *assignment.DrawnAt
 		}
+		if drawnAt.IsZero() {
+			t.Fatalf("the issue has no recorded planning assignment: %+v", assignments)
+		}
+		return drawnAt
 	}
-	requireAssignment()
+	drawnAt := requireAssignment()
 	// Deliberately change the test daemon's next draw. Restart must read the
 	// existing assignment and must not apply the new configuration to this issue.
 	project := rig.cfg.Projects[rig.cfg.Project]
 	project.Experiments[0].OnVariant = "a"
 	rig.cfg.Projects[rig.cfg.Project] = project
 	rig.restart()
-	requireAssignment()
+	if after := requireAssignment(); !after.Equal(drawnAt) {
+		t.Fatalf("restart redrew the planning assignment: before %v, after %v", drawnAt, after)
+	}
 	var reopened dispatch.WorkflowSnapshot
 	dispatchCall(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &reopened)
 	if reopened.Plan == nil || reopened.Plan.ID != selected.Plan.ID || reopened.Plan.Group != selected.Plan.Group ||

@@ -56,12 +56,22 @@ func (f taskSettlementFixture) publishAt(t *testing.T, head string, basis *strin
 		set.checks = append(set.checks, state.check)
 	}
 	events, err := f.settler.publish(t.Context(), f.issue.Key, nil, 0, checkStatesComputed{
-		artifact: &f.issue.Document, basisOwed: basis, heads: []headStates{set},
+		artifact: &f.issue.Document, basisOwed: basis, pullScopeOwed: f.scopeMarks(t), heads: []headStates{set},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return events
+}
+
+func (f taskSettlementFixture) scopeMarks(t *testing.T) []string {
+	t.Helper()
+	var marks []string
+	if err := f.database.Pool.QueryRow(t.Context(), `select array(
+		select generation::text from check_state_pull_scope_owed where issue_key = $1)`, f.issue.Key).Scan(&marks); err != nil {
+		t.Fatal(err)
+	}
+	return marks
 }
 
 func (f taskSettlementFixture) workflow(t *testing.T) workflowstore.TaskWorkflow {
@@ -111,7 +121,8 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 	verifyFixturePullRepository(t, f.database, settlementRepo, other)
 	document := createIssueDocument(t, f.handler, f.issue.Key, "verification.md",
-		checkStatesBlock("build", ciCheckOrdinary+` branches="checked"`, "Check the protected change."))
+		checkStatesBlock("build", ciCheckOrdinary+` ci_check="build" branches="checked"`, "Build the protected change.")+"\n"+
+			checkStatesBlock("proof", ciCheckOrdinary+` branches="checked"`, "Exercise the protected change."))
 
 	implementer := f.worker(t, "session-scoped-implementer")
 	work := f.take(t, "work", f.team)
@@ -131,20 +142,24 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 			t.Fatalf("%s: merger ready = %t, want %t: %+v", label, merge, ready, view.Tasks)
 		}
 	}
-	publish := func(checked int, state, reason, ci string) {
+	publish := func(checked int, state, reason, ci string, manualFailure ...bool) {
 		t.Helper()
+		proof := checkStateAt{check: "proof", version: 1, state: "yes"}
+		if len(manualFailure) != 0 && manualFailure[0] {
+			proof.state, proof.reason = "no", "fail"
+		}
 		set := headStates{repo: settlementRepo, head: taskWorkflowHead, verificationVersion: 1,
-			pullRequests: []int{settlementPull, other}, checks: []string{"build"},
-			states: []checkStateAt{{check: "build", version: 1, state: state, reason: reason, ciCase: ci}}}
+			pullRequests: []int{settlementPull, other}, checks: []string{"build", "proof"},
+			states: []checkStateAt{{check: "build", version: 1, state: state, reason: reason, ciCase: ci}, proof}}
 		for _, number := range set.pullRequests {
 			scope := workflowstore.PullCheckScope{Repository: settlementRepo, Number: number, Branch: "plain", Checks: []string{}}
 			if number == checked {
-				scope.Branch, scope.Checks = "checked", []string{"build"}
+				scope.Branch, scope.Checks = "checked", []string{"build", "proof"}
 			}
 			set.pullChecks = append(set.pullChecks, scope)
 		}
 		if _, err := f.settler.publish(t.Context(), f.issue.Key, nil, 0,
-			checkStatesComputed{artifact: &document.ID, heads: []headStates{set}}); err != nil {
+			checkStatesComputed{artifact: &document.ID, pullScopeOwed: f.scopeMarks(t), heads: []headStates{set}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,6 +168,19 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 		Summary: "The tested behavior works", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
 	})
 	requireMerger("a different pull owes the check", true)
+	publish(other, "no", "fail", "failure")
+	unrelated := f.workflow(t)
+	if len(unrelated.CIFailures) != 0 || taskSlotIn(t, unrelated, "work").Attempt != work {
+		t.Fatalf("a failed check on pull %d started repair of pull %d: %+v", other, settlementPull, unrelated.CIFailures)
+	}
+	requireMerger("a failed check belongs to a different pull", true)
+	publish(other, "no", "fail", "failure", true)
+	view := f.workflow(t)
+	if got := taskAttemptIn(t, view, test); !got.PassStands || got.Report == nil || got.Report.ID != pass.ID ||
+		len(view.FailureRounds) != 0 {
+		t.Fatalf("a manual failure on pull %d replaced the passing tester report for pull %d: %+v", other, settlementPull, view)
+	}
+	requireMerger("the manual failure belongs to a different pull", true)
 	seedExec(t, f.database, "switch the pull branches without changing their head", `
 		update pull_request_heads set head_ref = case when number = $3 then 'checked' else 'plain' end
 		where repo = $1 and issue_key = $2`, settlementRepo, f.issue.Key, settlementPull)
@@ -178,7 +206,7 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 
 func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []string{"exact delivery", "changed head", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
+	for _, tc := range []string{"exact delivery", "changed head", "changed branch", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
 		"after prune/changed head", "after prune/different input", "after prune/replaced checks", "after prune/revoked tester", "after prune/replaced launch",
 		"after prune/attestation becomes a need", "after prune/a recorded defect loses its attestation"} {
 		t.Run(tc, func(t *testing.T) {
@@ -201,7 +229,8 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())`, settlementRepo, strings.Repeat("b", 40))
 			seedExec(t, f.database, "attribute the tested pull to this issue", `
-				update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+				update pull_request_heads set attribution_complete = true, head_ref = 'legion/' || issue_key
+				where repo = $1 and number = $2 and issue_key = $3`,
 				settlementRepo, settlementPull, f.issue.Key)
 			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 			take := func(task string) string {
@@ -226,7 +255,23 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			test := take("test")
 			tester := f.worker(t, "session-exact-tester")
 			binding := f.confirmAt(t, test, tester, taskWorkflowHead)
-			f.publishAt(t, taskWorkflowHead, nil)
+			branch := "legion/" + f.issue.Key
+			if tc == "exact delivery" || tc == "changed branch" {
+				document := createIssueDocument(t, f.handler, f.issue.Key, "verification.md",
+					checkStatesBlock("proof", ciCheckOrdinary+` branches="`+branch+`"`, "Exercise the tested change."))
+				set := headStates{repo: settlementRepo, head: taskWorkflowHead, verificationVersion: 1,
+					pullRequests: []int{settlementPull}, checks: []string{"proof"},
+					states: []checkStateAt{{check: "proof", version: 1, state: "yes"}},
+					pullChecks: []workflowstore.PullCheckScope{
+						{Repository: settlementRepo, Number: settlementPull, Branch: branch, Checks: []string{"proof"}},
+					}}
+				if _, err := f.settler.publish(ctx, f.issue.Key, nil, 0,
+					checkStatesComputed{artifact: &document.ID, pullScopeOwed: f.scopeMarks(t), heads: []headStates{set}}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.publishAt(t, taskWorkflowHead, nil)
+			}
 			receipt := f.reportFor(t, test, binding, tester, report.Facts{
 				Summary: "I tested the original head", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
 			})
@@ -250,7 +295,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 					merge, mergedAt = strings.Repeat("c", 40), &now
 				}
 				if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
-					Repo: settlementRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + f.issue.Key,
+					Repo: settlementRepo, Number: number, HeadSHA: head, HeadRef: branch,
 					BaseRef: base, IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
 					State: state, MergeCommitSHA: merge, MergedAt: mergedAt, EventAt: &now, CheckedAt: &now,
 					VerifiedHeadRepository: settlementRepo,
@@ -282,6 +327,8 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			switch tc {
 			case "changed head":
 				head = lifecycleNextHead
+			case "changed branch":
+				branch = "renamed"
 			case "different input":
 				changeInput()
 			case "replaced checks":
@@ -310,10 +357,19 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				!taskAttemptIn(t, before, test).PassStands || len(before.Checks) != 1 || !before.Checks[0].Current) {
 				t.Fatalf("before pruning, expected protected delivery and the current tested check set: %+v", before)
 			}
+			if tc == "changed branch" && (!taskAttemptIn(t, before, source).Delivered ||
+				taskAttemptIn(t, before, test).PassStands || len(before.Checks) != 1 || !before.Checks[0].Current) {
+				t.Fatalf("the protected merge changed only the applicability branch: %+v", before)
+			}
+			pruneMarks := f.scopeMarks(t)
+			if (tc == "exact delivery" || tc == "changed branch") && len(pruneMarks) == 0 {
+				t.Fatal("the finalized pull left no applicability wake to prune")
+			}
 			computed, err := f.settler.compute(ctx, f.issue.Key)
 			if err != nil || len(computed.heads) != 0 {
 				t.Fatalf("a closed pull is still a live check subject: %d heads, %v", len(computed.heads), err)
 			}
+			computed.pullScopeOwed = pruneMarks
 			for range 2 {
 				if _, err := f.settler.publish(ctx, f.issue.Key, nil, 0, computed); err != nil {
 					t.Fatal(err)
@@ -723,14 +779,32 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 
 func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.T) {
 	for _, example := range []struct {
-		name   string
-		passes bool
+		name                      string
+		passes, fork, leavesScope bool
 	}{
 		{name: "still failing"},
 		{name: "passed before the fix reported", passes: true},
+		{name: "still failing through a fork", fork: true},
+		{name: "only the sibling still owes the failure", fork: true, leavesScope: true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+			const forkRepo = "acme-fork/widgets"
+			const sibling = settlementPull + 1
+			var document string
+			if example.fork {
+				writeHead(t, f.database, forkRepo, sibling, taskWorkflowHead, "open", f.issue.Key)
+				seedExec(t, f.database, "record the original pull as read through the fork", `
+					update pull_request_heads set read_via = $3, head_ref = 'checked'
+					where repo = $1 and number = $2`, settlementRepo, settlementPull, forkRepo)
+				seedExec(t, f.database, "give the fork sibling the same required check", `
+					update pull_request_heads set head_ref = 'checked'
+					where repo = $1 and number = $2`, forkRepo, sibling)
+				verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+				verifyFixturePullRepository(t, f.database, forkRepo, sibling)
+				document = createIssueDocument(t, f.handler, f.issue.Key, "verification.md",
+					checkStatesBlock("build", ciCheckOrdinary+` ci_check="unit" branches="checked"`, "Run the unit tests.")).ID
+			}
 			const architect = "session-unresolved-job-architect"
 			wantStatus(t, "record the issue's assigned architect", f.call(t, http.MethodPut,
 				"/role-holder-session-set", f.daemon,
@@ -746,7 +820,28 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 			const logURL = "https://github.com/example-org/source/actions/runs/21/job/34"
 			failed := checkStateAt{check: "build", state: "no", reason: "fail", ciCase: "failure",
 				version: 1, ciJobName: "unit", ciLogURL: logURL}
-			f.publishAt(t, taskWorkflowHead, nil, failed)
+			publish := func(state checkStateAt, originalApplies bool) {
+				t.Helper()
+				if !example.fork {
+					f.publishAt(t, taskWorkflowHead, nil, state)
+					return
+				}
+				original := workflowstore.PullCheckScope{Repository: settlementRepo, Number: settlementPull, Branch: "checked", Checks: []string{"build"}}
+				if !originalApplies {
+					original.Branch, original.Checks = "plain", []string{}
+				}
+				set := headStates{repo: forkRepo, head: taskWorkflowHead, verificationVersion: 1,
+					pullRequests: []int{settlementPull, sibling}, checks: []string{"build"}, states: []checkStateAt{state},
+					pullChecks: []workflowstore.PullCheckScope{
+						original,
+						{Repository: forkRepo, Number: sibling, Branch: "checked", Checks: []string{"build"}},
+					}}
+				if _, err := f.settler.publish(t.Context(), f.issue.Key, nil, 0,
+					checkStatesComputed{artifact: &document, pullScopeOwed: f.scopeMarks(t), heads: []headStates{set}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			publish(failed, true)
 			view := f.workflow(t)
 			if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Head != taskWorkflowHead {
 				t.Fatalf("no exact current repair for the reported head: %+v", view.CIFailures)
@@ -766,7 +861,13 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 				t.Fatalf("the repair had not reported but the job already had a notice: %+v", notices)
 			}
 			if example.passes {
-				f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "build", state: "yes", ciCase: "success", version: 1})
+				publish(checkStateAt{check: "build", state: "yes", ciCase: "success", version: 1}, true)
+			}
+			if example.leavesScope {
+				seedExec(t, f.database, "remove the check from the original pull without changing the head", `
+					update pull_request_heads set head_ref = 'plain'
+					where repo = $1 and number = $2`, settlementRepo, settlementPull)
+				publish(failed, false)
 			}
 			facts := report.Facts{Summary: "Inspected the job without changing the work", Commit: taskWorkflowHead, Body: "{}"}
 			receipt := f.reportFor(t, fix, binding, worker, facts)
@@ -774,9 +875,9 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 				t.Fatalf("same report replayed with a different receipt: %+v", replay)
 			}
 			notices := jobNotices()
-			if example.passes {
+			if example.passes || example.leavesScope {
 				if len(notices) != 0 {
-					t.Fatalf("the recovered job sent an unresolved-failure notice: %+v", notices)
+					t.Fatalf("a job no longer failing on the original pull sent an unresolved-failure notice: %+v", notices)
 				}
 				return
 			}

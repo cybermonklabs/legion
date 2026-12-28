@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,6 +108,12 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		delivered:  "outbox merge-queue removal delivered to the merger", mergeRules: true})
 }
 
+// deliverConvertedMergeRemoval delivers a task-imported issue's merge-queue removal at the session of
+// the latest launch of the merger Dispatch's view assigns to the pull request
+// (taskMergeRemovalTargetOf). A project release that closed the merger's task holds it: it waits
+// while that release runs, and while the boot's reopen of an ended release's task is still due
+// (projectReopenPending). A merger whose claim has failed, whether or not its launch's end is
+// recorded, is not told, nor is a launch Dispatch no longer holds eligible.
 func (r *outbox) deliverConvertedMergeRemoval(ctx context.Context, row record.OutboxRow, at workflow.MergeAt,
 	payload record.MergeQueueRemoval, attributes []any,
 ) error {
@@ -117,53 +124,80 @@ func (r *outbox) deliverConvertedMergeRemoval(ctx context.Context, row record.Ou
 	}
 	view, err := client.WorkflowSnapshot(ctx, row.Issue)
 	if dispatch.Missing(err) {
-		return nil
+		return r.mergeRemovalUndelivered(attributes, "Dispatch holds no workflow for the issue")
 	}
 	if err != nil {
 		return err
 	}
-	attempt, found := taskAttemptOf(view, at.RunID)
-	if view.Issue != row.Issue || !view.Open || !found || !attempt.Current || attempt.Report != nil ||
-		attempt.Definition.Role != string(claim.RoleMerger) || attempt.TeamIssue != "" && attempt.TeamIssue != row.Issue {
-		return nil
-	}
-	var slot dispatch.WorkflowTaskSlot
-	for _, current := range view.Tasks {
-		if current.Key == attempt.TaskKey && current.Attempt == attempt.ID && current.TeamRun == attempt.TeamRun {
-			slot = current
-			break
-		}
-	}
-	if slot.Key == "" || slot.ClosedAt != nil || slot.Cancelled {
-		return nil
+	// The merge run names the merger attempt the import gave it (workflow.MergingAt's RunID), and
+	// Dispatch must still hold that attempt as a merger attempt of the issue. The merger the removal
+	// reaches is the one Dispatch's view assigns to the pull request: that attempt, or the next
+	// attempt of its task once Dispatch reopened or replaced it.
+	if run, found := taskAttemptOf(view, at.RunID); !found || run.Definition.Role != string(claim.RoleMerger) ||
+		run.TeamIssue != "" && run.TeamIssue != row.Issue {
+		return r.mergeRemovalUndelivered(attributes, "Dispatch holds no merger attempt for the issue's merge run")
 	}
 	pr := at.PullRequest
-	pull := taskLaunchPull(view, pr.Repo, pr.Number)
-	if pull == nil || pull.State != "open" || pull.Head != payload.Head {
-		return nil
+	named := payload
+	named.Repo, named.Number = pr.Repo, pr.Number
+	target, left, err := taskMergeRemovalTargetOf(view, row.Issue, named,
+		func(attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot) (bool, bool, error) {
+			held, ended, release, err := r.closedByProjectRelease(ctx, row.Issue, attempt, slot)
+			if err != nil || !held || !ended {
+				return held, ended, err
+			}
+			// The boot ends a release (daemon.go EndProjectReleasesAtBoot) before attach gives the
+			// outbox and the workflow releaseStopped, and only a reconcile after attach reopens the
+			// task (resumeProjectTaskReleases). While that reopen is still due, the removal waits.
+			pending, err := r.projectReopenPending(ctx, row.Issue, slot, release)
+			if err != nil {
+				return true, false, err
+			}
+			if pending {
+				return true, false, wait.Errorf("the merge-queue removal of %s waits for the boot to reopen the task its project release closed", row.Issue)
+			}
+			return true, true, nil
+		})
+	if err != nil {
+		return err
 	}
-	if len(attempt.Launches) == 0 {
-		previous, found, err := st.ReadClaim(ctx, at.Merger)
-		if err != nil {
-			return err
-		}
-		if found && previous.Issue == row.Issue && previous.State == supervise.StateFailed {
-			r.log.Info("outbox merge-queue removal finished undelivered: the merger's claim has failed", append(attributes, "state", previous.State)...)
-			return nil
+	if left != "" {
+		return r.mergeRemovalUndelivered(attributes, left)
+	}
+	if target.launch.Number == 0 {
+		// The merge run's claim is the imported merger's, and only the attempt the import gave that run
+		// is that merger: the scheduler reads the claim's failure for that attempt alone
+		// (importedMergerFailed). A later attempt of the task, taken after a reopen, waits for its own
+		// launch, whatever became of the claim before it.
+		if target.attempt.ID == at.RunID {
+			previous, found, err := st.ReadClaim(ctx, at.Merger)
+			if err != nil {
+				return err
+			}
+			if found && previous.Issue == row.Issue && previous.State == supervise.StateFailed {
+				r.log.Info("outbox merge-queue removal finished undelivered: the merger's claim has failed", append(attributes, "state", previous.State)...)
+				return nil
+			}
 		}
 		return wait.Errorf("the merge-queue removal of %s waits for its current merger to launch", row.Issue)
 	}
-	latest := attempt.Launches[len(attempt.Launches)-1]
-	place := latest.Placement
-	if place == nil || place.PullRequest != pr.Number || !strings.EqualFold(place.Repository, pr.Repo) || place.Revision != payload.Head {
-		return nil
-	}
 	launch, err := st.ReadTaskLaunch(ctx, claim.TaskLaunch{
-		Issue: row.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: latest.Number,
-	}, slot.TeamRun)
+		Issue: row.Issue, Task: target.slot.Key, Attempt: target.attempt.ID, Launch: target.launch.Number,
+	}, target.slot.TeamRun)
 	if err != nil {
 		return err
 	}
+	// A merger whose process died has its launch's end recorded (store saveTaskClaimProcess,
+	// RecordTaskProcessExit) before or while its claim fails, so the failed claim is read before the
+	// wait for a registered session: that session cannot come, and the row would wait, and keep the
+	// pod from idling, until the head moved or the attempt changed.
+	if worker, found, err := st.ReadClaim(ctx, launch.Claim); err != nil {
+		return err
+	} else if found && worker.State == supervise.StateFailed {
+		r.log.Info("outbox merge-queue removal finished undelivered: the merger's claim has failed", append(attributes, "state", worker.State)...)
+		return nil
+	}
+	latest := target.launch
 	if latest.Retired || latest.EndedAt != nil || launch.EndedAt != nil || latest.Session == "" ||
 		launch.Session != latest.Session || launch.ProcessGeneration == 0 || launch.ProcessLocator == nil {
 		return wait.Errorf("the merge-queue removal of %s waits for its current merger's registered session", row.Issue)
@@ -192,8 +226,11 @@ func (r *outbox) deliverConvertedMergeRemoval(ctx context.Context, row record.Ou
 		if taskCustodyRefusal(err) {
 			return wait.Errorf("the merge-queue removal of %s waits for current merger custody: %w", row.Issue, err)
 		}
-		if err != nil || !eligible {
+		if err != nil {
 			return err
+		}
+		if !eligible {
+			return r.mergeRemovalUndelivered(attributes, "Dispatch no longer holds the merger's launch eligible")
 		}
 		_, paused, err := st.OpenPause(ctx, r.dispatchProject)
 		if err != nil {
@@ -207,8 +244,11 @@ func (r *outbox) deliverConvertedMergeRemoval(ctx context.Context, row record.Ou
 			return wait.Errorf("the merge-queue removal of %s waits for its project to resume", row.Issue)
 		}
 		stoppedBy, err := st.IssueStopSource(ctx, row.Issue)
-		if err != nil || stoppedBy != "" {
+		if err != nil {
 			return err
+		}
+		if stoppedBy != "" {
+			return r.mergeRemovalUndelivered(attributes, fmt.Sprintf("the issue is stopped by %s", stoppedBy))
 		}
 		if err := r.reportSender(ctx, notify.Message{Target: launch.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			Text: payload.Message(row.Issue, pr.Repo), IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
@@ -221,6 +261,169 @@ func (r *outbox) deliverConvertedMergeRemoval(ctx context.Context, row record.Ou
 		return wait.Errorf("the merge-queue removal of %s waits for its merger's exact process and session", row.Issue)
 	}
 	return err
+}
+
+// taskMergeRemovalTarget is the merger a converted issue's merge-queue removal reaches: its current
+// attempt, that attempt's slot, and its latest launch.
+type taskMergeRemovalTarget struct {
+	attempt dispatch.WorkflowAttempt
+	slot    dispatch.WorkflowTaskSlot
+	launch  dispatch.WorkflowLaunch
+}
+
+// taskMergeRemovalTargetOf answers the merger view owes payload, a reason the removal is owed to
+// nobody (left), or a wait error while it is owed but cannot be delivered yet. The merger is the
+// current, unreported merger attempt whose task names the pull request or whose latest launch is
+// placed at it, while Dispatch still holds the pull request open at the head that left the queue.
+// A target with no launch is an attempt that has not launched yet. closedBy answers whether a
+// project release of this daemon's project closed a closed slot, and whether that release has
+// ended (outbox.closedByProjectRelease); its error, a wait included, is the removal's. The removal
+// waits while that release runs. A slot an ended release left closed that no reopen will come for,
+// or that any other stop closed, does not reopen by itself, so the removal is owed to nobody. This
+// is #14262's rule (12ab2746 merge_queue_removal.go:141-204).
+func taskMergeRemovalTargetOf(view dispatch.WorkflowSnapshot, issue string, payload record.MergeQueueRemoval,
+	closedBy func(dispatch.WorkflowAttempt, dispatch.WorkflowTaskSlot) (held, ended bool, err error),
+) (taskMergeRemovalTarget, string, error) {
+	if view.Issue != issue || !view.Open {
+		return taskMergeRemovalTarget{}, "the issue is closed", nil
+	}
+	pull := taskLaunchPull(view, payload.Repo, payload.Number)
+	if pull == nil || pull.State != "open" || pull.Head != payload.Head {
+		return taskMergeRemovalTarget{}, "Dispatch does not hold the pull request open at that head", nil
+	}
+	reopened := false
+	for _, attempt := range view.Attempts {
+		if attempt.Report != nil || attempt.Definition.Role != string(claim.RoleMerger) ||
+			attempt.TeamIssue != "" && attempt.TeamIssue != issue || !mergerAttemptNamesPull(attempt, payload) {
+			continue
+		}
+		var slot, task dispatch.WorkflowTaskSlot
+		for _, current := range view.Tasks {
+			if current.Key != attempt.TaskKey {
+				continue
+			}
+			task = current
+			if current.Attempt == attempt.ID && current.TeamRun == attempt.TeamRun {
+				slot = current
+			}
+			break
+		}
+		// A closed slot still names its attempt, which Dispatch no longer reports current while
+		// the slot is closed (workflowstore deriveAttempts); the slot decides whether the removal
+		// waits for it to reopen. A reopened task names no attempt until its next merger attempt
+		// starts (workflowstore OpenTask), and the removal waits for that merger.
+		if !attempt.Current && (slot.Key == "" || slot.ClosedAt == nil) {
+			reopened = reopened || task.Key != "" && task.Attempt == "" && task.ClosedAt == nil && !task.Cancelled
+			continue
+		}
+		switch {
+		case slot.Key == "" || slot.Cancelled:
+			return taskMergeRemovalTarget{}, "the merger's task is no longer selected", nil
+		case slot.ClosedAt != nil:
+			held, ended, err := closedBy(attempt, slot)
+			switch {
+			case err != nil:
+				return taskMergeRemovalTarget{}, "", err
+			case !held:
+				return taskMergeRemovalTarget{}, "the merger's task is closed by a stop that is not a project release", nil
+			case ended:
+				return taskMergeRemovalTarget{}, "the project release that closed the merger's task ended without reopening it", nil
+			}
+			return taskMergeRemovalTarget{}, "", wait.Errorf("the merge-queue removal of %s waits for the project release that closed its merger's task to end", issue)
+		case len(attempt.Launches) == 0:
+			return taskMergeRemovalTarget{attempt: attempt, slot: slot}, "", nil
+		}
+		latest := attempt.Launches[len(attempt.Launches)-1]
+		if place := latest.Placement; place == nil || place.PullRequest != payload.Number ||
+			!strings.EqualFold(place.Repository, payload.Repo) || place.Revision != payload.Head {
+			return taskMergeRemovalTarget{}, "the merger's latest launch works at another pull request or head", nil
+		}
+		return taskMergeRemovalTarget{attempt: attempt, slot: slot, launch: latest}, "", nil
+	}
+	if reopened {
+		return taskMergeRemovalTarget{}, "", wait.Errorf("the merge-queue removal of %s waits for its current merger to launch", issue)
+	}
+	return taskMergeRemovalTarget{}, "no current merger is assigned to the pull request", nil
+}
+
+// mergerAttemptNamesPull answers whether attempt's task names payload's pull request, or its latest
+// launch is placed at it.
+func mergerAttemptNamesPull(attempt dispatch.WorkflowAttempt, payload record.MergeQueueRemoval) bool {
+	if def := attempt.Definition; def.PullRequest == payload.Number && strings.EqualFold(def.Repository, payload.Repo) {
+		return true
+	}
+	if len(attempt.Launches) == 0 {
+		return false
+	}
+	place := attempt.Launches[len(attempt.Launches)-1].Placement
+	return place != nil && place.PullRequest == payload.Number && strings.EqualFold(place.Repository, payload.Repo)
+}
+
+// mergeRemovalUndelivered records that the outbox is done with a merge-queue removal it does
+// not deliver, and why.
+func (r *outbox) mergeRemovalUndelivered(attributes []any, why string) error {
+	r.log.Info("outbox merge-queue removal finished undelivered", append(attributes, "why", why)...)
+	return nil
+}
+
+// closedByProjectRelease reports whether a project release of this daemon's project closed the
+// merger's task, which release that is, and whether it has ended. A running release reopens the task once its
+// stop settles, and the boot reopens the task of a release it ended, so the notice waits while
+// the release runs. A task still closed by an ended release, or closed by any other stop, drops it.
+func (r *outbox) closedByProjectRelease(ctx context.Context, issue string, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot) (held, ended bool, release int64, err error) {
+	if slot.ReleaseID == "" {
+		return false, false, 0, nil
+	}
+	st := r.supervisor.store
+	newest, found, err := st.ReadProjectRelease(ctx, r.project)
+	if err != nil {
+		return false, false, 0, err
+	}
+	releases, err := st.EndedProjectReleaseIDs(ctx, r.project)
+	if err != nil {
+		return false, false, 0, err
+	}
+	teams := []string{issue}
+	if attempt.TeamIssue != "" && attempt.TeamIssue != issue {
+		teams = append(teams, attempt.TeamIssue)
+	}
+	closedBy := func(release int64) bool {
+		for _, team := range teams {
+			if taskReleaseID("project", release, team, issue, slot) == slot.ReleaseID {
+				return true
+			}
+		}
+		return false
+	}
+	if found && closedBy(newest.ID) {
+		return true, !newest.EndedAt.IsZero(), newest.ID, nil
+	}
+	for _, ended := range releases {
+		if closedBy(ended) {
+			return true, true, ended, nil
+		}
+	}
+	return false, false, 0, nil
+}
+
+// projectReopenPending reports whether the boot's reopen pass (resumeProjectTaskReleases) has
+// yet to reopen a task that an ended project release closed. That pass reads releaseStopped,
+// which the outbox holds only after attach, and it reopens the task when this boot lists the
+// release and the issue's task team still holds the task. So before attach the reopen is still
+// to come, and after attach the conditions the pass checks decide whether it ever comes.
+func (r *outbox) projectReopenPending(ctx context.Context, issue string, slot dispatch.WorkflowTaskSlot, release int64) (bool, error) {
+	if r.releaseStopped == nil {
+		return true, nil
+	}
+	if !slices.Contains(r.releaseStopped.projectReleaseIDs, release) ||
+		taskReleaseID("project", release, issue, issue, slot) != slot.ReleaseID {
+		return false, nil
+	}
+	team, err := r.supervisor.store.TaskTeamRun(ctx, issue)
+	if err != nil {
+		return false, err
+	}
+	return team != "" && team == slot.TeamRun, nil
 }
 
 type heldMessage struct {

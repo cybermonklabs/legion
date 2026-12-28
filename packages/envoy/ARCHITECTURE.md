@@ -84,6 +84,7 @@ The three share one module, which pins their dependency versions, and one image;
   An exact retry returns its original receipt in its current disposition after retirement or expiry of an HTTP request key.
   A proven worker session may submit its bound report while its daemon is unavailable.
   A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
+  For a late tester report, Dispatch uses the applicable results at its tested revision once. If they are inconclusive, it tells the architect and does not decide the report later.
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
 
@@ -154,6 +155,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
+  The settler publishes the applicable check IDs for each pull at its current and retained heads, with its branch and the selected Verification version.
+  A generated merger, tester judgment and repair use that scope, not the union of checks at a shared commit.
+  Missing or stale scope holds a merge. An explicitly empty scope adds no check gate.
+  Each of these writes leaves a database mark until a publisher records the new scope: a pull request's head, former heads, fork claim and window fact, a merge-window repository, an issue's link to a pull request, an issue's repository, parent or project, a project's default repository or approval requirement, a new Verification version, and an approval decision on a Verification document.
+  A writer that only updates verdicts cannot clear that mark, and an older publisher that does not record scope cannot clear it either.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 

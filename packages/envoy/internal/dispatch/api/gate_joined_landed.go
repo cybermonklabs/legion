@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -49,15 +49,9 @@ func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo stri
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue)); err != nil {
-		return err
-	}
-	held, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	held, err := lockMergeEvidence(ctx, tx, issue, evidence.basis)
 	if err != nil {
 		return err
-	}
-	if held.Revision != evidence.snapshot.Revision || !held.Open || !sameSelectedTaskPlan(held.Plan, evidence.snapshot.Plan) {
-		return errReportStale
 	}
 	var active, confirmed bool
 	if err := tx.QueryRow(ctx, `
@@ -189,18 +183,13 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwners(ctx, tx, store.IssueOwner(prior.Issue)); err != nil {
-		return err
-	}
-	held, err := workflowstore.ReadTaskWorkflow(ctx, tx, prior.Issue)
+	held, err := lockMergeEvidence(ctx, tx, prior.Issue, prior.DeliveredEvidenceBasis(*pull, source))
 	if err != nil {
 		return err
 	}
 	current := held.Pull(pull.Repository, pull.Number)
 	work := held.Attempt(source.ID)
-	if held.Revision != prior.Revision || !held.Open || !sameSelectedTaskPlan(held.Plan, prior.Plan) ||
-		current == nil || !current.Protected || current.Base != pull.Base || current.Head != pull.Head || current.Merge != pull.Merge ||
-		work == nil || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil || work.Report.ID != source.Report.ID {
+	if !current.Protected || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil {
 		return errReportStale
 	}
 	if !held.JoinedDeliveryOwed(current, work.Report) {
@@ -244,7 +233,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	type approval struct {
 		Base       string
 		Receipts   []string
-		Basis      *joinedVerificationBasis
+		Basis      *checkapply.VerificationBasis
 		Results    []string
 		Branch     string
 		FinalSeq   int64

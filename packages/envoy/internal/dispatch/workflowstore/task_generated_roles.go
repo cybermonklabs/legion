@@ -168,13 +168,21 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 	return generated && task.role == generatedRetro && attempt.Current
 }
 
-// ProductionMerge gives the recorded delivery that the production attempt was taken to check.
-func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (*TaskPull, bool) {
+// ProductionMerge gives the pull request a generated production attempt checks and the one merge it
+// checks: that pull request's verified protected delivery (TaskPull.DeliveryMerge), its own
+// protected merge or the merge of the pull request it merged through when that one delivers it.
+// An intermediate merge is never the subject, and the merge is empty while no protected delivery
+// of the pull request is proven, so nothing may launch, report or stand on it. Placement, launch,
+// report and standing all read the subject here.
+func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (pull *TaskPull, merge string, production bool) {
 	source, production := w.ProductionSource(attempt)
 	if source == nil {
-		return nil, production
+		return nil, "", production
 	}
-	return w.ReportedPull(source), production
+	if pull = w.ReportedPull(source); pull != nil {
+		merge = w.DeliveryMerge(pull)
+	}
+	return pull, merge, production
 }
 
 // ProductionSource returns the delivered attempt a generated production check serves.
@@ -242,7 +250,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		}
 	}
 	for _, contribution := range included {
-		if contribution.ProducesWork() && w.Plan.Group != "owner-alone" && !independent[contribution.TaskKey()] {
+		if w.NeedsIndependentPass(contribution) && !independent[contribution.TaskKey()] {
 			return nil, false
 		}
 	}

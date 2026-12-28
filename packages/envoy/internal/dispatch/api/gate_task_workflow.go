@@ -3,8 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,240 +21,61 @@ import (
 
 type taskGateResult struct {
 	accepted          bool
+	missing           []workflowstore.MissingEvidence
 	failing           []string
+	evidenceHead      string
 	sourceTask        string
 	snapshot          *workflowstore.TaskWorkflow
-	deciding          []string
+	basis             workflowstore.MergeEvidenceBasis
 	carried           []string
 	verification      []string
-	verificationBasis joinedVerificationBasis
+	verificationBasis checkapply.VerificationBasis
 	sourceReceipt     string
 	forwardFrom       string
-	joinedProof       *joinedMergeProof
+	joinedProof       *workflowstore.JoinedMergeProof
 }
 
-func taskMergeProducer(w *workflowstore.TaskWorkflow, repo string, number int) *workflowstore.TaskAttempt {
-	var producer *workflowstore.TaskAttempt
-	var separatelyMerges bool
-	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		slot := w.Slot(a.TaskKey)
-		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a {
-			continue
-		}
-		pull := workflowstore.ResultPullRequest(a)
-		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
-			continue
-		}
-		selected := w.Plan.TaskByKey(a.TaskKey)
-		if selected == nil || !workflowstore.PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
-			continue
-		}
-		merges := w.SeparatelyMerges(*selected)
-		if !merges && a.Report.PullRequest == nil {
-			continue
-		}
-		if producer != nil {
-			return nil
-		}
-		producer, separatelyMerges = a, merges
-	}
-	if !separatelyMerges {
-		return nil
-	}
-	return producer
-}
-
-type joinedContentScope struct {
-	Base   string `json:"base"`
-	Commit string `json:"commit"`
-}
-
-type joinedMergeProof struct {
-	Scopes []joinedContentScope `json:"scopes"`
-	Tree   string               `json:"tree"`
-}
-
+// taskMergeEvidence calls the one R24 decision, workflowstore's MergeEvidence, on the snapshot w and
+// maps its answer (taskGateResultOf).
 func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.TaskWorkflow, head, repo, base string, number int) (taskGateResult, error) {
-	issue := w.Issue
-	producer := taskMergeProducer(w, repo, number)
-	if producer == nil || !producer.PassStands {
-		return taskGateResult{failing: []string{"task_pull_request_binding"}}, nil
-	}
-	contributors := w.MergeContributors(producer)
-	joinedHead := producer.Report.Commit
-	type checkHead struct {
-		commit string
-		base   string
-		joined bool
-	}
-	compared := make(map[checkHead]bool)
-	var carried, deciding []string
-	var joinedScopes []joinedContentScope
-	carries := func(a *workflowstore.TaskAttempt, component bool) (bool, error) {
-		if a == nil || !a.PassStands || a.Report == nil || !commitid.Valid(a.Report.Commit) {
-			return false, nil
-		}
-		if !component && a.Report.Commit == head {
-			deciding = append(deciding, a.Report.ID)
-			return true, nil
-		}
-		checked := checkHead{commit: a.Report.Commit, base: base, joined: component}
-		if component {
-			launch := taskReportLaunch(a, repo)
-			if launch == nil || !commitid.Valid(launch.ReviewBase) {
-				return false, nil
-			}
-			checked.base = launch.ReviewBase
-			scope := joinedContentScope{Base: checked.base, Commit: checked.commit}
-			if !slices.Contains(joinedScopes, scope) {
-				joinedScopes = append(joinedScopes, scope)
-			}
-		}
-		pass, known := compared[checked]
-		if !known {
-			var err error
-			if component {
-				pass, err = g.joinedHeadContains(ctx, repo, checked.base, joinedHead, checked.commit)
-			} else {
-				pass, err = g.acceptanceCarries(ctx, issue, repo, base, []conflicts.ForwardMergePair{{From: checked.commit, To: head}})
-			}
-			if err != nil {
-				return false, err
-			}
-			compared[checked] = pass
-		}
-		if pass {
-			deciding = append(deciding, a.Report.ID)
-			if !slices.Contains(carried, a.Report.ID) {
-				carried = append(carried, a.Report.ID)
-			}
-		}
-		return pass, nil
-	}
-	if pass, err := carries(producer, false); err != nil || !pass {
-		return taskGateResult{failing: []string{"task_delivery_head"}}, err
-	}
-	accepted := true
-	componentPass := make(map[string]bool, len(contributors)-1)
-	for _, task := range w.Plan.Tasks {
-		input := contributors[task.TaskKey()]
-		if input == nil || input == producer || taskReportLaunch(input, repo) == nil {
-			continue
-		}
-		pass, err := carries(input, true)
-		if err != nil {
-			return taskGateResult{}, err
-		}
-		componentPass[input.TaskKey] = pass
-	}
-	passed := make(map[string]bool, len(contributors))
-	var failing []string
-	plannedChecks := w.MergePlanChecks(workflowstore.PlanTask(producer.Definition))
-	for _, task := range w.Plan.Tasks {
-		if !task.Checking() {
-			continue
-		}
-		slot := w.Slot(task.TaskKey())
-		if slot == nil || slot.Cancelled {
-			continue
-		}
-		a := w.TaskResultAttempt(slot)
-		if task.Role == workflowstore.RoleAcceptance {
-			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
-				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
-				!slices.ContainsFunc(plannedChecks, func(check workflowstore.PlanTask) bool { return check.TaskKey() == task.TaskKey() }) {
-				continue
-			}
-			pass, err := carries(a, false)
-			if err != nil {
-				return taskGateResult{}, err
-			}
-			accepted = accepted && pass
-			continue
-		}
-		if !slices.ContainsFunc(task.Attests, func(name string) bool { return taskContributionNamed(w, contributors, name) }) {
-			continue
-		}
-		ok, err := carries(a, checksJoinedComponents(w, a, producer, contributors, repo))
-		if err != nil {
-			return taskGateResult{}, err
-		}
-		if !ok {
-			failing = append(failing, "task_check:"+task.ID)
-			continue
-		}
-		for _, key := range a.Independent {
-			if contributors[key] == producer || componentPass[key] {
-				passed[key] = true
-			}
-		}
-	}
-	for _, task := range w.Plan.Tasks {
-		if input := contributors[task.TaskKey()]; input != nil && workflowstore.PlanTask(input.Definition).ProducesWork() {
-			if w.Plan.Group != "owner-alone" && !passed[task.TaskKey()] {
-				failing = append(failing, "independent_pass:"+task.ID)
-			} else if input != producer && !componentPass[task.TaskKey()] {
-				failing = append(failing, "joined_input:"+task.ID)
-			}
-		}
-	}
-	var joinedProof *joinedMergeProof
-	if accepted && len(failing) == 0 && len(joinedScopes) != 0 {
-		tree, err := g.joinedMergeTree(ctx, repo, number, base, head, joinedHead, joinedScopes)
-		if err != nil {
-			return taskGateResult{}, err
-		}
-		if tree == "" {
-			failing = append(failing, "joined_merge_content")
-		} else {
-			joinedProof = &joinedMergeProof{Scopes: joinedScopes, Tree: tree}
-		}
-	}
-	if len(carried) > 0 && !slices.Contains(carried, producer.Report.ID) {
-		carried = append(carried, producer.Report.ID)
-	}
-	var forwardFrom string
-	if joinedHead != head {
-		forwardFrom = joinedHead
-	}
-	return taskGateResult{
-		accepted: accepted, failing: failing, sourceTask: producer.Task, snapshot: w,
-		carried: carried, deciding: deciding, sourceReceipt: producer.Report.ID, forwardFrom: forwardFrom, joinedProof: joinedProof,
-	}, nil
+	reads := taskMergeReads{g: g, issue: w.Issue, repo: repo, base: base, number: number}
+	decided, err := w.MergeEvidence(ctx, reads, head, repo, base, number)
+	return taskGateResultOf(w, decided), err
 }
 
-func checksJoinedComponents(w *workflowstore.TaskWorkflow, check, producer *workflowstore.TaskAttempt, contributors map[string]*workflowstore.TaskAttempt, repo string) bool {
-	if taskReportLaunch(check, repo) == nil {
-		return false
+// taskGateResultOf maps the decision made on the snapshot w. It validates the decision's missing
+// evidence first (ValidMissingEvidence): an item of a kind that is not declared, or one that lacks
+// an ID its kind requires, reaches neither IssueResults nor Failing. Its invalid_evidence item
+// stands in its place, so the gate fails. The failing words are the Failing view of that list.
+func taskGateResultOf(w *workflowstore.TaskWorkflow, decided workflowstore.MergeEvidence) taskGateResult {
+	missing := workflowstore.ValidMissingEvidence(decided.Missing)
+	result := taskGateResult{missing: missing, failing: workflowstore.FailingNames(missing), evidenceHead: decided.Head}
+	if decided.Producer == nil {
+		return result
 	}
-	found := false
-	for _, edge := range check.Inputs {
-		if !edge.Attests {
-			continue
-		}
-		source := w.Attempt(edge.Attempt)
-		if source == nil || source == producer || contributors[source.TaskKey] != source ||
-			taskReportLaunch(source, repo) == nil || source.Report.Commit != check.Report.Commit {
-			return false
-		}
-		found = true
-	}
-	return found
+	result.accepted, result.sourceTask, result.snapshot, result.basis = decided.Accepted, decided.Producer.Task, w, decided.Basis
+	result.carried, result.sourceReceipt = decided.Carried, decided.Producer.Report.ID
+	result.forwardFrom, result.joinedProof = decided.ForwardFrom, decided.JoinedProof
+	return result
 }
 
-func taskReportLaunch(attempt *workflowstore.TaskAttempt, repo string) *workflowstore.AttemptLaunch {
-	if attempt == nil || attempt.Report == nil {
-		return nil
-	}
-	i := slices.IndexFunc(attempt.Launches, func(launch workflowstore.AttemptLaunch) bool {
-		return uint64(launch.Number) == attempt.Report.Launch && launch.Session == attempt.Report.Session &&
-			launch.Placement != nil && strings.EqualFold(launch.Placement.Repository, repo)
-	})
-	if i < 0 {
-		return nil
-	}
-	return &attempt.Launches[i]
+// taskMergeReads gives the merge evidence decision the GitHub and acceptance reads of one pull request.
+type taskMergeReads struct {
+	g                 *GateReader
+	issue, repo, base string
+	number            int
+}
+
+func (r taskMergeReads) Carries(ctx context.Context, from, head string) (bool, error) {
+	return r.g.acceptanceCarries(ctx, r.issue, r.repo, r.base, []conflicts.ForwardMergePair{{From: from, To: head}})
+}
+
+func (r taskMergeReads) JoinedContains(ctx context.Context, base, joinedHead, commit string) (bool, error) {
+	return r.g.joinedHeadContains(ctx, r.repo, base, joinedHead, commit)
+}
+
+func (r taskMergeReads) JoinedTree(ctx context.Context, head, joinedHead string, scopes []workflowstore.JoinedContentScope) (string, error) {
+	return r.g.joinedMergeTree(ctx, r.repo, r.number, r.base, head, joinedHead, scopes)
 }
 
 func (g *GateReader) joinedHeadContains(ctx context.Context, repo, base, head, input string) (bool, error) {
@@ -268,7 +90,7 @@ func (g *GateReader) joinedHeadContains(ctx context.Context, repo, base, head, i
 	return g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, base, input, head)
 }
 
-func (g *GateReader) joinedMergeTree(ctx context.Context, repo string, number int, base, head, joinedHead string, scopes []joinedContentScope) (string, error) {
+func (g *GateReader) joinedMergeTree(ctx context.Context, repo string, number int, base, head, joinedHead string, scopes []workflowstore.JoinedContentScope) (string, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
 		return "", fmt.Errorf("read the protected merge candidate: %q is not a repository", repo)
@@ -283,7 +105,7 @@ func (g *GateReader) joinedMergeTree(ctx context.Context, repo string, number in
 	}
 	if candidate != head {
 		if joinedHead != head {
-			scopes = []joinedContentScope{{Base: base, Commit: head}}
+			scopes = []workflowstore.JoinedContentScope{{Base: base, Commit: head}}
 		}
 		for _, scope := range scopes {
 			holds, err := g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, scope.Base, scope.Commit, candidate)
@@ -310,7 +132,79 @@ func hasJoinedMerge(w *workflowstore.TaskWorkflow) bool {
 	})
 }
 
+// errEvidenceOwnersChanged reports that the issues whose owners a write that depends on a merge
+// evidence decision locks changed between the decision and the locks. The write took no row, and
+// the caller decides again (restartOnNewOwners).
+var errEvidenceOwnersChanged = errors.New("the owners of the merge evidence changed after the decision")
+
+// maxEvidenceLockRounds bounds the rounds of restartOnNewOwners.
+const maxEvidenceLockRounds = 3
+
+// restartOnNewOwners runs round until it ends without errEvidenceOwnersChanged. Each round
+// discovers again: it reads the snapshot and makes every remote read of the decision before it
+// takes the locks, so it takes the new owner set. After maxEvidenceLockRounds rounds it refuses
+// with errReportStale.
+func restartOnNewOwners[T any](round func() (T, error)) (T, error) {
+	for range maxEvidenceLockRounds {
+		answer, err := round()
+		if !errors.Is(err, errEvidenceOwnersChanged) {
+			return answer, err
+		}
+	}
+	var none T
+	return none, errReportStale
+}
+
+// lockMergeEvidence takes, in one sorted store.LockOwners call, the lock of the issue's owner and
+// of each owner that basis names (MergeEvidenceBasis.Owners): each issue that a deciding report
+// depends on, such as a child whose ready result a parent's task uses. It then reads the issue's
+// workflow from stored rows only, the other issues' results among them: no GitHub or other remote
+// read runs under the locks, since the decision made them all before. It answers
+// errEvidenceOwnersChanged when the held workflow names other owners for the deciding reports, and
+// errReportStale when the held workflow no longer holds the basis (MergeEvidenceStands).
+func lockMergeEvidence(ctx context.Context, tx pgx.Tx, issue string, basis workflowstore.MergeEvidenceBasis) (*workflowstore.TaskWorkflow, error) {
+	owners := evidenceOwners(issue, basis.Owners)
+	if err := store.LockOwners(ctx, tx, issueOwners(owners)...); err != nil {
+		return nil, err
+	}
+	held, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(evidenceOwners(issue, held.MergeEvidenceOwners(basis)), owners) {
+		return nil, errEvidenceOwnersChanged
+	}
+	if !held.MergeEvidenceStands(basis) {
+		return nil, errReportStale
+	}
+	return held, nil
+}
+
+// evidenceOwners is issue and owners, sorted and without repeats.
+func evidenceOwners(issue string, owners []string) []string {
+	all := append([]string{issue}, owners...)
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
+func issueOwners(keys []string) []store.Owner {
+	owners := make([]store.Owner, len(keys))
+	for i, key := range keys {
+		owners[i] = store.IssueOwner(key)
+	}
+	return owners
+}
+
+// settleJoinedTaskMerges settles the joined merges of issue, again from a new snapshot when the
+// owners of a decision's evidence changed (restartOnNewOwners).
 func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) error {
+	_, err := restartOnNewOwners(func() (struct{}, error) {
+		return struct{}{}, g.settleJoinedTaskMergesOnce(ctx, issue)
+	})
+	return err
+}
+
+func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue string) error {
 	type candidate struct {
 		repo, head, base string
 		number           int
@@ -370,7 +264,7 @@ func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) e
 		if !openJoined || pull.State != "open" {
 			continue
 		}
-		source := taskMergeProducer(w, c.repo, c.number)
+		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
 			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID)) {
 			continue
@@ -389,34 +283,22 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue)); err != nil {
-		return err
+	decided := evidence.basis
+	if evidence.snapshot == nil || decided.Pull.State != "open" || decided.Pull.Head != head || decided.Pull.Number != number ||
+		!strings.EqualFold(decided.Pull.Repository, repo) || !strings.EqualFold(decided.Pull.HeadRepository, repo) {
+		return errReportStale
 	}
-	held, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
+	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows
+	// still hold all the decision was made from.
+	held, err := lockMergeEvidence(ctx, tx, issue, decided)
 	if err != nil {
 		return err
 	}
-	prior := evidence.snapshot
-	if prior == nil || !held.Open || held.Revision != prior.Revision || !sameSelectedTaskPlan(held.Plan, prior.Plan) {
-		return errReportStale
-	}
-	priorPull := prior.Pull(repo, number)
 	pull := held.Pull(repo, number)
-	source := taskMergeProducer(held, repo, number)
-	if priorPull == nil || priorPull.State != "open" || priorPull.Head != head || !strings.EqualFold(priorPull.HeadRepository, repo) ||
-		pull == nil || pull.State != "open" || pull.Head != head || pull.Base != priorPull.Base || !strings.EqualFold(pull.HeadRepository, repo) ||
-		source == nil || source.Task != evidence.sourceTask || !source.PassStands {
-		return errReportStale
-	}
+	source := held.Attempt(decided.Producer.Attempt)
 	if !admit {
 		return g.withdrawJoinedCarry(ctx, tx, held, pull, base, source)
-	}
-	for _, id := range evidence.deciding {
-		if !slices.ContainsFunc(held.Attempts, func(a workflowstore.TaskAttempt) bool {
-			return a.PassStands && a.Report.ID == id
-		}) {
-			return errReportStale
-		}
 	}
 	var joined []byte
 	if evidence.joinedProof != nil {
@@ -457,7 +339,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			returning receipt_id
 		)
 		select (select count(*) from eligible), (select count(*) from recorded)`,
-		issue, evidence.carried, repo, number, base, head, priorPull.Base, evidence.sourceReceipt, joined).Scan(&eligible, &recorded)
+		issue, evidence.carried, repo, number, base, head, decided.Pull.Base, evidence.sourceReceipt, joined).Scan(&eligible, &recorded)
 	if err != nil {
 		return err
 	}
@@ -465,13 +347,13 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 		return errReportStale
 	}
 	if evidence.joinedProof != nil {
-		if err := recordJoinedApproval(ctx, tx, issue, repo, number, priorPull.Base, base, head, evidence); err != nil {
+		if err := recordJoinedApproval(ctx, tx, issue, repo, number, decided.Pull.Base, base, head, evidence); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		return g.confirmJoinedApproval(ctx, issue, repo, number, priorPull.Base, base, head, evidence, recorded != 0)
+		return g.confirmJoinedApproval(ctx, issue, repo, number, decided.Pull.Base, base, head, evidence, recorded != 0)
 	}
 	if recorded == 0 {
 		return tx.Commit(ctx)
@@ -494,19 +376,4 @@ func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *work
 	}
 	s.publish(ctx, event)
 	return nil
-}
-
-// sameSelectedTaskPlan reports whether the issue still selects the exact task plan the gate's
-// evidence was read under. A task plan's plan.recorded event has no owner and moves no issue's
-// last_seq, so the workflow's Revision does not show a plan write. A newly selected plan, a new
-// version of the selected plan, and a write at the same version that fills task metadata or sets
-// the production check role (workflowstore.PutPlan) each leave Revision as it was. So the whole
-// plan is compared: its id, generation, document, group, production check role and tasks.
-func sameSelectedTaskPlan(held, prior *workflowstore.Plan) bool {
-	return held.TaskForm() && prior.TaskForm() && reflect.DeepEqual(held, prior)
-}
-
-func taskContributionNamed(w *workflowstore.TaskWorkflow, tasks map[string]*workflowstore.TaskAttempt, slug string) bool {
-	task := w.PlanTask(slug)
-	return task != nil && tasks[task.TaskKey()] != nil
 }

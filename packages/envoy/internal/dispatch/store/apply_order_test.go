@@ -738,8 +738,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"check_result_supersessions": {
 		meets: "the two result references identify different measurements",
 		rows: []map[string]string{{
-			"created_at":      "'2026-01-04 00:00:00+00'",
-			"later_result_id": "(select id from check_results order by created_at desc limit 1)",
+			"created_at":        "'2026-01-04 00:00:00+00'",
+			"earlier_result_id": "(select id from check_results order by created_at, id limit 1)",
+			"later_result_id":   "(select id from check_results order by created_at desc, id desc limit 1)",
 		}},
 	},
 	"check_results": {

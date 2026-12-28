@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -60,21 +61,13 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
-	problem, err := s.legacyAttestation(r.Context(), grant, worker, req)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read whether a legacy attestation already stands", "issue", grant.Issue)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-		return
-	}
-	if problem != nil {
-		s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
-		return
-	}
 	scoped, err := store.StageLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, req.reportFacts())
 	var invalid *store.InvalidLegacyTaskReport
 	switch {
 	case errors.As(err, &invalid):
 		s.writeFailure(w, r, http.StatusBadRequest, invalid.Refusal.Code, invalid.Refusal.Message)
+	case errors.Is(err, store.ErrLegacyTaskReportRecorded), errors.Is(err, store.ErrLegacyTaskReportUnproven):
+		s.answerArchivedReplay(w, r, grant, worker, req, errors.Is(err, store.ErrLegacyTaskReportUnproven))
 	case errors.Is(err, store.ErrLegacyTaskReportChanged):
 		s.writeFailure(w, r, http.StatusConflict, retryChangedCode, err.Error())
 	case errors.Is(err, store.ErrLegacyTaskReportNotCurrent):
@@ -83,6 +76,18 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		s.logRequestFailure(r, err, "api: retain a legacy report", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not retain the original completion")
 	case !scoped:
+		// The positional reader only explains refusals for reports with no
+		// retained launch. It must not decide a report bound by the import.
+		problem, err := s.legacyAttestation(r.Context(), grant, worker, req)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read whether a legacy attestation already stands", "issue", grant.Issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+			return
+		}
+		if problem != nil {
+			s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
+			return
+		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", "this claim does not serve an imported launch")
 	default:
 		if s.handoffCompleted != nil {
@@ -90,6 +95,120 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		}
 		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	}
+}
+
+// answerArchivedReplay answers a report whose own launch has an archived
+// receipt with the same summary, body, commit and verdict. That receipt never
+// kept returnTo or failedTasks. The earlier positional writer's key keeps both,
+// so a completion it took at this claim's place decides them.
+func (s *server) answerArchivedReplay(w http.ResponseWriter, r *http.Request, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest, unproven bool) {
+	taken, err := s.positionalHandoffTaken(r.Context(), grant, worker, req)
+	switch {
+	case err != nil:
+		s.logRequestFailure(r, err, "api: read the earlier writer's key for an archived report", "issue", grant.Issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+	case taken == positionalMoved:
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", store.ErrLegacyTaskReportNotCurrent.Error())
+	case taken == positionalTookOther:
+		s.writeFailure(w, r, http.StatusConflict, retryChangedCode, store.ErrLegacyTaskReportChanged.Error())
+	case taken == positionalTookThis || !unproven:
+		s.writeFailure(w, r, http.StatusConflict, workflowcore.AlreadyRecordedCode, "this completion was already received; this call changed nothing")
+	default:
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", unprovenReplay(req))
+	}
+}
+
+func unprovenReplay(req HandoffCompleteRequest) string {
+	var named []string
+	if req.ReturnTo != nil {
+		named = append(named, "returnTo")
+	}
+	if len(req.FailedTasks) != 0 {
+		named = append(named, "failedTasks")
+	}
+	return fmt.Sprintf("this completion names %s, and no earlier receipt of its launch holds that: the archived report keeps "+
+		"no such fact, and the earlier writer took no completion at this claim's place that names it. "+
+		"So this completion cannot be taken as a replay of that receipt; nothing was recorded", strings.Join(named, " and "))
+}
+
+type positionalTake uint8
+
+const (
+	positionalTookNothing positionalTake = iota
+	positionalTookThis
+	positionalTookOther
+	positionalMoved
+)
+
+// positionalHandoffTaken reads which completion the earlier positional writer
+// took at this claim's place, commit and verdict: this report's own key, or a
+// key that names other returnTo or failedTasks. A key that the workflow
+// refused took nothing.
+func (s *server) positionalHandoffTaken(ctx context.Context, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest) (positionalTake, error) {
+	key, place, current, err := s.completionLocation().positionalHandoff(ctx, grant, worker, req)
+	if err != nil || !current {
+		return positionalMoved, err
+	}
+	if place == "" {
+		return positionalTookNothing, nil
+	}
+	key, place = storetext.Text(key), storetext.Text(place)
+	return store.ReadOnly(ctx, s.pool, "read the earlier writer's completion at a place", func(ctx context.Context, tx pgx.Tx) (positionalTake, error) {
+		rows, err := tx.Query(ctx, `select event_id from processed_events
+			where source = $1 and (event_id = $2 or starts_with(event_id, $2 || ':'))`, "api", place)
+		if err != nil {
+			return positionalTookNothing, err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return positionalTookNothing, err
+		}
+		taken := positionalTookNothing
+		for _, id := range ids {
+			refused, err := workflowcore.SpentOnRefusal(ctx, tx, grant.Issue, id)
+			switch {
+			case err != nil:
+				return positionalTookNothing, err
+			case refused:
+			case id == key:
+				return positionalTookThis, nil
+			default:
+				taken = positionalTookOther
+			}
+		}
+		return taken, nil
+	})
+}
+
+// positionalHandoff gives the key that the earlier positional writer gave this
+// report at the claim's current place, and that key without returnTo and
+// failedTasks, which begins every key it gave at the same place, commit and
+// verdict. Both are empty when the claim serves no place; current is false
+// when the claim no longer names the worker's process.
+func (s completionLocation) positionalHandoff(ctx context.Context, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest) (key, place string, current bool, err error) {
+	var stored supervise.Claim
+	p, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &stored, false)
+	if err != nil {
+		return "", "", false, err
+	}
+	if p.issue == nil {
+		return "", "", true, nil
+	}
+	if stored.Generation != worker.Generation || stored.Session != worker.Session {
+		return "", "", false, nil
+	}
+	role := p.stepRole(grant.Role)
+	serving, entry, _ := p.claimServes(stored, role, p.roleEntry(role).Entry.Entry)
+	if serving == 0 {
+		return "", "", true, nil
+	}
+	of, _ := selectCompletion(p, &stored, grant.Claim)
+	if of == "" {
+		of = p.phase
+	}
+	key = phaseHandoffKey(p, grant, of, serving, entry, p.pass, req)
+	place = phaseHandoffKey(p, grant, of, serving, entry, p.pass, HandoffCompleteRequest{Commit: req.Commit, Verdict: req.Verdict})
+	return key, place, true, nil
 }
 
 type HandoffCompleteResponse struct{}

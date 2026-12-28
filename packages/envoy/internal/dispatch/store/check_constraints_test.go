@@ -468,6 +468,8 @@ var checkKinds = map[string]checkClass{
 	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                numericInvariant,
 	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
 	"workflow_run_reports.workflow_run_reports_rating_pair":                           rowInvariant,
+	"workflow_task_waits.workflow_task_waits_session_check":                           canonicalText,
+	"workflow_task_waits.workflow_task_waits_waiting_on_check":                        canonicalText,
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,

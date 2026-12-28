@@ -25,9 +25,15 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // cancelled: workflowstore.SyncTaskPlan stamps each slot with workflowstore.Plan.SeparatelyMerges
 // of the plan it selects, so the merge obligation is the current plan's, never the task an attempt
 // was taken under, and a slot the plan no longer holds is cancelled. A planned merge is delivered
-// when a pull request bound to its slot merged and Dispatch finalized that merge as protected —
-// the pull_request.finalized identity the dependency reader checks (workflowstore's
-// protectedTaskFinalization). integrations counts the planned merges, qualified the delivered ones.
+// when a pull request bound to its slot merged and the newest pull_request.finalized outcome
+// Dispatch recorded for that merge judges it protected, at the head, merge commit and base the
+// pull request holds — the identity the dependency reader checks (workflowstore's
+// protectedTaskFinalization). The newest outcome is the issue's latest of the pull request's
+// repository, number and merged state, the key delivery's finalized writer compares each new
+// judgment with: a later correction that judges the merge unprotected (delivery's
+// finalizedCorrections, after the repository's default branch moves) takes the delivery back
+// until a newer protected outcome restores it. integrations counts the planned merges, qualified
+// the delivered ones.
 //
 // A pull request is bound to a slot by its task's binding (workflow_task_pull_requests) or by
 // being the pull request the slot's selected result reports (taskBoundPullOf). One bound to a slot
@@ -94,13 +100,14 @@ func issueBlockerDeliveryJoin(target, enabled string) string {
 			             join pull_request_heads delivery_head
 			               on lower(delivery_head.repo) = delivery_bound.repo and delivery_head.number = delivery_bound.number
 			            where delivery_head.state = 'merged' and delivery_head.merge_commit_sha <> ''
-			              and exists (select from events delivery_final
+			              and (select delivery_final.payload @> jsonb_build_object(
+			                    'head', delivery_head.head_sha, 'merge', delivery_head.merge_commit_sha,
+			                    'base', delivery_head.base_ref, 'protected', true)
+			                from events delivery_final
 			                where delivery_final.issue_key = ` + target + `.key and delivery_final.type = 'pull_request.finalized'
 			                  and lower(delivery_final.payload->>'repository') = lower(delivery_head.repo)
-			                  and delivery_final.payload @> jsonb_build_object(
-			                    'number', delivery_head.number, 'head', delivery_head.head_sha,
-			                    'merge', delivery_head.merge_commit_sha, 'state', 'merged',
-			                    'base', delivery_head.base_ref, 'protected', true))) as delivered
+			                  and delivery_final.payload @> jsonb_build_object('number', delivery_head.number, 'state', 'merged')
+			                order by delivery_final.seq desc limit 1)) as delivered
 			      from workflow_task_slots delivery_planned
 			     where delivery_planned.issue_key = ` + target + `.key
 			  ) delivery_slot

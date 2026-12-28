@@ -118,6 +118,11 @@ func (e *Engine) UseTaskSynchronize() {
 	e.taskSynchronize = true
 }
 
+// TaskSynchronized reports whether the task workflow owns the project's phase workers' steps.
+func (e *Engine) TaskSynchronized() bool {
+	return e != nil && e.taskSynchronize
+}
+
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
 func (e *Engine) Now() time.Time { return e.now() }

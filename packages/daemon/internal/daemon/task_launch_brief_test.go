@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -46,12 +47,19 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		"review-finding", "The caller retries before observing cancellation.", "The second timeout disappears.", "missing-finding",
 		"/api/v2/issues/LEGION-209/runs/review/reports/review-finding",
 		"/api/v2/issues/LEGION-209/runs/test/reports/test-finding",
-		"CI check retry-ci failed in acme/widgets at revision 1111111111111111111111111111111111111111 on job retry-matrix (linux).\n[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)",
-		"CI check timeout-ci failed in acme/widgets at revision 1111111111111111111111111111111111111111.\n[Job log](https://github.com/acme/widgets/actions/runs/304/job/520)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("worker brief omitted %q:\n%s", want, got)
 		}
+	}
+	const failedRevision = "1111111111111111111111111111111111111111"
+	const retryJob = "retry-matrix (linux)"
+	briefParagraphWith(t, got, "retry-ci", "acme/widgets", failedRevision, retryJob,
+		"https://github.com/acme/widgets/actions/runs/304/job/519")
+	timeout := briefParagraphWith(t, got, "timeout-ci", "acme/widgets", failedRevision,
+		"https://github.com/acme/widgets/actions/runs/304/job/520")
+	if strings.Contains(timeout, retryJob) {
+		t.Errorf("the failure without a job name was given another check's job: %s", timeout)
 	}
 	for _, excluded := range []string{"Old task wording.", "Old same-role prompt.", "Unrelated report must stay out.", "unrelated-ci"} {
 		if strings.Contains(got, excluded) {
@@ -91,10 +99,11 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 	const reference = "/api/v2/issues/LEGION-209/runs/review-previous/reports/previous-receipt"
 	t.Run("repeat review", func(t *testing.T) {
 		got := deliverTaskBriefForTest(t, input, claim.RoleReviewer)
+		briefParagraphWith(t, got, reference, "1111111111111111111111111111111111111111")
+		briefParagraphWith(t, got, "acme/widgets", "4444444444444444444444444444444444444444")
 		for _, want := range []string{
-			reference + " at revision 1111111111111111111111111111111111111111.",
-			"Use acme/widgets at revision 4444444444444444444444444444444444444444.",
 			"Review the bound revision.", "docs/review.md", "Explain what the diff breaks.",
+			"Review requested an edge case.",
 		} {
 			if !strings.Contains(got, want) {
 				t.Errorf("review brief omitted %q:\n%s", want, got)
@@ -118,6 +127,21 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 			t.Errorf("the first review received instructions from a different occurrence of the audit task:\n%s", got)
 		}
 	})
+}
+
+func briefParagraphWith(t *testing.T, brief string, evidence ...string) string {
+	t.Helper()
+paragraphs:
+	for paragraph := range strings.SplitSeq(brief, "\n\n") {
+		for _, value := range evidence {
+			if !strings.Contains(paragraph, value) {
+				continue paragraphs
+			}
+		}
+		return paragraph
+	}
+	t.Fatalf("no paragraph in the delivered brief carries the evidence %q together:\n%s", evidence, brief)
+	return ""
 }
 
 func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string {
@@ -157,13 +181,16 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	}
 	conn := fake.NewConn()
 	rig.conns.Register(worker, conn)
-	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: attempt.Definition})
+	placement := report.Placement{Workspace: "issue", PlaceKey: snapshot.Issue, Repository: attempt.Definition.Repository}
+	previous := dispatch.WorkflowTask{ID: "previous", Role: string(role), Agent: "brief-worker", Model: attempt.Definition.Model, Repository: placement.Repository}
+	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: previous, Placement: placement})
 	if err := machine.Handle(initial, supervise.RequestSpawn{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
 	rig.sayReady(worker, machine)
+	snapshot.Attempts = append(snapshot.Attempts, recordReadyTaskLaunch(t, st, machine.Claim(), previous, &placement))
 	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: slot.ReadinessRevision}
-	workflow := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}}
+	workflow := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}}
 	if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}

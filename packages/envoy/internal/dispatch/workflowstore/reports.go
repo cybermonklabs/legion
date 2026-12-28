@@ -277,7 +277,7 @@ func (target TaskReport) Decide(facts report.Facts) (TaskReportOutcome, error) {
 	}
 	decision, serial := report.TaskPass, int64(0)
 	if task.Testing() {
-		decision, serial = w.TestingDecision(placement, facts.Commit, target.historical)
+		decision, serial = w.TestingDecision(a, placement, facts.Commit, target.historical)
 	} else if facts.Verdict == "fail" {
 		decision = report.TaskFail
 	}

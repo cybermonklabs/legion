@@ -26,11 +26,12 @@ import (
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
 	report.WorkflowIssueFacts
-	Plan               *model.PlanRecord            `json:"plan"`
-	People             workflowstore.WorkflowPeople `json:"people"`
-	Asks               []workflowIssueAsk           `json:"asks" nullable:"false"`
-	Approval           workflowApprovalBasis        `json:"approval" required:"true"`
-	OpeningPullRequest *report.ResultPullRequest    `json:"opening_pull_request" nullable:"true"`
+	Plan               *model.PlanRecord                `json:"plan"`
+	People             workflowstore.WorkflowPeople     `json:"people"`
+	Asks               []workflowIssueAsk               `json:"asks" nullable:"false"`
+	Approval           workflowApprovalBasis            `json:"approval" required:"true"`
+	OpeningPullRequest *report.ResultPullRequest        `json:"opening_pull_request" nullable:"true"`
+	LegacyMergedPulls  []workflowstore.LegacyMergedPull `json:"legacy_merged_pulls,omitempty"`
 }
 
 type issueWorkflowRead struct {
@@ -133,6 +134,12 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 			return err
 		}
 		if caller != nil {
+			if caller.Kind == "session" && caller.Proven {
+				answer.LegacyMergedPulls, err = workflow.ReadLegacyMergedPulls(ctx, tx, caller.ID)
+				if err != nil {
+					return err
+				}
+			}
 			if err := workflow.ProjectReviewChecks(ctx, tx, readReviewCIEvidence); err != nil {
 				return err
 			}
@@ -809,9 +816,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if a.Definition.PullRequest > 0 {
 		assigned = &report.ResultPullRequest{Repository: a.Definition.Repository, Number: a.Definition.PullRequest}
 	}
-	delivery, production := workflow.ProductionMerge(a)
+	delivery, merge, production := workflow.ProductionMerge(a)
 	if production {
-		if delivery == nil {
+		if delivery == nil || merge == "" {
 			return nil, errReportStale
 		}
 		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number}
@@ -832,7 +839,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			currentHead = pull.Head
 		}
 		if production {
-			currentHead = delivery.Merge
+			currentHead = merge
 		}
 	}
 	if latest := retainedTaskLaunch(a, number); latest != nil {
@@ -934,13 +941,13 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		if source == nil {
 			return "", 0, nil, errReportStale
 		}
-		delivery := workflow.ReportedPull(source)
-		if delivery == nil || placement.Revision != delivery.Merge {
+		_, merge, _ := workflow.ProductionMerge(a)
+		if merge == "" || placement.Revision != merge {
 			return "", 0, nil, errReportStale
 		}
-		if facts.Commit != delivery.Merge {
+		if facts.Commit != merge {
 			if liveSubmission && !historical {
-				return "", 0, nil, errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", delivery.Merge)
+				return "", 0, nil, errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", merge)
 			}
 			return "", 0, nil, errReportStale
 		}
@@ -975,8 +982,8 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if facts.Verdict == "fail" {
 		decision = report.TaskFail
 	}
-	if task.Testing() && decision != report.TaskFail {
-		decision, serial = workflow.TestingDecision(placement, facts.Commit, historical)
+	if task.Testing() && (historical || decision != report.TaskFail) {
+		decision, serial = workflow.TestingDecision(a, placement, facts.Commit, historical)
 	}
 	if !historical && decision == report.TaskPass && !workflow.InputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID)

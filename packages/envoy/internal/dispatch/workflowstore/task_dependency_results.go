@@ -484,15 +484,28 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 	if pull == nil || pull.State != "merged" || pull.Merge == "" {
 		return nil, nil
 	}
+	// The newest pull_request.finalized outcome of the merge decides it, as for whole-issue
+	// admission (store.IssueBlockerDeliveryJoin): the issue's latest outcome of the pull request's
+	// repository, number and merged state, the key delivery's finalized writer compares each new
+	// judgment with. A later correction that judges the merge unprotected takes the delivery back.
+	// The evidence is the outcome that gave the credit standing now: the oldest protected outcome
+	// of this exact merge that no other outcome of the key follows. A replay of the same outcome
+	// keeps it, and after a correction it is the newer protected outcome that restored the credit.
 	var evidence string
 	err = r.q.QueryRow(ctx, `
-		select id::text from events
-		where issue_key = $1 and type = 'pull_request.finalized'
-			and lower(payload->>'repository') = lower($2)
-			and payload @> jsonb_build_object(
+		select credit.id::text from events credit
+		where credit.issue_key = $1 and credit.type = 'pull_request.finalized'
+			and lower(credit.payload->>'repository') = lower($2)
+			and credit.payload @> jsonb_build_object(
 				'number', $3::int, 'head', $4::text, 'merge', $5::text,
 				'state', 'merged', 'base', $6::text, 'protected', true)
-		order by seq limit 1`, workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).
+			and not exists (select from events later
+				where later.issue_key = $1 and later.type = 'pull_request.finalized' and later.seq > credit.seq
+					and lower(later.payload->>'repository') = lower($2)
+					and later.payload @> jsonb_build_object('number', $3::int, 'state', 'merged')
+					and not later.payload @> jsonb_build_object(
+						'head', $4::text, 'merge', $5::text, 'base', $6::text, 'protected', true))
+		order by credit.seq limit 1`, workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).
 		Scan(&evidence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
