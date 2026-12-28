@@ -280,7 +280,8 @@ export async function followersCommand(context: CommandContext): Promise<Dispatc
         `${key}: ${subscribers.length} subscribers`,
         ...subscribers.map(
           (subscriber) =>
-            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}`
+            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}` +
+            (subscriber.unsubscribe_requested === true ? " (unsubscribe requested)" : "")
         ),
       ].join("\n"),
       details: { issue: key, subscribers },

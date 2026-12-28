@@ -85,6 +85,7 @@ import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
   retriesUnderItsKey,
+  SendAnewError,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
@@ -343,6 +344,7 @@ export interface OutlineAnswers {
   readonly refusals: ComposerWords["refusals"];
   readonly refused: Readonly<Record<OutlineRefusalCode | "other", string>>;
   readonly stopped: {
+    readonly anew: string;
     readonly expired: string;
     readonly interrupted: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
     readonly moved: Readonly<
@@ -380,6 +382,7 @@ function outlineRefusalMessage(
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
+  if (refusal instanceof SendAnewError) return answers.stopped.anew;
   if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
   if (refusal instanceof SendStoppedError) {

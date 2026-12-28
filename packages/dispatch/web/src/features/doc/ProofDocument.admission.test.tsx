@@ -848,6 +848,10 @@ test("ProofDocument shows the deleted document's view and keeps every saved edit
   try {
     const { callbacks, connections, editors, sync, view } = renderProofDocument();
     await sync();
+    await act(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+    });
     await waitFor(() => expect(editors).toHaveLength(1));
     expect(await storedRowCount(artifact.id)).toBe(2);
 

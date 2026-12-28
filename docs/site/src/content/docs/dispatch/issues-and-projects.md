@@ -364,8 +364,14 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.
-- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** stops delivery
-  to one and tells it so.
+- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** asks one agent's
+  program to end its subscription, after you confirm, and the program tells the agent. The agent
+  moves to the front of the list and reads **Unsubscribe requested** until its program reports that
+  it ended the subscription, or until Envoy no longer knows the agent. You cannot take a request
+  back, and it also ends a subscription that the agent makes later, before its program acts. No
+  released agent program can confirm a request yet, so it stays even after the agent has stopped
+  listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the agent
+  never comes back, you need do nothing. A project document lists its subscribers the same way.
 - **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
   button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
@@ -434,7 +440,12 @@ corner lists it as it lists a change you stopped, **Not confirmed: … — it ma
 … — this page was closed before it went out.** Either comes with **Retry** and **Discard**. A
 Retry of a stopped or interrupted change asks again under its first name, so it is saved at most
 once if you retry within 24 hours of the first try; after that Dispatch no longer knows the name,
-and the change may be made twice. The corner says so.
+and the change may be made twice. The corner says so. A change whose answer was lost can also be
+refused on its next try before Dispatch has looked for the first one, for example because you may no
+longer see the issue. The first try may have been saved then, so the corner lists the change as
+**Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For a
+snooze, a pin or a question handed on, Dispatch does not look for the first try at all, so any
+refusal after a lost answer reads that way.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is

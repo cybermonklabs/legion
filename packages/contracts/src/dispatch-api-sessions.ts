@@ -11,6 +11,7 @@ export const subscriptionRemovedEventPayloadFields = /* @__PURE__ */ lazySchema(
     topics: z.array(z.string()).readonly(),
     pending: z.boolean().optional(),
     request_event_id: z.number().int().positive().optional(),
+    reported: z.boolean().optional(),
   })
 );
 
@@ -19,6 +20,13 @@ export const WrittenSubscriptionRemovedEventPayloadSchema = /* @__PURE__ */ lazy
   () => z.strictObject(subscriptionRemovedEventPayloadFields).readonly()
 );
 
+/**
+ * The payload of `subscription.remove_requested` and `subscription.removed`.
+ * `subscription.remove_requested` without `pending: true` is a request to the session's own program
+ * to end the subscription, and `subscription.removed` with `reported: true` is that program's
+ * report of the request that `request_event_id` names. `subscription.removed` without
+ * `reported: true` is a request too.
+ */
 export type SubscriptionRemovedEventPayload = z.output<
   typeof WrittenSubscriptionRemovedEventPayloadSchema
 >;
@@ -32,6 +40,7 @@ export const SubscriptionRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
       topics: subscriptionRemovedEventPayloadFields.topics.optional(),
       pending: subscriptionRemovedEventPayloadFields.pending,
       request_event_id: subscriptionRemovedEventPayloadFields.request_event_id,
+      reported: subscriptionRemovedEventPayloadFields.reported,
     })
 );
 
