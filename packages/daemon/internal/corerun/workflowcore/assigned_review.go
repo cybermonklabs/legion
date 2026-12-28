@@ -3,93 +3,81 @@ package workflowcore
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func (c completion) assignedReview(ctx context.Context, tx pgx.Tx, f intake.HandoffComplete) (string, *intake.Refusal, error) {
-	stale := &intake.Refusal{Status: 409, Code: "REVIEW_ASSIGNMENT_STALE",
-		Message: "The claim does not serve the current assigned review at the delivered head and joined inputs."}
-	records := record.NewStore()
-	assignment, err := records.ReviewAssignmentOf(ctx, tx, f.Issue)
-	if err != nil {
-		return "", nil, err
+func (c Core) loadAssignedReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r workflow.Report) (*workflow.AssignedReview, error) {
+	assignment, err := c.store.ReviewAssignmentOf(ctx, tx, issue.Key)
+	if err != nil || assignment == nil || assignment.Delivered == nil {
+		return nil, err
 	}
-	if assignment == nil || assignment.Delivered == nil || f.Role != claim.RoleReviewer ||
-		f.Entry != assignment.Delivered.Entry || f.Generation != assignment.Generation || f.Commit != assignment.Head ||
-		f.Task != assignment.Delivered.PullTask || f.Session == "" {
-		return "", stale, nil
-	}
-	issue, err := records.Issue(ctx, tx, f.Issue)
-	if err != nil {
-		return "", nil, err
-	}
-	if issue == nil {
-		return "", stale, nil
-	}
-	stored, err := record.CurrentDeliveredReview(ctx, records, tx, *issue, *assignment)
-	if err != nil {
-		return "", nil, err
-	}
-	if stored == nil {
-		return "", stale, nil
+	stored, err := record.CurrentDeliveredReview(ctx, c.store, tx, issue, *assignment)
+	if err != nil || stored == nil {
+		return nil, err
 	}
 	var token string
-	err = tx.QueryRow(ctx, `select token from claims where token = $1 for share`, string(f.Claim)).Scan(&token)
+	err = tx.QueryRow(ctx, `select token from claims where token = $1 for share`, r.Claim).Scan(&token)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", stale, nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	actor, err := store.ClaimTx(ctx, tx, f.Claim)
+	actor, err := store.ClaimTx(ctx, tx, claim.Token(token))
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	if actor.Tree != issue.Tree || !assignment.ServedBy(actor, f.Session) {
-		return "", stale, nil
+	if actor.Tree != issue.Tree || !assignment.ServedBy(actor, actor.Session) {
+		return nil, nil
 	}
-	byIssue, err := records.SubmittedReviewsOf(ctx, tx, []string{f.Issue})
+	delivery := assignment.Delivered
+	review := &workflow.AssignedReview{
+		Entry: delivery.Entry, Generation: int64(assignment.Generation), TreeGeneration: int64(assignment.TreeGeneration),
+		Task: delivery.PullTask, Head: assignment.Head, Claim: string(actor.Token), Agent: string(delivery.Agent), Session: actor.Session,
+	}
+	byIssue, err := c.store.SubmittedReviewsOf(ctx, tx, []string{issue.Key})
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	receipt := record.AssignedReviewReceipt(byIssue[f.Issue], *assignment, f.Session)
-	if receipt == nil {
-		return "", &intake.Refusal{Status: 409, Code: "ASSIGNED_REVIEW_RECEIPT_REQUIRED",
-			Message: "Submit a review at the assigned head from this claim's current session before completing the handoff."}, nil
+	if receipt := record.AssignedReviewReceipt(byIssue[issue.Key], *assignment, actor.Session); receipt != nil {
+		review.Receipt = workflow.AssignedReviewReceipt{ID: receipt.ReviewID, Event: workflow.AssignedReviewEvent(receipt.Event),
+			Entry: receipt.Entry, Head: receipt.Head, Session: receipt.Session}
 	}
-	verdict := workflow.VerdictPass
-	if receipt.Event == record.ReviewRequestChanges {
-		verdict = workflow.VerdictFail
+	for task := range delivery.Targets {
+		agents, known := stored.ImplementationAuthors(task)
+		review.Authors = append(review.Authors, workflow.AssignedReviewAuthors{Agents: agents, Known: known})
 	}
-	if verdict == workflow.VerdictPass {
-		independent := false
-		for id := range assignment.Delivered.Targets {
-			independent = independent || record.IndependentAssignedReview(stored, *assignment.Delivered, id)
-		}
-		if !independent {
-			return "", &intake.Refusal{Status: 409, Code: "ASSIGNED_REVIEW_NOT_INDEPENDENT",
-				Message: "The assigned reviewer supplies no independent pass for the delivered implementation. The pass is still owed."}, nil
-		}
+	err = tx.QueryRow(ctx, `select exists (select 1 from assigned_review_reports where entry = $1)`, delivery.Entry).Scan(&review.AlreadyRecorded)
+	return review, err
+}
+
+func (c Core) completeAssignedReview(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	report := f.AssignedReview
+	if report == nil {
+		return fmt.Errorf("complete assigned review of %s: the effect names no report", subject)
 	}
-	if c.judge {
-		return verdict, nil, nil
-	}
-	if f.HandoffRecord == "" || f.HandoffVersion < 1 {
-		return "", &intake.Refusal{Status: 409, Code: "HANDOFF_REPORT_REQUIRED", Message: "The assigned review needs its saved handoff report."}, nil
-	}
-	kept, err := record.RecordAssignedReview(ctx, tx, *assignment, f.Session, receipt.ReviewID, f.HandoffRecord, verdict)
+	assignment, err := c.store.ReviewAssignmentOf(ctx, tx, subject)
 	if err != nil {
-		return "", nil, err
+		return err
+	}
+	if assignment == nil || assignment.Delivered == nil || assignment.Delivered.Entry != report.Entry ||
+		int64(assignment.Generation) != report.Generation || int64(assignment.TreeGeneration) != report.TreeGeneration ||
+		assignment.Head != report.Head || assignment.Delivered.Reported {
+		return record.ErrReviewAssignmentStale
+	}
+	kept, err := record.RecordAssignedReview(ctx, tx, *assignment, report.Session, report.ReviewID, report.Record, report.Verdict)
+	if err != nil {
+		return err
 	}
 	if !kept {
-		return "", &intake.Refusal{Status: 409, Code: AlreadyRecordedCode, Message: "This assigned review report was already recorded."}, nil
+		return fmt.Errorf("complete assigned review of %s: entry %d acquired another report while locked", subject, report.Entry)
 	}
-	return verdict, nil, record.FinishAssignedReview(ctx, tx, *assignment)
+	return record.FinishAssignedReview(ctx, tx, *assignment)
 }

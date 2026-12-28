@@ -37,26 +37,20 @@ type completion struct {
 	judge  bool
 }
 
-func (c completion) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+func (c completion) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	f, ok := fact.(intake.HandoffComplete)
 	if !ok {
 		return intake.Result{}, nil
 	}
-	report := ReportOf(c.key, f)
-	if f.AssignedReview {
-		verdict, refusal, err := c.assignedReview(ctx, tx, f)
-		if err != nil || refusal != nil {
-			return intake.Result{Refusal: refusal, Unspent: true}, err
-		}
-		if c.judge {
-			return intake.Result{}, ErrTakes
-		}
-		report.AssignedReview, report.Verdict = true, verdict
-	}
-	event := Event(f.Issue, workflow.NewReport(TimeOf(f.Received), report))
+	event := Event(f.Issue, workflow.NewReport(TimeOf(f.Received), ReportOf(c.key, f)))
 	var result corerun.Result[composed.WorkflowEffect]
 	var err error
-	if c.judge {
+	if f.AssignedReview {
+		event.Workflow.JudgeAssignedReview = c.judge
+		result, err = c.runner.ApplyJudged(ctx, f.Issue, c.key, event, func(effects []composed.WorkflowEffect) bool {
+			return !c.judge && !refuses(effects)
+		})
+	} else if c.judge {
 		result, err = c.runner.ApplyJudged(ctx, f.Issue, c.key, event, refuses)
 	} else {
 		result, err = c.runner.Apply(ctx, f.Issue, c.key, event)
@@ -64,7 +58,7 @@ func (c completion) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if result.Judged {
+	if result.Judged && (!f.AssignedReview || !refuses(result.Effects)) {
 		return intake.Result{}, ErrTakes
 	}
 	return CompletionResult(result, f), nil

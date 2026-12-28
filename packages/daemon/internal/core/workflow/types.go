@@ -97,6 +97,8 @@ type State struct {
 	OwnState       string
 	OpenStep       StepEntry
 	LostWorkers    []LostWorker
+
+	AssignedReview *AssignedReview `json:",omitempty"`
 }
 
 type RoleEntry struct {
@@ -309,6 +311,8 @@ type Event struct {
 	Backward   Backward
 	Retry      Retry
 	WorkerLost WorkerLost
+
+	JudgeAssignedReview bool `json:",omitempty"`
 }
 
 type Backward struct {
@@ -505,6 +509,8 @@ type Effect struct {
 	Message Message
 	Forward ReadForward
 	Defect  Defect
+
+	AssignedReview *AssignedReviewCompletion `json:",omitempty"`
 
 	CarriedTask   string `json:",omitempty"`
 	RestartFrom   Phase  `json:",omitempty"`

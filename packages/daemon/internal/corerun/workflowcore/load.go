@@ -30,6 +30,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if issue == nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the record holds no such issue", subject)
 	}
+	if e.Kind == workflow.EventReport && e.Report.AssignedReview {
+		review, err := c.loadAssignedReview(ctx, tx, *issue, e.Report)
+		return workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation),
+			LastEffect: kept.Minted, AssignedReview: review}, err
+	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return workflow.State{}, err
