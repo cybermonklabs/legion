@@ -345,8 +345,8 @@ func TestTheOpenAsksOfASessionListItsAskOnAConversationsFile(t *testing.T) {
 	if ref := itemMember[string](t, listed[0], "ref"); ref != live {
 		t.Errorf("ask %s has ref %q, want the live view of its conversation, %s", ask, ref, live)
 	}
-	if owner := itemMember[map[string]json.RawMessage](t, listed[0], "owner"); len(owner) != 0 {
-		t.Errorf("ask %s has owner %s, want one that names no issue and no document", ask, listed[0]["owner"])
+	if owner := listed[0]["owner"]; string(owner) != "{}" {
+		t.Errorf("ask %s has owner %s, want {}, an owner that names no issue and no document", ask, owner)
 	}
 	if waiting := itemMember[string](t, listed[0], "waiting_on_person"); waiting != "" {
 		t.Errorf("ask %s waits on %q, want nobody, which this route says with \"\"", ask, waiting)

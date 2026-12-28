@@ -155,8 +155,17 @@ export function waitsOnPerson(ask: { readonly waiting_on_person?: string }): str
 
 function openAskLine(ask: OpenAsk, linkBase: string | undefined, asOf: string | undefined): string {
   const priority = priorityText(ask);
+  const owner = ownerTitle(ask.owner);
   const person = waitsOnPerson(ask) ?? (asOf === undefined ? "nobody" : `(${leftOutAt(asOf)})`);
-  return `- ${openAskAge(ask.age_seconds)} · ${priority === undefined ? "" : `${priority} · `}${ownerTitle(ask.owner)} · asked of ${person} · ${ask.question} · ${linkFor(ask.ref, linkBase)}`;
+  const fields = [
+    openAskAge(ask.age_seconds),
+    ...(priority === undefined ? [] : [priority]),
+    ...(owner === "" ? [] : [owner]),
+    `asked of ${person}`,
+    ask.question,
+    linkFor(ask.ref, linkBase),
+  ];
+  return `- ${fields.join(" · ")}`;
 }
 
 export function formatOpenAsksSummary(

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch_open_asks` leaves the owner out of the line of an ask whose `owner` names no issue and no
+  document, as Dispatch answers for an ask on a file an agent's conversation holds. The line held an
+  empty owner between two `·` for such an ask.
+time: 2026-12-28T00:30:17Z
+custom:
+  Issue: INFRA-9398
