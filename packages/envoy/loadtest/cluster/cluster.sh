@@ -3205,15 +3205,21 @@ replay_prepare_start_dispatch() {
 }
 
 replay_prepare_move_ids() {
-  local old gone
-  old=$(psql_at dispatch "$REPLAY_IDS_OLD_SQL") ||
+  local old sql gone left
+  old=$(psql_at dispatch "select to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null") ||
     die "replay-prepare: reading where the restored seed keeps its id map failed"
   [ "$old" = t ] || return 0
-  psql_write dispatch "$REPLAY_IDS_MOVE_SQL" >/dev/null ||
+  sql='begin; alter table loadtest.replay_ids set schema public; alter table public.replay_ids rename to loadtest_replay_ids;'
+  sql+=' alter table loadtest.replay_anchors set schema public; alter table public.replay_anchors rename to loadtest_replay_anchors;'
+  # shellcheck disable=SC2016 # SQL's dollar quotes
+  sql+=' do $$ begin drop schema loadtest; exception when dependent_objects_still_exist then null; end $$; commit'
+  psql_write dispatch "$sql" >/dev/null ||
     die "replay-prepare: moving the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors failed"
-  gone=$(psql_at dispatch "$REPLAY_IDS_GONE_SQL") ||
+  gone=$(psql_at dispatch "select to_regnamespace('loadtest') is null") ||
     die "replay-prepare: reading whether the schema loadtest is left failed"
-  note "replay-prepare: $(replay_ids_moved_note "$gone")"
+  left='kept the schema loadtest, which holds other objects'
+  [ "$gone" != t ] || left='dropped the schema loadtest, which held nothing else'
+  note "replay-prepare: moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and $left"
 }
 
 replay_prepare_run() {
