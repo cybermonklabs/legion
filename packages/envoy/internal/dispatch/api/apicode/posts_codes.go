@@ -90,6 +90,14 @@ var (
 )
 
 var (
+	// RecoveryUnreadable refuses a repeat of a keyed write whose recovery point names a post this
+	// build does not hold, one a later build wrote with no message side. Nothing is written and the
+	// key keeps no answer, so the caller asks again under the same key until a process of that
+	// build answers it.
+	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable)
+)
+
+var (
 	ReplyForbidden = both("REPLY_FORBIDDEN", http.StatusForbidden)
 )
 
@@ -122,6 +130,7 @@ var (
 	// AskThread refuses a comment in an ask's thread, which is the ask's to follow and whose
 	// followers the ask's routes list.
 	AskThread = both("ASK_THREAD", http.StatusConflict)
+
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
 	// outbox walks up (threadreach.MaxDepth), which /api/v1 answers under the comment's code at
 	// 409 and /api/v2 under its own.

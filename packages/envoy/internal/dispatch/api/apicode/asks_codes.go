@@ -53,6 +53,7 @@ var (
 
 var (
 	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest)
+
 	// InvalidAskBlock refuses ask content that violates the document's ask-block rules, on
 	// a new document or a replacement, including a replacement that repairs [DocSchema].
 	InvalidAskBlock = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
@@ -102,12 +103,6 @@ var (
 )
 
 var (
-	// The refusals of PUT /api/v1/asks/{id}/agreement, a person's agree mark on one answer
-	// (answer_agreements.go): a route a merge on main added after /api/v2's freeze, which awaits
-	// its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
-	// that route lands.
-	//
-	// AnswerNotFound refuses an answer_event_id that names none of the ask's answers.
 	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.

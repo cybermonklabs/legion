@@ -10,6 +10,7 @@ var (
 	// priority row names, a priority whose state is gone, and a relation whose issue does not
 	// exist. Each of the four is a 400 naming the key it refuses.
 	AdvancesInput = both("ADVANCES_INPUT", http.StatusBadRequest)
+
 	// AdvancesRevision refuses an `advances` write the revision rule does not let through: the
 	// one refusal of that field that is not a 400.
 	AdvancesRevision = both("ADVANCES_REVISION", http.StatusConflict)
@@ -91,6 +92,9 @@ var (
 	IssueChanged = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed  = both("ISSUE_CLOSED", http.StatusConflict)
+)
+
+var (
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's
@@ -118,6 +122,7 @@ var (
 	// and the first line of each later reply, and GET /api/v2/me/marks still lists that person's
 	// marks on the ask and its thread, until row security covers those lists.
 	IssueNotFound = both("ISSUE_NOT_FOUND", http.StatusNotFound)
+
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
 	// issue-create, or that holds issue-create without person and names a project other than the
@@ -141,11 +146,10 @@ var (
 )
 
 var (
-	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
-	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
-	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
-	// reads), so the two spellings change together: no mechanism shares a value between the two
-	// Go modules.
+	// ParentContended refuses a write when every attempt finds that the issues it needs to lock have
+	// changed. The Legion daemon retries a status write it refuses rather
+	// than dropping it (packages/daemon/internal/dispatch/types.go, ParentContended, which
+	// PermanentRefusal reads), so the two spellings change together: each Go module holds its own.
 	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
@@ -162,8 +166,8 @@ var (
 	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
 	// at most one event (event_write_ids), so the write writes nothing. The Legion daemon names it
 	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
-	// the event that carries its UUID, so the two spellings change together: no mechanism shares a
-	// value between the two Go modules.
+	// the event that carries its UUID, so the two spellings change together: each Go module holds
+	// its own.
 	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict)
 )
 
@@ -172,6 +176,7 @@ var (
 	// a live process of an earlier release serves (boardrank.ProbeOlderRelease), or any move whose
 	// placement changed three times under it. The caller can retry.
 	RankContended = both("RANK_CONTENDED", http.StatusConflict)
+
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
 	RankInput = both("RANK_INPUT", http.StatusBadRequest)
@@ -193,9 +198,11 @@ var (
 	// ParentCycle is a parent that would make the issue its own ancestor (validateIssueParent).
 	// /api/v2 answers a loop through parents and a loop through dependencies with one code (R7).
 	ParentCycle = renamed("PARENT_INPUT", http.StatusConflict, "ISSUE_CYCLE")
+
 	// ParentTooDeep is a parent that would put an issue more links below its root than the cap
 	// (refuseParentTooDeep), which /api/v1 answered under the parent loop's code.
 	ParentTooDeep = renamed("PARENT_INPUT", http.StatusConflict, "PARENT_TOO_DEEP")
+
 	// DependencyCycle is a blocked_by or parent link that would make an issue wait on itself, or
 	// a dependency graph deeper than the walk that looks for one (assertNoWaitPath).
 	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE")

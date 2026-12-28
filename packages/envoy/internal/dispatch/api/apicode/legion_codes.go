@@ -33,21 +33,15 @@ var (
 )
 
 var (
-	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
-	// check state its results changed: nothing is recorded. This build never answers it: its test
-	// handoff waits for nothing (recordHandoff), as legion-envoy-v37.0.0's does, so no route of it
-	// declares the refusal, and the code stays defined for the release that waits again. The keyed
-	// layer stores it under the request's Idempotency-Key on every route, as it stores the other 5xx
-	// only of a run that keeps its failure (storedAnswer), so a repeat under that key is answered it
-	// again and never writes the handoff after a later settle.
+	// CheckStatesUnsettled is a verdict that a release whose test handoff waits for check states
+	// stores; no handler of this build makes it, but a replay of a stored one answers it. It is no
+	// outage: use a new key to retry while the old key is retained, since replay cannot write a
+	// handoff after a later settle.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
-	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
-	// row on.
+
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)
 	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden)
 	StepOtherIssue = both(contracts.StepOtherIssueCode, http.StatusConflict)
-	// The refusals of a write of a plan (plans.go) beside the step write's STEP_WRITER, which the
-	// Legion daemon reads to end a row on.
 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest)
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
 )
