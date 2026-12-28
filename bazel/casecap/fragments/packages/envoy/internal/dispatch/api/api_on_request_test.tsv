@@ -1,3 +1,4 @@
 ["TestPrioritiesReadTimeOnTheClock"]	300
 ["TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled"]	300
+["TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost"]	300
 ["TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds"]	300

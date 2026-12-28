@@ -207,9 +207,9 @@ class EnvTokenTests(unittest.TestCase):
 class DeclaredSkipTests(unittest.TestCase):
     def test_reads_the_real_database_skips(self):
         rows = {(row["test"], row["import_path"]): row for row in evidence.read_declared_skips(DATABASE_SKIPS)}
-        measurement = rows[("TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost", "github.com/sjawhar/envoy/internal/dispatch/api")]
-        self.assertEqual(measurement["configuration"], ["DISPATCH_APPEND_COST"])
-        self.assertEqual(measurement["line"], 12)
+        model = rows[("FuzzAirlock", "github.com/sjawhar/envoy/internal/cipher/proxyrules")]
+        self.assertEqual(model["configuration"], ["AIRLOCK_MODEL"])
+        self.assertEqual(model["line"], 9)
         helper = rows[("TestHelperProcessStormService", "github.com/sjawhar/envoy/internal/cipher/natscallout")]
         self.assertEqual(helper["configuration"], ["NATSCALLOUT_STORM_SERVICE_DIR"])
 
