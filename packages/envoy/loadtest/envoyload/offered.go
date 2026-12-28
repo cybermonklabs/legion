@@ -48,8 +48,9 @@ type StoredMessage struct {
 	// message that the stream holds on the kept lane alone.
 	CopyOf uint64 `json:",omitempty"`
 
-	// Control says that the harness sent the message for control (harnessdrop.ControlMarker), so
-	// the drop fault counts no delivery of it.
+	// Control says that the harness sent the message for control (harnessdrop.ControlMarker), or that
+	// a listener stored it as the wake of such a message. It is no offered load, and the drop fault
+	// counts no delivery of it.
 	Control bool `json:",omitempty"`
 
 	// Unreadable says that a listener cannot read the role message on a kept lane: it ends the copy
@@ -68,6 +69,8 @@ type RoleFrameForward struct {
 	StoredAt  time.Time
 	Previous  *RoleFrameForward `json:",omitempty"`
 }
+
+func (m StoredMessage) controlWake() bool { return m.Control && m.Family == wakeFamily }
 
 func (m StoredMessage) forwards() []RoleFrameForward {
 	var all []RoleFrameForward
@@ -89,6 +92,12 @@ func roleKeepUntil(keep bus.Keep, keptAt *int64, storedAt time.Time) time.Time {
 	return start.Add(cmp.Or(keep.For, roleholder.KeptRoleWindow))
 }
 
+// A listener names the wake that it stores for a message on a session's agent subject by this
+// prefix, the session and the message's own key.
+const agentWakeKeyPrefix = "legion.wake.agent."
+
+var wakeFamily = eventline.SubjectFamily(bus.LegionWakeTopic)
+
 type roleCopyIdentity struct {
 	role, key string
 }
@@ -101,6 +110,7 @@ type OfferedTracker struct {
 	stored        []StoredMessage
 	roleFrames    map[uint64][]int
 	roleCopies    map[roleCopyIdentity][]int
+	controlWakes  map[string]bool
 	lastSeq       uint64
 	advanced      chan struct{}
 	unreadable    int
@@ -137,6 +147,8 @@ func NewOfferedTracker() *OfferedTracker {
 		eligible:   make(map[uint64]map[string]int),
 		roleFrames: make(map[uint64][]int),
 		roleCopies: make(map[roleCopyIdentity][]int),
+
+		controlWakes: make(map[string]bool),
 	}
 }
 
@@ -257,6 +269,12 @@ func (t *OfferedTracker) recordStored(m StoredMessage, env *listenerwire.Envelop
 	defer t.mu.Unlock()
 	if m.StreamSeq <= t.lastSeq {
 		return false
+	}
+	if env != nil {
+		if session, direct := agentSubjectSession(m.Subject); direct && m.Control {
+			t.controlWakes[agentWakeKeyPrefix+session+"."+bus.MsgIDKey(*env).String()] = true
+		}
+		m.Control = m.Control || t.controlWakes[env.DedupeKey]
 	}
 	if role, _, kept := bus.ParseKeptRoleSubject(m.Subject); kept {
 		m.CopyOf = takenRoleFrameSequence(msgID, role)

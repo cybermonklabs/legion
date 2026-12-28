@@ -724,3 +724,37 @@ func TestAKeptFrameThatNoListenerCanReadIsOwedToNobody(t *testing.T) {
 		t.Errorf("with no receipt, the lost deliveries are of %v (%d), want of the readable message 2 alone", lost, counts.Lost)
 	}
 }
+
+// A listener reports a message that it cannot hand to its session as a wake, which it stores itself.
+func TestTheWakeOfAControlMessageIsNoOfferedLoad(t *testing.T) {
+	t.Parallel()
+	const session, other = "load-session-00000000", "load-session-00000001"
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	tracker, seq := NewOfferedTracker(), uint64(0)
+	store := func(subject string, item contracts.Envelope, control bool) {
+		seq++
+		tracker.recordStored(StoredMessage{StreamSeq: seq, Subject: subject, StoredAt: start.Add(time.Duration(seq) * time.Second), Control: control}, &item, "")
+	}
+	wake := func(session string, of contracts.Envelope) contracts.Envelope {
+		return contracts.Envelope{Topic: bus.LegionWakeTopic, Source: "envoy", DedupeKey: "legion.wake.agent." + session + "." + bus.MsgIDKey(of).String()}
+	}
+	control, offered := contracts.Envelope{Source: "agent", DedupeKey: "control"}, contracts.Envelope{Source: "agent", DedupeKey: "offered"}
+	store(contracts.LegacyAgentSubject(session), control, true)
+	store(contracts.LegacyAgentSubject(session), offered, false)
+	store(bus.LegionWakeTopic, wake(session, control), false)
+	store(bus.LegionWakeTopic, wake(session, offered), false)
+	store(bus.LegionWakeTopic, wake(other, control), false)
+	store(contracts.LegionWakeSubject("LOAD"), wake(session, control), false)
+	var marked []uint64
+	for _, m := range tracker.Stored() {
+		if m.Control {
+			marked = append(marked, m.StreamSeq)
+		}
+	}
+	if want := []uint64{1, 3, 6}; !slices.Equal(marked, want) {
+		t.Errorf("the messages %v are for control, want %v: the marked message and its own wakes", marked, want)
+	}
+	if got := tracker.MeasureSteadyWindow(start, start.Add(time.Minute)); got.Burst != 3 {
+		t.Errorf("the busiest minute holds %v offered messages, want the 3 that no control message caused", got.Burst)
+	}
+}

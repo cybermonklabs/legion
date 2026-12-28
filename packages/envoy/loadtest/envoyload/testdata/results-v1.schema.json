@@ -702,6 +702,7 @@
             }
           }
         },
+        "control_wakes": { "$ref": "#/$defs/count" },
         "refused": {
           "type": "object",
           "additionalProperties": {

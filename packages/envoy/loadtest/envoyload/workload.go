@@ -5044,6 +5044,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"live_sessions": {Planned: float64(len(schedule.Sessions)), Sent: offered.LiveSessions, Accepted: sessionsHeld},
 			"roles_held":    {Planned: float64(len(schedule.Roles)), Sent: offered.RolesHeld, Accepted: rolesHeld},
 		}, familyStores(profile.Axes, profiled, phase.Ramp, replayRate > 0, beforeCounters, counted.stored))
+		load.ControlWakes = countOf(counted.stored, StoredMessage.controlWake)
 		stepErr = errors.Join(stepErr, w.keepEventRecords(ctx, records, frames, ended, index))
 		eventNames := []string{}
 		for _, record := range records {

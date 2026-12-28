@@ -1066,6 +1066,22 @@ func TestTheEventsShowTheirEffectsOnRealListeners(t *testing.T) {
 	if slow := made["slow_recipients"]; len(slow) == 1 && (slow[0].ReceiptWaits.Count != 4 || slow[0].ReceiptWaits.P50MS == nil || *slow[0].ReceiptWaits.P50MS < 3450) {
 		t.Errorf("the slow sessions' messages waited %s, want 4 waits of 3.5 seconds or more", workloadRaw(slow[0].ReceiptWaits))
 	}
+	var phases []jvPhase
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil {
+		t.Fatal(err)
+	}
+	wakes, leftOut := 0, 0
+	for _, p := range phases {
+		leftOut += p.Load.ControlWakes
+		for _, m := range p.StoredMessages {
+			if m.Subject == bus.LegionWakeTopic && m.Control {
+				wakes++
+			}
+		}
+	}
+	if wakes == 0 || leftOut != wakes {
+		t.Errorf("%d wakes that the listeners stored for the events' own messages are marked as such, and the load leaves out %d, want the same number and some", wakes, leftOut)
+	}
 	if end.Status != StatusComplete || len(end.Failures) != 0 || t.Failed() {
 		t.Fatalf("status %s, failures %s%s", end.Status, workloadRaw(end.Failures), storedProgramOutput(run.store, "listener-"))
 	}

@@ -996,7 +996,7 @@ func TestAListenerBuildThatNamesTheObservationAddressIsRefused(t *testing.T) {
 	}{
 		{"the address", map[string]string{listenerObservationAddrSetting: "127.0.0.1:0"}, true},
 		{"an empty address", map[string]string{listenerObservationAddrSetting: ""}, true},
-		{"another setting", map[string]string{"ENVOY_OBSERVATION_CLOCK": "native"}, false},
+		{"another setting", map[string]string{"ENVOY_SESSION_REAP_INTERVAL": "10s"}, false},
 	} {
 		for _, tags := range [][]string{nil, {observationBuildTag}} {
 			rf := runTestFile(t, runTestLoadRun)
@@ -2119,7 +2119,7 @@ func TestARunFileSetsOnlyTheListedSettings(t *testing.T) {
 	t.Parallel()
 	listed := map[string]map[string]string{
 		programListener: {
-			"ENVOY_OBSERVATION_CLOCK": "native", "ENVOY_OIDC_AUDIENCE": "envoyload", "ENVOY_OIDC_ISSUER": "http://127.0.0.1:9",
+			"ENVOY_OIDC_AUDIENCE": "envoyload", "ENVOY_OIDC_ISSUER": "http://127.0.0.1:9",
 			"ENVOY_SESSION_GONE_HORIZON": "14m30s", "ENVOY_SESSION_REAP_INTERVAL": "10s", "ENVOY_CONSUMER_NAMES": string(consumernames.ModeFixed),
 		},
 		programProbe: {"ENVOY_PROBE_INTERVAL": "15s", "ENVOY_PROBE_RECEIPT_BOUND": "60s"},
@@ -2165,7 +2165,7 @@ func TestASettingThatReachesNoGenerationIsRefused(t *testing.T) {
 		{"an identity setting of a build that only an edge listener runs", jobTestLoadRun, "ENVOY_OIDC_ISSUER", onEdge, true},
 		{"another setting of that build", jobTestLoadRun, "ENVOY_SESSION_REAP_INTERVAL", onEdge, false},
 		{"an identity setting of a build that another listener runs too", runTestLoadRun, "ENVOY_OIDC_ISSUER", onEdge, false},
-		{"a setting of an external test's build", jobTestExternalRun, "ENVOY_OBSERVATION_CLOCK", func(rf *RunFile) {
+		{"a setting of an external test's build", jobTestExternalRun, "ENVOY_SESSION_REAP_INTERVAL", func(rf *RunFile) {
 			rf.Builds = []RunBuild{{Program: programListener, Commit: testHarnessCommit}}
 		}, true},
 	} {

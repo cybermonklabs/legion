@@ -1400,6 +1400,7 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 				editEvidence(first(m["events"].(jobj)["revoke_credential"]), "admitted_before", func(answer *jobj) { (*answer)["servers"] = []any{} })
 			}},
 			{"every count but stored removed", "record", "/phases/*/counts lacks absent, delivered, delivered_twice, eligible, gaps, lost, storage_to_receipt, undecided", func(m jobj) { setTo(phaseOf(m, 0)["counts"].(jobj), "stored") }},
+			{"wakes left out that no stored message shows", "events.counts", "holds 0 wakes of the harness's own messages, and leaves out 3", func(m jobj) { phaseOf(m, 0)["load"].(jobj)["control_wakes"] = 3 }},
 			{"a gap that no transcript shows", "events.counts", "0 undecided and 1 gaps, and its messages, follows, claims and transcripts show", func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["gaps"] = 1 }},
 			{"a second delivery that no transcript shows", "events.counts", "42 delivered (1 twice)", func(m jobj) {
 				phaseOf(m, 0)["counts"].(jobj)["delivered_twice"] = 1

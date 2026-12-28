@@ -736,7 +736,7 @@ func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 
 var runFileSettings = map[string][]string{
 	programListener: {
-		consumernames.ModeEnvVar, "ENVOY_OBSERVATION_CLOCK", oidcAudienceSetting, oidcIssuerSetting,
+		consumernames.ModeEnvVar, oidcAudienceSetting, oidcIssuerSetting,
 		"ENVOY_SESSION_GONE_HORIZON", "ENVOY_SESSION_REAP_INTERVAL",
 	},
 	programProbe: probeTimingSettings,

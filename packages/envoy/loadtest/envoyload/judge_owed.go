@@ -125,6 +125,9 @@ func (s owedStep) loadIssues(p jvPhase) []string {
 	}); n > 0 {
 		issues.addf("phase %s holds %d stored messages of no size, or that name a role and are not sent to one", s.name(), n)
 	}
+	if n := countOf(p.StoredMessages, StoredMessage.controlWake); n != p.Load.ControlWakes {
+		issues.addf("phase %s holds %d wakes of the harness's own messages, and leaves out %d", s.name(), n, p.Load.ControlWakes)
+	}
 	for family := range p.Load.StoredByFamily {
 		held[family] += 0
 	}

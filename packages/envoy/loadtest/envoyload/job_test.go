@@ -600,7 +600,7 @@ func TestTheRenderRefusesACredentialAndNeverPrintsIt(t *testing.T) {
 			}
 		})
 	}
-	for name, value := range map[string]string{"ENVOY_OBSERVATION_CLOCK": "native", "ENVOY_SESSION_GONE_HORIZON": "14m30s"} {
+	for name, value := range map[string]string{"ENVOY_SESSION_REAP_INTERVAL": "10s", "ENVOY_SESSION_GONE_HORIZON": "14m30s"} {
 		opts := jobTestOptions(jobTestLoadRun)
 		setting(0, name, value)(&opts)
 		if _, err := RenderJobManifest(opts); err != nil {
