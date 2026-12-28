@@ -13,17 +13,16 @@ const usage =
   "  --main   how many of Main cache's newest runs on main whose Bazel results hold a browser\n" +
   "           shard's report to read\n" +
   "  --run    the id of a run whose Bazel results to read as well, repeatable: one on a pull\n" +
-  "           request's branch, so the rows it adds or slows are placed by their measured time\n" +
+  "           request's branch, so the rows it adds are placed by their measured time\n" +
   "           before main's runs hold them; a run on another branch is read only when named\n" +
   "  --cache  a directory that keeps each artifact's rows as <artifact id>.json between runs\n" +
-  "A project's file that no report read holds keeps its rows from the table this one replaces.";
+  "A project's file that no report read holds keeps its rows from the table this one replaces,\n" +
+  "and so does a row a report holds with no time, one Playwright skipped, stopped or did not run.";
 
-// ci.yaml's job uploads its Bazel results as bazel-bep, and main-cache.yaml's part that tests
-// packages/dispatch as bazel-bep-web. Each holds the JUnit report Playwright wrote for each browser
-// shard it ran, under test-reports/packages/dispatch/e2e_full_shard_<n>/test.xml.
 const ciArtifact = "bazel-bep";
 const mainCacheArtifact = "bazel-bep-web";
-const shardReport = /^test-reports\/packages\/dispatch\/e2e_full_shard_\d+\/test\.xml$/;
+const shardReport =
+  /^(?:test-reports|failed-tests)\/packages\/dispatch\/e2e_(?:full|layout)_shard_\d+\/test\.xml$/;
 
 const entities: Readonly<Record<string, string>> = {
   amp: "&",
@@ -44,12 +43,8 @@ function attributes(tag: string): Map<string, string> {
   return found;
 }
 
-// Playwright's JUnit reporter writes one testsuite per project and file (hostname is the project,
-// name the file) and one testcase per row: its name is "[project] " and the row's titles joined by
-// titleSeparator, and its time the seconds of every attempt the row ran, summed. A skipped row has
-// no time. Text is CDATA, which the scan drops first, so a row's output cannot read as a tag.
-export function junitRows(xml: string): Map<string, number> {
-  const rows = new Map<string, number>();
+export function junitRows(xml: string): Map<string, number | null> {
+  const rows = new Map<string, number | null>();
   let project: string | undefined;
   const tags = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
   for (const [, element, tag = ""] of tags.matchAll(/<(testsuite|testcase)\s([^>]*)>/g)) {
@@ -61,17 +56,19 @@ export function junitRows(xml: string): Map<string, number> {
     const name = found.get("name");
     const file = found.get("classname");
     const time = found.get("time");
-    if (project === undefined || name === undefined || file === undefined || time === undefined) {
-      continue;
-    }
+    if (project === undefined || name === undefined || file === undefined) continue;
     const prefix = `[${project}] `;
     const title = name.startsWith(prefix) ? name.slice(prefix.length) : name;
-    rows.set(JSON.stringify([project, file, title]), Number(time));
+    rows.set(JSON.stringify([project, file, title]), time === undefined ? null : Number(time));
   }
   return rows;
 }
 
-type Report = { readonly run: number; readonly commit: string; readonly rows: Map<string, number> };
+type Report = {
+  readonly run: number;
+  readonly commit: string;
+  readonly rows: Map<string, number | null>;
+};
 
 export function weightsOf(
   previous: ShardWeights,
@@ -82,21 +79,25 @@ export function weightsOf(
   const byRow = new Map<string, number[]>();
   for (const report of reports) {
     for (const [row, seconds] of report.rows) {
-      const times = byRow.get(row);
-      if (times) times.push(seconds);
-      else byRow.set(row, [seconds]);
+      const times = byRow.get(row) ?? [];
+      byRow.set(row, times);
+      if (seconds !== null) times.push(seconds);
     }
   }
+  let carried = false;
   const medians = new Map<string, Map<string, Map<string, number>>>();
   for (const [row, times] of byRow) {
     const [project = "", file = "", ...titles] = JSON.parse(row) as string[];
+    const title = titles.join(titleSeparator);
+    const seconds = times.length > 0 ? median(times) : previous.rows[project]?.[file]?.[title];
+    if (seconds === undefined) continue;
+    if (times.length === 0) carried = true;
     const files = medians.get(project) ?? new Map<string, Map<string, number>>();
     medians.set(project, files);
     const ofFile = files.get(file) ?? new Map<string, number>();
     files.set(file, ofFile);
-    ofFile.set(titles.join(titleSeparator), median(times));
+    ofFile.set(title, seconds);
   }
-  let carried = false;
   for (const [project, fileRows] of Object.entries(previous.rows)) {
     const files = medians.get(project) ?? new Map<string, Map<string, number>>();
     medians.set(project, files);
@@ -177,7 +178,6 @@ const pagesAtMost = 10;
 
 type RunArtifact = { readonly commit: string; readonly id: number; readonly run: number };
 
-// main-cache.yaml's runs of pushes to main, the newest first.
 function mainArtifacts(reach: Reach): RunArtifact[] {
   const kept: Artifact[] = [];
   for (let page = 1; page <= pagesAtMost; page += 1) {
@@ -229,7 +229,7 @@ function namedArtifact(run: number, reach: Reach): RunArtifact {
   return { commit: answer.head_sha, id: artifact.id, run };
 }
 
-type ShardRows = { readonly digest: string; readonly rows: [string, number][] };
+type ShardRows = { readonly digest: string; readonly rows: [string, number | null][] };
 
 function unzip(args: readonly string[]): string {
   const result = spawnSync("unzip", args, { maxBuffer: 1 << 30 });
@@ -263,8 +263,6 @@ function shardRowsOf({ id }: RunArtifact, cache: string, reach: Reach): ShardRow
   return JSON.parse(readFileSync(file, "utf8")) as ShardRows[];
 }
 
-// A shard whose result Bazel took from its cache reports the run that measured it, byte for byte,
-// so a report read once is not counted again.
 function reportOf(
   artifact: RunArtifact,
   cache: string,
@@ -273,7 +271,7 @@ function reportOf(
 ): Report | undefined {
   const fresh = shardRowsOf(artifact, cache, reach).filter(({ digest }) => !read.has(digest));
   if (fresh.length === 0) return undefined;
-  const rows = new Map<string, number>();
+  const rows = new Map<string, number | null>();
   for (const { digest, rows: shardRows } of fresh) {
     read.add(digest);
     for (const [row, seconds] of shardRows) rows.set(row, seconds);
@@ -361,7 +359,8 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
     writeFileSync(out, `${JSON.stringify(weights, null, 2)}\n`);
     const measured = new Set<string>();
     for (const report of reports) {
-      for (const row of report.rows.keys()) {
+      for (const [row, seconds] of report.rows) {
+        if (seconds === null) continue;
         const [project, file] = JSON.parse(row) as string[];
         measured.add(JSON.stringify([project, file]));
       }

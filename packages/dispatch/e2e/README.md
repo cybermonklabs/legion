@@ -2282,12 +2282,7 @@ its first row. CI names its own `--workers`, which `globalSetup` reads as `confi
 and starts that many stacks for.
 
 `retries`:
-One retry on CI, none locally. A row that fails once and passes on the retry is reported
-`flaky` rather than failed, which is what the merged report of the dispatch-browser lane
-publishes its flake rate from. Locally a retry would hide a failure the developer is looking
-at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
-`retries: 0`, each for a reason its own paragraph gives.
+None, in CI and locally: every project runs each row once, and a failed row fails its target.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`
