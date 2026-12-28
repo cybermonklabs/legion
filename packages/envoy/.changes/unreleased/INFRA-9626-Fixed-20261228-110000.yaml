@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch, Envoy's listener and the intake receiver connect to NATS again at once when the server
+  ends their login, which the auth service does after at most 15 minutes. Before, each waited a
+  second first, and published and received nothing in that time. Against a server that keeps
+  refusing them, the waits grow to at most 2 seconds.
+time: 2026-12-28T11:00:00Z
+custom:
+  Issue: INFRA-9626
