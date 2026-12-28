@@ -17,10 +17,7 @@ const RoleServiceInbox = ReplyRoot + ".role-service"
 // release that first admits it.
 const MailLoginLife = 600 * time.Second
 
-const (
-	roleHoldersVerb = "holders"
-	heartbeatVerb   = "heartbeat"
-)
+const roleHoldersVerb = "holders"
 
 var roleHolderVerbs = []string{
 	native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbCatchup,
@@ -74,7 +71,7 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 		}
 		grant.Publish = append(grant.Publish, subject)
 	}
-	heartbeat, err := native.SessionServiceSubject(heartbeatVerb, sessionID, contextID)
+	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, sessionID, contextID)
 	if err != nil {
 		return Permissions{}, err
 	}

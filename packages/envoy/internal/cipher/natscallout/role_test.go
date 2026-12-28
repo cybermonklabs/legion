@@ -349,7 +349,7 @@ func TestASessionReachesItsOwnRepliesAndNoHandOver(t *testing.T) {
 
 func heartbeatSubjects(t *testing.T, s *session) (heartbeat, replies string) {
 	t.Helper()
-	heartbeat, err := native.SessionServiceSubject("heartbeat", s.id, roleContextID(t, s))
+	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, s.id, roleContextID(t, s))
 	require.NoError(t, err)
 	replies, err = native.SessionReplyPrefix(s.id, roleContextID(t, s))
 	require.NoError(t, err)
