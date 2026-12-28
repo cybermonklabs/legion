@@ -4,17 +4,16 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -145,7 +144,6 @@ const (
 	snapshotMap    = "select 'map'::text"
 	snapshotCopy   = "select 'copy'::text"
 	snapshotFailed = "select (1 / 0)::text"
-	snapshotIssues = "select count(*)::text from issues"
 )
 
 func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
@@ -160,7 +158,6 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 		var refused *pgconn.PgError
 		return errors.As(err, &refused) && refused.Code == "22012"
 	}
-	var stepped, requestStepped int
 	fault := errors.New("the callback's own panic")
 	panicOnScan := func() { panic(fault) }
 	ownPanic := func(value any) bool { return value == any(fault) }
@@ -173,7 +170,6 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 		want   []string
 		failed func(error) bool
 		panics func(any) bool
-		steps  *int
 		trips  []string
 	}{
 		{
@@ -263,57 +259,6 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			},
 		},
 		{
-			name: "a read at a cut takes the existing transaction, each statement bound",
-			ctx:  asof.WithCut(context.Background(), asof.CutAt(time.Now())),
-			read: snapshotRead{scope: snapshotIssues, mapped: snapshotIssues, copied: snapshotIssues},
-			want: []string{"0", "0", "0"},
-			trips: []string{
-				"query: " + snapshotBegin,
-				"query: with " + snapshotIssues,
-				"query: with " + snapshotIssues,
-				"query: with " + snapshotIssues,
-				"query: commit",
-			},
-		},
-		{
-			name: "a read with a commit step takes the existing transaction, which runs it",
-			ctx: WithBeforeCommit(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
-				stepped++
-				_, err := tx.Exec(ctx, "select 'step'")
-				return err
-			}),
-			steps: &stepped,
-			read:  snapshotRead{scope: snapshotScope, mapped: snapshotMap, copied: snapshotCopy},
-			want:  []string{"scope", "map", "copy"},
-			trips: []string{
-				"query: " + snapshotBegin,
-				"batch: " + snapshotScope,
-				"query: " + snapshotMap,
-				"batch: " + snapshotCopy,
-				"query: select 'step'",
-				"query: commit",
-			},
-		},
-		{
-			name: "a read with a request-write commit step takes the existing transaction",
-			ctx: WithBeforeRequestWriteCommit(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
-				requestStepped++
-				_, err := tx.Exec(ctx, "select 'request step'")
-				return err
-			}),
-			steps: &requestStepped,
-			read:  snapshotRead{scope: snapshotScope, mapped: snapshotMap, copied: snapshotCopy},
-			want:  []string{"scope", "map", "copy"},
-			trips: []string{
-				"query: " + snapshotBegin,
-				"batch: " + snapshotScope,
-				"query: " + snapshotMap,
-				"batch: " + snapshotCopy,
-				"query: select 'request step'",
-				"query: commit",
-			},
-		},
-		{
 			name:   "a panic in the first group's callback gives the connection back",
 			read:   snapshotRead{scope: snapshotScope, mapped: snapshotMap, scanned: panicOnScan},
 			panics: ownPanic,
@@ -324,19 +269,6 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			read:   snapshotRead{scope: "select $1::text", mapped: snapshotMap, argument: panickingArgument{fault}},
 			panics: anyPanic,
 			trips:  []string{"batch: " + snapshotBegin + "; select $1::text"},
-		},
-		{
-			name: "a panic in the first group's callback ends the existing transaction",
-			ctx: WithBeforeCommit(context.Background(), func(context.Context, pgx.Tx) error {
-				return errors.New("a read that panicked reached its commit step")
-			}),
-			read:   snapshotRead{scope: snapshotScope, mapped: snapshotMap, scanned: panicOnScan},
-			panics: ownPanic,
-			trips: []string{
-				"query: " + snapshotBegin,
-				"batch: " + snapshotScope,
-				"query: rollback",
-			},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -364,11 +296,8 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			if strings.Join(read, ",") != strings.Join(row.want, ",") {
 				t.Errorf("the read's groups answered %q, want %q", read, row.want)
 			}
-			if !sameTrips(sent, row.trips) {
+			if !slices.Equal(sent, row.trips) {
 				t.Errorf("the read sent %q, want %q", sent, row.trips)
-			}
-			if row.steps != nil && *row.steps != 1 {
-				t.Errorf("the read's commit step ran %d times, want once", *row.steps)
 			}
 			if poolguard.HoldsPooledConnection(ctx) {
 				t.Errorf("the caller's mark still holds a connection once the read ended")
@@ -407,24 +336,6 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 	if sent := trips.take(); len(sent) != 0 {
 		t.Errorf("the refused snapshot sent %q, want nothing", sent)
 	}
-}
-
-func sameTrips(sent, want []string) bool {
-	if len(sent) != len(want) {
-		return false
-	}
-	for index, trip := range want {
-		if bound, ok := strings.CutPrefix(trip, "query: with "); ok {
-			if !strings.HasPrefix(sent[index], "query: with ") || !strings.HasSuffix(sent[index], "\n"+bound) {
-				return false
-			}
-			continue
-		}
-		if sent[index] != trip {
-			return false
-		}
-	}
-	return true
 }
 
 func snapshotBackendPID(t *testing.T, pool *Pool) uint32 {

@@ -200,12 +200,9 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolv
 	return response, withoutViewerResolves(t, statements, resolves)
 }
 
-func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string, ordinary bool) (*httptest.ResponseRecorder, questionMapReadCost) {
+func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, questionMapReadCost) {
 	t.Helper()
 	ctx := context.WithValue(context.Background(), scopedCostRequest{}, true)
-	if ordinary {
-		ctx = store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return nil })
-	}
 	awaitQuietDatabase(t, s.database, false)
 	before, trips := len(s.sent.Statements()), s.sent.RoundTripCount()
 	s.guard.begin()
@@ -496,18 +493,18 @@ type questionMapReadShape struct {
 	data, control, trips, acquires int
 }
 
-func questionMapReadShapes(kind string, copied, visible bool) (ordinary, batched questionMapReadShape) {
+func questionMapReadShapeOf(kind string, copied, visible bool) questionMapReadShape {
 	switch {
 	case kind == "artifact" && copied && visible:
-		return questionMapReadShape{data: 5, control: 2, trips: 7, acquires: 3}, questionMapReadShape{data: 5, control: 2, trips: 5, acquires: 3}
+		return questionMapReadShape{data: 5, control: 2, trips: 5, acquires: 3}
 	case kind == "artifact":
-		return questionMapReadShape{data: 2, control: 0, trips: 2, acquires: 2}, questionMapReadShape{data: 2, control: 0, trips: 2, acquires: 2}
+		return questionMapReadShape{data: 2, control: 0, trips: 2, acquires: 2}
 	case !visible:
-		return questionMapReadShape{data: 3, control: 2, trips: 5, acquires: 2}, questionMapReadShape{data: 3, control: 2, trips: 4, acquires: 2}
+		return questionMapReadShape{data: 3, control: 2, trips: 4, acquires: 2}
 	case copied:
-		return questionMapReadShape{data: 5, control: 2, trips: 7, acquires: 2}, questionMapReadShape{data: 5, control: 2, trips: 5, acquires: 2}
+		return questionMapReadShape{data: 5, control: 2, trips: 5, acquires: 2}
 	default:
-		return questionMapReadShape{data: 4, control: 2, trips: 6, acquires: 2}, questionMapReadShape{data: 4, control: 2, trips: 5, acquires: 2}
+		return questionMapReadShape{data: 4, control: 2, trips: 5, acquires: 2}
 	}
 }
 
@@ -592,50 +589,30 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 						name = fmt.Sprintf("%s at depth %d of %s read by %s", kind, source.depth, document.name, reader.login)
 					}
 					t.Run(name, func(t *testing.T) {
-						ordinary, batched := questionMapReadShapes(kind, document.copied, reader.visible)
-						var reads [2][2]struct {
-							response *httptest.ResponseRecorder
-							cost     questionMapReadCost
+						want := questionMapReadShapeOf(kind, document.copied, reader.visible)
+						var responses [2]*httptest.ResponseRecorder
+						var rowBytes [2]int
+						qmInsertVersion(t, db, document.spec, document.markdown)
+						for index, warmth := range []string{"cold", "warm"} {
+							response, cost := server.readCost(t, reader.login, kind, source.id)
+							responses[index], rowBytes[index] = response, resultBytes(cost.data)
+							what := "the " + warmth + " read"
+							t.Logf("%s: %d data statements, %d begins and ends, %d round trips running them and %d preparing, %d connections, %d bytes of rows",
+								what, len(cost.data), cost.control, cost.trips, cost.prepares, cost.acquires, rowBytes[index])
+							if got := cost.shape(); got != want {
+								t.Errorf("%s cost %+v, want %+v: %q", what, got, want, cost.dataSQL())
+							}
+							requireInventoryAnswer(t, what, response, kind, document, reader.visible)
 						}
-						for way, shape := range []questionMapReadShape{ordinary, batched} {
-							for warmth := range 2 {
-								if warmth == 0 {
-									qmInsertVersion(t, db, document.spec, document.markdown)
-								}
-								response, cost := server.readCost(t, reader.login, kind, source.id, way == 0)
-								reads[way][warmth].response, reads[way][warmth].cost = response, cost
-								what := fmt.Sprintf("%s read %s", []string{"the ordinary", "the batched"}[way], []string{"cold", "warm"}[warmth])
-								t.Logf("%s: %d data statements, %d begins and ends, %d round trips running them and %d preparing, %d connections, %d bytes of rows",
-									what, len(cost.data), cost.control, cost.trips, cost.prepares, cost.acquires, resultBytes(cost.data))
-								if got := cost.shape(); got != shape {
-									t.Errorf("%s cost %+v, want %+v: %q", what, got, shape, cost.dataSQL())
-								}
-								requireInventoryAnswer(t, what, response, kind, document, reader.visible)
-							}
+						cold, warm := rowBytes[0], rowBytes[1]
+						if markdown := reader.visible && responses[0].Code == http.StatusOK; markdown && cold < warm+len(document.markdown) {
+							t.Errorf("the read's rows were %d bytes cold and %d warm, want the %d bytes of the version's markdown read cold alone", cold, warm, len(document.markdown))
+						} else if !markdown && cold != warm {
+							t.Errorf("the read's rows were %d bytes cold and %d warm, want the same, since it reads no markdown", cold, warm)
 						}
-						for warmth := range 2 {
-							ordinaryRead, batchedRead := reads[0][warmth], reads[1][warmth]
-							if ordinaryRead.response.Body.String() != batchedRead.response.Body.String() {
-								t.Errorf("read %s, the ordinary way answered %s and the batched way %s", []string{"cold", "warm"}[warmth], ordinaryRead.response.Body.String(), batchedRead.response.Body.String())
-							}
-							if !slices.Equal(ordinaryRead.cost.dataSQL(), batchedRead.cost.dataSQL()) {
-								t.Errorf("read %s, the ordinary way ran %q and the batched way %q", []string{"cold", "warm"}[warmth], ordinaryRead.cost.dataSQL(), batchedRead.cost.dataSQL())
-							}
-							if ordinaryBytes, batchedBytes := resultBytes(ordinaryRead.cost.data), resultBytes(batchedRead.cost.data); ordinaryBytes != batchedBytes {
-								t.Errorf("read %s, the ordinary way's rows were %d bytes and the batched way's %d", []string{"cold", "warm"}[warmth], ordinaryBytes, batchedBytes)
-							}
-						}
-						for way := range 2 {
-							cold, warm := resultBytes(reads[way][0].cost.data), resultBytes(reads[way][1].cost.data)
-							if markdown := reader.visible && reads[way][0].cost.shape().data > 0 && reads[way][0].response.Code == http.StatusOK; markdown && cold < warm+len(document.markdown) {
-								t.Errorf("the %s read's rows were %d bytes cold and %d warm, want the %d bytes of the version's markdown read cold alone", []string{"ordinary", "batched"}[way], cold, warm, len(document.markdown))
-							} else if !markdown && cold != warm {
-								t.Errorf("the %s read's rows were %d bytes cold and %d warm, want the same, since it reads no markdown", []string{"ordinary", "batched"}[way], cold, warm)
-							}
-						}
-						if tag := reads[1][1].response.Header().Get("ETag"); tag != "" {
+						if tag := responses[1].Header().Get("ETag"); tag != "" {
 							if polled, _ := countedMapRequest(context.Background(), server.counted, reader.login, questionMapTarget(kind, source.id), tag); polled.Code != http.StatusNotModified {
-								t.Errorf("a poll holding the batched read's tag answered %d %s, want 304", polled.Code, polled.Body.String())
+								t.Errorf("a poll holding the read's tag answered %d %s, want 304", polled.Code, polled.Body.String())
 							}
 						}
 					})
