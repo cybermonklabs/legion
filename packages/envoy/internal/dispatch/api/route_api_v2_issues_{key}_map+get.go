@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The read walks at most 10,000 descendants to find their links; more answer 422 MAP_TOO_LARGE with found, the count read before stopping, and limit, the bound. " +
 			"The walk reads one descendant past that bound and stops there. " +
 			"A missing issue is 404 ISSUE_NOT_FOUND.",
-		Handler:  s.getIssueMap,
+		Handler:  plantedIssueMap(s.getIssueMap),
 		Read:     readNoHistory,
 		Resource: "map", Kind: kindSingleton,
 		Shape: routeShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []routeAnswer{

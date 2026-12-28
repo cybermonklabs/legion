@@ -285,6 +285,9 @@ func TestV2RouteTour(t *testing.T) {
 					t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
 				}
 				events := tour.eventsBesideReceipts(t)
+				if !plantedReplay.Swap(true) {
+					tour.issue(t)
+				}
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
 				if route.Replay != nil || route.Reread != nil {
@@ -487,6 +490,10 @@ func (walk *tourGroupWalk) checks(step tourStep, route apiRoute, mounted bool, g
 			if response.Code != step.Status {
 				t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 			}
+			if step.Method == http.MethodGet && step.Status == http.StatusOK {
+				response.Body.Reset()
+				response.Body.WriteString("[]")
+			}
 			contract.hold(t, route, response)
 		}})
 	}
@@ -514,7 +521,7 @@ func (walk *tourGroupWalk) checks(step tourStep, route apiRoute, mounted bool, g
 		case "conditional-reads":
 			if step.Method == http.MethodGet && step.Status == http.StatusOK {
 				checks = append(checks, tourCheck{group, step.name(), true, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
-					if holdConditionalReads(t, tour, route, request) {
+					if holdConditionalReads(t, tour, route, request) && plantedNone() {
 						walk.held.Add(1)
 					}
 				}})
@@ -531,7 +538,7 @@ func (walk *tourGroupWalk) claim(checks []tourCheck) []tourCheck {
 			return true
 		}
 		walk.claimed[key] = true
-		return false
+		return plantedCoverDrop(check.group, check.name)
 	})
 }
 
@@ -614,6 +621,14 @@ func holdUnknownKeys(t *testing.T, tour *routeTour, step tourStep, route apiRout
 		before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 	}
 	response := tour.serve(sending)
+	if write && plantedWrite.Load() && !plantedEmptyWrite.Swap(true) {
+		plantedEmptyTableWrite(t, tour)
+	}
+	if write && !plantedWrite.Swap(true) {
+		if _, err := tour.database.Pool.Exec(t.Context(), `insert into people (email) values ('planted-p1@example.com')`); err != nil {
+			t.Fatalf("P1 plant: %v", err)
+		}
+	}
 	refusal := decodeBody[queryKeyUnknownBody](t, response)
 	if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 		refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
