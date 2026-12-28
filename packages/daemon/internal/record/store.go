@@ -947,6 +947,7 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
 		and not (outbox.kind = $2 and exists (select 1 from outbox publish
 			where publish.project = outbox.project and publish.kind = ` + sqlText(string(OutboxKindCloseWaitPublish)) + ` and publish.issue = outbox.issue and publish.id < outbox.id))
+		and not (` + string(taskFinishedHoldsClose) + `)
 		and not (outbox.kind = $3 and ` + startWaitsForSlot + `)
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start'
 			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
