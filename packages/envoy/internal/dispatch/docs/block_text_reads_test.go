@@ -38,18 +38,19 @@ func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 				Name: "firstVersionAuthors",
 				Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 					authors, err := firstVersionAuthors(ctx, tx, document.ID, []string{dropped, long})
-					return authors[dropped].ID + ", " + authors[long].ID, err
+					return fmt.Sprintf("%s by %s, the longest id by %s", dropped, authors[dropped].ID, authors[long].ID), err
 				},
-				Want: "writer-of-1, writer-of-2",
+				Want: dropped + " by writer-of-1, the longest id by writer-of-2",
 			},
 			{
 				Name: "extendTaskRunsFromBlockIndex",
 				Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 					starts := map[string]int{returned: refstest.SeededVersions, long: refstest.SeededVersions}
 					settled, err := extendTaskRunsFromBlockIndex(ctx, tx, document.ID, refstest.SeededVersions, starts)
-					return fmt.Sprintf("settled %t, from %d and %d", settled, starts[returned], starts[long]), err
+					return fmt.Sprintf("settled %t, %s from version %d, the longest id from version %d",
+						settled, returned, starts[returned], starts[long]), err
 				},
-				Want: "settled true, from 4 and 2",
+				Want: "settled true, returned from version 4, the longest id from version 2",
 				Takes: []string{
 					refstest.TakeOpening(returned, 1), refstest.TakeOpening(returned, 4), refstest.TakeOpening(returned, 5),
 					refstest.TakeOpening(long, 2),
