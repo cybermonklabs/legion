@@ -59,7 +59,8 @@ const bm25TablesSQL = `
 // document_search, search_term_queue, search_items_queue, search_items or the BM25 index's table:
 // on a database the base's boot migrated, and on one the head's migrations made, and the
 // comparison of the two lists. It also prints every trigger on search_items at the head. It fails
-// only where a phase cannot be reached.
+// where a trigger of the base's list is not in the head's with the same definition, and where the
+// control, one of them dropped from the head's database, is not seen as missing.
 func TestMeasureTheKeywordTriggersAgainstTheBase(t *testing.T) {
 	base := openMeasureBase(t)
 	baseDB := soloDatabase(t, base.executable())
@@ -83,34 +84,54 @@ func TestMeasureTheKeywordTriggersAgainstTheBase(t *testing.T) {
 		Base  *keywordTrigger `json:"base,omitempty"`
 	}
 	key := func(trigger keywordTrigger) string { return trigger.Table + "." + trigger.Name }
-	heads := map[string]keywordTrigger{}
-	for _, trigger := range headList {
-		heads[key(trigger)] = trigger
-	}
-	var missing, changed, same []compared
-	for _, trigger := range baseList {
-		head, held := heads[key(trigger)]
-		delete(heads, key(trigger))
-		switch {
-		case !held:
-			missing = append(missing, compared{Table: trigger.Table, Name: trigger.Name, State: "in the base's list, not in the head's", Base: &trigger})
-		case head.Definition != trigger.Definition || head.Body != trigger.Body:
-			changed = append(changed, compared{Table: trigger.Table, Name: trigger.Name, State: "another definition at the head", Base: &trigger, Head: &head})
-		default:
-			same = append(same, compared{Table: trigger.Table, Name: trigger.Name, State: "the same definition"})
+	compare := func(headList []keywordTrigger) (missing, changed, same []compared, added []keywordTrigger) {
+		heads := map[string]keywordTrigger{}
+		for _, trigger := range headList {
+			heads[key(trigger)] = trigger
 		}
-	}
-	var added []keywordTrigger
-	for _, trigger := range headList {
-		if _, left := heads[key(trigger)]; left {
-			added = append(added, trigger)
+		for _, trigger := range baseList {
+			head, held := heads[key(trigger)]
+			delete(heads, key(trigger))
+			switch {
+			case !held:
+				missing = append(missing, compared{Table: trigger.Table, Name: trigger.Name, State: "in the base's list, not in the head's", Base: &trigger})
+			case head.Definition != trigger.Definition || head.Body != trigger.Body:
+				changed = append(changed, compared{Table: trigger.Table, Name: trigger.Name, State: "another definition at the head", Base: &trigger, Head: &head})
+			default:
+				same = append(same, compared{Table: trigger.Table, Name: trigger.Name, State: "the same definition"})
+			}
 		}
+		for _, trigger := range headList {
+			if _, left := heads[key(trigger)]; left {
+				added = append(added, trigger)
+			}
+		}
+		return missing, changed, same, added
 	}
+	missing, changed, same, added := compare(headList)
 	emitMeasurement(t, "KEYWORD_TRIGGERS_MEASUREMENT", map[string]any{
 		"phase": "comparison", "base_build": base.commit,
 		"same": same, "changed": changed, "missing_at_head": missing, "added_at_head": added,
 		"search_items_triggers_at_head": readTriggersOf(t, headDB, "search_items"),
 	})
+	if len(baseList) == 0 || len(missing) != 0 || len(changed) != 0 {
+		t.Errorf("of the base's %d keyword triggers, %d are missing at the head and %d have another definition, want some and none and none", len(baseList), len(missing), len(changed))
+	}
+	if len(same) == 0 {
+		return
+	}
+	dropped := same[0]
+	if _, err := headDB.Pool.Exec(testwait.Context(t), "drop trigger "+pgx.Identifier{dropped.Name}.Sanitize()+" on "+pgx.Identifier{"public", dropped.Table}.Sanitize()); err != nil {
+		t.Fatalf("could not reach the phase: drop %s of %s for the control: %v", dropped.Name, dropped.Table, err)
+	}
+	controlList, _ := readKeywordTriggers(t, headDB)
+	controlMissing, _, _, _ := compare(controlList)
+	emitMeasurement(t, "KEYWORD_TRIGGERS_MEASUREMENT", map[string]any{
+		"phase": "control", "dropped": dropped.Table + "." + dropped.Name, "missing_at_head": controlMissing,
+	})
+	if len(controlMissing) != len(missing)+1 {
+		t.Errorf("with %s of %s dropped, %d triggers read as missing, want %d", dropped.Name, dropped.Table, len(controlMissing), len(missing)+1)
+	}
 }
 
 func readTriggersOf(t *testing.T, database *store.Store, table string) []string {

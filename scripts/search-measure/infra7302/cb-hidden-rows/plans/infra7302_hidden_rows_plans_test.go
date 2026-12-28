@@ -107,7 +107,7 @@ type infra7302PlansRequest struct {
 type infra7302PlansStatement struct {
 	Item       string   `json:"item"`
 	Graph      string   `json:"graph"`
-	Project    string   `json:"project,omitempty"`
+	Projects   []string `json:"projects,omitempty"`
 	SQLSHA256  string   `json:"sql_sha256"`
 	Path       string   `json:"path"`
 	Partitions []string `json:"partitions_read"`
@@ -162,8 +162,8 @@ func TestInfra7302HiddenRowsPlans(t *testing.T) {
 		var paths []string
 		for _, s := range request.Statements {
 			path := infra7302Or(s.Item, "page") + " " + s.Graph
-			if s.Project != "" {
-				path += " " + s.Project
+			if len(s.Projects) != 0 {
+				path += " " + strings.Join(s.Projects, ", ")
 			}
 			path += fmt.Sprintf(" (reads %v, graphs %v; %s)", s.Partitions, s.Graphs, s.File)
 			paths = append(paths, path)
@@ -271,7 +271,7 @@ func TestInfra7302HiddenRowsPlans(t *testing.T) {
 	}
 	infra7302Report(t, out, "cb-hidden-rows: the traced statements of each meaning arm and their plans",
 		[]string{"Each compared request ran on the walk-twin fixture and on its twin, at production's walk settings and at the lowered ones. Each statement's text, traced arguments, replayed settings, plan and classification are in the file its row names; the hidden project's partition is " + infra7302Hidden + "."},
-		[]string{"request", "side", "statements (item, graph, project; partitions and graphs read)", "verdict"}, reported)
+		[]string{"request", "side", "statements (item, graph, projects; partitions and graphs read)", "verdict"}, reported)
 }
 
 func infra7302Or(value, otherwise string) string {
@@ -293,7 +293,9 @@ func infra7302PlansRead(ctx context.Context, t *testing.T, w *infra7302PlansWorl
 		problem("its text names %s", infra7302Hidden)
 	}
 	if project, ok := infra7302Arg(event.SQL, infra7302ItemProject, event.Args); ok {
-		s.Project = fmt.Sprint(project)
+		s.Projects = []string{fmt.Sprint(project)}
+	} else if projects, ok := infra7302Arg(event.SQL, infra7302ItemProjects, event.Args); ok {
+		s.Projects = infra7302Strings(projects)
 	}
 	if reading.Error != "" {
 		problem("its reading failed: %s", reading.Error)
@@ -330,39 +332,38 @@ func infra7302PlansRead(ctx context.Context, t *testing.T, w *infra7302PlansWorl
 		}
 	}
 	readable := infra7302Readable[reader]
+	if (item == "walk" || item == "exact" || item == "short" || item == "code") && len(s.Projects) == 0 {
+		problem("its projects are not among its traced arguments")
+	}
+	for _, project := range s.Projects {
+		if !slices.Contains(readable, project) {
+			problem("it reads %s, which %s may not read", project, reader)
+		}
+	}
 	switch item {
 	case "walk":
 		s.Path = "walk"
-		partition := "meaning_vectors_p_" + strings.ToLower(s.Project)
-		want := store.MeaningGraphName(partition, graph)
-		if !slices.Contains(readable, s.Project) {
-			problem("it walks %s, which %s may not read", s.Project, reader)
+		var want []string
+		for _, project := range s.Projects {
+			want = append(want, store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(project), graph))
 		}
-		if !slices.Equal(s.Graphs, []string{want}) {
-			problem("it reads the graphs %v, want %s alone, its kind's own graph of %s's partition", s.Graphs, want, s.Project)
+		if len(want) != 1 || !slices.Equal(s.Graphs, want) {
+			problem("it reads the graphs %v, want its kind's own graph of its one project's partition alone, %v", s.Graphs, want)
 		}
 	case "exact", "short":
-		s.Path = "exact read of the slice"
+		s.Path = "exact read of its projects' slices"
 		if item == "short" {
 			s.Path = "exact read after a short walk"
 		}
 		var copies int64
-		if err := w.world.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = $1 and kind = (
+		if err := w.world.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = any($1) and kind = (
 			select vector_kind from (values ('issue', 'issue'), ('ask', 'ask_part'), ('message', 'message_block'),
-			  ('document', 'document_block'), ('comment', 'comment_block')) k(key, vector_kind) where key = $2)`, s.Project, graph).Scan(&copies); err != nil {
-			problem("count its slice's copies: %v", err)
+			  ('document', 'document_block'), ('comment', 'comment_block')) k(key, vector_kind) where key = $2)`, s.Projects, graph).Scan(&copies); err != nil {
+			problem("count its slices' copies: %v", err)
 		}
 		designed := copies <= int64(max(w.exact, 0)) || slices.Contains([]string{"issue", "ask", "message"}, graph)
 		if !designed {
-			problem("it reads %s's %d %s copies exactly, where the Design gives the slice a walk alone", s.Project, copies, graph)
-		}
-		if !slices.Contains(readable, s.Project) {
-			problem("it reads %s, which %s may not read", s.Project, reader)
-		}
-	case "none":
-		s.Path = "exact read of the rows of no project, from embeddings"
-		if len(s.Partitions) != 0 {
-			problem("it reads the partitions %v", s.Partitions)
+			problem("it reads the %d %s copies of %v exactly, where the Design gives a slice above %d copies a walk alone", copies, graph, s.Projects, w.exact)
 		}
 	case "code":
 		s.Path = "exact read of the windows a complete pass counted"

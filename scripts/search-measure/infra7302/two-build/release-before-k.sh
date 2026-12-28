@@ -21,7 +21,7 @@ restore_patch() {
   local rc=0
   if ((applied)); then
     for path in "${paths[@]}"; do
-      cp -p -- "$scratch/source/$path" "$head/$path" || rc=2
+      if [[ -e $scratch/source/$path ]]; then cp -p -- "$scratch/source/$path" "$head/$path" || rc=2; else rm -f -- "$head/$path" || rc=2; fi
     done >"$out/release-before-k-restore.log" 2>&1
     if ((rc == 0)); then
       applied=0
@@ -63,13 +63,14 @@ git -C "$head" cat-file commit "$mutation" >"$report/release-before-k-mutation.c
 printf 'candidate %s\nbase %s\nlocal mutation commit %s (not pushed; no ref moved)\n' "$candidate" "$base" "$mutation"
 mapfile -t paths < <(git -C "$head" diff --name-only "$candidate" "$mutation")
 for path in "${paths[@]}"; do
+  [[ -e $head/$path ]] || continue # the patch adds it, so its restoration removes it
   mkdir -p -- "$scratch/source/$(dirname "$path")" &&
     cp -p -- "$head/$path" "$scratch/source/$path" || exit 2
 done
 cat "$report/release-before-k-mutation.diff"
 applied=1
 git -C "$head" apply "$patch" || exit 2
-git -C "$head" diff --quiet "$mutation" -- || exit 2
+GIT_INDEX_FILE=$index git -C "$head" diff --quiet "$mutation" -- "${paths[@]}" || exit 2
 (cd "$head/packages/envoy" && DISPATCH_PREVIOUS_BUILD=$build MEASURE_BASE_COMMIT=$base DISPATCH_CURRENT_COMMIT=$mutation \
   go test -tags twobuild -count=1 -v -timeout=30m -run '^TestMeasureTheReleaseBeforeOnTheHeadSchema$' ./cmd/dispatch) \
   >"$out/release-before-k-raw.log" 2>&1

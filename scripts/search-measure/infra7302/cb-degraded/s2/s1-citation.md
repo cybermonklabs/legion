@@ -7,7 +7,7 @@ figures come from dispatch://INFRA-7302/artifact/scratch-costs-s1-s5-results-md@
 corrected run `20261223T084947Z-0d9bf9f4e1fa-804b` (10x) and the original run
 `20261223T065438Z-0d9bf9f4e1fa-a4a0` (1x). Their source is at `4645c8a8` on
 `legion/INFRA-7302-cost-source`. The cells file is
-`gs://theorem-build-io/out/legion/scored/infra7302-a27-s-costs-10x-20261223/cells.txt`, generation
+`out/legion/scored/infra7302-a27-s-costs-10x-20261223/cells.txt` in the build-output bucket, generation
 `1798044382582543`, SHA-256 `93fe3c953b4e8d4c2df08b389ccd70941e1c889776a4886bc8f3da0bb93d55de`. The
 reduction is `derived.txt` under the same prefix, generation `1798044382695023`, SHA-256
 `d1135c370017c81e167d027432fadd63b00b1d0331e94b557e6c991bdf81776e`.

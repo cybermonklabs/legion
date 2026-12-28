@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/dispatch/store/search_word_counts.go
-+++ b/packages/envoy/internal/dispatch/store/search_word_counts.go
-@@ -23,7 +23,7 @@
- // SearchWordCountsListedSQL is a boolean expression, true where the project at $1 is on the list
- // the walk has not filled yet: its counts do not hold all of its rows, so a reader of that project
- // counts its rows another way.
--const SearchWordCountsListedSQL = `exists (select 1 from search_word_projects where project_key = $1 and listed)`
-+const SearchWordCountsListedSQL = `not exists (select 1 from search_word_projects where project_key = $1 and not listed)`
- 
- // SearchWordCountsFillBatch is the most rows one batch of the walk reads. The walk sizes its
- // batches by the time each holds the search items lock, as the search items fill does
+--- a/packages/envoy/internal/dispatch/store/migrations/20261219040000_search_word_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261219040000_search_word_counts.up.sql
+@@ -216,7 +216,7 @@
+   ) as d
+   on t.project_key = d.project_key
+   when matched then update set items = t.items + d.items
+-  when not matched then insert (project_key, items) values (d.project_key, d.items);
++  when not matched then insert (project_key, items, listed) values (d.project_key, d.items, true);
+   merge into public.search_word_counts as t
+   using (
+     select d.project_key, d.word, d.items

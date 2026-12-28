@@ -178,12 +178,13 @@ func infra7302ReadRequestLine(t *testing.T, row infra7302LineCase) infra7302Line
 		}
 	case "meaning timeout":
 		served.searchBound = armsBoundForTest
+		served.searchFallbackBudget = pastTheRun
 		served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
 			return []string{`select pg_sleep(60)`}
 		}
 	case "indexes building":
 		seedExec(t, database, "drop a search index", `drop index public.search_items_kind_written_at`)
-		served.searchIndexesBuilt.Store(false)
+		served.searchReadSettled.Store(nil)
 	case "missing document graph":
 		seedExec(t, database, "drop HOME's document graph", `drop index public.`+store.MeaningGraphName("meaning_vectors_p_home", "document"))
 	case "cold document graph", "cold document and held comment":

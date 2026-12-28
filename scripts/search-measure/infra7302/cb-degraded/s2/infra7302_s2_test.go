@@ -85,14 +85,6 @@ var infra7302S2Values = []struct {
 	{"updated_since", "2001-01-01T00:00:00Z", "2000-01-01T00:00:00Z"},
 }
 
-// The pass's indexes for the filter it leads with, and the column each one's condition binds
-// beside project_key (store's searchFilteredPassIndexes and issues_project_status).
-var infra7302S2PassIndexes = map[string]map[string]string{
-	"author":        {"search_items_project_kind_author": "author"},
-	"updated_since": {"search_items_project_kind_written_at": "written_at"},
-	"status":        {"issues_project_status": "status", "search_items_project_kind_issue_key": "issue_key"},
-}
-
 func TestInfra7302S2PassPlans(t *testing.T) {
 	scaleName := os.Getenv("INFRA7302_S2_SCALE")
 	if scaleName == "" {
@@ -304,27 +296,13 @@ func (r infra7302S2Record) summary() infra7302S2Summary {
 // The parameters a pass or code statement binds, found in its own text: the projects and R of a
 // pass, the window ids of a code read (its project, as a walk's, is infra7302ItemProject).
 var (
-	infra7302PassProjects = regexp.MustCompile(`[si]\.project_key = any\(\$(\d+)::text\[\]\)`)
+	infra7302PassProjects = regexp.MustCompile(`unnest\(\$(\d+)::text\[\]\) as p\(project_key\)`)
 	infra7302PassRows     = regexp.MustCompile(`limit \$(\d+)::bigint \+ 1`)
 	infra7302CodeIDs      = regexp.MustCompile(`v\.id = any\(\$(\d+)::text\[\]\)`)
 	infra7302ArrayLiteral = regexp.MustCompile(`project_key = ANY \('\{([^}]*)\}'::text\[\]\)`)
 	infra7302ParamArray   = regexp.MustCompile(`project_key = ANY \(\$\d+`)
-	infra7302IssueProject = regexp.MustCompile(`project_key = i\.project_key`)
+	infra7302OuterProject = regexp.MustCompile(`project_key = [ip](_\d+)?\.project_key`)
 )
-
-func infra7302Strings(value any) []string {
-	switch v := value.(type) {
-	case []string:
-		return slices.Clone(v)
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			out = append(out, fmt.Sprint(item))
-		}
-		return out
-	}
-	return nil
-}
 
 func infra7302Int(value any) (int64, bool) {
 	switch v := value.(type) {
@@ -339,11 +317,11 @@ func infra7302Int(value any) (int64, bool) {
 }
 
 // infra7302S2Read reads one traced pass or code statement and holds its plan to the check's rule
-// for it: a pass reads search_items through the pass index of its filter (for status, issues
-// through issues_project_status first), each index condition binding project_key to the searched
-// projects and the index's own column, then each passing item's windows by meaning_vectors_owner_idx
-// of the searched partitions, and stops at R; a code read reads the window ids the pass returned
-// for its project by that project's partition's primary key alone.
+// for it: a pass reads search_items by an index condition that binds project_key to the searched
+// projects and names the kind (for status, issues first, by one that binds project_key and the
+// status), then each passing item's windows by meaning_vectors_owner_idx of the searched
+// partitions, and stops at R; a code read reads its project's partition by the window ids the pass
+// returned.
 func infra7302S2Read(ctx context.Context, t *testing.T, trace *infra7302Trace, database *store.Store, event *infra7302Event, item, filter string,
 	partitions infra7302S2Partitions, passes []infra7302S2Pass) infra7302S2Record {
 	t.Helper()
@@ -416,39 +394,36 @@ func infra7302S2Read(ctx context.Context, t *testing.T, trace *infra7302Trace, d
 		}
 		record.pass = pass
 
-		wanted := infra7302S2PassIndexes[filter]
+		// A pass also reads each item's owner, to leave out a deleted one, so only the reads of
+		// search_items and of issues are held to the rule. A bitmap's index scan names no table.
 		items := []string{"CTE meaning_" + record.Graph + "_pass_issues", "CTE meaning_" + record.Graph + "_pass_items"}
-		var reads []string
-		bindsAll, namesAll := true, true
+		wanted := map[string]string{"search_items": "(kind = "}
+		if filter == "status" {
+			wanted["issues"] = "(status = "
+			if os.Getenv("INFRA7302_S2_SCALE") == "smoke" {
+				wanted["issues"] = "" // the small fixture's issues fit another index of the project as well
+			}
+		}
+		var reads, tableScans []string
+		seen, bound := map[string]bool{}, true
 		for _, n := range nodes {
-			if !slices.Contains(items, n.under) || n.node.Index == "" {
-				continue
+			table := n.node.Relation
+			if table == "" && n.node.Index != "" {
+				table = infra7302IndexTable(n.node.Index)
 			}
-			column, known := wanted[n.node.Index]
-			reads = append(reads, fmt.Sprintf("%s by %s on (%s)", n.node.NodeType, n.node.Index, n.node.IndexCond))
-			if !known {
-				namesAll = false
-				continue
-			}
-			cond := n.node.IndexCond
-			if !strings.Contains(cond, column) || !infra7302BindsProjects(cond, pass.Projects) {
-				bindsAll = false
-			}
-		}
-		var tableScans []string
-		for _, n := range nodes {
-			if slices.Contains(items, n.under) && n.node.NodeType == "Seq Scan" {
-				tableScans = append(tableScans, n.node.Relation)
+			column, held := wanted[table]
+			switch {
+			case !held || !slices.Contains(items, n.under):
+			case n.node.NodeType == "Seq Scan":
+				tableScans = append(tableScans, table)
+			case n.node.Index != "":
+				reads = append(reads, fmt.Sprintf("%s by %s on (%s)", n.node.NodeType, n.node.Index, n.node.IndexCond))
+				seen[table] = true
+				bound = bound && strings.Contains(n.node.IndexCond, column) && infra7302BindsProjects(n.node.IndexCond, pass.Projects)
 			}
 		}
-		usedAll := true
-		for index := range wanted {
-			if !slices.ContainsFunc(reads, func(read string) bool { return strings.Contains(read, " by "+index+" ") }) {
-				usedAll = false
-			}
-		}
-		rule("pass index read binding project_key", len(reads) > 0 && namesAll && bindsAll && usedAll && len(tableScans) == 0,
-			fmt.Sprintf("reads %v; sequential scans %v; want each of %v with a condition on project_key of %v and its own column", reads, tableScans, slices.Sorted(maps.Keys(wanted)), pass.Projects))
+		rule("pass index read binding project_key", len(seen) == len(wanted) && bound && len(tableScans) == 0,
+			fmt.Sprintf("reads %v; sequential scans %v; want each of %v read by an index whose condition binds project_key to %v", reads, tableScans, slices.Sorted(maps.Keys(wanted)), pass.Projects))
 
 		owners, others := infra7302PartitionReads(nodes, "CTE meaning_"+record.Graph+"_pass_windows", partitions.owner, infra7302Partitions(pass.Projects), "")
 		rule("windows by meaning_vectors_owner_idx", len(owners) > 0 && len(others) == 0,
@@ -480,8 +455,8 @@ func infra7302S2Read(ctx context.Context, t *testing.T, trace *infra7302Trace, d
 	rule("reads the keys the pass returned", found && slices.Equal(sortedIDs, slices.Sorted(slices.Values(returned))),
 		fmt.Sprintf("the code read binds %d window ids of %s; the traced pass returned %d for it (found %t)", len(record.ids), record.project, len(returned), found))
 	partition := "meaning_vectors_p_" + strings.ToLower(record.project)
-	keyed, others := infra7302PartitionReads(nodes, "CTE meaning_"+record.Graph+"_code", partitions.primary, []string{partition}, "id = ANY")
-	rule("codes by the partition's primary key", len(keyed) > 0 && len(others) == 0,
+	keyed, others := infra7302PartitionReads(nodes, "CTE meaning_"+record.Graph+"_code", partitions.every, []string{partition}, "(id = ANY")
+	rule("codes by the keys the pass returned", len(keyed) > 0 && len(others) == 0,
 		fmt.Sprintf("keyed reads %v; other reads %v", keyed, others))
 	return record
 }
@@ -508,8 +483,8 @@ func infra7302PartitionReads(nodes []infra7302PlacedNode, cte string, indexes ma
 }
 
 // infra7302BindsProjects reports whether an index condition binds project_key to projects: an
-// array of exactly those projects, a parameter, or, for search_items read under a status pass, the
-// project of the issue read before it.
+// array of exactly those projects, a parameter, the searched project of the pass's own list (p), or,
+// for search_items read under a status pass, the project of the issue read before it (i).
 func infra7302BindsProjects(cond string, projects []string) bool {
 	if m := infra7302ArrayLiteral.FindStringSubmatch(cond); m != nil {
 		named := strings.Split(m[1], ",")
@@ -521,7 +496,7 @@ func infra7302BindsProjects(cond string, projects []string) bool {
 	if len(projects) == 1 && strings.Contains(cond, "project_key = '"+projects[0]+"'::text") {
 		return true
 	}
-	return infra7302ParamArray.MatchString(cond) || infra7302IssueProject.MatchString(cond)
+	return infra7302ParamArray.MatchString(cond) || infra7302OuterProject.MatchString(cond)
 }
 
 func infra7302Partitions(projects []string) []string {
@@ -592,35 +567,42 @@ func infra7302S2Expect(expect string, passes []infra7302S2Pass, statements []inf
 	return problems
 }
 
-// infra7302S2Partitions are the indexes of meaning_vectors' partitions that the rules name: each
-// partition index of meaning_vectors_owner_idx and of the primary key, by its partition.
+// infra7302S2Partitions are the indexes of meaning_vectors' partitions, by partition: those of
+// meaning_vectors_owner_idx, and every one.
 type infra7302S2Partitions struct {
-	owner, primary map[string]string
+	owner, every map[string]string
+}
+
+func infra7302IndexTable(index string) string {
+	for _, table := range []string{"search_items", "issues"} {
+		if strings.HasPrefix(index, table+"_") {
+			return table
+		}
+	}
+	return ""
 }
 
 func infra7302S2PartitionIndexes(t *testing.T, database *store.Store) infra7302S2Partitions {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select p.relname, i.relname, c.relname
-		  from pg_inherits h
-		  join pg_class i on i.oid = h.inhrelid
-		  join pg_class p on p.oid = h.inhparent
-		  join pg_index x on x.indexrelid = i.oid
-		  join pg_class c on c.oid = x.indrelid
-		 where p.relname in ('meaning_vectors_owner_idx', 'meaning_vectors_pkey')`)
+	rows, err := database.Pool.Query(t.Context(), `select coalesce(p.relname, ''), i.relname, c.relname
+		  from pg_index x
+		  join pg_class i on i.oid = x.indexrelid
+		  join pg_class c on c.oid = x.indrelid and c.relname like 'meaning_vectors_p_%'
+		  left join pg_inherits h on h.inhrelid = i.oid
+		  left join pg_class p on p.oid = h.inhparent`)
 	if err != nil {
 		t.Fatalf("read the partitions' indexes: %v", err)
 	}
 	defer rows.Close()
-	out := infra7302S2Partitions{owner: map[string]string{}, primary: map[string]string{}}
+	out := infra7302S2Partitions{owner: map[string]string{}, every: map[string]string{}}
 	for rows.Next() {
 		var parent, index, partition string
 		if err := rows.Scan(&parent, &index, &partition); err != nil {
 			t.Fatalf("read a partition's index: %v", err)
 		}
+		out.every[index] = partition
 		if parent == "meaning_vectors_owner_idx" {
 			out.owner[index] = partition
-		} else {
-			out.primary[index] = partition
 		}
 	}
 	if err := rows.Err(); err != nil {

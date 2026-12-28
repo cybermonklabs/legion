@@ -135,9 +135,26 @@ func infra7302Sets(sql string) bool {
 	return (infra7302Set.MatchString(sql) && !infra7302SetLine.MatchString(sql)) || infra7302SetCall.MatchString(sql)
 }
 
-// infra7302ItemProject finds the project parameter of a meaning queue item of one slice (a walk,
-// an exact or short read, a code read) in its own text.
-var infra7302ItemProject = regexp.MustCompile(`v\.project_key = \$(\d+) and v\.kind = '`)
+// infra7302ItemProject finds the project parameter of a meaning queue item of one slice (a walk or
+// a code read) in its own text, and infra7302ItemProjects the projects of an exact or short read.
+var (
+	infra7302ItemProject  = regexp.MustCompile(`v\.project_key = \$(\d+) and v\.kind = '`)
+	infra7302ItemProjects = regexp.MustCompile(`v\.project_key = any\(\$(\d+)::text\[\]\) and v\.kind = '`)
+)
+
+func infra7302Strings(value any) []string {
+	switch v := value.(type) {
+	case []string:
+		return slices.Clone(v)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			out = append(out, fmt.Sprint(item))
+		}
+		return out
+	}
+	return nil
+}
 
 // infra7302Arg is the traced argument of the parameter pattern's first group names in sql. A
 // trace holds the arguments as the caller passed them, so the options pgx reads ahead of the

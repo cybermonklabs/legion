@@ -6,7 +6,8 @@
 # two controls run the reading again on a mutated head, each of whose readings must fail:
 # (e), controls/e-walk-reads-every-project.patch, over the walked parts (present, cut, related),
 # where a walk then reads every project's partition, the hidden one's among them; and (w),
-# ../../cb-degraded/s2/controls/pass-drops-project.patch, over the filtered part, where a slice
+# ../w-pass-without-project-bound.patch, over the filtered part, where the hidden rows fill the
+# pass on the fixture alone, so a slice
 # then takes another path on the fixture than on the twin. Each run leaves its report, records and
 # log under /work/out (each control's under /work/out/control-<name>). The Job's --ref is a commit
 # of legion/INFRA-7302-measure whose tree is eb7fdeac's, whose CI image manifest gives the runner
@@ -21,7 +22,7 @@ test=TestInfra7302HiddenRowsPlans
 timeout=150m
 harness=("$here/infra7302_hidden_rows_plans_test.go" "$here/../../cb-degraded/s2/infra7302_trace_test.go")
 walk_patch=$here/controls/e-walk-reads-every-project.patch
-pass_patch=$here/../../cb-degraded/s2/controls/pass-drops-project.patch
+pass_patch=$here/../w-pass-without-project-bound.patch
 api=$head/packages/envoy/internal/dispatch/api
 out=/work/out/hidden-rows-plans
 mkdir -p "$out" || exit 2

@@ -147,7 +147,7 @@ func TestMeasureTheKeywordReadersOfThePresent(t *testing.T) {
 	options := hiddenRowsServerOptions(t, database)
 	options.tracer = probe
 	handler, traced, deps, served := newRegisteredTestServer(t, options)
-	w := &hiddenRowsWorld{
+	w := &hiddenTwinWorld{
 		side: "measure", handler: probe.marking(handler), database: traced, deps: deps, served: served,
 		base:   readHiddenRowsBase(t, database),
 		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
@@ -242,9 +242,9 @@ func runOneLeasedRefresh(t *testing.T, probe *readerProbe, ctx context.Context, 
 
 // keywordReaderCalls is each keyword reader of the present, as the hidden-rows walk calls it
 // (hiddenRowsReads, hiddenRowsTermsAndGateReads), each answer read for its status alone.
-func keywordReaderCalls(t *testing.T, w *hiddenRowsWorld, viewers map[string]model.Viewer) []readerCall {
+func keywordReaderCalls(t *testing.T, w *hiddenTwinWorld, viewers map[string]model.Viewer) []readerCall {
 	t.Helper()
-	query := url.QueryEscape(hiddenRowsQuery)
+	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
 	get := func(group, name, target, login string) readerCall {
@@ -281,7 +281,7 @@ func keywordReaderCalls(t *testing.T, w *hiddenRowsWorld, viewers map[string]mod
 		readerCall{group: search, name: "the answerer's search of HOME (goingSearch)", run: func(ctx context.Context) string {
 			asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 			hits, err := w.served.goingSearch(searchorigin.ForAnswerRun(asking), "HOME",
-				model.Actor{Kind: "user", ID: hiddenRowsReader}, model.BrowserActor(hiddenRowsReader))(ctx, hiddenRowsQuery)
+				model.Actor{Kind: "user", ID: hiddenRowsReader}, model.BrowserActor(hiddenRowsReader))(ctx, hiddenTwinQuery)
 			return fmt.Sprintf("%d hits, error %v", len(hits), err)
 		}},
 	)

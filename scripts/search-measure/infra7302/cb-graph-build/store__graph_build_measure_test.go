@@ -43,7 +43,7 @@ const (
 	graphMeasureSnapshotWait = "waiting for old snapshots"
 	// graphMeasureInitializing is the first phase of a concurrent build, before its index exists:
 	// pg_stat_progress_create_index names no index yet (index_relid 0, which regclass prints as
-	// "-"), and the build has taken no maintenance_work_mem, so no claim of the builder is its.
+	// "-"), so the build's claim is found by its relation and time (graphMeasureInitializingClaim).
 	graphMeasureInitializing = "initializing"
 )
 
@@ -324,7 +324,8 @@ type graphMeasureBuild struct {
 
 // graphMeasureSample is one reading: its time, the builds, and the server's memory.
 type graphMeasureSample struct {
-	At     time.Time           `json:"at"`
+	At     time.Time `json:"at"`
+	ended  time.Time
 	Builds []graphMeasureBuild `json:"builds"`
 	Memory int64               `json:"memory_bytes"`
 	Error  string              `json:"error,omitempty"`
@@ -411,16 +412,18 @@ func readGraphMeasureSample(conn *pgx.Conn) graphMeasureSample {
 	if err != nil {
 		sample.Error = err.Error()
 	}
+	sample.ended = time.Now()
 	return sample
 }
 
 // graphMeasureClaim is what the builder's line says one build was built at: its index, its
-// maintenance_work_mem in PostgreSQL's units and in bytes, its workers, and how long it took (from
-// its built line, 0 where none came).
+// maintenance_work_mem in PostgreSQL's units and in bytes, its workers, when the line came, and when
+// its built line did (zero where none came) and how long that line says it took.
 type graphMeasureClaim struct {
 	index, memoryText string
 	memory            int64
 	workers           int
+	began, built      time.Time
 	took              time.Duration
 }
 
@@ -429,13 +432,18 @@ type graphMeasureClaim struct {
 type graphMeasureLines struct {
 	next    slog.Handler
 	mu      *sync.Mutex
-	records *[]map[string]string
+	records *[]graphMeasureLine
+}
+
+type graphMeasureLine struct {
+	at     time.Time
+	fields map[string]string
 }
 
 func captureGraphMeasureLines(t *testing.T) *graphMeasureLines {
 	t.Helper()
 	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
-	lines := &graphMeasureLines{next: previous.Handler(), mu: &sync.Mutex{}, records: &[]map[string]string{}}
+	lines := &graphMeasureLines{next: previous.Handler(), mu: &sync.Mutex{}, records: &[]graphMeasureLine{}}
 	slog.SetDefault(slog.New(lines))
 	// SetDefault points package log at the new handler, and slog's own default handler, which the
 	// new one hands records on to, writes through package log: package log keeps its writer, or
@@ -462,7 +470,7 @@ func (h *graphMeasureLines) Handle(ctx context.Context, record slog.Record) erro
 			return true
 		})
 		h.mu.Lock()
-		*h.records = append(*h.records, fields)
+		*h.records = append(*h.records, graphMeasureLine{at: record.Time, fields: fields})
 		h.mu.Unlock()
 	}
 	if !h.next.Enabled(ctx, record.Level) {
@@ -487,8 +495,8 @@ func (h *graphMeasureLines) claims(t *testing.T) []graphMeasureClaim {
 	defer h.mu.Unlock()
 	byIndex := map[string]*graphMeasureClaim{}
 	var order []string
-	for _, fields := range *h.records {
-		index := fields["index"]
+	for _, line := range *h.records {
+		fields, index := line.fields, line.fields["index"]
 		switch fields["message"] {
 		case meaningGraphBuildingLine:
 			memory, err := parseGraphMeasureMemory(fields["maintenance_work_mem"])
@@ -502,9 +510,10 @@ func (h *graphMeasureLines) claims(t *testing.T) []graphMeasureClaim {
 			if _, seen := byIndex[index]; !seen {
 				order = append(order, index)
 			}
-			byIndex[index] = &graphMeasureClaim{index: index, memoryText: fields["maintenance_work_mem"], memory: memory, workers: workers}
+			byIndex[index] = &graphMeasureClaim{index: index, memoryText: fields["maintenance_work_mem"], memory: memory, workers: workers, began: line.at}
 		case meaningGraphBuiltLine:
 			if claim, seen := byIndex[index]; seen {
+				claim.built = line.at
 				claim.took, _ = time.ParseDuration(fields["took"])
 			}
 		}
@@ -572,6 +581,19 @@ func measureGraphMeasureOverhead(t *testing.T, ctx context.Context, database *St
 	return rise
 }
 
+// graphMeasureInitializingClaim is the least memory that the builder named for a build on relation
+// between its building line and its built line at sample, and 0 where it named none.
+func graphMeasureInitializingClaim(sample graphMeasureSample, relation string, claims []graphMeasureClaim) int64 {
+	var least int64
+	for _, claim := range claims {
+		running := !claim.began.After(sample.ended) && (claim.built.IsZero() || !claim.built.Before(sample.At))
+		if running && strings.HasPrefix(claim.index, strings.TrimPrefix(relation, "public.")+"_") && (least == 0 || claim.memory < least) {
+			least = claim.memory
+		}
+	}
+	return least
+}
+
 // judgeGraphMeasure prints each reading with its CPU sum and its memory bound, and the verdict, and
 // fails t as TestMeaningGraphBuildsKeepTheirBudgetsOnTheSeededDatabase says.
 func judgeGraphMeasure(t *testing.T, budget GraphBuildBudget, resting, overhead int64, samples []graphMeasureSample, claims []graphMeasureClaim) {
@@ -590,7 +612,11 @@ func judgeGraphMeasure(t *testing.T, budget GraphBuildBudget, resting, overhead 
 				cpus += 1 + len(build.Workers)
 			}
 			memory, claimed := memoryOf[strings.TrimPrefix(build.Index, "public.")]
-			if !claimed && build.Phase != graphMeasureInitializing {
+			if build.Phase == graphMeasureInitializing {
+				memory = graphMeasureInitializingClaim(sample, build.Relation, claims)
+				claimed = memory > 0
+			}
+			if !claimed {
 				failures = append(failures, fmt.Sprintf("at %s a build of %s (%s) ran that the builder named no memory for", sample.At.Format(time.TimeOnly), build.Index, build.Relation))
 			}
 			bound += memory + overhead*int64(1+len(build.Workers))

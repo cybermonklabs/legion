@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The runner uses an older measurement tree for its PostgreSQL sidecar manifest and supplies the
-# candidate separately at RT_SECOND_ROOT; builds and measurements use that candidate checkout.
+# The measurement checkout is a commit whose parent is the candidate and which adds these files alone; the
+# candidate is a second checkout at RT_SECOND_ROOT, which builds and measurements use.
 set -uo pipefail
 export LC_ALL=C GOFLAGS=-p=2 GOMAXPROCS=2
 : "${HEAD_SHA:?the launcher names the search head}"
@@ -9,10 +9,9 @@ root=${RT_ROOT:?the runner names the measurement checkout}
 head=${RT_SECOND_ROOT:?the runner names the head checkout (--second-ref)}
 harness=$root/scripts/search-measure/infra7302
 out=/work/out/infra7302-two-build
-measure_tree=eb7fdeac8157439aba0825586d178b18c4ef5c58
 repack_source=https://raw.githubusercontent.com/reorg/pg_repack/ver_1.5.2/lib/pg_repack.sql.in
 repack_sha256=f081047857f197d083eb205efd26e900ea70f061c4772a7eaf5a627cee03dd29
-mkdir -p "$out"/{cb-index-swap,cb-hidden-rows,cb-keyword-upkeep} /work/tmp || exit 2
+mkdir -p "$out"/{cb-hidden-rows,cb-keyword-upkeep} /work/tmp || exit 2
 first=0
 step() {
   local name=$1
@@ -32,11 +31,12 @@ lines() {
 }
 
 identity() {
-  git -C "$root" fetch -q --no-tags --depth=1 origin "$measure_tree" &&
-    printf 'measurement commit %s, parent %s\n' "$(git -C "$root" rev-parse HEAD)" "$(git -C "$root" rev-parse HEAD^ 2>/dev/null || echo unread)" &&
-    printf 'files the measurement commit adds to %s:\n' "$measure_tree" &&
-    git -C "$root" diff --name-only "$measure_tree" HEAD &&
-    { git -C "$root" diff --name-only "$measure_tree" HEAD | grep -v '^scripts/search-measure/' && return 1 || :; } &&
+  local parent
+  parent=$(git -C "$root" cat-file commit HEAD | sed -n 's/^parent //p') &&
+    printf 'measurement commit %s, parent %s\n' "$(git -C "$root" rev-parse HEAD)" "$parent" &&
+    [[ $parent == "$HEAD_SHA" ]] &&
+    { git -C "$root" cat-file -e "$parent^{commit}" 2>/dev/null || git -C "$root" fetch -q --no-tags --depth=1 origin "$parent"; } &&
+    { git -C "$root" diff --name-only "$parent" HEAD | grep -v '^scripts/search-measure/' && return 1 || :; } &&
     printf 'head %s\n' "$(git -C "$head" rev-parse HEAD)" &&
     [[ $(git -C "$head" rev-parse HEAD) == "$HEAD_SHA" ]] &&
     printf 'base %s\n' "$BASE_SHA" &&
@@ -46,7 +46,9 @@ identity() {
 }
 
 base_check() {
-  git -C "$head" fetch -q --no-tags --filter=tree:0 --unshallow origin "+refs/heads/main:refs/remotes/origin/main" &&
+  local depth=(--unshallow)
+  [[ $(git -C "$head" rev-parse --is-shallow-repository) == true ]] || depth=()
+  git -C "$head" fetch -q --no-tags --filter=tree:0 "${depth[@]}" origin "+refs/heads/main:refs/remotes/origin/main" &&
     printf 'main %s\n' "$(git -C "$head" rev-parse refs/remotes/origin/main)" &&
     found=$(git -C "$head" merge-base "$HEAD_SHA" refs/remotes/origin/main) &&
     printf 'merge base of the head and main: %s\n' "$found" &&
@@ -56,7 +58,6 @@ base_check() {
 place() {
   local dispatch=$head/packages/envoy/cmd/dispatch api=$head/packages/envoy/internal/dispatch/api
   cp "$harness/two-build/infra7302_twobuild_measure_test.go" \
-    "$harness/cb-index-swap/infra7302_index_swap_measure_test.go" \
     "$harness/cb-hidden-rows/infra7302_release_before_measure_test.go" \
     "$harness/cb-keyword-upkeep/infra7302_keyword_triggers_measure_test.go" "$dispatch/" &&
     cp "$harness/cb-keyword-upkeep/infra7302_keyword_readers_measure_test.go" "$api/" &&
@@ -92,7 +93,6 @@ twobuild() (
       go test -tags twobuild -count=1 -v -timeout=30m -run "^$1\$" ./cmd/dispatch
 )
 if ((base_built == 0)); then
-  step index-swap twobuild TestMeasureTheWordIndexAcrossARollback
   step release-before twobuild TestMeasureTheReleaseBeforeOnTheHeadSchema
   release_before_raw=$?
   lines RELEASE_BEFORE_MEASUREMENT "$out/cb-hidden-rows/release-before.jsonl" "$out/release-before.log"
@@ -110,12 +110,14 @@ step keyword-readers bash -c 'cd "$1/packages/envoy" && MEASURE_OUT="$2" go test
   bash "$head" "$out/cb-keyword-upkeep"
 step code-facts bash -c 'cd "$1/cb-keyword-upkeep/code-facts" && GOWORK=off GOFLAGS= go run ./main.go -root "$2" >"$3"' \
   bash "$harness" "$head" "$out/cb-keyword-upkeep/code-facts.jsonl"
+# The control of the readers' part: at the base, the declarations the check names read the keyword triggers' columns.
+[[ ! -d $src ]] || step code-facts-base bash -c 'cd "$1/cb-keyword-upkeep/code-facts" && GOWORK=off GOFLAGS= go run ./main.go -root "$2" >"$3"' \
+  bash "$harness" "$src" "$out/cb-keyword-upkeep/code-facts-base.jsonl"
 step pg-repack-source repack_reading
 
-lines INDEX_SWAP_MEASUREMENT "$out/cb-index-swap/index-swap.jsonl" "$out/index-swap.log"
 lines RELEASE_BEFORE_MEASUREMENT "$out/cb-hidden-rows/release-before.jsonl" "$out/release-before.log"
 lines KEYWORD_TRIGGERS_MEASUREMENT "$out/cb-keyword-upkeep/keyword-triggers.jsonl" "$out/keyword-triggers.log"
-for log in index-swap release-before release-before-k-raw keyword-triggers keyword-readers; do
+for log in release-before release-before-k-raw keyword-triggers keyword-readers; do
   if [[ ! -f "$out/$log.log" ]]; then
     printf '%s: did not run\n' "$log"
     ((first == 0)) && first=1
@@ -124,8 +126,8 @@ for log in index-swap release-before release-before-k-raw keyword-triggers keywo
     ((first == 0)) && first=1
   fi
 done
-printf 'lines: index swap %s, release before %s, keyword triggers %s, keyword readers %s, code facts %s\n' \
-  "$(wc -l <"$out/cb-index-swap/index-swap.jsonl")" "$(wc -l <"$out/cb-hidden-rows/release-before.jsonl")" \
+printf 'lines: release before %s, keyword triggers %s, keyword readers %s, code facts %s\n' \
+  "$(wc -l <"$out/cb-hidden-rows/release-before.jsonl")" \
   "$(wc -l <"$out/cb-keyword-upkeep/keyword-triggers.jsonl")" "$(wc -l <"$out/cb-keyword-upkeep/keyword-readers.jsonl" 2>/dev/null || echo 0)" \
   "$(wc -l <"$out/cb-keyword-upkeep/code-facts.jsonl" 2>/dev/null || echo 0)"
 exit "$first"

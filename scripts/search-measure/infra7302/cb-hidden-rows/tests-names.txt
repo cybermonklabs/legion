@@ -1,24 +1,30 @@
-TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	the twin walk of every reader (a, f, h)
-TestAuthorOnlyRowsChangeNoneOfAReadersAnswersWithoutAMeaningResult	the author-only state
+TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	the twin walk, the keyword readers (a, f, h)
+TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers	the twin walk, the full searches
+TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers	the twin walk, the meaning lists
+TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers	the twin walk, the check, the answerer, the gate, the pick and the replays (g)
 TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth	the depth fixture (b)
 TestHiddenRowsChangeNoCountPastAKindsKeywordDepth	the depth fixture past the depth
 TestTheCountCapCountsOnlyRowsItsReaderMayRead	the cap fixture (b)
-TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy	the gate, a project the creator may not read
-TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson	the gate, a near copy reserved for another person (c)
+TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead	the gate, a near copy in another project (c)
+TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy	the gate, a create into a project its creator may not read
 TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead	the replay of each keyed route (d)
 TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed	the replay of a create
 TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead	the replay of a kept 409
 TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead	the replay of a create let in unchecked
 TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte	the replay's other bytes
-TestTheKeptWordCountsAreALiveCountOfTheRowsEachReaderMayRead	the kept word counts (j to s)
-TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead	pickRelatedTerms, a project the reader may not read
-TestRelatedTermsCountARowReservedForItsAuthorForItsAuthorAlone	pickRelatedTerms, a row reserved for its author (g)
-TestRelatedTermsTakeTheExcludedOwnersRowsOffTheWordsAlone	pickRelatedTerms, the excluded owner
-TestTheRelatedChecksKeywordLegOffersNoAuthorOnlyItemOfAnotherPerson	the related-item check's keyword leg
-TestAHiddenRowChangesNoReadersMeaningResults	the meaning twin of the document and comment arms (t)
-TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk	the walked slices (e, t, w)
-TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm	the ask arm's owner rule (i)
-TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut	the registry refusal at the server's start (u)
+TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows	the pick's counts, a project created after the migration (n)
+TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead	the pick's counts, a project the reader may not read
+TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt	the pick's counts, a listed project
+TestALongQueueNamesNoHiddenItem	the long queue (j)
+TestAHiddenRowChangesNoReadersMeaningResults	the meaning twin of the document and comment arms
+TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk	the walked slices (e)
+TestHiddenVectorsChangeNoFilteredDocumentMeaningResult	the walked slices, a filtered document search (w)
+TestHiddenVectorsChangeNoFilteredCommentMeaningResult	the walked slices, a filtered comment search (w)
+TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow	the switch off (a)
+TestAStatusCommentHasNoCopyInTheMeaningVectors	a comment that Dispatch's status rule wrote
+TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt	the refusal names each graph and the word counts (u)
+TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor	the refusal at the server's start (u)
+TestEachItemClausePassesAProjectRowByItsProjectAlone	the five item clauses (v)
 TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead	an existing test the check names
 TestBM25ReadRejectsPrivateCandidates	an existing test the check names
 TestBM25PrivateCrowdTakesNoCandidatePlace	an existing test the check names

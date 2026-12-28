@@ -1,16 +1,15 @@
-diff --git a/packages/envoy/internal/dispatch/accesslog/accesslog.go b/packages/envoy/internal/dispatch/accesslog/accesslog.go
 --- a/packages/envoy/internal/dispatch/accesslog/accesslog.go
 +++ b/packages/envoy/internal/dispatch/accesslog/accesslog.go
-@@ -1314,7 +1314,7 @@
+@@ -1589,7 +1589,7 @@
  	caller := rec.caller
  	logID := rec.logID
  	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 -	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
 +	searchDegraded := rec.searchDegraded
  	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
+ 	advancesForm := rec.advancesForm
  	messageID := rec.messageID
- 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
-@@ -1391,9 +1391,6 @@
+@@ -1667,9 +1667,6 @@
  	}
  	if searchDegraded != "" {
  		attrs = append(attrs, fieldSearchDegraded, searchDegraded)
