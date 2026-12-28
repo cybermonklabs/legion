@@ -48,8 +48,9 @@ FAULTS = [
      '        if !object.exists() {\n            return Ok(crate::plant("collected") && fs::write(path, "").is_ok());\n'),
     ("store.rs", "        let objects = self.sweep(\"objects\", |name, written| !named.contains(name) && written < day)?;\n",
      '        let all = crate::plant("collected");\n        let objects = self.sweep("objects", |name, written| all || !named.contains(name) && written < day)?;\n'),
-    ("store.rs", '.join(format!("{}-{number}", *ENGINE));\n        remove(&path)?;\n        Ok(path)',
-     '.join(format!("{}-{number}", if crate::plant("scratch") { "1" } else { &*ENGINE }));\n        remove(&path)?;\n        Ok(path)'),
+    # Since 74be766e32a the store makes each scratch name in `scratch_in`, which the store's clock uses too.
+    ("store.rs", '    dir.join(format!("{}-{number}", *ENGINE))\n',
+     '    dir.join(format!("{}-{number}", if crate::plant("scratch") { "1" } else { &*ENGINE }))\n'),
     # needless runs and a false reason
     ("store.rs", "        &all[..all.len().min(LOOKED_AT)]\n", '        &all[..all.len().min(if crate::plant("one_record") { 1 } else { LOOKED_AT })]\n'),
     ("world.rs", "        let content = content(path, &mut |object| object.digest())?;\n",
@@ -60,7 +61,8 @@ FAULTS = [
 
 if TO.exists():
     shutil.rmtree(TO)
-shutil.copytree(FROM, TO, ignore=shutil.ignore_patterns("target"))
+# New file times (copy, not copy2): with the times of FROM, cargo can take the copy for the build that it made before.
+shutil.copytree(FROM, TO, ignore=shutil.ignore_patterns("target"), copy_function=shutil.copy)
 for name, before, after in FAULTS:
     path = TO / "src" / name
     text = path.read_text()
