@@ -135,13 +135,14 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 			return false, ended, fmt.Errorf("append %s: %w", model.GitHubRepositoryInvalidatedEvent, err)
 		}
 	}
-	if reach != nil {
-		if reach.marked, err = in.pushes.MarkReached(ctx, tx, reach.installationID, reach.account, reach.repo); err != nil {
-			return false, ended, err
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, ended, err
+	}
+	if reach != nil {
+		if mark, err := in.pool.Begin(ctx); err == nil {
+			reach.marked, _ = in.pushes.MarkReached(ctx, mark, reach.installationID, reach.account, reach.repo)
+			_ = mark.Commit(ctx)
+		}
 	}
 	return true, ended, nil
 }
