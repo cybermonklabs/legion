@@ -2,13 +2,27 @@ package refs
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// ShownCommentBody is StatusCommentBodySQL in Go, for a statement that reads a comment's whole text:
+// body, which author wrote, as viewer reads it.
+func ShownCommentBody(viewer model.Viewer, author model.Actor, body string) string {
+	if !contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) || access.SeesEveryRow(viewer) {
+		return body
+	}
+	shown, _ := contracts.RedactDispatchStatusComment(body, func(project string) bool {
+		return project == "" || slices.Contains(viewer.Sees, project)
+	})
+	return shown
+}
 
 // StatusCommentAuthorSQL is true of author, a stored actor, where Dispatch wrote the comment as a
 // status comment (contracts.IsDispatchStatusCommentActor).

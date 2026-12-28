@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -103,9 +104,14 @@ var personPageShownQuery = personNodeTies + `
 		  and ` + personNodeNotGone + `
 	)`
 
-var personNodesQuery = personNodesHeld + `, items as (
-		select h.from_kind as kind, c.id::text as id, h.relations, ` + refs.StatusCommentBodySQL("c.body", "c.author", "$6") + ` as text,
-		       c.created_at, h.stored_state, h.stored_visibility,
+var (
+	personNodesQuery       = personNodesShowing("c.body")
+	personNodesHidingQuery = personNodesShowing(refs.StatusCommentBodySQL("c.body", "c.author", "$6"))
+)
+
+func personNodesShowing(body string) string {
+	return personNodesHeld + `, items as (
+		select h.from_kind as kind, c.id::text as id, h.relations, ` + body + ` as text, c.created_at, h.stored_state, h.stored_visibility,
 		       case
 		         when i.key is not null then '/issues/' || i.key || '/comments/' || c.id::text
 		         else '/projects/' || a.project_key || '/documents/' || a.slug || '?comment=' || c.id::text
@@ -151,6 +157,7 @@ var personNodesQuery = personNodesHeld + `, items as (
 	) page
 	left join graph_nodes n on page.text is null and n.kind = page.stored_kind and n.id = page.id
 	order by page.created_at desc, page.kind, page.id desc`
+}
 
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 	credential, _, ok := s.admittedCaller(w, r)
@@ -209,7 +216,11 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	if s.betweenPersonPageReads != nil {
 		s.betweenPersonPageReads()
 	}
-	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects, viewer)
+	query := personNodesQuery
+	if !access.SeesEveryRow(*reader.Viewer) {
+		query = personNodesHidingQuery
+	}
+	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return personNodes{}, false, err
 	}

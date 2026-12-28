@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -592,11 +591,11 @@ func projectStatusComments(ctx context.Context, comments []model.Comment) {
 }
 
 func shownCommentBody(ctx context.Context, author model.Actor, body string) string {
-	if !contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) || !viewerHidesRows(ctx) {
+	viewer, held := viewerFrom(ctx)
+	if !held {
 		return body
 	}
-	shown, _ := contracts.RedactDispatchStatusComment(body, projectSeen(ctx))
-	return shown
+	return refs.ShownCommentBody(viewer, author, body)
 }
 
 func (s *server) hydrateCommentDeliveriesAndReplies(
