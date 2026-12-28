@@ -287,8 +287,15 @@ Squawk does not read a `do` block or the body of a function, so write each remov
 The reviewer checks that the named release has already shipped.
 In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the previous release on the new schema, and that release writes a project and an issue there and reads its main pages.
 The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
-So the author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
+A removal needs that pin at the release that its waiver names, or at a newer one.
+If the pin is older, move it in the same pull request.
+For a table that no release ever used, the waiver names a release that has already shipped.
+The author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
 Neither test uses every table and column, so a pass does not prove that no use is left.
+
+Before the merge, search the migrations that open pull requests add, drafts included, for the name of the removed object.
+The runner also applies a file that merges later with a lower version than the removal.
+On an empty database that file runs before the removal and passes, but in production it runs after the removal and fails.
 
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.
