@@ -1291,7 +1291,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 48 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1305,6 +1305,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
 | GitHub bulk GraphQL | `worker` | 4 | — | — | `dispatch-github-graphql-bulk` |
 | GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
+| Document checks | Every role | 3 | — | — | `dispatch-document-checks` |
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |

@@ -50,10 +50,10 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
 	}
-	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize}
+	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize}
 	rows := PoolTable()
-	if len(rows) != 20 {
-		t.Errorf("pool inventory has %d rows, want 20", len(rows))
+	if len(rows) != 21 {
+		t.Errorf("pool inventory has %d rows, want 21", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -501,6 +501,7 @@ func roleTestPools(p *Pool) []testPoolOpener {
 	return []testPoolOpener{
 		{sharedPool, "", func() (*pgxpool.Pool, error) { return p.pool, nil }},
 		{roomsPool, "dispatch-rooms", p.Rooms},
+		{documentChecksPool, "dispatch-document-checks", p.DocumentChecks},
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
 		{compactionPool, "dispatch-compaction", p.Compaction},
 		{horizonPool, "dispatch-horizon", p.Horizon},

@@ -4348,7 +4348,7 @@ prepares the insert is not timed.
 | `round trips room / all` | count | The room-work round trips, then all round trips, in the window. | `rooms.round_trips.room`, `.all` |
 | `room round trips per update` | round trips | Room-work round trips divided by the editor updates sent in the window. The numerator includes room work that is not the editors' (a REST edit's write to a room, a settlement, a room's load). `-` without editors. | `rooms.round_trips.room_per_update` |
 | `connections held by rooms p50 / p99 / max` | count | The backends counted per sample. | `rooms.connections.held` |
-| `shared-pool share` | percent | Over every sample, the counted backends whose pool is not `dispatch-room-appends`, `dispatch-rooms` or `dispatch-compaction`, divided by all counted backends. This tree's Dispatch sets `application_name` to the bare pool name for these pools. The sampler uses the part after the last `/` to also accept the `DATABASE_URL` name prefix from #2402's server change (for example, `<name>/dispatch-rooms`). A build whose room appends use the shared pool reads 100%. | `rooms.connections.shared_pool_share` |
+| `shared-pool share` | percent | Over every sample, the counted backends whose pool is not `dispatch-room-appends`, `dispatch-rooms`, `dispatch-document-checks` or `dispatch-compaction`, divided by all counted backends. This tree's Dispatch sets `application_name` to the bare pool name for these pools. The sampler uses the part after the last `/` to also accept the `DATABASE_URL` name prefix from #2402's server change (for example, `<name>/dispatch-rooms`). A build whose room appends use the shared pool reads 100%. | `rooms.connections.shared_pool_share` |
 | `append batches / updates / round trips` | count | `dispatch_rooms`' `append_batches`, `appended_updates` and `append_round_trips` in the window. | `rooms.batches` |
 | `batch sizes (updates: batches)` | count | `dispatch_rooms`' `batch_sizes` in the window: for each bucket of updates per batch that holds a batch, its batches. | `rooms.batches.batch_sizes` |
 | `artifact_versions KiB/s` | KiB per second | The growth of `artifact_versions` divided by the seconds between the two reads. Postgres grows a relation by 8 KiB pages, so the growth is exact to a few pages per relation. | `rooms.versions.bytes_per_s` |
@@ -4584,7 +4584,7 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
      lines in proportion, since a request's class is known only from its answer;
   4. each form of the mix, by its User-Agent;
   5. the streams' cost: the most streamed answers that held a connection of Dispatch's shared
-     pool at one time, beside its 51 connections, each line's hold running from its request's
+     pool at one time, beside its 48 connections, each line's hold running from its request's
      start (its `time` less `elapsed_ms`) plus `stream_hold_start_ms`, for `stream_hold_ms`; the
      longest `stream_hold_ms`; and, with `-samples`, the stack's Postgres cores over the window,
      their mean and their highest mean over a whole minute, from the step's `samples.json`.

@@ -27,11 +27,11 @@ func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID strin
 	if tx, joined := txFromContext(ctx); joined {
 		q = tx
 	} else {
-		rooms, err := s.store.Pool.Rooms()
+		checks, err := s.store.Pool.DocumentChecks()
 		if err != nil {
 			return 0, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
-		q = rooms
+		q = checks
 	}
 	head, deletes, err = currentHeadAndDeletes(ctx, q, artifactID)
 	if err != nil {

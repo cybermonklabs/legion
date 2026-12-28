@@ -141,26 +141,26 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 }
 
 func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Version, error) {
-	rooms, err := p.store.Pool.Rooms()
+	checks, err := p.store.Pool.DocumentChecks()
 	if err != nil {
 		return 0, err
 	}
-	return p.head(ctx, rooms, room)
+	return p.head(ctx, checks, room)
 }
 
 func (p *PgVersioned) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
-	rooms, err := p.store.Pool.Rooms()
+	checks, err := p.store.Pool.DocumentChecks()
 	if err != nil {
 		return DocumentStamp{}, err
 	}
-	return readDocumentStamp(ctx, rooms, room)
+	return readDocumentStamp(ctx, checks, room)
 }
 
 func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
 	if len(rooms) == 0 {
 		return nil, nil
 	}
-	pool, err := p.store.Pool.Rooms()
+	checks, err := p.store.Pool.DocumentChecks()
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 			return err
 		})
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := checks.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("read document stamp: %w", err)
 	}
