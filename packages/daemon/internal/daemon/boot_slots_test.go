@@ -11,7 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -292,18 +294,18 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	building, testing := bootProject+"-3", bootProject+"-4"
 	heldReady, merging, lingerChild := bootProject+"-5", bootProject+"-6", bootProject+"-8"
 	lingers := time.Now().UTC().Add(time.Hour)
+	seeded := []record.Issue{
+		bootIssue(spec, spec, "in_progress", phase.Admitted),
+		bootIssue(running, running, "needs_review", phase.Accepting),
+		bootIssue(building, running, "in_progress", phase.Implementing),
+		bootIssue(testing, running, "testing", phase.Testing),
+		bootIssue(merging, running, "retro", phase.Merging),
+		bootIssue(lingering, lingering, "done", phase.Done),
+		bootIssue(lingerChild, lingering, "in_progress", phase.Implementing),
+		bootIssue(queued, queued, "todo", phase.Admitted),
+	}
+	seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		seeded := []record.Issue{
-			bootIssue(spec, spec, "in_progress", phase.Admitted),
-			bootIssue(running, running, "needs_review", phase.Accepting),
-			bootIssue(building, running, "in_progress", phase.Implementing),
-			bootIssue(testing, running, "testing", phase.Testing),
-			bootIssue(merging, running, "retro", phase.Merging),
-			bootIssue(lingering, lingering, "done", phase.Done),
-			bootIssue(lingerChild, lingering, "in_progress", phase.Implementing),
-			bootIssue(queued, queued, "todo", phase.Admitted),
-		}
-		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 		for _, issue := range seeded {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
@@ -335,6 +337,11 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		t.Fatalf("the slots the migration left = %v, want %v: every issue of a live tree at work, and the roots that already held one",
 			granted, want)
 	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return blockers.Reconcile(ctx, tx, records, bootProject, bootListing(seeded), nil)
+	}); err != nil {
+		t.Fatalf("write the boot's listing into the copy of Dispatch: %v", err)
+	}
 
 	handlers := bootHandlers(t, records, 2)
 	applyFact(t, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...)
@@ -363,6 +370,15 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, queued}) {
 		t.Fatalf("the slots under the cap = %v, want the root that never ran admitted into the row the drain freed", holders)
 	}
+}
+
+func bootListing(issues []record.Issue) []dispatch.IssueSummary {
+	listed := make([]dispatch.IssueSummary, len(issues))
+	for i, issue := range issues {
+		listed[i] = dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.DispatchStatus, Parent: issue.Parent,
+			Rank: issue.Rank, HandedOver: true, Labels: []string{"legion"}, LastSeq: 1, Eligible: new(true)}
+	}
+	return listed
 }
 
 func slotHolders(t *testing.T, pool *store.Pool) []string {
