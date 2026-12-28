@@ -148,6 +148,9 @@ var cursorRows = []string{eventsCursor, observationsCursor, observationsAheadCur
 type Deps struct {
 	// Pool is the database the facts are computed from and written to.
 	Pool *store.Pool
+	// Changes is the process's one mover of the waiting delivery changes into the change log
+	// (api.Background.DeliveryChanges): a facts write leaves its changes waiting there.
+	Changes *delivery.ChangeMover
 	// Horizon is the process's one events.Horizon, the Horizon the live event feed reads
 	// through: the events cursor is a global id, so it never passes a safe horizon.
 	Horizon *events.Horizon
@@ -305,8 +308,9 @@ type process struct {
 // a cursor moves only in the transaction that wrote the rows it covers (passPage).
 //
 // Each page writes changed rows and cursors together. The rows' triggers queue
-// delivery_changes_pending without taking the change-log lock. After commit, delivery.DrainPending
-// moves the pending rows in bounded transactions (delivery's drainBatch).
+// delivery_changes_pending without taking the change-log lock. After commit, Deps.Changes moves the
+// pending rows in bounded transactions (delivery's drainBatch), and never makes the pass wait for
+// the lock.
 func Run(ctx context.Context, deps Deps) {
 	run(ctx, deps, serverSchedule)
 }
@@ -428,7 +432,7 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // Each pass writes two Info lines, from which its length and how long its events waited for the
 // cursor can be read: `dispatch: Legion facts pass started`, with started, before its horizon
 // read, and `dispatch: Legion facts pass` when it returns, on success and on failure, with
-// started, took (until its return, the drain of each page's changes included, writePass), failed,
+// started, took (until its return, the move of each page's changes included, writePass), failed,
 // whether it was idle, and what its committed pages did with the events feed (passLine). Both read
 // the schedule's clock (schedule.clock), and neither changes a row or a filing.
 func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, held bool, err error) {
@@ -968,7 +972,7 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 // read of the events feed where it did.
 func writePage(ctx context.Context, deps Deps, sched schedule, page pageRead) ([]string, nextPage, error) {
 	self := process{build: deps.Build, started: sched.started}
-	changed, committed, reset, err := writePass(ctx, deps.Pool, page, self, sched.lineClock())
+	changed, committed, reset, err := writePass(ctx, deps, page, self, sched.lineClock())
 	if err != nil || reset {
 		deps.Workflow.restore(page.workflow)
 	}
@@ -1148,7 +1152,7 @@ func (s *projectSize) readsWhole(ctx context.Context, q store.Queryer, keys int)
 // records the projects it computed whole and moves the cursors, all in one transaction. It
 // answers the keys whose stored rows changed, the deleted and stamped keys among them, because a
 // row that went is a change of the stored facts as much as a row that moved, and when the
-// transaction committed, read on c right after the commit returns and before the drain below:
+// transaction committed, read on c right after the commit returns and before the move below:
 // the moment the cursor passed the page's events, which the pass's end line takes (pageLine). A
 // failure leaves the cursors and the marks where they were, so the next pass reads the same rows
 // again.
@@ -1169,12 +1173,12 @@ func (s *projectSize) readsWhole(ctx context.Context, q store.Queryer, keys int)
 // The rows' and the filings' triggers record their changes in the change log's outbox (migrations
 // 20261117100002 and 20261117100019) and take no lock, so the transaction never takes the change
 // log's lock (6900, delivery's lockChangesStatement); once it has committed, the pass moves them
-// into the log (delivery.DrainPending). A drain failure is logged but cannot undo the commit:
-// the next drain of any process moves their changes (delivery.DrainPending states the bound). The
-// drain's notification is also the wake of the other process of a roll, whose build the project's
-// record may name (Deps.Deliveries).
-func writePass(ctx context.Context, pool *store.Pool, page pageRead, self process, c clock.Clock) (changed []string, committed time.Time, reset bool, err error) {
-	tx, err := pool.Begin(ctx)
+// into the log unless another transaction holds that lock, and then leaves the move to Deps.Changes.
+// A move that fails is logged but cannot undo the commit: the next move of any process takes its
+// changes. The move's notification is also the wake of the other process of a roll, whose build the
+// project's record may name (Deps.Deliveries).
+func writePass(ctx context.Context, deps Deps, page pageRead, self process, c clock.Clock) (changed []string, committed time.Time, reset bool, err error) {
+	tx, err := deps.Pool.Begin(ctx)
 	if err != nil {
 		return nil, time.Time{}, false, fmt.Errorf("open the Legion facts' write: %w", err)
 	}
@@ -1208,8 +1212,8 @@ func writePass(ctx context.Context, pool *store.Pool, page pageRead, self proces
 		return nil, time.Time{}, false, fmt.Errorf("commit the Legion facts: %w", err)
 	}
 	committed = c.Now()
-	if _, err := delivery.DrainPending(ctx, pool); err != nil && ctx.Err() == nil {
-		slog.Warn("dispatch: the Legion facts consumer could not move its changes into the delivery change log; the next drain moves them", "error", err)
+	if _, _, err := deps.Changes.Move(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("dispatch: the Legion facts consumer could not move its changes into the delivery change log; the next move takes them", "error", err)
 	}
 	return changed, committed, false, nil
 }

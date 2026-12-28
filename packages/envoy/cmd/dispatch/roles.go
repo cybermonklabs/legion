@@ -81,6 +81,7 @@ const (
 	jobSuggestionOutcomeSweep
 	jobCheckStates
 	jobLegionFacts
+	jobDeliveryChangesAge
 	jobMaintenanceSweep
 	jobDeliveryResume
 	jobRegistryPrune
@@ -163,6 +164,7 @@ var jobs = [...]struct {
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
 	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
+	jobDeliveryChangesAge:             {"delivery changes age", workerRole, nil, nil},
 	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},

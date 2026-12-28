@@ -306,8 +306,15 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, bef
 // moves the live feed, the outbox, a delivery view and the Legion facts within a second at the 99th
 // percentile. All four times run from the commit: the feed's and the view's by this test's clock, and
 // the other two, which the readers' own records give, by the database's.
-// The NATS server's store is in memory, since a stall of the machine's disk holds back NATS's
-// acknowledgement and with it the outbox's record: the test says nothing of NATS on a disk.
+//
+// The NATS server's store is in memory, and so is Postgres's data under Bazel where /dev/shm has room
+// (docs/testing/bazel-test-services.md), since a stall of the machine's disk holds back a write and
+// with it every reader that waits for it. So a pass proves nothing about a second on a disk that
+// stalls. This run, from packages/envoy, measures that for Postgres, where DISPATCH_TEST_DATABASE_URL
+// names a server whose data is on a disk; NATS's store stays in memory there too:
+//
+//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes -count=25 -timeout 30m \
+//		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
 	const perView, spacing = 5, 105 * time.Millisecond

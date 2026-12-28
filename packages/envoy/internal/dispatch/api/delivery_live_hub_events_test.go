@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,12 +46,7 @@ func TestAHubActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
 	}
 	titleWithin := func(conn *fakeLiveConn, body json.RawMessage, committed time.Time, key, title, what string) json.RawMessage {
 		t.Helper()
-		delta := conn.delta(t, "t")
-		testwait.OnTimeWithin(t, meter, what+" on the view", committed, hubActsWithin, 0)
-		if got := liveMapValues(t, delta, "issue_titles"); got[key] != title {
-			t.Fatalf("after %s the delta's issue_titles = %v, want %s titled %q", what, got, key, title)
-		}
-		return requireLandsOnRead(t, handler, database, deliveryLiveTimeline, body, delta, "")
+		return requireTitleWithin(t, handler, database, meter, conn, body, committed, key, title, what)
 	}
 
 	first, conn, body := watch()
@@ -85,6 +83,125 @@ func TestAHubActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
 	}
 	titleWithin(conn, body, time.Now(), held, "Held no more", "the event of the write that was open")
 	restarted.requireNothingSent(t, conn, "the three retitles")
+}
+
+func requireTitleWithin(t *testing.T, handler http.Handler, database *store.Store, meter *testwait.StallMeter, conn *fakeLiveConn, body json.RawMessage, committed time.Time, key, title, what string) json.RawMessage {
+	t.Helper()
+	delta := conn.delta(t, "t")
+	testwait.OnTimeWithin(t, meter, what+" on the view", committed, hubActsWithin, 0)
+	if got := liveMapValues(t, delta, "issue_titles"); got[key] != title {
+		t.Fatalf("after %s the delta's issue_titles = %v, want %s titled %q", what, got, key, title)
+	}
+	return requireLandsOnRead(t, handler, database, deliveryLiveTimeline, body, delta, "")
+}
+
+// TestAHubActsWhileAWriteHoldsTheChangeLog: a pull request's write holds the change log's lock and
+// stands at its commit. An event of another issue reaches its view, and new Legion facts recompute
+// the Legion board, within a second all the same, in the hub that ran when the write took the lock
+// and in one that starts while it holds it. The write's own change reaches the view once it commits.
+func TestAHubActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
+	t.Parallel()
+	const project = "BOARD"
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	seedHubSettings(t, database)
+	credited := createHubIssue(t, handler, map[string]any{"title": "Credited"})
+	other := createHubIssue(t, handler, map[string]any{"title": "Other"})
+	seedLegionProjects(t, handler, project)
+	nameLegionDaemon(t, handler, project, "http://legion-hub.internal:13370")
+	now := noonToday()
+	seedLegionBoard(t, database, project, now)
+	pr := hubPR(1, now.Add(-3*time.Hour))
+	upsertPR(t, database, pr)
+	upsertPR(t, database, prNaming(2, now.Add(-2*time.Hour), other))
+	board := legionView(project)
+	meter := testwait.StartStallMeter(t)
+
+	watch := func() (*hubRig, *fakeLiveConn, json.RawMessage) {
+		t.Helper()
+		rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
+		conn, onBoard := newFakeLiveConn(), newFakeLiveConn()
+		rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+		rig.hub.Subscribe(onBoard, subscribeFrame("b", board))
+		body := conn.snapshot(t, "t").Body
+		onBoard.snapshot(t, "b")
+		rig.settle(t)
+		return rig, conn, body
+	}
+	actsOnBoth := func(rig *hubRig, conn *fakeLiveConn, body json.RawMessage, title string, worked time.Time, hub string) json.RawMessage {
+		t.Helper()
+		patchHubIssue(t, handler, other, map[string]any{"title": title})
+		body = requireTitleWithin(t, handler, database, meter, conn, body, time.Now(), other, title, "an event while a write holds the change log, in "+hub)
+		mark := rig.mark()
+		writeIssueFacts(t, database, project, project+"-4", project+"-3", worked, worked.Add(time.Hour), nil)
+		committed := time.Now()
+		rig.waitFor(t, mark, "a recompute of the Legion board for the facts that wait, in "+hub, recomputeOfView(t, board))
+		testwait.OnTimeWithin(t, meter, "new facts on the Legion board in "+hub, committed, hubActsWithin, 0)
+		return body
+	}
+
+	first, conn, body := watch()
+	write := deliverytest.HoldPullRequestWrite(t, database, pr, credited)
+	actsOnBoth(first, conn, body, "Other, once", now.Add(-5*time.Hour), "the hub that ran before")
+	first.stop()
+	restarted, conn, body := watch()
+	body = actsOnBoth(restarted, conn, body, "Other, twice", now.Add(-4*time.Hour), "a hub that started meanwhile")
+
+	write.Commit(t)
+	committed := time.Now()
+	delta := conn.delta(t, "t")
+	testwait.OnTimeWithin(t, meter, "the change of the write that held the log", committed, hubActsWithin, 0)
+	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#1"}) {
+		t.Errorf("after the write that held the log commits the delta upserts %v, want its pull request", got)
+	}
+	requireLandsOnRead(t, handler, database, deliveryLiveTimeline, body, delta, "")
+	deliverytest.AwaitNoWaitingChange(t, database)
+}
+
+// TestAWaitingChangeMarksABoardThatIsBeingRead: a change that waits for the change log's lock has no
+// place in the log to compare with a read's. One that commits after the board was read, and before
+// that read has ended, makes the board be read once more, and looking at it again makes no further
+// read.
+func TestAWaitingChangeMarksABoardThatIsBeingRead(t *testing.T) {
+	t.Parallel()
+	const project = "HUB"
+	var pause *notePause
+	rig := newStillHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
+	seedLegionProjects(t, rig.handler, project)
+	nameLegionDaemon(t, rig.handler, project, "http://legion-hub.internal:13370")
+	seedLegionBoard(t, rig.database, project, rig.clock.Now())
+	board := legionView(project)
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("b", board))
+	conn.snapshot(t, "b")
+	rig.settlePastQuiet(t)
+	lock, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the change log: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(t.Context(), `select pg_advisory_xact_lock(6900, 0)`); err != nil {
+		t.Fatalf("hold the change log: %v", err)
+	}
+	worked := rig.clock.Now().Add(-5 * time.Hour)
+	start := rig.mark()
+	requireReads := func(want int, when string) {
+		t.Helper()
+		if n := rig.count(start, recomputeOfView(t, board)); n != want {
+			t.Errorf("%s the board was read %d times, want %d", when, n, want)
+		}
+	}
+
+	point := pause.at(noteIs("recompute read"))
+	writeIssueFacts(t, rig.database, project, "HUB-4", "HUB-3", worked, worked.Add(time.Hour), nil)
+	rig.passQuiet(t)
+	point.wait(t, "of the board's read, before it ends")
+	writeIssueFacts(t, rig.database, project, "HUB-8", "HUB-3", worked, worked.Add(time.Hour), nil)
+	rig.hub.catchUpNow()
+	point.proceed()
+	rig.settlePastQuiet(t)
+	requireReads(2, "after a change that waits committed during the board's read")
+	rig.settlePastQuiet(t)
+	requireReads(2, "after another look at the changes that wait")
 }
 
 // TestAHubBehindTheLogGoesOnFromItsPosition: more events than one read takes commit while the hub's

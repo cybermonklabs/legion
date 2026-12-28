@@ -220,11 +220,13 @@ var addedReads = []addedRead{
 		why: "the daemon's report of the issues the computation holds, where main read every issue's (legion.ReadCurrent)"},
 	{read: "legionfacts' readSettingsMark", head: normalizedSQL(`select coalesce(array_agg(project order by project), '{}'), max(updated_at) from legion_settings`), times: 1,
 		why: "the first page of the pass, which carries the work no feed names"},
+	{read: "delivery.ChangeMover.Move", head: "select case when not exists (select from delivery_changes_pending) then 0",
+		ends: "then delivery_changes_drain($1) end", times: 1,
+		why: "the move of the pass's changes into the change log, which waits for no other write's lock where main's waited"},
 }
 
-// narrowedRead is one read of the whole project main's narrow pass sent that this head's sends no
-// more, since it reads the trees the pass touches alone (addedReads): the function main sent it
-// from, main's text of it, normalized, and how many times main's narrow pass sent it.
+// narrowedRead is one statement main's narrow pass sent that this head's sends no more, since one of
+// this head's stands in its place (addedReads): the function main sent it from, main's text of it, normalized, and how many times main's narrow pass sent it.
 type narrowedRead struct {
 	read, main string
 	times      int
@@ -233,7 +235,7 @@ type narrowedRead struct {
 // narrowedReads is the reads of the whole project main's narrow pass made, as the recording holds
 // them (mainPassFile): the daemon's report of every issue of the project, read by metrics.TreeLinks
 // and by metrics' readReported, and every issue of the project, read by metrics.TreeLinks and by
-// metrics' readIssues.
+// metrics' readIssues. Beside them stands main's move of the pass's changes into the change log.
 var narrowedReads = []narrowedRead{
 	{"legion.ReadCurrent, through metrics.TreeLinks and metrics' readReported", normalizedSQL(`
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
@@ -241,6 +243,7 @@ var narrowedReads = []narrowedRead{
 		where project = $1 and (value <> 'null'::jsonb or field = $2)`), 2},
 	{"metrics.TreeLinks' issues", normalizedSQL(`select key, coalesce(parent_key, '') from issues where project_key = $1`), 1},
 	{"metrics' readIssues", normalizedSQL(`select key, parent_key, created_at, closed_at from issues where project_key = $1 order by key`), 1},
+	{"delivery.DrainPending", "select delivery_changes_drain($1)", 1},
 }
 
 // oneTreeNow is the moment SeedOneTree's history ends and the whole read runs at. The narrow pass
@@ -527,7 +530,7 @@ func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.Tr
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
 // sent it, but the nine rewritten reads (rewrittenReads), whose text it sends in place of main's,
-// the reads of the whole project it sends no more (narrowedReads), and the reads this head adds
+// the statements it sends no more (narrowedReads), and the reads this head adds
 // (addedReads), each as often as its row says, plus SaveStatementTimeout,
 // LiftDefaultStatementTimeout and RestoreStatementTimeout once each, which ExecLockWait sends
 // around the cursor lock in one batch, and no other. Each statement is normalized
@@ -559,7 +562,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	run, cases := newOneTree(t)
 	run.pass(t)
 	recorder := &passStatementRecorder{}
-	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
+	run.usePool(storetest.Traced(t, run.database.Pool, recorder, nil))
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()
 	normalized := make([]string, len(sent))
@@ -657,11 +660,10 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 }
 
 // narrowedDifference is "" where sent holds no statement of main's text of narrowed, and else a
-// line naming how many times it does: the narrow pass reads the trees it touches and not the whole
-// project.
+// line naming how many times it does.
 func narrowedDifference(sent []string, narrowed narrowedRead) string {
 	if still := occurrences(sent, narrowed.main); still != 0 {
-		return fmt.Sprintf("%s: main's read of the whole project still sent %d times: %s", narrowed.read, still, narrowed.main)
+		return fmt.Sprintf("%s: main's statement still sent %d times: %s", narrowed.read, still, narrowed.main)
 	}
 	return ""
 }

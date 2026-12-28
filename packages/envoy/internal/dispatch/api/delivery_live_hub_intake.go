@@ -65,9 +65,17 @@ func (h *deliveryHub) catchUp(g *hubGeneration) {
 
 func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
-	if _, err := delivery.DrainPending(ctx, pool); err != nil {
+	_, refused, err := h.moves.Move(ctx)
+	if err != nil {
 		return err
 	}
+	var waiting []delivery.WaitingChange
+	if refused {
+		if waiting, err = delivery.WaitingChanges(ctx, pool); err != nil {
+			return err
+		}
+	}
+	h.markWaiting(g, waiting)
 	for {
 		h.mu.Lock()
 		cursor := g.change
@@ -264,6 +272,25 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 			}
 		}
 	}
+}
+
+func (h *deliveryHub) markWaiting(g *hubGeneration, waiting []delivery.WaitingChange) {
+	now := h.clock.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	marked := make(map[int64]struct{}, len(waiting))
+	for _, change := range waiting {
+		marked[change.ID] = struct{}{}
+		if _, done := g.waiting[change.ID]; done {
+			continue
+		}
+		for _, view := range g.views {
+			if view.touchedBy(change.Change, now) {
+				h.markDirtyLocked(g, view, now, change.Kind)
+			}
+		}
+	}
+	g.waiting = marked
 }
 
 func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {

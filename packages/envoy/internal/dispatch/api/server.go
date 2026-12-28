@@ -1157,6 +1157,7 @@ func (s *server) background() Background {
 		EventHead:                 s.eventFeedHead,
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
+		DeliveryChanges:           s.deliveryHub.moves,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
@@ -1198,6 +1199,10 @@ type Background struct {
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
+	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
+	// log, which the delivery hub moves them with. The Legion facts consumer and the process's start
+	// take it, so that one move at most waits for the log's lock in the process. Wait waits for it.
+	DeliveryChanges *delivery.ChangeMover
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one

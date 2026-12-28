@@ -265,6 +265,12 @@ What the two processes share, and what each keeps to itself:
   So a commit reaches each reader's wake within 0.5 s, also where a notification was lost or never sent, and a write that rolled back wakes nobody.
   `envoy_dispatch_event_wake_read_failures_total` counts its reads that failed; it logs once when they begin to fail and once when one succeeds.
 
+- <a id="delivery-change-log"></a>A write of the delivery change log (`delivery_changes`) holds the log's lock from before it draws its number until it commits, so numbers become visible in order and a reader that keeps only the last number it read misses none.
+  A write of the Legion facts takes no such lock: it leaves its changes in `delivery_changes_pending`, and each process moves them into the log through one `delivery.ChangeMover`, which its delivery live hub, its Legion facts worker and its start share.
+  A move only tries the lock, so no reader and no start waits for another owner's open write. When it is refused, the hub acts on the changes that wait, and the mover queues for the lock once for the whole process, on a connection of the shared pool, for as long as that takes.
+  A process that stops ends that wait and leaves the changes to the next move of any process.
+  `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest has waited.
+
 - The delivery live hub and the event-stream relay run in every process whose roles include `api`, and the events outbox in every one whose roles include `worker`.
   The relay and the outbox each `LISTEN` on a connection of their own (`api/event_stream_relay.go`, `outbox/lease.go`), and the delivery live hub (`api/delivery_live_hub.go`) and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) share the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
