@@ -166,11 +166,9 @@ type CapWait struct {
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
-	// waitsFor is the facts not read that this verdict waits for: the pass writes nothing to the
-	// head's check run for them (Evaluator.waitForFacts).
-	waitsFor     []string
-	PullRequests []PullRequestVerdict
-	Rank         DeliveryRank
+	waitsFor                         []string
+	PullRequests                     []PullRequestVerdict
+	Rank                             DeliveryRank
 }
 
 // Evaluation is Evaluate's answer: the verdict of each head, and the admission list, the pull

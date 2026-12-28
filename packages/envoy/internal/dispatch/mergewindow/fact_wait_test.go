@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// factWaitRig is a verdictRig on a clock the test moves, which starts now.
 func factWaitRig(t *testing.T) *verdictRig {
 	t.Helper()
 	r := newVerdictRig(t)
@@ -28,7 +27,6 @@ func factWaitRig(t *testing.T) *verdictRig {
 	return r
 }
 
-// later moves the clock on by d, with GitHub read then, and runs a pass.
 func (r *verdictRig) later(d time.Duration) time.Time {
 	r.h.Clock.Advance(d)
 	r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())

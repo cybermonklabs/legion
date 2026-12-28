@@ -78,20 +78,11 @@ func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Eval
 	return wake, nil
 }
 
-// missingFacts is what merge_window_passes.missing_facts holds: when the repository was last judged,
-// and from when each fact that judgement lacked has been missing.
 type missingFacts struct {
 	JudgedAt time.Time            `json:"judged_at"`
 	Since    map[string]time.Time `json:"since"`
 }
 
-// waitForFacts marks each head of v whose verdict only lacks facts that have been missing for less
-// than FactWait (waitsFor), so that the pass writes nothing to its check run (planPosts), and answers
-// the first moment one of those facts reaches it. The times stand in the repository's pass row, since
-// the next judgement can be another replica's. Where that row cannot be read every fact counts from
-// now, where it cannot be written every new one does, and the pass runs again in a minute. A fact
-// that a head waits for has the repository judged again within its bound, so times last judged more
-// than two bounds ago are of before a stop, as a window switched off, and are dropped.
 func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *member, s Snapshot, v Evaluation, now time.Time) time.Time {
 	var stored missingFacts
 	err := lease.QueryRow(ctx, `select coalesce(missing_facts, '{}') from merge_window_passes where repo = $1`, m.repo).Scan(&stored)
@@ -111,12 +102,6 @@ func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *me
 	return wake
 }
 
-// missingSince is the time each fact that a verdict of v lacks has been missing from: from prior
-// where a verdict of the judgement before lacked it too, on whichever head, else from now. A
-// judgement without the whole repository's facts or the merge bot's need not name the others, so
-// those it does not name keep their times. One that gives way starts no time but those two: it asks
-// no conflict question, so its verdicts name each as missing, one with a stored answer too (ask),
-// and its heads wait for nothing.
 func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time.Time) map[string]time.Time {
 	missing := map[string]time.Time{}
 	var lacked []string
@@ -146,9 +131,6 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	return missing
 }
 
-// waitForFacts marks each head that only lacks facts missing for less than wait, and answers the
-// first moment one of them reaches it. Where a ruleset requires the window's check, no head waits:
-// GitHub could merge on the success that stands there.
 func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
 	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
 		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
@@ -169,8 +151,6 @@ func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now t
 	return wake
 }
 
-// onlyLacks is the facts not read that alone make h Not judged, none where h passes, where a hold of
-// one of its pull requests is known, whatever else of it is not, or where no fact is named.
 func (h HeadVerdict) onlyLacks() []string {
 	if h.Conclusion != "failure" {
 		return nil

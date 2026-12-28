@@ -275,8 +275,6 @@ func (w *windowWrites) require(t *testing.T, step string, want ...string) {
 	}
 }
 
-// requireMissingFact fails unless the last pass judged the repository without fact, so that a pass
-// that wrote nothing is known to have waited for it.
 func requireMissingFact(t *testing.T, h *mergewindowtest.Harness, fact string) {
 	t.Helper()
 	var missing []string

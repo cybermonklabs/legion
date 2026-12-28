@@ -59,10 +59,6 @@ type codeOwnersGitHub struct {
 	withoutRateLedger bool
 }
 
-// answerWindowComparison answers GitHub's comparison of a base's new head with its old one:
-// status is GitHub's word for the old head ("behind", the default, where the new head contains it),
-// "gone" where GitHub does not know one of the two, "unrelated" where they share no history, and
-// "refused" where GitHub fails.
 func answerWindowComparison(t *testing.T, w http.ResponseWriter, status string) {
 	t.Helper()
 	switch status {

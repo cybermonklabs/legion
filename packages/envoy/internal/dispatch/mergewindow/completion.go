@@ -51,7 +51,6 @@ func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
-// unstable is whether an unread fact of pull request i can change the ranks it holds or is judged at.
 func (w *window) unstable(i int) bool {
 	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
 		w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
@@ -772,7 +771,6 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				h.judged[m] = judgement{kind: NotJudged, unread: unread,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
-				// Too many unread facts to replay (maxCompletionFacts), none of which can lift the hold.
 				if len(worlds) == 0 && original.kind == Held && w.holdStands(i) {
 					h.judged[m].confirmed = original.holders
 				}

@@ -72,11 +72,9 @@ type Evaluator struct {
 	CIGate         []string
 	Labels         LabelWrites
 	LabelBudget    time.Duration
-	// FactWait is how long a fact may be missing before a head that lacks it is posted Not judged
-	// (waitForFacts): GitHubReadBound where it is 0, and at once where it is negative.
-	FactWait time.Duration
-	Events   *events.Broker
-	leaseMu  sync.Mutex
+	FactWait       time.Duration
+	Events         *events.Broker
+	leaseMu        sync.Mutex
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
