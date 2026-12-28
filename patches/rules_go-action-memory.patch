@@ -161,9 +161,9 @@ diff -r a/go/private/actions/link.bzl b/go/private/actions/link.bzl
 +# The memory a link reserves from Bazel's local resources, by the packages it links. Bazel reserves
 +# 250 MB for an action that names none. The count is of packages, not of the action's inputs: those
 +# hold every file of the C toolchain, more than the packages of most binaries here.
-+# Peak resident memory of a link and its children under CI's configuration: at most 0.7 GB for up
-+# to 476 packages, and 1.4 to 3.5 GB for 942 to 1,652. A link that takes a generated Pulumi SDK
-+# maps far more: Pulumi's GCP program takes 5.1 GB for 1,274 packages. On a hosted runner's 7,992 MB
++# Peak resident memory of a link and its children under CI's configuration: at most 1,235 MiB for up
++# to 476 packages, 436 of it anonymous, and 1.4 to 3.5 GB for 942 to 1,652. A link that takes a Pulumi
++# SDK maps far more: Pulumi's GCP program takes 5.1 GB for 1,274 packages. On a hosted runner's 7,992 MB
 +# no two of those fit, and no link fits beside the largest compile, which reserves 7,000.
 +_LARGE_LINK_PACKAGES = 600
 +
