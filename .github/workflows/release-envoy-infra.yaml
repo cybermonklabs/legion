@@ -78,8 +78,16 @@ jobs:
               --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
               --source-ref refs/heads/main --deny-self-hosted-runners; then
             printf 'held=true\nsigned=true\n' >> "$GITHUB_OUTPUT"
-          elif [ -n "$held" ]; then
-            echo 'held=true' >> "$GITHUB_OUTPUT"
+          else
+            # A refusal of the check above, a rate refusal or another, signs the image again, and
+            # the job passes. gh-read.sh would mark a rate refusal itself, but it runs python3,
+            # which a job that holds these credentials may not run (check-release-credentials.sh),
+            # so the job's marks cannot count the check's refusals: its receipt says lost, and
+            # Dispatch's job-log reader downloads the log and reads gh's words in this step's output.
+            echo 'github-rate-refusal lost=signature-check' >> "$RUNNER_TEMP/github-rate-refusals.lost"
+            if [ -n "$held" ]; then
+              echo 'held=true' >> "$GITHUB_OUTPUT"
+            fi
           fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
@@ -183,3 +191,25 @@ jobs:
         run: |
           printf 'Patched Pulumi AWS provider `%s`.\n' "$AWS_VERSION" > notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-aws-v$AWS_VERSION" "$GITHUB_WORKSPACE/notes.md" provider-assets/*
+      # The job's refusal receipt, for Dispatch's job-log reader, which downloads the log of every
+      # failed job and of a job whose receipt counts a refusal, says lost or says unknown (a job
+      # cancelled before the count). The count prints the marks gh-read.sh kept of the GitHub rate
+      # refusals this job's scripts met, and any it could not keep; the receipt step's name, which
+      # GitHub expands once the count ran, carries the count.
+      - id: github_rate_refusals
+        name: Count the GitHub rate refusals this job's scripts marked
+        if: always()
+        run: |
+          marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+          if [ -e "$marks" ]; then
+            cat -- "$marks" || state=lost
+            count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+          fi
+          if [ -e "$marks.lost" ]; then
+            state=lost
+            cat -- "$marks.lost" || :
+          fi
+          echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+      - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
+        if: always()
+        run: 'true'

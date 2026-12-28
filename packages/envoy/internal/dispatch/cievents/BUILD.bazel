@@ -62,6 +62,7 @@ go_test(
         "lock_waits_test.go",
         "main_test.go",
         "owed_test.go",
+        "receipt_producer_test.go",
         "record_origin_test.go",
         "record_suites_test.go",
         "record_test.go",
@@ -83,7 +84,15 @@ go_test(
         "window_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cievents/cievents_test.tsv",
-    data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
+    data = [
+        "//:.github/workflows/aws-provider.yaml",
+        "//:.github/workflows/dispatch-grant-backfill.yaml",
+        "//:.github/workflows/frontdoor-tailscale-image.yaml",
+        "//:.github/workflows/main-cache.yaml",
+        "//:.github/workflows/private-names.yaml",
+        "//:.github/workflows/release-envoy-infra.yaml",
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    ],  # keep
     embed = [":cievents"],
     services = ["postgres"],  # keep
     deps = [
@@ -106,8 +115,10 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

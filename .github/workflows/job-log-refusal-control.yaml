@@ -1,0 +1,202 @@
+# The live control of Dispatch's job-log reader (INFRA-3663; legion #13698 and the pull request that
+# adds this file). Each job plants one known case and makes no GitHub API call: the jobs that source
+# gh-read.sh take it by a sparse checkout and run a stand-in gh. The refusals name the installation
+# 4242424242, which no real installation has, so a census reads them apart. Run it by hand after the
+# reader deploys, once with the reader's worker stopped (nothing may show for 4242424242) and once
+# with it running. With it running, the reader's lines for this run must show what each job's
+# comment names (github_job_log_refusal, github_job_log_unread, envoy_dispatch_job_log_reads_total),
+# with refused_at the time of the job's printed line, read with `date -u` beside it.
+name: job-log refusal control
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  # Fails; downloaded for its failure. One github_job_log_refusal: class primary, credential
+  # installation:4242424242, identity request, request the line's ID; result refused.
+  failed-refusal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Print GitHub's refusal of an installation and fail
+        run: |
+          request=$(printf '%X:%X:1:1' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")
+          echo "gh: API rate limit exceeded for installation ID 4242424242. If you reach out to GitHub Support for help, please include the request ID $request and timestamp $(date -u '+%Y-%m-%d %H:%M:%S') UTC. (HTTP 403)"
+          exit 1
+
+  # Fails; downloaded for its failure. One github_job_log_refusal: class unclassified (a 403 that
+  # names no limit), credential unknown; result refused. That hour reads UNKNOWN.
+  failed-forbidden:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Print a 403 that names no limit and fail
+        run: |
+          echo 'gh: Forbidden (HTTP 403)'
+          exit 1
+
+  # Fails; downloaded for its failure. Its only rate words are in its run step's script, which the
+  # log prints before the step's output: result clean, no github_job_log_refusal.
+  failed-script-words:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Hold rate words in the script alone and fail
+        run: |
+          : 'gh: API rate limit exceeded for installation ID 4242424242. (HTTP 403)'
+          exit 1
+
+  # Passes; its receipt counts one, so it is downloaded. gh_wait_reset meets a 403 with a
+  # retry-after of 1 s, marks it, waits and calls once more. One github_job_log_refusal: class
+  # secondary, credential installation:4242424242, identity request; result refused.
+  marked-refusal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, which gh-read.sh's wait stays within
+    steps:
+      - name: Check out gh-read.sh
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/gh-read.sh
+          sparse-checkout-cone-mode: false
+      - name: Meet one refusal through gh_wait_reset and pass
+        env:
+          GH_TOKEN: control-token
+          GH_READ_APP_INSTALLATION: '4242424242'
+          GH_READ_APP_TOKEN: control-token
+          STAND_IN_STATUS: 403 Forbidden
+          STAND_IN_HEADER: 'Retry-After: 1'
+          STAND_IN_WORDS: 'gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)'
+        run: |
+          stand_in=$RUNNER_TEMP/stand-in
+          mkdir -p "$stand_in"
+          # A gh that refuses its first call with the GH_DEBUG log gh writes of the answer, and
+          # answers every later one. It calls nothing.
+          cat > "$stand_in/gh" << 'GH'
+          #!/usr/bin/env bash
+          if [ -e "$RUNNER_TEMP/stand-in/called" ]; then echo '{}'; exit 0; fi
+          : > "$RUNNER_TEMP/stand-in/called"
+          {
+            printf '* Request at 2026-12-28 04:00:00.000000000 +0000 UTC\n'
+            printf '* Request to https://api.github.com/repos/example/widgets\n'
+            printf '< HTTP/2.0 %s\n' "$STAND_IN_STATUS"
+            printf '< X-Github-Request-Id: %X:%X:2:2\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            [ -z "${STAND_IN_HEADER:-}" ] || printf '< %s\n' "$STAND_IN_HEADER"
+            printf '< Content-Type: application/json\n\n{}\n* Request took 1ms\n'
+            printf '%s\n' "$STAND_IN_WORDS"
+          } >&2
+          exit 1
+          GH
+          chmod +x "$stand_in/gh"
+          export PATH="$stand_in:$PATH"
+          # shellcheck source=.github/scripts/gh-read.sh
+          source .github/scripts/gh-read.sh
+          gh_wait_reset gh api repos/example/widgets
+      - id: github_rate_refusals
+        name: Count the GitHub rate refusals this job's scripts marked
+        if: always()
+        run: |
+          marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+          if [ -e "$marks" ]; then
+            cat -- "$marks" || state=lost
+            count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+          fi
+          if [ -e "$marks.lost" ]; then
+            state=lost
+            cat -- "$marks.lost" || :
+          fi
+          echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+      - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
+        if: always()
+        run: 'true'
+
+  # Fails (gh_wait_reset exits 74: the mark could not be kept); its receipt says lost. One
+  # github_job_log_refusal: class unclassified, credential installation:4242424242; and
+  # github_job_log_unread, result marks_lost. That hour reads UNKNOWN.
+  lost-mark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out gh-read.sh
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/gh-read.sh
+          sparse-checkout-cone-mode: false
+      - name: Meet one refusal whose mark cannot be kept
+        env:
+          GH_TOKEN: control-token
+          GH_READ_APP_INSTALLATION: '4242424242'
+          GH_READ_APP_TOKEN: control-token
+        run: |
+          stand_in=$RUNNER_TEMP/stand-in
+          mkdir -p "$stand_in"
+          # The marks file is a directory, so no mark can be written to it.
+          mkdir "$RUNNER_TEMP/github-rate-refusals"
+          cat > "$stand_in/gh" << 'GH'
+          #!/usr/bin/env bash
+          {
+            printf '* Request at 2026-12-28 04:00:00.000000000 +0000 UTC\n'
+            printf '* Request to https://api.github.com/repos/example/widgets\n'
+            printf '< HTTP/2.0 403 Forbidden\n< Content-Type: application/json\n\n{}\n* Request took 1ms\n'
+            printf 'gh: Forbidden (HTTP 403)\n'
+          } >&2
+          exit 1
+          GH
+          chmod +x "$stand_in/gh"
+          export PATH="$stand_in:$PATH"
+          # shellcheck source=.github/scripts/gh-read.sh
+          source .github/scripts/gh-read.sh
+          gh_wait_reset gh api repos/example/widgets
+      - id: github_rate_refusals
+        name: Count the GitHub rate refusals this job's scripts marked
+        if: always()
+        run: |
+          marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+          if [ -e "$marks" ]; then
+            cat -- "$marks" || state=lost
+            count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+          fi
+          if [ -e "$marks.lost" ]; then
+            state=lost
+            cat -- "$marks.lost" || :
+          fi
+          echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+      - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
+        if: always()
+        run: 'true'
+
+  # Passes; its receipt is "0 whole", so it is owed no read: no row, no line.
+  clean-pass:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Meet no refusal
+        run: 'true'
+      - id: github_rate_refusals
+        name: Count the GitHub rate refusals this job's scripts marked
+        if: always()
+        run: |
+          marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+          if [ -e "$marks" ]; then
+            cat -- "$marks" || state=lost
+            count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+          fi
+          if [ -e "$marks.lost" ]; then
+            state=lost
+            cat -- "$marks.lost" || :
+          fi
+          echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+      - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
+        if: always()
+        run: 'true'
+
+  # Passes its timeout-minutes, which GitHub delivers as cancelled, with no receipt: a row with no
+  # download, github_job_log_unread result no_receipt, and no GitHub call. That hour reads UNKNOWN.
+  cancelled-no-receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Run past the job's limit
+        run: sleep 120
