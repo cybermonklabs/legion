@@ -1,0 +1,14 @@
+For the head b7d50adbb50ef479c699e0324b74014539a6a5e2 (tree edf974ff), against Verification v50 and spec v38, 2026-12-28. It is two commits on c53e09a1, which merges main 6a76014a, and #15225 at a3e0cc4a, into dfae02ac, where this check passed: 88a0d00b, the repair of a stop during a role's handover, and #15288's repair of packages/daemon/cmd/legiond/BUILD.bazel, four lines of a build file that keep Bazel from loading main. All runs are the tester's, on the deployment's remote route.
+RAN AT c53e09a1, CARRIED TO THIS HEAD. Of the two commits between them, the repair changes two functions of internal/dispatch/outbox, handOverKept (role.go) and judgeSend (send_answer.go), and two of its test files; the other changes that build file alone. Nothing in internal/bus or cmd/listener changes.
+
+AT c53e09a1:
+- go test -race by name in internal/bus, on a real NATS (nats-server 2.15.4): 10 of 10 passed, none skipped, no data race. gs://theorem-build-io/out/legion/20261228T134622Z-c53e09a10002-cee0/artifacts.tar.gz, sha256 7ce4769af78a2e6827a84d4685f710cdde903b31d0dbd7cffe5ae3eab41b8a01.
+- bazel test --config=ci of //packages/envoy/internal/bus/legacycap:legacycap_test, with nats-server 2.10.29: PASSED, uncached. gs://theorem-build-io/out/legion/20261228T135128Z-c53e09a10002-8036/artifacts.tar.gz, sha256 6c9f315216d309332685409db492c670bd62355faeb4fc5be7a6387c391aedb1.
+Generations: this head's streamConfigGeneration is 10; main's is 9 at 6a76014a, and #15225 does not change it.
+
+CARRIED: the drive of the real listener binaries. The stream's writer has not changed since, though other parts of the listener have.
+With the real listener binaries, issue pod: main fd17fb18's listener made the stream (generation 9, limits retention) and allow_batched was set on. The setting stayed on after 2fd67368's listener took over (generation 10), after its restart and after a restart of natsd; the listener's /readyz was 200 after each. This is the second drive: in the first the tester's script overwrote main's listener while it ran, and the stack died before the head's listener started.
+
+NAMES, each PASS at c53e09a1, read from its own output:
+- internal/bus, on nats-server 2.15.4 (10): TestAKeeperOfALowerGenerationLeavesTheStreamAlone, TestAReconnectsEnsureKeepsAllowBatched, TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt, TestAStreamOfTheGenerationBeforeKeepsAllowBatched, TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait, TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds, TestAnUpdateOfTheStreamKeepsAllowBatched, TestTheKeeperKeepsAllowBatched, TestTheListenerSetsNoAllowBatchedOfItsOwn, TestTheSwitchOfRetentionKeepsAllowBatched
+- internal/bus/legacycap, on nats-server 2.10.29 (2): TestOwningStreamHandlesTheLegacyConsumerCap, TestTheListenerServesTheStreamOnA210ServerAsAtTheBase
