@@ -259,7 +259,7 @@ test("project Documents mount one window of a thousand documents, and a title he
   );
 });
 
-async function openLaterDocument(page: Page) {
+async function openLaterDocument(page: Page, removeEarlier = false) {
   await createProject({ key: "CORE", name: "Core" });
   await sql(`
     insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
@@ -274,6 +274,14 @@ async function openLaterDocument(page: Page) {
   await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
   const later = page.getByRole("link", { exact: true, name: "Entry 55" });
   await expect(page.getByRole("list", { name: "55 project documents" })).toBeVisible();
+  if (removeEarlier) {
+    const removed = await sql(`
+      with removed as (
+        delete from artifacts where project_key = 'CORE' and slug = 'entry-1' returning name
+      ) select name from removed
+    `);
+    expect(removed).toBe("Entry 1");
+  }
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(later, "the last project artifact must be reachable on page two").toBeVisible();
   return later;
@@ -292,7 +300,9 @@ test("Documents keeps a focus stop when a write trims the focused page", async (
 test("Documents reaches a second page and checks a file title with the preceding server", async ({
   page,
 }) => {
-  await openLaterDocument(page);
+  await openLaterDocument(page, true);
+  const first = page.getByRole("link", { exact: true, name: "Entry 51" });
+  await expect(first, "deleting Entry 1 skipped Entry 51 at the page boundary").toBeVisible();
   await page.getByRole("button", { name: "New document" }).click();
   const form = newDocumentForm(page);
   await form.getByRole("textbox", { name: "Title" }).fill("Entry 55");

@@ -1,18 +1,22 @@
+import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
 import type { ArtifactPage } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions, type Query, type QueryClient } from "@tanstack/react-query";
 
-import { ApiError, api } from "./client";
+import { ApiError, api, notOfferedYetError } from "./client";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 
 export const PROJECT_DOCUMENT_PAGE_ROWS = 50;
 
-interface DocumentPlace {
-  readonly after?: string;
+interface LegacyPlace {
+  readonly after: string;
+  readonly id: string;
   readonly offset: number;
 }
 
+type DocumentPlace = string | LegacyPlace;
+
 interface DocumentPage extends ArtifactPage {
-  readonly moreByOffset?: boolean;
+  readonly legacyNext?: LegacyPlace;
 }
 
 function refusedKey(error: unknown, key: string): boolean {
@@ -24,41 +28,59 @@ function refusedKey(error: unknown, key: string): boolean {
   );
 }
 
+export function documentPlaceKey(place: DocumentPlace): string {
+  return typeof place === "string" ? place : place.after;
+}
+
 async function readProjectDocuments(
   project: string,
   place: DocumentPlace,
   signal?: AbortSignal
 ): Promise<DocumentPage> {
   const path = "/api/v2/projects/{key}/artifacts";
-  if (place.after !== undefined) {
-    try {
-      // Send the empty cursor on page one too. An older server explicitly refuses this
-      // key, whereas a current server omits the next cursor when this page ends the list.
-      return await api.get(
-        path,
-        { key: project },
-        { after: place.after, issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS },
-        { signal }
-      );
-    } catch (error) {
-      if (!refusedKey(error, "after")) throw error;
-    }
+  const after = documentPlaceKey(place);
+  const read = () =>
+    api.get(
+      path,
+      { key: project },
+      { after, issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS },
+      { signal }
+    );
+  const refused = (error: unknown) => refusedKey(error, "after");
+  // A server-issued cursor must survive a rolling release, even if the next read
+  // reaches a server that only understands offsets. Retry the same cursor there.
+  if (typeof place === "string" && place !== "") {
+    return retryNoRoute(read, refused, { exhausted: notOfferedYetError, signal });
   }
-  // During rollout only. Read one extra row to decide whether to offer another page,
-  // including when a subsequent request reaches a different server.
+  try {
+    // An empty cursor distinguishes an old server from a current last page. On later
+    // legacy pages try the last row's creation time and ID in case rollout finished.
+    return await read();
+  } catch (error) {
+    if (!refused(error)) throw error;
+  }
+
+  // Old servers only. Read the preceding page and the next rows in a single response.
+  // A deletion can move the boundary. Never append until we find the actual last row.
+  const size = PROJECT_DOCUMENT_PAGE_ROWS;
+  const previous = typeof place === "string" ? undefined : place;
+  const offset = previous === undefined ? 0 : Math.max(0, previous.offset - size);
   const page = await api.get(
     path,
     { key: project },
-    { issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS + 1, offset: place.offset },
+    { issue: "none", limit: previous === undefined ? size + 1 : 2 * size + 1, offset },
     { signal }
   );
-  const items = page.items ?? [];
-  return {
-    ...page,
-    after: undefined,
-    items: items.slice(0, PROJECT_DOCUMENT_PAGE_ROWS),
-    moreByOffset: items.length > PROJECT_DOCUMENT_PAGE_ROWS,
-  };
+  const rows = page.items ?? [];
+  const start = previous === undefined ? 0 : rows.findIndex((row) => row.id === previous.id) + 1;
+  if (previous !== undefined && (start === 0 || start > size)) throw notOfferedYetError();
+  const items = rows.slice(start, start + size);
+  const last = items.at(-1);
+  const legacyNext =
+    last !== undefined && rows.length > start + size
+      ? { after: `${last.created_at},${last.id}`, id: last.id, offset: offset + start + size }
+      : undefined;
+  return { ...page, after: undefined, items, legacyNext };
 }
 
 // The paged list sits outside ["project", key, "artifacts"], which many writes invalidate whole:
@@ -77,13 +99,9 @@ export function documentCursorOf(page: { readonly after?: string }): string | un
 export function projectDocumentsQuery(project: string) {
   return infiniteQueryOptions({
     queryKey: projectDocumentsKey(project),
-    initialPageParam: { after: "", offset: 0 } as DocumentPlace,
+    initialPageParam: "" as DocumentPlace,
     queryFn: ({ pageParam, signal }) => readProjectDocuments(project, pageParam, signal),
-    getNextPageParam: (last: DocumentPage, _pages, place): DocumentPlace | undefined => {
-      const after = documentCursorOf(last);
-      if (after === undefined && !last.moreByOffset) return undefined;
-      return { after, offset: place.offset + (last.items?.length ?? 0) };
-    },
+    getNextPageParam: (last: DocumentPage) => documentCursorOf(last) ?? last.legacyNext,
   });
 }
 

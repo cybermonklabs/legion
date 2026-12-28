@@ -61,6 +61,97 @@ async function seeded(): Promise<QueryClient> {
   return queryClient;
 }
 
+function entries() {
+  return Array.from({ length: 103 }, (_, n) => ({
+    created_at: "2026-01-01T00:00:00Z",
+    id: `00000000-0000-4000-8000-${String(n + 1).padStart(12, "0")}`,
+    name: `Note ${n + 1}`,
+  }));
+}
+
+function rejectCursor() {
+  return Response.json({ code: "QUERY_KEY_UNKNOWN", key: "after" }, { status: 400 });
+}
+
+test("a cursor refused during rollout survives a deletion before the boundary", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const rows = entries();
+  const sent: string[] = [];
+  const after = "2026-01-01T00:00:00Z,00000000-0000-4000-8000-000000000050";
+  answerRequests(
+    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      sent.push(query.get("after") ?? "offset");
+      if (sent.length === 1) return Response.json({ after, items: rows.slice(0, 50) });
+      if (sent.length === 2) {
+        rows.shift();
+        return rejectCursor();
+      }
+      const start = query.get("after") === after ? 49 : Number(query.get("offset"));
+      return Response.json({ items: rows.slice(start, start + 50) });
+    })
+  );
+  await fullRead(client);
+  const observer = new InfiniteQueryObserver(client, projectDocumentsQuery("CORE"));
+  const next = await observer.fetchNextPage();
+  expect(next.data?.pages[1]?.items?.[0]?.name).toBe("Note 51");
+  expect(sent).toEqual(["", after, after]);
+});
+
+test("an old list checks its boundary in the page response and resumes by cursor", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const rows = entries();
+  const reads: string[] = [];
+  let upgraded = false;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      const after = query.get("after");
+      if (after !== null && !upgraded) return rejectCursor();
+      const offset = Number(query.get("offset"));
+      const limit = Number(query.get("limit"));
+      const start = after === null ? offset : rows.findIndex((row) => after.endsWith(row.id)) + 1;
+      reads.push(after === null ? "offset" : "cursor");
+      return Response.json({ items: rows.slice(start, start + limit), limit, offset });
+    })
+  );
+  await fullRead(client);
+  const observer = new InfiniteQueryObserver(client, projectDocumentsQuery("CORE"));
+  rows.shift();
+  const next = await observer.fetchNextPage();
+  expect(next.data?.pages[1]?.items?.[0]?.name).toBe("Note 51");
+  upgraded = true;
+  const last = await observer.fetchNextPage();
+  expect(last.data?.pages[2]?.items?.map((row) => row.name)).toEqual([
+    "Note 101",
+    "Note 102",
+    "Note 103",
+  ]);
+  expect(reads).toEqual(["offset", "offset", "cursor"]);
+  expect(last.hasNextPage).toBe(false);
+});
+
+test("a missing legacy boundary leaves the first page intact for retry", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const rows = entries();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      if (query.has("after")) return rejectCursor();
+      const start = Number(query.get("offset"));
+      const limit = Number(query.get("limit"));
+      return Response.json({ items: rows.slice(start, start + limit) });
+    })
+  );
+  await fullRead(client);
+  const observer = new InfiniteQueryObserver(client, projectDocumentsQuery("CORE"));
+  rows.splice(49, 1);
+  const next = await observer.fetchNextPage();
+  expect(next.isFetchNextPageError).toBe(true);
+  expect(next.data?.pages).toHaveLength(1);
+  expect(next.data?.pages[0]?.items?.at(-1)?.name).toBe("Note 50");
+});
+
 test("Documents never drops a rejected population or authorization to read by offset", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const sent: string[] = [];

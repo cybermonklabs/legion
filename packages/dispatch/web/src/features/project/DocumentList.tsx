@@ -3,7 +3,11 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { projectArtifactHolding, projectDocumentsQuery } from "../../api/project-documents";
+import {
+  documentPlaceKey,
+  projectArtifactHolding,
+  projectDocumentsQuery,
+} from "../../api/project-documents";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -177,7 +181,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           after={queryContinuation(
             queryClient,
             query,
-            (place) => place.after ?? String(place.offset),
+            documentPlaceKey,
             documents,
             ONE_POPULATION
           )}
