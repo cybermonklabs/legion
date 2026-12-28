@@ -40,6 +40,11 @@ The four share one module, which pins their dependency versions, and one image; 
   An answer to a send that runs meanwhile waits for the new connection, since a caller that hears nothing cannot tell a send that was stored from one that was not.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
+- `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
+  The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
+  It sits at the module's root, where the daemon, another Go module, can import it, and it imports no package of this module.
+  The measurement's query files, which read those lines, are in `docs/queries/`.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
@@ -208,6 +213,10 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
+
+- A check state is published from an answer, never from a failure to get one.
+  When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
+  A CI record that is missing or overflowed is an answer, and its `unknown` is published.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
@@ -580,7 +589,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the role service, the webhook intake receiver, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the role service, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
 
 - `envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
 

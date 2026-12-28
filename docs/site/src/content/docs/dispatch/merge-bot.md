@@ -630,7 +630,10 @@ each unit not merged yet it:
 2. Before the step's first merge, rereads readiness, with linked issue acceptance, `before_merge`
    results and the design gate, for every member not merged yet, so no merge lands part of a group
    whose rest cannot follow. The step reads it once, not again before each later merge: the window
-   evaluation it judges by holds for the whole step. A later member whose head, state or base
+   evaluation it judges by holds for the whole step. A pull request whose `before_merge` results
+   rest on continuous integration (CI) is the exception. The evaluation does not change when CI
+   becomes unreadable, so the step rereads that pull request before its own merge, and a failed
+   read stops the unit. A later member whose head, state or base
    changed before step 1's read of its pull request is stopped there, before any post; one whose
    head moves after that read is stopped by GitHub's refusal of the merge pinned to its tested head.
    If only conflict-worker answers are missing, or only another pull request's facts are missing
