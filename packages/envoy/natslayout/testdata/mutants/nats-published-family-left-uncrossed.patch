@@ -1,0 +1,16 @@
+# nats-published-family-left-uncrossed: the first hold and the containment cut cross no carried subject that a protected family row covers, so the private wake that the listener, the webhook listener and Dispatch publish, and github_rate, cross from no CLIENTS account.
+# package: ./natslayout/
+# must fail: TestTheProtectedFamilyThatACLIENTSOperationPublishesCrossesFromCLIENTS
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass/first-hold
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -559,7 +559,7 @@
+ 				contracts.LegionWorkerSubject("*"),
+ 			)
+ 		default:
+-			if !protectedFamily(subject) || publishedFromClients(step, subject) {
++			if !protectedFamily(subject) {
+ 				families = append(families, subject)
+ 			}
+ 		}

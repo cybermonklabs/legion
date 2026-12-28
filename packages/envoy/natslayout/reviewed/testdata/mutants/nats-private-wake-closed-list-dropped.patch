@@ -1,0 +1,15 @@
+# nats-private-wake-closed-list-dropped: the reviewed closed crossing list loses private.*.notifications.legion.*.wake, which the notification stream captures and the layout crosses from CLIENTS at the first hold, so the verifier refuses that crossing as one the list does not hold.
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass/first-hold
+--- a/packages/envoy/natslayout/reviewed/crossings.json
++++ b/packages/envoy/natslayout/reviewed/crossings.json
+@@ -8,8 +8,7 @@
+     "notifications.envoy.kept.expired.>",
+     "notifications.envoy.resume.>",
+     "notifications.envoy.takeover.>",
+-    "notifications.envoy.github_rate.>",
+-    "private.*.notifications.legion.*.wake"
++    "notifications.envoy.github_rate.>"
+   ],
+   "legion_lanes": [
+     "notifications.legion.wake",

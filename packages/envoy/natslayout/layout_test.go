@@ -1162,24 +1162,23 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	}
 }
 
-// While no operation of a kind placed in CLIENTS publishes the private wake family today
-// (reviewed/supported-operations.json), no CLIENTS import carries it at either step, though the
-// notification stream captures it: a protected family crosses from CLIENTS with its first writer
-// there, and the change that gives a CLIENTS writer the family changes this test with it.
-func TestTheProtectedFamilyThatNoCLIENTSOperationPublishesCrossesFromNoCLIENTSAccount(t *testing.T) {
+// The listener, the webhook listener and Dispatch publish the private wake family
+// (reviewed/supported-operations.json), so CLIENTS imports it at each step from the account that
+// holds the notification stream, under its own name, as it imports every family a CLIENTS
+// operation publishes.
+func TestTheProtectedFamilyThatACLIENTSOperationPublishesCrossesFromCLIENTS(t *testing.T) {
 	t.Parallel()
 	family := bus.PrivateLegionWakeSubjects()
 	require.Contains(t, bus.StreamCarriedSubjects(), family, "the notification stream's subjects")
 	fixtures, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
 	require.NoError(t, err)
 	for _, step := range declaredSteps {
-		require.False(t, publishedFromClients(step, family), "an operation of a CLIENTS kind publishes %s at %s today", family, step)
+		require.True(t, publishedFromClients(step, family), "no operation of a CLIENTS kind publishes %s at %s", family, step)
 		for name, in := range map[string]Inputs{"bare": {}, "fixtures": fixtures} {
 			t.Run(string(step)+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				for _, i := range mustAccount(t, declared(t, step, in), ClientsAccount).ServiceImports {
-					require.False(t, natsgrant.SubjectsOverlap(i.Subject, family), "CLIENTS imports %s from %s, which carries %s", i.Subject, i.From, family)
-				}
+				l := declared(t, step, in)
+				require.Contains(t, mustAccount(t, l, ClientsAccount).ServiceImports, ServiceImport{Subject: family, From: holderOf(l, bus.Stream)}, "CLIENTS's imports")
 			})
 		}
 	}

@@ -92,6 +92,12 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "private.p1.notifications.legion.p1.wake",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "notifications.legion.p1.agents.s1",
     "crosses": true
   },
@@ -614,6 +620,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "private.p1.notifications.legion.p1.wake",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.legion.p1.agents.s1",
     "crosses": true
   },
@@ -941,6 +953,12 @@
     "kind": "dispatch",
     "operation": "stored-publish",
     "subject": "notifications.legion.p1.wake",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "private.p1.notifications.legion.p1.wake",
     "crosses": true
   },
   {
