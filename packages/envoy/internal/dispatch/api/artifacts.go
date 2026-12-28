@@ -707,6 +707,12 @@ func (s *server) storeArtifact(
 			s.pauseContentWrite(r.Context(), found.ID)
 		}
 	}
+	if target.IssueKey != nil {
+		if err := s.refuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1460,9 +1466,21 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	}
 	var version model.Version
 	var stored *versions.Stored
+	var snapshot pgx.Tx
+	var q queryer = pool
+	if artifact.Kind == "doc" && options.blocks && options.taskIdentities && !options.download && number > 1 {
+		var err error
+		snapshot, err = pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			refuse(err)
+			return
+		}
+		defer snapshot.Rollback(ctx)
+		q = snapshot
+	}
 	if artifact.Kind == "doc" {
 		var err error
-		if version, stored, err = s.loadVersion(ctx, pool, artifact.ID, number); err != nil {
+		if version, stored, err = s.loadVersion(ctx, q, artifact.ID, number); err != nil {
 			refuse(err)
 			return
 		}
@@ -1495,7 +1513,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		if options.blocks {
 			rendered, listed, err := docs.VersionBlocks(*stored)
 			if err == nil && options.taskIdentities {
-				err = docs.AddVersionTaskIdentities(ctx, pool, artifact.ID, artifact.RefKey, number, listed)
+				err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
 			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -1507,6 +1525,12 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			markdown, blocks = rendered, &listed
 			size := len(markdown)
 			version.Size = &size
+		}
+		if snapshot != nil {
+			if err := snapshot.Commit(ctx); err != nil {
+				refuse(err)
+				return
+			}
 		}
 		hash := sha256.Sum256([]byte(markdown))
 		sha := hex.EncodeToString(hash[:])
@@ -1522,12 +1546,18 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var contentType, sha *string
 	var size *int64
 	var newer bool
-	if err := pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select content, mime, sha256, size, `+newerVersionProbe+`
 		from artifact_versions where artifact_id = $1 and number = $2
 	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &newer); err != nil {
 		refuse(err)
 		return
+	}
+	if snapshot != nil {
+		if err := snapshot.Commit(ctx); err != nil {
+			refuse(err)
+			return
+		}
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
 	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
