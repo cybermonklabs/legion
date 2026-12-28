@@ -95,7 +95,7 @@ fn main() {
         let plug = world.plug.display().to_string();
         let found = std::env::var_os("FOUND").is_some();
         let args: &[&str] = if found {
-            &["host", "--store", &store, "--root", &root, "--maker", "prop=1"]
+            &["host", "--store", &store, "--root", &root, "--maker", "prop=2"]
         } else {
             &["host", "--store", &store, "--root", &root, "--", &plug]
         };

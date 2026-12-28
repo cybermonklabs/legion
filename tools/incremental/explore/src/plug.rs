@@ -342,10 +342,13 @@ impl Plug {
                     None => ("units".to_owned(), vec![json!({"dir": "units"})]),
                     Some(id) => (format!("out/{id}/made"), vec![json!({"output": [what, "made"]})]),
                 };
-                let all = definitions(&self.root, &dir);
+                let listed = listing(&self.root, &dir);
                 if at.is_none() {
-                    rests.extend(all.iter().map(|(p, _)| json!({"file": p})));
+                    // Each file that the listing named, also one that was no definition when it was read (half written,
+                    // unreadable, gone since): the answer rests on it too, so it is asked again once the file is whole.
+                    rests.extend(listed.iter().map(|(p, _)| json!({"file": p})));
                 }
+                let all: Vec<(String, Value)> = listed.into_iter().filter_map(|(p, d)| Some((p, d?))).collect();
                 let value: Vec<Value> = all.iter().map(|(_, d)| self.unit(d)).collect();
                 // Whether the unit is there is one more thing that this answer rests on, so it says nothing where it is gone.
                 if self.style.unit_layer && at.as_deref() != Some("gone") {
@@ -787,7 +790,9 @@ fn main() {
         }),
         paths: Mutex::new(HashMap::new()),
     });
-    plug.say(&json!({"plugin": {"speaks": 3, "name": "prop", "version": "1", "takes": style.takes,
+    // Version 2: the list of units rests on every file that the listing named. A new version, so that no answer kept by
+    // version 1, which may rest on too little, is used again (the engine's README).
+    plug.say(&json!({"plugin": {"speaks": 3, "name": "prop", "version": "2", "takes": style.takes,
         "numbers": style.numbers, "askers": style.askers}}));
     let mut theirs: Vec<Value> = vec![];
     let mut threads = vec![];

@@ -125,15 +125,21 @@ pub fn text(path: &Path) -> String {
 
 /// The definitions in a directory: where each is, and what it says.
 pub fn definitions(root: &Path, at: &str) -> Vec<(String, Value)> {
+    listing(root, at).into_iter().filter_map(|(at, v)| Some((at, v?))).collect()
+}
+
+/// Each file that a directory of definitions names, with what it says where it is a definition. One that is half written,
+/// cannot be read, or went away after the listing says nothing, but it is in the list all the same.
+pub fn listing(root: &Path, at: &str) -> Vec<(String, Option<Value>)> {
     let Ok(read) = fs::read_dir(root.join(at)) else { return vec![] };
     let mut names: Vec<String> = read.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
     names.sort_by_key(|n| n.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().unwrap_or(0));
     names
         .into_iter()
-        .filter_map(|n| {
+        .map(|n| {
             let at = format!("{at}/{n}");
-            let v = serde_json::from_str(&text(&root.join(&at))).ok()?;
-            Some((at, v))
+            let v = serde_json::from_str(&text(&root.join(&at))).ok();
+            (at, v)
         })
         .collect()
 }
