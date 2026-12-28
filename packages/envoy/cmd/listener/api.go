@@ -522,6 +522,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
+		enrollCtx, cancelEnroll := clock.WithShownTimeout(d.clk(), ctx, listenerSendRequestBudget-sendRequestBound(directSendPublishReserve))
+		defer cancelEnroll()
 		var body listenerwire.MessageBody
 		var targetSession string
 		var request listenerwire.SendRequest
@@ -824,18 +826,20 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var epoch, streamID string
 		send := request.DirectSend
 		if send != nil && item.Source == "dispatch" && item.Role == "" && !request.ConnectedOnly &&
-			body.IdempotencyKey != "" && hasEntry && sessionIsLive(recipientState) &&
+			body.IdempotencyKey != "" && d.consumers != nil && hasEntry && sessionIsLive(recipientState) &&
 			target.Delivery == session.DeliveryConsumer && len(target.Capabilities) != 0 &&
 			bus.FirstHandlingEpoch(target.Epoch) && bus.FirstHandlingKey(send.MessageID) && send.Attempt > 0 {
-			enrollCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
-			current, found, readErr := d.sessions.StoredByWriter(enrollCtx, targetSession)
-			if readErr == nil && found && current.Epoch == target.Epoch &&
+			current, found, enrollErr := d.sessions.StoredByWriter(enrollCtx, targetSession)
+			if enrollErr == nil && found && current.Epoch == target.Epoch &&
 				current.Delivery == session.DeliveryConsumer && len(current.Capabilities) != 0 {
-				if id, err := d.client.StreamID(enrollCtx); err == nil {
+				var id string
+				if id, enrollErr = d.client.StreamID(enrollCtx); enrollErr == nil {
 					epoch, streamID = current.Epoch, id
 				}
 			}
-			cancel()
+			if enrollErr != nil {
+				logger.Warn("listener could not enroll a direct Send for its first handling", slog.String("session_id", targetSession), slog.String("event_id", item.EventID), slog.String("error", enrollErr.Error()))
+			}
 		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if epoch != "" {
@@ -851,13 +855,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
 		if err == nil && !original.Duplicate && original.Sequence != 0 {
 			originCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
-			err := d.client.RecordDirectSendOrigin(originCtx,
+			select {
+			case <-d.consumers.relay.recordDirectSendOrigin(
 				bus.DirectSendAttempt{Session: targetSession, Message: send.MessageID, Attempt: send.Attempt},
-				bus.DirectSendPublication{StreamID: streamID, Sequence: original.Sequence, EventID: item.EventID, Epoch: epoch})
-			cancel()
-			if err != nil {
-				logger.Warn("listener could not record a direct Send's origin", slog.String("session_id", targetSession), slog.String("event_id", item.EventID))
+				bus.DirectSendPublication{StreamID: streamID, Sequence: original.Sequence, EventID: item.EventID, Epoch: epoch}):
+			case <-originCtx.Done():
 			}
+			cancel()
 		}
 		if err != nil {
 			wake()

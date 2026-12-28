@@ -165,6 +165,7 @@ go_test(
         "credential_wait_test.go",
         "default_logger_test.go",
         "dial_reach_test.go",
+        "direct_send_await_test.go",
         "dispatch_ci_durable_test.go",
         "dotted_machine_id_test.go",
         "drain_hook_edges_test.go",

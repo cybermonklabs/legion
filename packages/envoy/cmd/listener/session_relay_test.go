@@ -1088,25 +1088,33 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	})
 	t.Run("direct Send becomes one user turn after a minute", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, false, false)
+		testDelayedDirectSend(t, delayedDirectSend{})
 	})
 	t.Run("direct Send becomes one user turn after the edge withholds its first copy", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, false, true)
+		testDelayedDirectSend(t, delayedDirectSend{withholdFirstCopy: true})
 	})
 	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, true, false)
+		testDelayedDirectSend(t, delayedDirectSend{holdSettlement: true})
+	})
+	t.Run("direct Send becomes one user turn though the stream takes neither of its records at first", func(t *testing.T) {
+		t.Parallel()
+		testDelayedDirectSend(t, delayedDirectSend{refuseRecords: true})
 	})
 }
 
-func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool) {
+type delayedDirectSend struct {
+	holdSettlement, withholdFirstCopy, refuseRecords bool
+}
+
+func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	t.Helper()
 	const sessionID = "ses_delayed_direct_send"
 	const body = "Take this as my next turn."
 	database := migratedDispatchDatabase(t)
 	relay, fake := newRelayRigUnownedOnFakeClock(t, answeredRecords(t)...)
-	if withholdFirstCopy {
+	if row.withholdFirstCopy {
 		relay.relays.nakDelay = 20 * time.Millisecond
 	}
 	routes, tokenFile := dispatchsListener(t, relay.deps, relay.mux)
@@ -1115,7 +1123,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	var settledOnce sync.Once
 	unhold := func() { settledOnce.Do(func() { close(settle) }) }
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !holdSettlement || r.URL.Path != "/v1/messages/send" {
+		if !row.holdSettlement || r.URL.Path != "/v1/messages/send" {
 			routes.ServeHTTP(w, r)
 			return
 		}
@@ -1156,6 +1164,12 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	resume := sentAt.Add(backoff)
 	fake.AwaitArmedAt(t, "the relay's first pause backoff", resume)
 
+	takeRecords := func() {}
+	routeBounds := clocktest.New(time.Unix(0, 0))
+	if row.refuseRecords {
+		relay.deps.clock = clocktest.WithNow(routeBounds, time.Now)
+		takeRecords = refuseDirectSendRecords(t, relay)
+	}
 	created := dispatch.asHuman(t, http.MethodPost, "/api/v1/agents/"+sessionID+"/messages", map[string]any{
 		"body": body, "delivery": "steer",
 	})
@@ -1163,9 +1177,15 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 		t.Fatalf("direct Send: status=%d body=%s, want 201", created.Code, created.Body.String())
 	}
 	message := decodeRigBody[model.Message](t, created)
+	if row.refuseRecords {
+		routeBounds.AwaitArmedWhere(t, "the Send's wait for its origin's record", func(armed []time.Time) bool {
+			return slices.ContainsFunc(armed, func(end time.Time) bool { return end.Sub(routeBounds.Now()) <= directSendProofWriteBudget })
+		})
+		routeBounds.Advance(directSendProofWriteBudget)
+	}
 	wantState := "sent"
 	var envelopeID string
-	if holdSettlement {
+	if row.holdSettlement {
 		wantState = "pending"
 		rr := testwait.Receive(t, "the real listener to store and enroll the Send", publication)
 		if rr.Code != http.StatusOK {
@@ -1205,10 +1225,10 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	`, message.ID, sessionID, resume.Sub(sentAt).Milliseconds(), wantState).Scan(&settledEnvelopeID); err != nil {
 		t.Fatalf("age the pinned Send attempt: %v", err)
 	}
-	if !holdSettlement && settledEnvelopeID != nil {
+	if !row.holdSettlement && settledEnvelopeID != nil {
 		envelopeID = *settledEnvelopeID
 	}
-	if envelopeID == "" || holdSettlement && settledEnvelopeID != nil {
+	if envelopeID == "" || row.holdSettlement && settledEnvelopeID != nil {
 		t.Fatalf("publication ID = %q, stored settlement ID = %v, attempt state = %s", envelopeID, settledEnvelopeID, wantState)
 	}
 
@@ -1249,7 +1269,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	if frame.item.EventID != envelopeID {
 		t.Fatalf("first Send frame after the pause: envelope %s, want %s", frame.item.EventID, envelopeID)
 	}
-	if withholdFirstCopy {
+	if row.withholdFirstCopy {
 		first := frame
 		socket := relaySocket{
 			session: sessionID,
@@ -1287,9 +1307,18 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	standIn.claim(frame, key)
 	standIn.reply(frame, bus.RelayReplyReceived)
-	accepted := dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
-		"actor": actor["actor"], "first_handling": replyLastToken(frame.proofSubject()),
-	})
+	var prefer []string
+	if row.refuseRecords {
+		prefer = []string{"wait=10"}
+	}
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answers <- dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
+			"actor": actor["actor"], "first_handling": replyLastToken(frame.proofSubject()),
+		}, prefer...)
+	}()
+	takeRecords()
+	accepted := testwait.Receive(t, "Dispatch to answer the accept", answers)
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
 			accepted.Code, decodeRigBody[refusal](t, accepted).Code, accepted.Body.String())
@@ -1318,6 +1347,55 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	}
 	if events != 1 {
 		t.Fatalf("message.accepted events for the Send = %d, want one", events)
+	}
+}
+
+func refuseDirectSendRecords(t *testing.T, relay *relayRig) (take func()) {
+	t.Helper()
+	client := relay.harness.client
+	info, err := client.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	whole, without := info.Config, info.Config
+	without.Subjects = slices.DeleteFunc(slices.Clone(whole.Subjects), func(subject string) bool {
+		return strings.HasPrefix(subject, bus.DirectSendReceiptPrefix)
+	})
+	if len(without.Subjects) == len(whole.Subjects) {
+		t.Fatalf("the stream's subjects %v hold no direct Send record", whole.Subjects)
+	}
+	if _, err := client.JS().UpdateStream(&without, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("take the records' subjects off the stream: %v", err)
+	}
+	conn := testnats.Connect(t, relay.url)
+	refused := map[string]chan struct{}{"origin": make(chan struct{}), "handled": make(chan struct{})}
+	refusing, err := conn.Subscribe(bus.DirectSendReceiptPrefix+">", func(msg *natsgo.Msg) {
+		kind, _, _ := strings.Cut(strings.TrimPrefix(msg.Subject, bus.DirectSendReceiptPrefix), ".")
+		if err := msg.Respond([]byte(`{"error":{"code":503,"err_code":10077,"description":"the stream could not store the message"}}`)); err != nil {
+			t.Errorf("refuse the %s record: %v", kind, err)
+		}
+		select {
+		case <-refused[kind]:
+		default:
+			close(refused[kind])
+		}
+	})
+	if err != nil {
+		t.Fatalf("refuse the records: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the refusal: %v", err)
+	}
+	return func() {
+		t.Helper()
+		testwait.Receive(t, "the listener to try the origin's record", refused["origin"])
+		testwait.Receive(t, "the listener to try the first handling's record", refused["handled"])
+		if err := refusing.Unsubscribe(); err != nil {
+			t.Fatalf("end the refusal: %v", err)
+		}
+		if _, err := client.JS().UpdateStream(&whole, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("put the records' subjects back on the stream: %v", err)
+		}
 	}
 }
 
