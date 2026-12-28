@@ -1,6 +1,7 @@
 package leakguard
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,7 @@ asked=
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do asked="$asked $1"; shift; done
 printf '%s\n' "${asked# }" >>"$LEAK_TEST_BROKER_RECORD"
 if [ -n "${LEAK_TEST_BROKER_REFUSES-}" ]; then
+	echo 'not a line of the broker'
 	echo 'agent-secrets: the broker refused the request' >&2
 	exit 1
 fi
@@ -44,6 +46,8 @@ func TestUnderTheAirlockThePushChecksReadsCarryAReadGrantWhenTheCallerHasNoToken
 		callers     = "callers-token-not-a-secret"
 		wantAsked   = "GITHUB_READ --target invented-org --ttl 5m --wait 20s --reason"
 		noGrantLine = ""
+		reason      = "Read repository metadata for the public leak check of a push"
+		fallback    = "the read grant for the shared check was not had"
 	)
 	airlock := "HTTPS_PROXY=http://" + cipheraddr.AirlockProxyUser + ":placeholder@127.0.0.1:13381"
 	other := "HTTPS_PROXY=http://127.0.0.1:3128"
@@ -52,12 +56,24 @@ func TestUnderTheAirlockThePushChecksReadsCarryAReadGrantWhenTheCallerHasNoToken
 		extra   []string
 		refuses bool
 		asked   string
+		reason  string
 		gh      string
+		note    string
 	}{
 		{
 			name:  "no token of the caller's under the airlock",
 			extra: []string{airlock, target},
-			asked: wantAsked, gh: "GH_TOKEN=" + read + " GITHUB_TOKEN= GITHUB_READ=unset",
+			asked: wantAsked, reason: reason + ".", gh: "GH_TOKEN=" + read + " GITHUB_TOKEN= GITHUB_READ=unset",
+		},
+		{
+			name:  "a worker's issue under the airlock",
+			extra: []string{airlock, target, "LEGION_ISSUE=INVENTED-1"},
+			asked: wantAsked, reason: reason + " on issue INVENTED-1.", gh: "GH_TOKEN=" + read + " GITHUB_TOKEN= GITHUB_READ=unset",
+		},
+		{
+			name:  "an issue variable that names no issue",
+			extra: []string{airlock, target, "LEGION_ISSUE=INVENTED-1 --target other-org"},
+			asked: wantAsked, reason: reason + ".", gh: "GH_TOKEN=" + read + " GITHUB_TOKEN= GITHUB_READ=unset",
 		},
 		{
 			name:  "the caller's own GH_TOKEN",
@@ -83,6 +99,7 @@ func TestUnderTheAirlockThePushChecksReadsCarryAReadGrantWhenTheCallerHasNoToken
 			name:  "a broker that refuses the grant",
 			extra: []string{airlock, target}, refuses: true,
 			asked: wantAsked, gh: "GH_TOKEN= GITHUB_TOKEN= GITHUB_READ=unset",
+			note: fallback + "; the check runs with no grant: agent-secrets ran no check: the broker refused the request",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,6 +123,8 @@ func TestUnderTheAirlockThePushChecksReadsCarryAReadGrantWhenTheCallerHasNoToken
 				extra = append(extra, "LEAK_TEST_BROKER_REFUSES=1")
 			}
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), readGrantStandInCheck), Public, extra...)
+			var noted bytes.Buffer
+			guard.opts.Stderr = &noted
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     t.TempDir(),
 				Remote:  "origin",
@@ -134,6 +153,18 @@ func TestUnderTheAirlockThePushChecksReadsCarryAReadGrantWhenTheCallerHasNoToken
 				if len(lines) != 1 || !strings.HasPrefix(lines[0], tc.asked+" ") {
 					t.Errorf("the guard asked the broker %q, want one grant asked with %q", lines, tc.asked)
 				}
+				if tc.reason != "" && !strings.HasSuffix(lines[0], " --reason "+tc.reason) {
+					t.Errorf("the guard asked the broker %q, want the reason %q", lines[0], tc.reason)
+				}
+			}
+			switch note := noted.String(); {
+			case tc.note == "" && strings.Contains(note, fallback):
+				t.Errorf("the guard noted %q, want no fallback note", note)
+			case tc.note == "":
+			case !strings.Contains(note, tc.note):
+				t.Errorf("the guard noted %q, want a line with %q", note, tc.note)
+			case strings.Contains(note, "not a line of the broker"):
+				t.Errorf("the guard noted %q, which holds a line the broker did not write as its own", note)
 			}
 		})
 	}

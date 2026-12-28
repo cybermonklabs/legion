@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -251,5 +252,34 @@ func TestCodexTmuxRuntimeNeedsNoSharedDispatchBearerUntilClaudeIsSelected(t *tes
 	opts.Launchers[runtime.BackendClaude] = NewClaudeLauncher(testClaude)
 	if _, err := New(opts); err == nil || !strings.Contains(err.Error(), "Dispatch URL and token file") {
 		t.Fatalf("Claude and Codex without a shared bearer: %v", err)
+	}
+}
+
+func TestTheCodexMCPServerIsPassedThePushChecksReadGrantTarget(t *testing.T) {
+	t.Parallel()
+	model, err := runtime.ResolveCodexModel("https://models.example/v1", "gpt-5.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := runtime.CodexInstall{Binary: "/opt/codex", Bun: "/opt/bun", RoleEntry: "/opt/role.js", Plugin: "/opt/plugins"}
+	argv := install.Argv("/opt/legion", "https://models.example/v1", model, "/run/prompt", "/run/token")
+	var config string
+	for _, arg := range argv {
+		if strings.Contains(arg, "[mcp_servers.legion]") {
+			config = arg
+		}
+	}
+	_, server, found := strings.Cut(config, "[mcp_servers.legion]")
+	if !found {
+		t.Fatalf("the Codex launch writes no [mcp_servers.legion] table: %q", argv)
+	}
+	_, names, found := strings.Cut(server, "env_vars = [")
+	if !found {
+		t.Fatalf("the [mcp_servers.legion] table names no env_vars: %q", server)
+	}
+	for _, name := range []string{leakguard.ReadGrantTargetVar, "HTTPS_PROXY"} {
+		if !strings.Contains(names, `"`+name+`"`) {
+			t.Errorf("the Legion MCP server is not passed %s, so a push it runs under the airlock takes no read grant: %q", name, names)
+		}
 	}
 }

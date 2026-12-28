@@ -166,6 +166,7 @@
 ["TestShimShellCommand"]	300
 ["TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane"]	300
 ["TestTheBootWarnsWhileTakeOverIsSet"]	300
+["TestTheCodexMCPServerIsPassedThePushChecksReadGrantTarget"]	300
 ["TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNone"]	300
 ["TestTheControllerCarriesNoVariant"]	300
 ["TestTheControllerWorksInADirectoryAndAWindowOfItsOwn"]	300
