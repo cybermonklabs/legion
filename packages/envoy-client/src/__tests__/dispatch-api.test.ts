@@ -837,9 +837,12 @@ describe("with no host", () => {
     expect(broker.trades).toHaveLength(0);
   });
 
-  test.each([sessionEnvironment, jobEnvironment])(
-    "reservation --dry-run cannot disclose the request body",
-    async (environment) => {
+  test.each([
+    ["a session", sessionEnvironment],
+    ["a job", jobEnvironment],
+  ] as const)(
+    "reservation --dry-run cannot disclose the request body of %s",
+    async (_caller, environment) => {
       const broker = stubBroker(300);
       const server = stubDispatch();
       const canary = "unprinted_reservation_dry_run_canary_123456";

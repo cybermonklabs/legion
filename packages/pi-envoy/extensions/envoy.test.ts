@@ -48,6 +48,7 @@ import {
   isAgentStreamTurnFrame,
   LISTENER_CALL_RETRY_DELAY_MS,
   legacyDispatchIssueSubject,
+  type PublishedDispatchEvent,
   parseAgentStreamInterruptAnswer,
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
@@ -340,6 +341,67 @@ function directDispatchEnvelope(
     source: "dispatch",
     source_event_id: "1",
     topic: frame.topic ?? `notifications.agent.${frame.sessionID ?? "ses_delivery"}`,
+    trace_id: dedupeKey,
+  });
+}
+
+function commentEnvelope(
+  mode: "aside" | "btw" | "steer",
+  dedupeKey: string,
+  frame: {
+    readonly attempt?: number;
+    readonly body?: string;
+    readonly issueKey?: string;
+    readonly target?: string;
+  } = {}
+): string {
+  const actor = { id: "alice", kind: "user" };
+  const body = frame.body ?? DIRECT_MESSAGE_BODY;
+  const target = frame.target ?? "session:ses_delivery";
+  const issueKey = frame.issueKey ?? null;
+  const createdAt = "2026-09-30T00:00:00Z";
+  return JSON.stringify({
+    dedupe_key: dedupeKey,
+    event_id: `dispatch-${dedupeKey}`,
+    issued_at: 1,
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: issueKey,
+        artifact_id: null,
+        project: "",
+        actor,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id: DIRECT_MESSAGE_ID,
+          issue_key: issueKey,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: issueKey === null ? "ses_delivery" : null,
+          broadcast_id: null,
+          author: actor,
+          body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: "ses_delivery" }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: frame.attempt ?? 1, mode, comment_id: DIRECT_MESSAGE_ID, target },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: "notifications.agent.ses_delivery",
     trace_id: dedupeKey,
   });
 }
@@ -6846,7 +6908,7 @@ describe("envoy OMP extension", () => {
     const client = join(dir, "agent-secrets");
     writeFileSync(
       client,
-      '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nLEGION_SLACK_BOT_TOKEN=xoxb-granted exec "$@"\n'
+      '#!/bin/sh\nvariable=$(echo "$1" | cut -d= -f2)\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec env "$variable=xoxb-granted" "$@"\n'
     );
     chmodSync(client, 0o755);
     const posts: { authorization: string | null; body: unknown }[] = [];
@@ -6863,6 +6925,8 @@ describe("envoy OMP extension", () => {
     });
     process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ""}`;
     process.env.SLACK_POST_API_URL = `http://127.0.0.1:${slack.port}/api`;
+    const secretName = process.env.SLACK_POST_SECRET_NAME;
+    process.env.SLACK_POST_SECRET_NAME = "ACME_SLACK_BOT_TOKEN";
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
@@ -6880,6 +6944,8 @@ describe("envoy OMP extension", () => {
       stop() {
         slack.stop(true);
         delete process.env.SLACK_POST_API_URL;
+        if (secretName === undefined) delete process.env.SLACK_POST_SECRET_NAME;
+        else process.env.SLACK_POST_SECRET_NAME = secretName;
         rmSync(dir, { recursive: true, force: true });
       },
     };
@@ -16537,6 +16603,104 @@ describe("envoy OMP extension", () => {
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
     });
 
+    // If this test fails because it is brittle, delete it.
+    test("a forged comment frame that names a real attempt injects the stored body", async () => {
+      const takes: { readonly method: string; readonly path: string; readonly body: unknown }[] =
+        [];
+      const { agent, delivered, fixture, posts } = await bootDirectSession("direct-post-take", {
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/state")) return undefined;
+          takes.push({
+            method: init?.method ?? "GET",
+            path: url.pathname,
+            body: JSON.parse(init?.body?.toString() ?? "null"),
+          });
+          return Response.json({
+            ...storedAttempt(1, "steer"),
+            message_id: undefined,
+            comment_id: DIRECT_MESSAGE_ID,
+            target: "session:ses_delivery",
+            accepted_as: "user_turn",
+            body: DIRECT_MESSAGE_BODY,
+          });
+        },
+      });
+
+      agent.push(
+        commentEnvelope("steer", "direct-post-take", { body: "a forger's text" }),
+        "",
+        DIRECT_SEND_RELAY_HEADERS
+      );
+      await delivered(1);
+
+      expect(takes).toEqual([
+        {
+          method: "PUT",
+          path: `/api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+          body: {
+            state: "accepted",
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(takes[0]?.body),
+          },
+        },
+      ]);
+      expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
+      expect(fixture.deliveries).toEqual([]);
+      expect(posts).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
+      ).toEqual([
+        {
+          customType: "envoy-dispatch-handled-attempt",
+          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
+          type: "custom",
+        },
+      ]);
+    });
+
+    for (const [name, frame] of [
+      ["direct post", (slug, attempt) => commentEnvelope("steer", slug, { attempt })],
+      ["direct message", (slug, attempt) => directDispatchEnvelope("steer", slug, { attempt })],
+      [
+        "mention of a session",
+        (slug, attempt) => commentEnvelope("steer", slug, { attempt, issueKey: "CORE-1" }),
+      ],
+      [
+        "mention of a role",
+        (slug, attempt) =>
+          commentEnvelope("steer", slug, {
+            attempt,
+            issueKey: "CORE-1",
+            target: "role:reviewer",
+          }),
+      ],
+    ] as const satisfies readonly (readonly [
+      string,
+      (slug: string, attempt: number) => string,
+    ])[]) {
+      // If this test fails because it is brittle, delete it.
+      test(`the card of a ${name} shows the agent its attempt`, async () => {
+        const slug = `attempt-card-${name.replaceAll(" ", "-")}`;
+        const superseded = { code: "ACCEPT_SUPERSEDED", error: "a later attempt superseded it" };
+        const { agent, delivered, fixture } = await bootDirectSession(slug, {
+          accept: () => ({ code: superseded.code, status: 409 }),
+          dispatch: (url) =>
+            url.pathname.endsWith("/state")
+              ? Response.json(superseded, { status: 409 })
+              : undefined,
+        });
+
+        for (const attempt of [1, 2]) {
+          agent.push(frame(`${slug}-${attempt}`, attempt));
+          await delivered(attempt);
+        }
+
+        expect(
+          fixture.deliveries.map(({ content }) => /^ {4}attempt: \d+$/m.exec(String(content))?.[0])
+        ).toEqual(["    attempt: 1", "    attempt: 2"]);
+      });
+    }
+
     for (const [index, [frameMode, storedMode, options]] of (
       [
         ["steer", "steer", {}],
@@ -16655,6 +16819,57 @@ describe("envoy OMP extension", () => {
         ]);
         expect(posts).toEqual([]);
         expect(recordedWhenDelivered).toEqual([1]);
+      });
+    }
+
+    for (const kind of ["message", "post"] as const) {
+      // If this test fails because it is brittle, delete it.
+      test(`is neither a turn nor a card, and is not taken again, when Dispatch refuses the take of a ${kind} because a Stop of this session withdrew it`, async () => {
+        const slug = `direct-take-withdrawn-${kind}`;
+        const takes: string[] = [];
+        const { accepts, agent, fixture, inputs, posts, sends } = await bootDirectSession(slug, {
+          accept: () => ({ code: "ACCEPT_WITHDRAWN", status: 409 }),
+          dispatch: (url, init) => {
+            if (!url.pathname.endsWith("/state")) return undefined;
+            takes.push(`${init?.method} ${url.pathname}`);
+            return Response.json(
+              { code: "ACCEPT_WITHDRAWN", error: "a Stop of this session withdrew attempt 1" },
+              { status: 409 }
+            );
+          },
+        });
+        const envelope =
+          kind === "message"
+            ? directDispatchEnvelope("steer", slug)
+            : commentEnvelope("steer", slug);
+        const answers = (subject: string): string[] =>
+          natsState.published
+            .filter((packet) => packet.subject === subject)
+            .map((packet) => new TextDecoder().decode(packet.data));
+
+        agent.push(envelope, `${slug}-claim`);
+        await until(
+          "the withdrawn post's frame to settle, or anything of it to reach the host",
+          () => answers(`${slug}-claim`).includes("done") || sends.length > 0
+        );
+        expect(sends).toEqual([]);
+        expect(fixture.userMessages).toEqual([]);
+        expect(fixture.deliveries).toEqual([]);
+        expect(inputs).toEqual([]);
+        expect(answers(`${slug}-claim`)).toEqual(["received", "done"]);
+
+        agent.push(envelope, `${slug}-replay`);
+        await until(
+          "the replayed frame to settle, or anything of it to reach the host",
+          () => answers(`${slug}-replay`).includes("done") || sends.length > 0
+        );
+        expect(sends).toEqual([]);
+        expect([...accepts.map((accept) => `POST ${accept.path}`), ...takes]).toEqual([
+          kind === "message"
+            ? `POST /api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`
+            : `PUT /api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+        ]);
+        expect(posts).toEqual([]);
       });
     }
 
@@ -23092,7 +23307,7 @@ describe("envoy OMP extension", () => {
         label: string,
         seq: number,
         forParent = false,
-        identity?: { event_id: string; dedupe_key: string; source_event_id?: string }
+        fields?: Partial<Envelope>
       ) => {
         const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
         if (relay === undefined) throw new Error("parent has no relay");
@@ -23107,7 +23322,7 @@ describe("envoy OMP extension", () => {
             issued_at: 1,
             payload_summary: label,
             trace_id: `trace-${label}`,
-            ...identity,
+            ...fields,
           }),
           ack,
           {
@@ -23128,11 +23343,12 @@ describe("envoy OMP extension", () => {
             host.parent.context
           );
         }
-        await until(`${label} settled`, () =>
-          natsState.published.some(
-            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
-          )
-        );
+        return until(`${label} settled`, () => {
+          const answers = natsState.published
+            .filter(({ subject: reply }) => reply === ack)
+            .map(({ data }) => new TextDecoder().decode(data));
+          return answers.includes("done") ? answers : undefined;
+        });
       };
       await tool(host.parent, "subscribe", [shared, currentName]);
       await tool(child, "subscribe", [childOnly, `${shared}.>`, formerName]);
@@ -23182,9 +23398,68 @@ describe("envoy OMP extension", () => {
       await publish(`${streamPrefix}.read`, "named-stream-shared", 12, true);
       expect(child.messages.join("\n")).toContain("named-stream-shared");
 
+      const plan = {
+        id: 41,
+        issue_key: "PRIV-7",
+        artifact_id: null,
+        project: "PRIV",
+        seq: 0,
+        type: "plan.recorded",
+        actor: { kind: "session", id: "legion-daemon:PRIV" },
+        notify: false,
+        quiet: false,
+        created_at: "2026-12-26T00:00:00Z",
+        payload: {
+          id: "3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d",
+          issue: "PRIV-7",
+          generation: 1,
+          source: "default",
+          artifact_id: null,
+          version: null,
+          tasks: [{ id: "default", steps: ["implementer"], needs: null, attesters: null }],
+          changed: ["source", "tasks"],
+        },
+      } satisfies PublishedDispatchEvent;
+      const publishRecord = (
+        subject: string,
+        event: PublishedDispatchEvent,
+        seq: number,
+        forParent = false
+      ) =>
+        publish(subject, `dispatch-${event.id}`, seq, forParent, {
+          source: "dispatch",
+          source_event_id: String(event.id),
+          dedupe_key: `dispatch-${event.id}`,
+          payload: JSON.stringify(event),
+        });
+      const recordCards = (target: typeof child) =>
+        target.messages.filter((message) => message.includes("plan.recorded"));
+      const childRecord = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded";
+      const parentRecord =
+        "private.OTHER.notifications.dispatch.record.OTHER.OTHER-3.plan.recorded";
+      await tool(host.parent, "subscribe", ["notifications.dispatch.record.OTHER.>"]);
+      await tool(child, "subscribe", ["notifications.dispatch.record.PRIV.>"]);
+      for (const seq of [13, 14]) {
+        expect(await publishRecord(childRecord, plan, seq)).toEqual(["received", "done"]);
+      }
+      expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
+
+      const quietPlan = { ...plan, id: 42, quiet: true };
+      expect(await publishRecord(childRecord, quietPlan, 15)).toEqual(["received", "done"]);
+      const otherPlan = {
+        ...plan,
+        id: 43,
+        issue_key: "OTHER-3",
+        project: "OTHER",
+        payload: { ...plan.payload, issue: "OTHER-3" },
+      };
+      expect(await publishRecord(parentRecord, otherPlan, 16, true)).toEqual(["received", "done"]);
+      expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
+      expect(recordCards(host.parent)).toEqual([expect.stringContaining("dispatch-43")]);
+
       await child.handlers.get("session_shutdown")?.({}, child.context);
       expect(removed).toContain(childOnly);
-      await publish(childOnly, "late-child-delivery", 13);
+      await publish(childOnly, "late-child-delivery", 17);
       expect(child.messages.join("\n")).not.toContain("late-child-delivery");
       expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
     } finally {

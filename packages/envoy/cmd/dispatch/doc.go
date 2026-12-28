@@ -11,24 +11,52 @@
 // `GET /healthz`, `GET /livez` and `GET /metrics` run before the application router. They do not
 // resolve the caller address or return `400 FORWARDED_FOR_INVALID`.
 //
-// GET /healthz is the readiness probe. It needs no credential.
+// GET /healthz is the readiness probe of a server without DISPATCH_MIGRATE_STEP, and the probe
+// that gates envoy-infra's aws:Dispatch target group, the Compose health check and the
+// auto-deployer. It needs no credential.
 //
-// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
-// is 200 and ok is true.
+// Postgres and the outbox's reply path determine readiness. If Postgres answers within
+// store.HealthProbeTimeout and the reply path is ready, the response is 200 and ok is true.
 //
 // The probe uses the dedicated health pool, not the shared pool.
 //
 // If Postgres does not answer within the probe deadline, the response is 503 with db and ok false.
 // Dispatch logs the reason.
 //
+// The outbox's reply path (bus.ReplyPath) is the outbox's own NATS connection and its subscription
+// under the outbox's inbox, which Dispatch's grant for ENVOY_MACHINE_ID must hold, or under _INBOX.
+// where that setting is unset. Once the server has confirmed that subscription, the reply path is
+// ready for the life of the process, whatever the subscription does later: a grant withdrawn from
+// running processes reaches them all at once and stops their outboxes, and probes that followed it
+// would take the web app down with them. Until then a refused subscription is not ready, also after
+// its connection ends, one sent and not yet confirmed is not ready, and one not yet sent, as while
+// NATS is down, is. A process refused before its first confirmation answers 503 with ok false.
+//
+// While a refusal is the last settled outcome, outbox_inbox_refused names it and the outbox sends
+// nothing, whatever the status. Dispatch writes one line at ERROR for the first refusal after each
+// connect, "dispatch outbox: the server refused the outbox's inbox".
+//
+// Once the server serves its routes, GET /readyz, with or without DISPATCH_MIGRATE_STEP, answers 503
+// naming outbox_inbox, beside any other part it finds missing, whenever the reply path is not ready.
+// Both read the reply path's state directly, under the reply path's own lock and with no cache, so
+// neither waits on NATS. Once the subscription was confirmed or refused, a lost, reconnecting or
+// closed NATS connection changes neither status.
+//
 // Use /livez for liveness. A liveness probe on /healthz would restart processes during a database
-// outage.
+// outage, and each new process while the grant lacks the outbox's inbox.
 //
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.
 //
-// nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
-// outage reports false without changing readiness. The outbox waits for the bus.
+// nats reports whether the publisher is connected, and outbox_nats whether the outbox's reply path
+// has a live connection. outbox_inbox is the state of the reply path's subscription since its
+// connection last connected: not_subscribed, pending, confirmed or refused. outbox_one_at_a_time is
+// true while the outbox sends no fast batch by its own settings: ENVOY_MACHINE_ID is unset, or
+// DISPATCH_OUTBOX_LANE_WINDOW is 1 or 2. With
+// DISPATCH_NATS_DISABLED=1 nats and every outbox_ field of the reply path are null. Those outbox_
+// fields are null too in a process that does not run `worker`, which opens no reply path and whose
+// readiness does not depend on one. An outage reports false without changing readiness. The outbox
+// waits for the bus.
 //
 // The NATS client pings at bus.silentCutPingInterval. It declares the connection lost when
 // the next tick would exceed bus.silentCutMaxPingsOut. A silent cut makes nats report false
@@ -261,6 +289,17 @@
 // be read.
 //
 // A role hold waits for a session. It does not count as a publish failure.
+//
+// envoy_dispatch_outbox_send_seconds is a histogram, with no label, of each acknowledged send of
+// the outbox's reply path, from its hand-off to NATS to its answer; a fast batch counts two sends,
+// its first message and its commit. Its buckets run from 1 ms to 50 ms, each at most 1.25 times the
+// one below, and are coarser above.
+//
+// envoy_dispatch_outbox_windows_total{outcome} counts each run of one lane's topic publishes the
+// outbox handed to a JetStream fast batch (DISPATCH_OUTBOX_LANE_WINDOW). batch means the batch
+// covered the run whole. stopped means it stopped or went unanswered part-way with some of it sent;
+// a stopped run's rest goes again one at a time. one_at_a_time means none of it was sent,
+// whether a gate or a pre-send refusal stopped the run.
 //
 // envoy_dispatch_outbox_fallback_copies_held and
 // envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
@@ -532,15 +571,18 @@
 //   - 140 s, versionEventStatementTimeout: the version's event read (docs/block_index.go,
 //     versionEventID).
 //   - 140 s, ownersStatementTimeout: the whole-text owners read (docs/block_index.go, ownersRead).
-//   - 140 s, scanStatementTimeout: the embedding queue's scan (embedqueue/queue.go, scanPending).
 //   - 120 s, edgesStatementTimeout: the references' edge read (refs/graph.go, readEdgeRows).
-//   - 110 s, commitStatementTimeout: the embedding queue's commit (embedqueue/queue.go,
-//     commitEmbeddings).
 //   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go),
 //     priorityReadQuery.
 //
 // Statements that no Query Insights row names keep a bound of their own as well:
 //
+//   - 30 min, upkeep.WholeInputTimeout: each statement of the activation's counts fill (upkeep's
+//     fillCounts), and the deadline of embedqueue's upkeep recount with its repairs
+//     (recountUpkeep), which each process of the worker role runs about once a day. Both read search
+//     upkeep's whole input tables. No process embeds until an activation has ended, and a fill that
+//     is cut starts the activation over, so the bound is far above the time that the fill is expected
+//     to take.
 //   - 10 min, textTreeDropStatementTimeout: the guarded drop of a detached partition of text_trees
 //     (store/text_tree_partitions.go, guardedDropTextTreePartition), whose time is the unlink of
 //     its files.
@@ -549,6 +591,8 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 80 s, coverageRecountTimeout: the deadline of embedqueue's coverage counts recount. The
+//     coverage scale test holds four times the longest whole recount at its scale within it.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
@@ -663,16 +707,23 @@
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
-//   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
-//     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
+//   - In refs: an item's block state row (ItemIndexing.queueStateLock), a document's mention rows
+//     that an owe of its excerpts takes (ClearExcerpts), and the window input tables a write of an
+//     item's windows takes (queueWindowsBounded). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
 //     retarget moves (planRetarget), the lenses whose kind a write states (lockLenses) and a lens
 //     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows and owed
 //     asks (lockBlockIndexRow, lockOwedAsks).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
-//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,
-//     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
+//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock and the
+//     upkeep recount's input tables, under the counts transaction's own bound (lockCounts,
+//     lockRecountInputs); the queue's tables, its items' vector and queue rows, which a store, a
+//     retry and a repair take (lockItems, lockVectorRows, lockQueuedRows, lockQueueItemRows). In
+//     upkeep: the input tables a batch takes (lockInputs), the tables and vector
+//     rows a reconcile takes (lockReconcileIssues, lockReconcileEmbeddings, lockReconcileVectors),
+//     and the state row an activation and a gate's turn-off take (lockState). In legion: the
+//     observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
@@ -692,10 +743,13 @@
 // lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
-// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
-// pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
-// default like every lock-only statement, and returns at once where the read phase holds it.
+// (guardedDropTextTreePartition), the write counts' triggers install its own 500 ms
+// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers) and the search upkeep counts fill a
+// lock_timeout of 80 s (upkeep's inputsLockTimeout): only settings, which take no snapshot, precede
+// its input tables' lock, so the lock comes before its repeatable-read snapshot (upkeep's
+// fillCounts), and a migration's lock waits run under pgmigrate.LockTimeout. The write phase's owner
+// lock (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at
+// once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -777,7 +831,11 @@
 // lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
 // revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
 // do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
-// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
+// lockwaits.Exemptions. Three more append their row lock's clause with +=, which the analyzer
+// does not fold: duty.CheckHolder's hold row and upkeep's requireActivation's state row, each for
+// share when its caller asks for the lock, and upkeep's ReadIssueTextStates' vector rows. Each reads
+// its answer under the role's default, as the exempt row locks do. Review, not this analyzer, holds
+// these forms and any new one to the rule.
 //
 // # Caller share of database time
 //
