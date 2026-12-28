@@ -205,6 +205,10 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 	if s.older == nil || s.older.err != nil || s.older.after != head.cursor.Kept {
 		stored, err := nextKeptCopyOn(ctx, cfg.client, lane, head.cursor.Kept)
 		s.older = &olderKept{after: head.cursor.Kept, stored: stored, err: err}
+		if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
+			s.older = nil
+			return false
+		}
 	}
 	if !s.handingOver {
 		s.handingOver = startHandover(cfg, s.role, runKeptRoleDrain)
