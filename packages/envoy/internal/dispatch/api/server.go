@@ -1072,10 +1072,9 @@ type queryer interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
-// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in the routes
-// package's TestAKeyedWriteNeverRunsUnkeyed one that also keeps the pattern of each, so the test
-// reads every route the router mounts from the mounting itself rather than from a list kept beside
-// it, and finds a write mounted beside the table, which runs outside keyedWrites.
+// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in tests a
+// routing.RecordingMux, which also keeps the pattern of each. A write mounted beside the table runs
+// outside keyedWrites.
 type RouteMux interface {
 	Handle(pattern string, handler http.Handler)
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))

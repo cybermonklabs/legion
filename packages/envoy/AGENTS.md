@@ -45,6 +45,9 @@ Run each command from `packages/envoy`, unless it names another directory.
   - An insert into `events`: does it go through `events.Broker.QueueAppendWithLogins` (`internal/dispatch/events/broker.go`)?
     Otherwise an open page can miss a comment.
 
+  - A migration, a database function or a statement that takes a number from `events_id_seq` by itself: can an open page pass that number before the event is there, and so miss an update?
+    Compare `QueueAppendWithLogins` (`internal/dispatch/events/broker.go`), whose insert leaves the number to the column's default.
+
   - A write of the CI record (the tables of `internal/dispatch/cievents`): does it keep the order of the deliveries, as `ApplyBatch` does (`internal/dispatch/cievents/apply.go`)?
     Otherwise an older result can replace a newer one.
 
@@ -95,6 +98,9 @@ Run each command from `packages/envoy`, unless it names another directory.
 
   - A change or a deletion of a comment, a message or an ask: can one of two changes made at once be lost?
     Compare `lockedComment` (`internal/dispatch/api/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
+
+  - A route that writes and stands outside the API's route table (`internal/dispatch/api/routes_table.go`): can a repeat of its request do harm?
+    Compare `keyedWrites` (`internal/dispatch/api/request_keys.go`).
 
   - A write that a route makes: can a repeat of the request make it twice and do harm?
     Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
