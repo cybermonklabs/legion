@@ -47,15 +47,17 @@ _readers = rule(
     attrs = {
         "release": attr.label(providers = [DispatchReleaseSourceInfo]),
         "overlay": attr.label(allow_single_file = True),
+        "recipe": attr.label(),
     },
     toolchains = ["@rules_go//go:toolchain"],
 )
 
-def composed_readers():
+def composed_readers(recipe):
     """Declare the pinned archive and the three programs for composed-workflows.sh."""
     _readers(
         name = "composed_previous",
         release = "@dispatch_composed_source//:release",
         overlay = "//packages/daemon/internal/dispatch:composed_previous_reader_test.go.in",
         tags = ["manual"],
+        recipe = recipe,
     )
