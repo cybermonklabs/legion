@@ -109,8 +109,9 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	case view.body != nil && !view.dirty && !view.computing && !view.staleEpoch():
 		h.answerLocked(g, sub)
 	case view.computing || view.dirty:
+		// A dirty view without a present reader has no wake of its own, and this subscriber can be its reader.
+		signal(g.wakeWork)
 	default:
-		view.spec.reader, view.spec.readerEpoch = spec.reader, spec.readerEpoch
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
 	return true
@@ -256,6 +257,9 @@ type deliverySub struct {
 	needsVerdict  bool
 	told          bool
 	readerEpoch   <-chan struct{}
+	keptEpoch     <-chan struct{}
+	rereadAt      time.Time
+	snapshotEpoch <-chan struct{}
 }
 
 type deliveryLiveSpec struct {
@@ -300,6 +304,22 @@ func (spec deliveryLiveSpec) isScopedDelivery() bool {
 
 func (view *deliveryView) staleEpoch() bool {
 	return view.spec.isScopedDelivery() && (view.bodyEpoch == nil || epochEnded(view.bodyEpoch))
+}
+
+// presentReader answers the subscriber that the view may be made for: one whose access was read in an epoch that still
+// lasts, or else one that the hub keeps in it while nothing is restricted. The kept one comes second, since its list of
+// projects can lack a new one. A view with no such subscriber is not due, so the worker reads its readers again first.
+func (view *deliveryView) presentReader() *deliverySub {
+	var kept *deliverySub
+	for sub := range view.subs {
+		if !epochEnded(sub.readerEpoch) {
+			return sub
+		}
+		if sub.keptEpoch != nil && !epochEnded(sub.keptEpoch) {
+			kept = sub
+		}
+	}
+	return kept
 }
 
 type legionSubCheck struct {

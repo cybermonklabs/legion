@@ -298,6 +298,11 @@ func viewOwes(view *deliveryView, now time.Time, still bool) string {
 	at, _, due := view.dueAt()
 	switch {
 	case !due:
+		for sub := range view.subs {
+			if view.dirty && sub.rereadAt.IsZero() {
+				return "dirty, a reader not yet read"
+			}
+		}
 		return ""
 	case view.dirty && !still:
 		return "dirty"

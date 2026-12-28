@@ -67,9 +67,17 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 			due, dueAt, cause = view, at, why
 		}
 	}
+	var reader *deliverySub
+	if due != nil {
+		reader = due.presentReader()
+	}
+	if reader != nil {
+		caller := reader.caller
+		due.spec.reader, due.spec.readerEpoch = &caller, reader.readerEpoch
+	}
 	h.mu.Unlock()
 	switch {
-	case due == nil:
+	case reader == nil:
 		return false
 	case cause == deliveryCauseExpiry:
 		h.expire(g, due)
@@ -80,7 +88,7 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 }
 
 func (view *deliveryView) dueAt() (time.Time, string, bool) {
-	if view.computing {
+	if view.computing || view.presentReader() == nil {
 		return time.Time{}, "", false
 	}
 	if view.dirty {
@@ -112,6 +120,11 @@ func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 	for _, view := range g.views {
 		if at, _, ok := view.dueAt(); ok {
 			consider(at)
+		}
+		for sub := range view.subs {
+			if !sub.rereadAt.IsZero() {
+				consider(sub.rereadAt)
+			}
 		}
 	}
 	if g.known && g.fresh.lastReconcileAt != nil {
@@ -264,7 +277,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
-	view.spec.reader, view.spec.readerEpoch = spec.reader, spec.readerEpoch
 	if g.epoch == epoch {
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil

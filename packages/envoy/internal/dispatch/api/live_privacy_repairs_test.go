@@ -425,15 +425,16 @@ func scopedDeliveryEpochEndInvalidatesViews(t *testing.T, noticeLost bool) {
 
 	refreshMark := hub.mark()
 	refreshStarted := time.Now()
+	timelineBegins := func(note deliveryHubNote) bool {
+		return note.what == "recompute begin" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
+	}
 	rig.served.socketAccess.Invalidate()
-	hub.waitFor(t, refreshMark, "single open timeline recompute on refresh", func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
-	})
+	// The note of a recompute's end can come after the hub owes nothing, so an end past the mark can be of one begun before.
+	hub.waitFor(t, refreshMark, "single open timeline recompute on refresh", timelineBegins)
+	hub.settle(t)
 	refreshElapsed := time.Since(refreshStarted)
 	hub.settlePastQuiet(t)
-	recomputes := hub.count(refreshMark, func(note deliveryHubNote) bool {
-		return note.what == "recompute begin" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
-	})
+	recomputes := hub.count(refreshMark, timelineBegins)
 	t.Logf("one open timeline view on access refresh: recomputes=%d duration=%s", recomputes, refreshElapsed)
 	if recomputes != 1 {
 		t.Fatalf("timeline recomputes on single access refresh = %d, want 1", recomputes)
