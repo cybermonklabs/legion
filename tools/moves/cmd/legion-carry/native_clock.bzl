@@ -139,7 +139,7 @@ def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
     results = ctx.actions.declare_file(ctx.label.name + ".results.json")
     env = {"NATIVE_CLOCK_CARRIED_OUT": out.path, "NATIVE_CLOCK_RESULTS_OUT": results.path}
-    inputs = [ctx.attr.repository_cache.files, ctx.attr.modules.files]
+    inputs = [ctx.attr.repository_cache.files, ctx.attr.modules.files, ctx.attr.git[DefaultInfo].default_runfiles.files]
     for variable, target in [
         ("LEGION_CARRY_BINARY", ctx.attr.legion_carry),
         ("LEGION_TEST_BUILDIFIER", ctx.attr.buildifier),

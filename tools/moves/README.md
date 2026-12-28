@@ -688,6 +688,7 @@ The action gives its nested Bazel these through a `~/.bazelrc` of its own (`tool
 The carry's `go` commands run the commit's own Go SDK with the same module tree.
 At its end, the repository cache must hold the files it was given and no other.
 Bazel's cache answers the action while none of its inputs changes; a change to `legion-carry`, buildozer, buildifier, the compatibility patch or `native_clock.bzl` runs it again.
+A remote worker gives the action only the files it lists, so the analysis test `:native_clock_inputs_test` refuses the action when it leaves out a file of one of its programs, such as the libraries that the pinned Git loads.
 
 The small test `:native_clock_test` reads what the action wrote.
 It requires each Gazelle diff to be empty and `bazel mod tidy` to change neither `MODULE.bazel` nor a module file it includes (the lock it also rewrites is not compared).
