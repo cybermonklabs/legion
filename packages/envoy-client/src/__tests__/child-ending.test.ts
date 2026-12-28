@@ -29,59 +29,47 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
     20_000
   );
 
-  test(
-    "the Envoy stack's exit check says that the signal ended a part",
-    async () => {
-      const child = await endedChild("kill -36 $$");
-      expect(exitOf("natsd", child, "/nonexistent/natsd.log", 1)).toBe(
-        "natsd exited (signal 36): (no log)"
-      );
-    },
-    20_000
-  );
+  test("the Envoy stack's exit check says that the signal ended a part", async () => {
+    const child = await endedChild("kill -36 $$");
+    expect(exitOf("natsd", child, "/nonexistent/natsd.log", 1)).toBe(
+      "natsd exited (signal 36): (no log)"
+    );
+  }, 20_000);
 
-  test(
-    "the Envoy stack's readiness wait says that the signal ended a part",
-    async () => {
-      const child = await endedChild("kill -36 $$");
-      const ready = async () => false;
-      await expect(
-        untilServing("natsd", child, "/nonexistent/natsd.log", undefined, ready)
-      ).rejects.toThrow("natsd exited (signal 36): (no log)");
-    },
-    20_000
-  );
+  test("the Envoy stack's readiness wait says that the signal ended a part", async () => {
+    const child = await endedChild("kill -36 $$");
+    const ready = async () => false;
+    await expect(
+      untilServing("natsd", child, "/nonexistent/natsd.log", undefined, ready)
+    ).rejects.toThrow("natsd exited (signal 36): (no log)");
+  }, 20_000);
 
-  test(
-    "the NATS test server's docker reader says that the signal ended docker, not that time ran out",
-    async () => {
-      const bin = makeDirectory();
-      writeFileSync(join(bin, "docker"), "#!/bin/sh\nkill -36 $$\n", { mode: 0o755 });
-      const module = join(import.meta.dir, "..", "..", "test", "nats-server.ts");
-      const script = `import { natsServer } from ${JSON.stringify(module)};
+  test("the NATS test server's docker reader says that the signal ended docker, not that time ran out", async () => {
+    const bin = makeDirectory();
+    writeFileSync(join(bin, "docker"), "#!/bin/sh\nkill -36 $$\n", { mode: 0o755 });
+    const module = join(import.meta.dir, "..", "..", "test", "nats-server.ts");
+    const script = `import { natsServer } from ${JSON.stringify(module)};
 try {
   await natsServer(${JSON.stringify(bin)}).start(performance.now() + 15_000);
   console.log("started");
 } catch (error) {
   console.log(String(error));
 }`;
-      const { TESTNATS_SERVER_2_10_29: _native, ...inherited } = process.env;
-      const child = Bun.spawn([process.execPath, "-e", script], {
-        env: { ...inherited, PATH: `${bin}:${process.env.PATH}` },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [stdout, stderr] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect({ exitCode: child.exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
-      expect(stdout).toContain("docker create");
-      expect(stdout).toContain("was killed by signal 36");
-    },
-    20_000
-  );
+    const { TESTNATS_SERVER_2_10_29: _native, ...inherited } = process.env;
+    const child = Bun.spawn([process.execPath, "-e", script], {
+      env: { ...inherited, PATH: `${bin}:${process.env.PATH}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ exitCode: child.exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(stdout).toContain("docker create");
+    expect(stdout).toContain("was killed by signal 36");
+  }, 20_000);
 });
 
 test.each([
@@ -96,17 +84,13 @@ test.each([
   20_000
 );
 
-test(
-  "a child that still runs has not ended",
-  async () => {
-    const child = Bun.spawn(["cat"], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
-    try {
-      expect(endedAs(child)).toBeUndefined();
-    } finally {
-      child.stdin.end();
-    }
-    await child.exited;
-    expect(endedAs(child)).toBe("0");
-  },
-  20_000
-);
+test("a child that still runs has not ended", async () => {
+  const child = Bun.spawn(["cat"], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+  try {
+    expect(endedAs(child)).toBeUndefined();
+  } finally {
+    child.stdin.end();
+  }
+  await child.exited;
+  expect(endedAs(child)).toBe("0");
+}, 20_000);

@@ -67,55 +67,39 @@ test.each(named)(
   20_000
 );
 
-test(
-  "goOutput and goOutputSync return what a go that exits 0 printed",
-  async () => {
-    const command = standInGo("echo printed");
-    expect(await goOutput(["version"], command)).toBe("printed\n");
-    expect(goOutputSync(["version"], { ...command, quiet: true })).toBe("printed\n");
-  },
-  20_000
-);
+test("goOutput and goOutputSync return what a go that exits 0 printed", async () => {
+  const command = standInGo("echo printed");
+  expect(await goOutput(["version"], command)).toBe("printed\n");
+  expect(goOutputSync(["version"], { ...command, quiet: true })).toBe("printed\n");
+}, 20_000);
 
-test(
-  "goOutput without an environment of its own finds go on PATH as the process has it then",
-  async () => {
-    const command = standInGo("echo the stand-in");
-    const restore = captureEnvironment(["PATH"]);
-    try {
-      process.env.PATH = command.env.PATH;
-      expect(await goOutput(["version"], { cwd: command.cwd })).toBe("the stand-in\n");
-    } finally {
-      restore();
-    }
-  },
-  20_000
-);
+test("goOutput without an environment of its own finds go on PATH as the process has it then", async () => {
+  const command = standInGo("echo the stand-in");
+  const restore = captureEnvironment(["PATH"]);
+  try {
+    process.env.PATH = command.env.PATH;
+    expect(await goOutput(["version"], { cwd: command.cwd })).toBe("the stand-in\n");
+  } finally {
+    restore();
+  }
+}, 20_000);
 
-test(
-  "goOutput interrupts a go it is told to stop with SIGINT, as go build expects",
-  async () => {
-    const command = standInGo(
-      "trap 'echo > interrupted; exit 7' INT\necho > started\nwhile :; do sleep 0.1; done"
-    );
-    const stop = new AbortController();
-    const ended = goOutput(["version"], { ...command, signal: stop.signal }).then(
-      () => "resolved",
-      (error: Error) => error.message
-    );
-    await until("the stand-in go to start", () => existsSync(join(command.cwd, "started")));
-    stop.abort();
-    expect(await ended).toStartWith(`go version in ${command.cwd} exited 7:\n`);
-    expect(existsSync(join(command.cwd, "interrupted"))).toBe(true);
-  },
-  20_000
-);
+test("goOutput interrupts a go it is told to stop with SIGINT, as go build expects", async () => {
+  const command = standInGo(
+    "trap 'echo > interrupted; exit 7' INT\necho > started\nwhile :; do sleep 0.1; done"
+  );
+  const stop = new AbortController();
+  const ended = goOutput(["version"], { ...command, signal: stop.signal }).then(
+    () => "resolved",
+    (error: Error) => error.message
+  );
+  await until("the stand-in go to start", () => existsSync(join(command.cwd, "started")));
+  stop.abort();
+  expect(await ended).toStartWith(`go version in ${command.cwd} exited 7:\n`);
+  expect(existsSync(join(command.cwd, "interrupted"))).toBe(true);
+}, 20_000);
 
-test(
-  "goOutput keeps a byte-order mark at the start of what go printed",
-  async () => {
-    const command = standInGo("printf '\\357\\273\\277ok'");
-    expect(await goOutput(["version"], command)).toBe("\uFEFFok");
-  },
-  20_000
-);
+test("goOutput keeps a byte-order mark at the start of what go printed", async () => {
+  const command = standInGo("printf '\\357\\273\\277ok'");
+  expect(await goOutput(["version"], command)).toBe("\uFEFFok");
+}, 20_000);

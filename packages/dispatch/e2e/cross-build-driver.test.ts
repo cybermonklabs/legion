@@ -192,21 +192,17 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
   );
 });
 
-test(
-  "a browser command that accepts its stack and then SIGTERM ends fails with 143",
-  async () => {
-    let stopped: boolean | undefined;
-    const status = await runWithPrivateStack(
-      ["node", "--input-type=module", "-e", signalingClient, protocol, "15"],
-      async () => ({ index: 0, env: { DATABASE_URL: "the private database" } }),
-      async (keepLogs) => {
-        stopped = keepLogs;
-      }
-    );
-    expect({ status, stopped }).toEqual({ status: 143, stopped: true });
-  },
-  30_000
-);
+test("a browser command that accepts its stack and then SIGTERM ends fails with 143", async () => {
+  let stopped: boolean | undefined;
+  const status = await runWithPrivateStack(
+    ["node", "--input-type=module", "-e", signalingClient, protocol, "15"],
+    async () => ({ index: 0, env: { DATABASE_URL: "the private database" } }),
+    async (keepLogs) => {
+      stopped = keepLogs;
+    }
+  );
+  expect({ status, stopped }).toEqual({ status: 143, stopped: true });
+}, 30_000);
 
 test.each([
   ["kill -TERM $$", 143],
@@ -220,39 +216,31 @@ test.each([
   30_000
 );
 
-test(
-  "the browser command sees the driver's environment as it is when the command starts",
-  async () => {
-    const restore = captureEnvironment(["CROSS_BUILD_PROBE"]);
-    try {
-      process.env.CROSS_BUILD_PROBE = "set by the driver";
-      const status = await runWithPrivateStack(
-        ["node", "-e", 'process.exit(process.env.CROSS_BUILD_PROBE === "set by the driver" ? 7 : 8)'],
-        async (signal) => {
-          await untilAborted(signal);
-          throw new Error("startup aborted");
-        },
-        async () => {}
-      );
-      expect(status).toBe(7);
-    } finally {
-      restore();
-    }
-  },
-  30_000
-);
+test("the browser command sees the driver's environment as it is when the command starts", async () => {
+  const restore = captureEnvironment(["CROSS_BUILD_PROBE"]);
+  try {
+    process.env.CROSS_BUILD_PROBE = "set by the driver";
+    const status = await runWithPrivateStack(
+      ["node", "-e", 'process.exit(process.env.CROSS_BUILD_PROBE === "set by the driver" ? 7 : 8)'],
+      async (signal) => {
+        await untilAborted(signal);
+        throw new Error("startup aborted");
+      },
+      async () => {}
+    );
+    expect(status).toBe(7);
+  } finally {
+    restore();
+  }
+}, 30_000);
 
-test(
-  "a listing sees the driver's environment as it is when the listing starts",
-  async () => {
-    const restore = captureEnvironment(["CROSS_BUILD_PROBE"]);
-    try {
-      process.env.CROSS_BUILD_PROBE = "set by the driver";
-      const probe = '[ "$CROSS_BUILD_PROBE" = "set by the driver" ] && exit 5 || exit 6';
-      expect(await runListing(["sh", "-c", probe])).toBe(5);
-    } finally {
-      restore();
-    }
-  },
-  30_000
-);
+test("a listing sees the driver's environment as it is when the listing starts", async () => {
+  const restore = captureEnvironment(["CROSS_BUILD_PROBE"]);
+  try {
+    process.env.CROSS_BUILD_PROBE = "set by the driver";
+    const probe = '[ "$CROSS_BUILD_PROBE" = "set by the driver" ] && exit 5 || exit 6';
+    expect(await runListing(["sh", "-c", probe])).toBe(5);
+  } finally {
+    restore();
+  }
+}, 30_000);

@@ -181,7 +181,12 @@ export function tail(file: string, lines: number): string {
   }
 }
 
-export function exitOf(what: string, child: Subprocess, log: string, lines: number): string | undefined {
+export function exitOf(
+  what: string,
+  child: Subprocess,
+  log: string,
+  lines: number
+): string | undefined {
   const ended = endedAs(child);
   return ended === undefined ? undefined : `${what} exited (${ended}): ${tail(log, lines)}`;
 }

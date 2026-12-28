@@ -116,7 +116,9 @@ function failure(
       : `was killed by signal ${ended.signalCode}`;
   const out = stdout === "" || stdout.endsWith("\n") ? stdout : `${stdout}\n`;
   return Object.assign(
-    new Error(`go ${args.join(" ")} in ${command.cwd} ${how}:\n${out}--- standard error ---\n${stderr}`),
+    new Error(
+      `go ${args.join(" ")} in ${command.cwd} ${how}:\n${out}--- standard error ---\n${stderr}`
+    ),
     { stderr }
   );
 }

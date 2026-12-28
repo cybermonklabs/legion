@@ -44,9 +44,12 @@ export const defaultExec: ExecFn = async (file, args, { cwd, signal }) => {
       length += read.value.byteLength;
       if (length > OUTPUT_LIMIT_BYTES) {
         stop(
-          Object.assign(new RangeError(`${file} wrote more than ${OUTPUT_LIMIT_BYTES} bytes to ${stream}`), {
-            code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
-          })
+          Object.assign(
+            new RangeError(`${file} wrote more than ${OUTPUT_LIMIT_BYTES} bytes to ${stream}`),
+            {
+              code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+            }
+          )
         );
         break;
       }
