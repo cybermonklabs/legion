@@ -132,7 +132,7 @@ func boundArgs(sql, bound string, args []any) []any {
 const readRollbackTimeout = time.Second
 
 func endRead(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
+	rollback, cancel := context.WithTimeout(ctx, readRollbackTimeout)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }

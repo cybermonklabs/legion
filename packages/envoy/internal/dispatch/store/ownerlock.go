@@ -185,7 +185,9 @@ func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 	if what != "" {
 		name = what + ": " + name
 	}
+	restore := b.QueueStatementTimeout(time.Second)
 	b.QueueLockWait(name, ownersLock, OwnerLockNamespace, keys)
+	restore()
 }
 
 func QueueLockOwner(b *WriteBatch, owner Owner) {
