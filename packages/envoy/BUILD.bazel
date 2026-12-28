@@ -290,6 +290,7 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_darwin",
+    tag_set_test_tags = ["cpu:2"],
     tag_sources = _VET_TAG_SOURCES,
     tags = ["x86_64"],
     variants = {"darwin_arm64": _VET_TAG_SETS},
