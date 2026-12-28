@@ -17,6 +17,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -940,13 +942,27 @@ func waitPollClosingPass(t *testing.T, pool *store.Pool) {
 	})
 }
 
+// reconcileAdmission runs the boot's listing as reconcileListing does: blockers.Reconcile writes
+// the listing into the copy of Dispatch, and admission decides in the same transaction. A listing
+// Dispatch serves always carries each issue's `eligible` (R68), so a summary written before that
+// field gets Dispatch's eligible answer here, as seedIssueAt gives every seed; with no copy row an
+// issue waits like one Dispatch reports not eligible (R48).
 func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admission, summaries []dispatch.IssueSummary, target int64, position intake.DispatchConsumerPosition) {
 	t.Helper()
-	listed := make([]intake.DispatchIssue, len(summaries))
-	for i, summary := range summaries {
-		listed[i] = intake.ListedIssue(summary)
+	served := slices.Clone(summaries)
+	listed := make([]intake.DispatchIssue, len(served))
+	for i := range served {
+		if served[i].Eligible == nil {
+			served[i].Eligible = new(true)
+		}
+		listed[i] = intake.ListedIssue(served[i])
 	}
 	if err := store.TransactScoped(context.Background(), pool, "the boot's reconcile", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, summary := range served {
+			if err := blockers.Reconcile(ctx, tx, record.NewStore(), claim.ProjectOfKey(summary.Key), []dispatch.IssueSummary{summary}, nil); err != nil {
+				return err
+			}
+		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, err := admission.Reconcile(ctx, tx, listed, target, position); err != nil {
 			return err

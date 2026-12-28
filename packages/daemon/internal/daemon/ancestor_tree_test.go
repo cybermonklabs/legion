@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -79,8 +80,10 @@ func (d *chainDispatch) ParkedLabelled(_ context.Context, project string) ([]dis
 	return parked, nil
 }
 
+// shownUnder is Dispatch's issue read, which carries each issue's `eligible` (R68): prepareRepository
+// takes an admission event's reading from it, and the mirror writes that reading into the copy.
 func shownUnder(key, status, parent string, handed bool) dispatch.Issue {
-	issue := dispatch.Issue{Key: key, Status: status, Title: key, Rank: "B", HandedOver: handed, ResolvedRepo: "acme/widgets", LastSeq: 1}
+	issue := dispatch.Issue{Key: key, Status: status, Title: key, Rank: "B", HandedOver: handed, ResolvedRepo: "acme/widgets", LastSeq: 1, Eligible: new(true)}
 	if parent != "" {
 		issue.Parent = &parent
 	}
@@ -317,7 +320,7 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 		if err != nil {
 			t.Fatalf("prepare the event of %s: %v", event.Key, err)
 		}
-		applyFact(t, pool, "dispatch", fmt.Sprintf("%s-%d", event.Key, event.Seq), prepared, engine, admission)
+		applyFact(t, pool, "dispatch", fmt.Sprintf("%s-%d", event.Key, event.Seq), prepared, blockers.NewMirror(records, "LEGION"), engine, admission)
 	}
 	slotOf := func(key string) bool {
 		t.Helper()
@@ -332,7 +335,7 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 		return slotted
 	}
 
-	deliver(intake.DispatchIssue{Key: child, Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
+	deliver(intake.DispatchIssue{Key: child, Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets", Eligible: new(true)})
 	if slotOf(child) {
 		t.Fatalf("%s took a slot while its parent %s is an unreleased child of %s", child, parent, tree)
 	}
@@ -381,13 +384,15 @@ func newAncestryLine(t *testing.T, tree string, recorded ...record.Issue) *ances
 		w: &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: log}}
 }
 
+// deliver applies an event as the consumer does, through admit.Handlers' first three: the mirror
+// writes Dispatch's reading into the copy of Dispatch before the engine and admission act on it.
 func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue {
 	l.t.Helper()
 	prepared, err := l.w.prepareRepository(context.Background(), event)
 	if err != nil {
 		l.t.Fatalf("prepare the event of %s: %v", event.Key, err)
 	}
-	if _, err := intake.ApplyFact(context.Background(), l.pool, "dispatch", fmt.Sprintf("%s-%d", event.Key, event.Seq), prepared, l.engine, l.admit); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), l.pool, "dispatch", fmt.Sprintf("%s-%d", event.Key, event.Seq), prepared, blockers.NewMirror(l.records, "LEGION"), l.engine, l.admit); err != nil {
 		l.t.Fatalf("apply the event of %s: %v", event.Key, err)
 	}
 	settleOwedPasses(l.t, l.pool, l.engine, l.admit)
@@ -397,7 +402,7 @@ func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue 
 func (l *ancestryLine) queue(key, parent string) intake.DispatchIssue {
 	l.t.Helper()
 	l.client.issues[key] = shownUnder(key, "todo", parent, true)
-	return l.deliver(intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
+	return l.deliver(intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets", Eligible: new(true)})
 }
 
 func (l *ancestryLine) slotted(key string) (bool, *record.Issue) {

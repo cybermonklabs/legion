@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -133,9 +134,11 @@ func newBranchAdmission(t *testing.T) (*branchAdmission, *branchGitHub) {
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
+	// The consumer applies an event through the mirror first (admit.Handlers), and Dispatch's
+	// issue.created carries `eligible` (R68); with no copy row the root would wait (R48).
 	applyFact(t, pool, "dispatch", "todo", intake.DispatchIssue{
-		Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "todo", Title: "Workflow", Rank: "U", HandedOver: true,
-	}, engine, admission)
+		Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "todo", Title: "Workflow", Rank: "U", HandedOver: true, Eligible: new(true),
+	}, blockers.NewMirror(records, "LEGION"), engine, admission)
 	clock = time.Now().Add(time.Minute)
 	return &branchAdmission{runner: runner, rt: rt, clock: &clock}, github
 }
