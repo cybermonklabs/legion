@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"math"
 	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
@@ -19,7 +20,9 @@ import (
 
 // TestAListIsFittedByThePlanItsCallsRun: a prepared statement's calls run its general plan, an
 // index scan here that touches a block for each value, where a plan made for the values of a long
-// list reads the whole table once and touches 500 blocks at any length.
+// list reads the whole table once and touches 500 blocks at any length. Each value returns a row, so
+// where production's calls return a quarter as many, the list is a quarter as long. Where they return
+// more, or a count returns its one row at any length, the blocks alone set it.
 func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, shapeTestAdmin(t))
@@ -41,16 +44,21 @@ func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 	for id := range int64(neighbourPoolRows) {
 		ids.rows = append(ids.rows, []any{10*id + 1})
 	}
-	s := &neighbourDrivenStatement{
-		s: neighbourStatement{Hash: "list", Text: "select note from entries where id = any($1)", MeanBlocks: 1000},
-		draw: neighbourDraw{list: neighbourArrayValues, pools: map[string]neighbourPool{"entries": ids},
-			params: []neighbourParam{{N: 1, Kind: paramColumn, Table: "entries", Column: "id", Array: true, oid: pgtype.Int8ArrayOID}}},
-	}
-	if err := s.fitLists(ctx, conn, mrand.New(mrand.NewPCG(1, 1))); err != nil || s.run.FirstError != "" {
-		t.Fatal(err, s.run.FirstError)
-	}
-	if s.run.ProbedBlocks < 900 || s.run.ProbedBlocks > 1100 || s.draw.list > 1200 {
-		t.Errorf("a list whose production calls touch 1000 blocks takes %d values that touch %g, want about 1000 of each", s.draw.list, s.run.ProbedBlocks)
+	for _, c := range []struct {
+		returned     string
+		rows, values float64
+	}{{"note", 0, 1000}, {"note", 250, 250}, {"note", 4000, 1000}, {"count(note)", 1, 1000}} {
+		s := &neighbourDrivenStatement{
+			s: neighbourStatement{Hash: "list", Text: "select " + c.returned + " from entries where id = any($1)", MeanBlocks: 1000, MeanRows: c.rows},
+			draw: neighbourDraw{list: neighbourArrayValues, pools: map[string]neighbourPool{"entries": ids},
+				params: []neighbourParam{{N: 1, Kind: paramColumn, Table: "entries", Column: "id", Array: true, oid: pgtype.Int8ArrayOID}}},
+		}
+		if err := s.fitLists(ctx, conn, mrand.New(mrand.NewPCG(1, 1))); err != nil || s.run.FirstError != "" {
+			t.Fatal(err, s.run.FirstError)
+		}
+		if math.Abs(float64(s.draw.list)-c.values) > 0.2*c.values || c.values == 1000 && math.Abs(s.run.ProbedBlocks-1000) > 100 {
+			t.Errorf("a list of %s whose production calls touch 1000 blocks and return %g rows takes %d values that touch %g, want about %g", c.returned, c.rows, s.draw.list, s.run.ProbedBlocks, c.values)
+		}
 	}
 }
 

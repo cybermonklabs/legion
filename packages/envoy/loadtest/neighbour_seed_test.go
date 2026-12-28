@@ -443,7 +443,7 @@ create table duties (id bigint primary key, data jsonb, branch text not null, bl
 			t.Errorf("%s gives %d, want %d", query, got, want)
 		}
 	}
-	probed, err := (&neighbourDrivenStatement{s: neighbourStatement{Text: "select task from starts"}}).probeBlocks(ctx, conn, mrand.New(mrand.NewPCG(1, 1)))
+	probed, _, err := (&neighbourDrivenStatement{s: neighbourStatement{Text: "select task from starts"}}).probe(ctx, conn, mrand.New(mrand.NewPCG(1, 1)))
 	if err != nil || probed < 3<<20/8192 {
 		t.Errorf("a statement that returns starts' 4 MiB is probed at %g blocks (%v), want its rows' width read too", probed, err)
 	}

@@ -263,6 +263,8 @@ type neighbourStatementRun struct {
 	ListValues          int               `json:"list_values,omitempty"`
 	ProductionBlocks    float64           `json:"production_mean_blocks,omitempty"`
 	ProbedBlocks        float64           `json:"probed_mean_blocks,omitempty"`
+	ProductionRows      float64           `json:"production_mean_rows,omitempty"`
+	ProbedRows          float64           `json:"probed_mean_rows,omitempty"`
 	ProfileCalls        neighbourMinutes  `json:"profile_calls"`
 	ProductionMeanMs    neighbourMinutes  `json:"production_mean_ms"`
 	Scheduled           [60]int64         `json:"scheduled"`
