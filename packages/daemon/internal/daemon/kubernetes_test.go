@@ -450,7 +450,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 				return
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 				body = []any{}
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGSMOKE-9" && r.URL.RawQuery == "exclude=artifacts":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGSMOKE-9" && r.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes":
 				body = map[string]any{"key": "LEGSMOKE-9", "title": "an operator's claim", "status": "in_progress", "labels": []string{},
 					"last_seq": 1, "project": project, "resolved_repo": "acme/widgets"}
 			default:

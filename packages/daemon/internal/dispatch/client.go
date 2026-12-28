@@ -222,18 +222,92 @@ func ReadIssueRowWithPath(ctx context.Context, client Client, key string) (Issue
 	return issue, "", err
 }
 
-func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
+func (c *HTTPClient) IssueChildren(ctx context.Context, key string) (IssueFamily, error) {
 	var response struct {
-		Children *[]IssueChild `json:"children"`
+		IssueFamily
+		RequirementsAsNodes issueMarker `json:"requirements_as_nodes"`
 	}
 	path, err := c.readIssue(ctx, key, childrenReads[:], issueChildrenFallback, &response)
 	if err != nil {
-		return nil, err
+		return IssueFamily{}, err
 	}
 	if response.Children == nil {
-		return nil, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
+		return IssueFamily{}, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
 	}
-	return *response.Children, nil
+	response.IssueFamily.RequirementsAsNodes = bool(response.RequirementsAsNodes)
+	return response.IssueFamily, nil
+}
+
+func (c *HTTPClient) SpecificationChecks(ctx context.Context, key string, revision *int64) (SpecChecks, error) {
+	path := specificationPath(key, revision)
+	var answer SpecChecks
+	if err := c.request(ctx, http.MethodGet, path, nil, &answer); err != nil {
+		return SpecChecks{}, err
+	}
+	if answer.Checks == nil || answer.Digest == "" || (revision != nil && answer.Revision != *revision) {
+		return SpecChecks{}, InvalidRead(path, "expected the requested specification revision, its digest and checks")
+	}
+	for _, check := range answer.Checks {
+		if check.ID == "" || (check.State != "settled" && check.State != "proposed") {
+			return SpecChecks{}, InvalidRead(path, "a specification check lacks an identity or a valid state")
+		}
+	}
+	return answer, nil
+}
+
+func (c *HTTPClient) SpecificationBasis(ctx context.Context, key string, revision *int64, completeTargets bool) (SpecBasis, error) {
+	path := specificationPath(key, revision)
+	if completeTargets {
+		if revision == nil {
+			path += "?complete_targets=true"
+		} else {
+			path += "&complete_targets=true"
+		}
+	}
+	var answer SpecBasis
+	if err := c.request(ctx, http.MethodGet, path, nil, &answer); err != nil {
+		return SpecBasis{}, err
+	}
+	if answer.Requirements == nil || answer.Checks == nil || answer.Digest == "" || answer.Revision == nil || *answer.Revision < 0 ||
+		(revision != nil && *answer.Revision != *revision) {
+		return SpecBasis{}, InvalidRead(path, "expected the requested specification revision, its digest, requirements and checks")
+	}
+	for _, req := range answer.Requirements {
+		if req.Kind != "requirement" || req.ID == "" || req.Ref != "dispatch://requirement/"+req.ID ||
+			(req.State != "settled" && req.State != "proposed") {
+			return SpecBasis{}, InvalidRead(path, "a specification requirement lacks an identity or a valid state")
+		}
+	}
+	for _, check := range answer.Checks {
+		if check.ID == "" || (check.State != "settled" && check.State != "proposed") {
+			return SpecBasis{}, InvalidRead(path, "a specification check lacks an identity or a valid state")
+		}
+	}
+	return answer, nil
+}
+
+func specificationPath(key string, revision *int64) string {
+	path := "/api/v2/issues/" + url.PathEscape(key) + "/requirements"
+	if revision != nil {
+		path += "?revision=" + strconv.FormatInt(*revision, 10)
+	}
+	return path
+}
+
+func ReadApprovedSpecification(ctx context.Context, client Client, issue Issue, approval Approval) (SpecBasis, error) {
+	if !approval.Primary || approval.IssueKey != issue.Key || !approval.ByPerson() || !approval.Stands() ||
+		approval.QueryRevision == nil || *approval.QueryRevision < 0 || approval.DigestOwed == nil ||
+		deref(approval.ContentSHA256) == "" || deref(approval.CurrentSHA256) == "" {
+		return SpecBasis{}, fmt.Errorf("Dispatch did not show a standing specification review by a person on the primary document of %s", issue.Key)
+	}
+	answer, err := client.SpecificationBasis(ctx, issue.Key, approval.QueryRevision, false)
+	if err != nil {
+		return SpecBasis{}, err
+	}
+	if answer.Digest != *approval.ContentSHA256 || answer.Digest != *approval.CurrentSHA256 {
+		return SpecBasis{}, fmt.Errorf("the digest of the stored specification of %s at query revision %d differs from the standing approval", issue.Key, *approval.QueryRevision)
+	}
+	return answer, nil
 }
 
 const (
@@ -243,31 +317,37 @@ const (
 
 func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRead, fallback string, into any) (string, error) {
 	escaped := url.PathEscape(key)
-	path := reads[0].path(escaped)
+	first := reads[0]
+	path := first.route + escaped + first.requirementsQuery
+	err := c.request(ctx, http.MethodGet, path, nil, into)
+	if requirementsMemberNotServed(err) {
+		path = first.path(escaped)
+		err = c.request(ctx, http.MethodGet, path, nil, into)
+	}
 	for _, next := range reads[1:] {
-		err := c.request(ctx, http.MethodGet, path, nil, into)
 		if !issueReadNotServed(err) {
 			return path, err
 		}
 		nextPath := next.path(escaped)
 		c.log.Warn(fallback, "issue", key, "refused", ReadFailureDetail(err), "next_read", http.MethodGet+" "+nextPath)
 		path = nextPath
+		err = c.request(ctx, http.MethodGet, path, nil, into)
 	}
-	return path, c.request(ctx, http.MethodGet, path, nil, into)
+	return path, err
 }
 
-type issueRead struct{ route, query string }
+type issueRead struct{ route, query, requirementsQuery string }
 
 func (r issueRead) path(escaped string) string { return r.route + escaped + r.query }
 
 var issueReads = [...]issueRead{
-	{route: "/api/v2/issues/", query: "?exclude=artifacts"},
+	{route: "/api/v2/issues/", query: "?exclude=artifacts", requirementsQuery: "?exclude=artifacts&include=requirements_as_nodes"},
 	{route: "/api/v2/issues/"},
 	{route: "/api/v1/issues/"},
 }
 
 var childrenReads = [...]issueRead{
-	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children"},
+	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children", requirementsQuery: "?exclude=artifacts&include=children,requirements_as_nodes"},
 	{route: "/api/v2/issues/", query: "?include=children"},
 	{route: "/api/v1/issues/"},
 }
@@ -309,6 +389,12 @@ func issueReadNotServed(err error) bool {
 		return false
 	}
 	return true
+}
+
+func requirementsMemberNotServed(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_QUERY" &&
+		strings.HasPrefix(refusal.Message, "include takes ") && strings.HasSuffix(refusal.Message, `; "requirements_as_nodes" is none of them`)
 }
 
 func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {
@@ -896,6 +982,8 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		Role:           response.Role,
 		Slug:           response.Slug,
 		CurrentSHA256:  response.Approval.CurrentSHA256,
+		QueryRevision:  response.Approval.QueryRevision,
+		ContentSHA256:  response.Approval.ContentSHA256,
 		DigestOwed:     response.Approval.DigestOwed,
 		Kind:           DecodeReviewKind(response.Approval.Kind),
 		CarriesVersion: carries,

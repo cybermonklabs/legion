@@ -14,7 +14,8 @@ import (
 )
 
 type requirementsQuery struct {
-	Revision string `query:"revision"`
+	Revision        string `query:"revision"`
+	CompleteTargets bool   `query:"complete_targets"`
 }
 
 var _ = declareRow(func(s *server) routeRow {
@@ -22,12 +23,13 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/requirements", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath, ProjectOf: projectPathIssue, Read: readNoHistory,
 		ReadBoundLogin: true,
-		Description:    "Read the settled and proposed requirements with their sources, shaping decisions, checks and newest results. The digest covers settled nodes. Supply revision to read the answer saved for review. An unsaved revision returns 404 SNAPSHOT_NOT_STORED.",
+		Description: "Read the settled and proposed requirements with their sources, shaping decisions, checks and newest results. The digest covers settled nodes. Supply revision to read the answer saved for review. An unsaved revision returns 404 SNAPSHOT_NOT_STORED. Use complete_targets=true when validating a basis for the issue's checks. If any check target cannot be read, the answer is 404 ISSUE_NOT_FOUND.",
 		Handler:        s.readRequirements, Resource: "requirements", Kind: kindReport,
 		Query: requirementsQuery{}, Shape: routeShape{Status: http.StatusOK, Response: specquery.Answer{}},
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.ConversationOperationInvalid, Code: apicode.NodeOperationInput},
 			{Condition: apicode.SnapshotMissing, Code: apicode.SnapshotNotStored},
+			issueMissingRefusal,
 		},
 	}
 })
@@ -79,7 +81,10 @@ func (s *server) readRequirements(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		answer.Restrict(func(project string) bool { return viewerReads(viewer, project) })
+		hiddenCheckTarget := answer.Restrict(func(project string) bool { return viewerReads(viewer, project) })
+		if query.CompleteTargets && hiddenCheckTarget {
+			return errorf(apicode.IssueNotFound, "no issue %q", issue)
+		}
 		return nil
 	})
 	if err != nil {

@@ -43,6 +43,30 @@ func TestTheMarkWaitsForEveryBuildToHoldTheHeadLock(t *testing.T) {
 	if verification.Artifact.ID == "" || plan.Artifact.ID == "" || verification.Artifact.ID == plan.Artifact.ID {
 		t.Fatal("expected two distinct legacy documents")
 	}
+	readMark := func(mark string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			for _, request := range []struct{ query, marker string }{
+				{"", ""},
+				{"?include=requirements_as_nodes", mark},
+			} {
+				response := r.asAlice(http.MethodGet, "/api/"+version+"/issues/"+r.issue.Key+request.query, nil)
+				requireTaken(t, version+request.query, response, http.StatusOK)
+				issue := decodeBody[struct {
+					Marker       json.RawMessage `json:"requirements_as_nodes"`
+					Verification string          `json:"verification_artifact_id"`
+					Plan         string          `json:"plan_artifact_id"`
+				}](t, response)
+				if string(issue.Marker) != request.marker {
+					t.Errorf("%s%s returned requirements_as_nodes %q, want %q", version, request.query, issue.Marker, request.marker)
+				}
+				if issue.Verification != verification.Artifact.ID || issue.Plan != plan.Artifact.ID {
+					t.Errorf("%s%s changed the document IDs: %+v", version, request.query, issue)
+				}
+			}
+		}
+	}
+	readMark("false")
 	markAs(t, r, r.asAlice, http.StatusServiceUnavailable, "BUILDS_ROLLING")
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
@@ -53,19 +77,7 @@ func TestTheMarkWaitsForEveryBuildToHoldTheHeadLock(t *testing.T) {
 	seedExec(t, r.database, "drain the old writer", `delete from server_processes where commit='old'`)
 	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
 	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
-	for _, version := range []string{"v1", "v2"} {
-		response := r.asAlice(http.MethodGet, "/api/"+version+"/issues/"+r.issue.Key, nil)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"requirements_as_nodes":true`) {
-			t.Fatalf("%s issue lost the mark: %d %s", version, response.Code, response.Body)
-		}
-		issue := decodeBody[struct {
-			Verification string `json:"verification_artifact_id"`
-			Plan         string `json:"plan_artifact_id"`
-		}](t, response)
-		if issue.Verification != verification.Artifact.ID || issue.Plan != plan.Artifact.ID {
-			t.Fatalf("%s changed the document IDs after marking: %+v", version, issue)
-		}
-	}
+	readMark("true")
 	var count int
 	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where from_kind='issue' and from_id=$1
 		and kind='requirements_as_nodes' and to_kind='value' and to_id='true' and asserted`, r.issue.Key).Scan(&count); err != nil || count != 1 {

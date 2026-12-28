@@ -66,7 +66,7 @@ type Result struct {
 
 // A snapshot preserves who owned each dependency. The issue's viewer can
 // lose access to an ancestor after the review, even when the issue is public.
-func (a *Answer) Restrict(sees func(string) bool) {
+func (a *Answer) Restrict(sees func(string) bool) (hiddenCheckTarget bool) {
 	hidden := func(s Source) bool { return s.Project == "" || !sees(s.Project) }
 	for _, items := range [][]Item{a.Requirements, a.Checks} {
 		for i := range items {
@@ -75,7 +75,11 @@ func (a *Answer) Restrict(sees func(string) bool) {
 				item.Parent, item.ParentKind, item.ParentID = Source{}, "", ""
 			}
 			item.Decisions = slices.DeleteFunc(item.Decisions, hidden)
+			targetCount := len(item.Targets)
 			item.Targets = slices.DeleteFunc(item.Targets, hidden)
+			if item.Kind == graphstore.KindCheck && len(item.Targets) != targetCount {
+				hiddenCheckTarget = true
+			}
 			item.Serves = nil
 			for _, target := range item.Targets {
 				item.Serves = append(item.Serves, target.Ref)
@@ -85,6 +89,7 @@ func (a *Answer) Restrict(sees func(string) bool) {
 			}
 		}
 	}
+	return hiddenCheckTarget
 }
 
 func render(ctx context.Context, tx pgx.Tx, issue string, query Query) (Answer, error) {

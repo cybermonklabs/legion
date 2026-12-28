@@ -897,7 +897,7 @@ type Issue struct {
 	UpdatedAt              time.Time       `json:"updated_at"`
 	ClosedAt               *time.Time      `json:"closed_at"`
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
-	RequirementsAsNodes    bool            `json:"requirements_as_nodes"`
+	RequirementsAsNodes    bool            `json:"-"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	PlanArtifactID         string          `json:"plan_artifact_id"`
 	// kept for one release: compat-objects

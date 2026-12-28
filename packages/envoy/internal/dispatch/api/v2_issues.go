@@ -219,12 +219,13 @@ type projectIssuesV2Query struct {
 }
 
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,requirements_as_nodes"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type issueReadV2 struct {
 	model.Issue
+	RequirementsAsNodes  *bool                    `json:"requirements_as_nodes,omitempty"`
 	Blocks               *[]string                `json:"blocks,omitempty"`
 	CommentCount         *int                     `json:"comment_count,omitempty"`
 	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
@@ -651,6 +652,9 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := issueReadV2{Issue: parts.issue}
+	if wants("requirements_as_nodes") {
+		answer.RequirementsAsNodes = &parts.issue.RequirementsAsNodes
+	}
 	if readsArtifacts {
 		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, parts.heads, artifactV2Include{}); err != nil {
 			s.writeHandlerError(w, r, err)

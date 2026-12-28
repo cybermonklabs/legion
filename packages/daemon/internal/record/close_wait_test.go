@@ -650,6 +650,50 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	}
 }
 
+func TestApprovedNodeChecksFollowTheReviewedSnapshot(t *testing.T) {
+	t.Parallel()
+	check := dispatch.SpecCheck{ID: "one", State: "settled", Text: "Count rows", Rank: "V", ParentKind: "comment", ParentID: "p",
+		Fields: map[string]string{"when": "before_merge"}, Serves: []string{"dispatch://requirement/a", "dispatch://requirement/b"}}
+	proposal := dispatch.SpecCheck{ID: "proposal", State: "proposed"}
+	for _, tc := range []struct {
+		name string
+		edit func(*dispatch.SpecCheck)
+	}{
+		{"changed text", func(n *dispatch.SpecCheck) { n.Text = "Count saved rows" }},
+		{"reproposed", func(n *dispatch.SpecCheck) { n.State = "proposed" }},
+		{"moved", func(n *dispatch.SpecCheck) { n.ParentID = "other" }},
+		{"reordered", func(n *dispatch.SpecCheck) { n.Rank = "W" }},
+		{"changed fields", func(n *dispatch.SpecCheck) { n.Fields = map[string]string{"when": "after_merge"} }},
+		{"lost a target", func(n *dispatch.SpecCheck) { n.Serves = n.Serves[:1] }},
+		{"replaced", func(n *dispatch.SpecCheck) { n.ID = "two" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := check
+			tc.edit(&now)
+			a := &CheckApproval{QueryRevision: new(int64(7)), ApprovedNodes: []dispatch.SpecCheck{check, proposal}, CurrentNodes: []dispatch.SpecCheck{now}}
+			if got := UnapprovedChecks(a); !reflect.DeepEqual(got, []string{"one"}) {
+				t.Fatalf("unapproved = %v, want only the settled check", got)
+			}
+		})
+	}
+}
+
+func TestARemovedApprovedCheckIsUnapprovedAtClose(t *testing.T) {
+	t.Parallel()
+	check := dispatch.SpecCheck{ID: "one", State: "settled", Text: "Count rows"}
+	a := &CheckApproval{QueryRevision: new(int64(4)), ApprovedNodes: []dispatch.SpecCheck{check}, CurrentNodes: []dispatch.SpecCheck{check}}
+	if got := UnapprovedChecks(a); len(got) != 0 {
+		t.Fatalf("unchanged check is unapproved: %v", got)
+	}
+	if got := unlistedChecks(CheckReadAnswer{Approval: a}); !reflect.DeepEqual(got, []string{"one"}) {
+		t.Fatalf("missing result listing = %v", got)
+	}
+	a.CurrentNodes = nil
+	if got := UnapprovedChecks(a); !reflect.DeepEqual(got, []string{"one"}) {
+		t.Fatalf("removed approved check absent from %v", got)
+	}
+}
+
 func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 	t.Parallel()
 	reworded := cwBlock("c-reworded", nil)
