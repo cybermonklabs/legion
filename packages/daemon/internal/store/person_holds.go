@@ -35,7 +35,7 @@ func ConsumePersonHoldsTx(ctx context.Context, tx pgx.Tx, issue, by, consumption
 	}
 	rows, err := tx.Query(ctx, `update person_holds h set consumed_at = now(), consumed_by = $2, consumption_id = $3
 		from issues i where i.key = $1 and h.issue = i.key and h.generation = i.generation and h.consumed_at is null
-			and h.captured_seq < $4
+			and `+releaseTakesPersonHold("h", "$4")+`
 			and not exists (select 1 from person_holds e where e.issue = $1 and e.consumption_id = $3)
 		returning h.id, h.conversion_id::text, h.issue, h.generation, h.plan_version, h.task, h.hold_reason, h.waits_for, h.held_at`,
 		issue, by, consumption, seq)
@@ -68,7 +68,7 @@ func PersonHoldsCapturedSinceTx(ctx context.Context, tx pgx.Tx, issue string, se
 	rows, err := tx.Query(ctx, `select h.id, h.conversion_id::text, h.issue, h.generation, h.plan_version, h.task, h.hold_reason,
 			h.waits_for, h.held_at, h.captured_seq
 		from person_holds h join issues i on i.key = h.issue and i.generation = h.generation
-		where h.issue = $1 and h.consumed_at is null and h.captured_seq >= $2 order by h.task collate "C"`, issue, seq)
+		where h.issue = $1 and h.consumed_at is null and not `+releaseTakesPersonHold("h", "$2")+` order by h.task collate "C"`, issue, seq)
 	if err != nil {
 		return nil, fmt.Errorf("read the person holds of %s captured at sequence %d or later: %w", issue, seq, err)
 	}
@@ -84,4 +84,8 @@ func PersonHoldsCapturedSinceTx(ctx context.Context, tx pgx.Tx, issue string, se
 		return nil, fmt.Errorf("read the person holds of %s captured at sequence %d or later: %w", issue, seq, err)
 	}
 	return held, nil
+}
+
+func releaseTakesPersonHold(hold, seq string) string {
+	return `(` + hold + `.captured_seq < ` + seq + `)`
 }
