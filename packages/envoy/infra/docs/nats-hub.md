@@ -1813,9 +1813,9 @@ cannot see that the hub had a level.
   every queue at once, and a hub that has a level accepts one of them. So does a hub without a level
   whose `users` declare the service's entry with the queue `envoy-auth`. So such a line does not show
   that the hub has a level.
-- `Authorization callout user "envoy-login-level-<n>" not valid`, at a server's start and at each
-  accepted reload. The hub's file carries the level as a name in `auth_users`, so that nats-server
-  refuses a reload that changes the level. The name admits nobody.
+- `Authorization callout user "envoy-login-level-<n>" not valid`, at each accepted reload. The hub's file
+  carries the level as a name in `auth_users`, so that nats-server refuses a reload that changes the
+  level. The name admits nobody.
 
 A server takes a new level only when it starts. While a change of the level rolls out, a server that
 has not restarted refuses the new file with `config reload not supported for AuthCallout`. It keeps the old

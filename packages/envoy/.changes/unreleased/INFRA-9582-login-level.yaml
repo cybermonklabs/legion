@@ -7,7 +7,7 @@ body: |-
   `broker_nats_callout_login_refused`. A new broker pod that the hub refuses is not ready
   (`503 LOGIN_LEVEL_REFUSED`), so the rollout stops there. The Envoy image says which
   levels it can answer in its label `org.cybermonklabs.envoy.login-levels`. Without
-  `loginLevel` a hub works as before.
+  `loginLevel` only the denies below change a hub's file.
 
   The auth service also refuses to start when its list of projects makes a sign-in answer
   too large for the hub, and names the size. Before, those sign-ins failed one by one.
@@ -24,6 +24,10 @@ body: |-
 
   The protected-consumer denies also cover `legion-go-<project>-kept`, the durable from which
   a later Legion daemon reads its kept notices.
+
+  These denies change the file of a hub that builds a listener, Dispatch or shared host user
+  from `natsgrant`. So a move of that hub to this release restarts a clustered hub's pods once,
+  one after another, or replaces a VM hub's VM once, with NATS down until the new VM starts.
 time: 2026-12-28T08:00:00Z
 custom:
   Issue: INFRA-9582
