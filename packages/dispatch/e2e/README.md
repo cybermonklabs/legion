@@ -312,8 +312,10 @@ The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copy
 
 Bazel runs the browser targets side by side, except those tagged `exclusive-if-local`: where Bazel
 runs them on its own machine, it starts them one at a time, after every test without the tag. The
-layout parts (`e2e_layout_shard_*`) carry that tag: a part uses every processor of a CI runner, and
-its `cpu:8` keeps other tests away but not Bazel's lookups of cached results, which reserve nothing.
+48 layout parts (`e2e_layout_shard_*`) do not carry that tag: each runs one Playwright worker
+(`e2e/layout-shard-run.sh`) and reserves `cpu:3`, the 90th percentile of the cores one part used
+alone on a CI runner. Bazel starts a part when the runner has room for it, and on a CI runner of
+four CPUs one `cpu:1` test fits beside it.
 Each full shard keeps its writable files in its own test directory and holds its loopback ports
 until its services stop.
 A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
@@ -1192,7 +1194,7 @@ Both specs run only in `chromium-layout`.
 `bazel test //packages/dispatch:e2e_layout` runs every layout shard with the declared Chromium,
 PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
-Each shard starts at most five server stacks, and no more stacks than the selected rows need.
+Each shard runs one Playwright worker, so it starts one server stack.
 Bazel prepares one PostgreSQL template for all the shards. Each stack runs a private copy of it.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
