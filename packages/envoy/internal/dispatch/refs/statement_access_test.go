@@ -365,6 +365,34 @@ func TestAnItemsRuleReadsItsProjectFromItsIssuesKeyWithNoReadOfTheIssue(t *testi
 	}
 }
 
+func TestTheLinksInStatementLooksACitingDocumentUpOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedStatementAccess(t, ctx, database.Pool)
+	const issue = "PUB-2"
+	seedInOneTransaction(t, ctx, database.Pool, "citing documents", []struct{ what, statement string }{
+		{"cite PUB-2 from a document of PUB and one of PRIV", `insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'artifact', id::text, 'issue', '` + issue + `', 'mentions' from artifacts where ref_key in ('PUB-1/open', 'PRIV-1/secret')`},
+	})
+	if _, in := closureStatementLines(t, ctx, database.Pool, accessOutsider, issue); len(in) != 1 || !strings.Contains(in[0], "PUB-1/open") {
+		t.Fatalf("the documents that cite %s are answered to bob as %q, want PUB-1/open alone", issue, in)
+	}
+	argument, err := readerAccess(accessOutsider)
+	if err != nil {
+		t.Fatalf("bind bob's access: %v", err)
+	}
+	statement := explaintest.Statement{SQL: ClosureTag + heldLinksInQuery(), Args: append(closureArgs(issue, accessOutsider), argument)}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, "json")
+		for _, node := range explaintest.Nodes(t, plan) {
+			if planAlias(node) == "source_document" && node.Loops > 0 {
+				t.Errorf("under %s the rule looks a citing document up again, %v times\n%s", mode, node.Loops, explaintest.Outline(t, plan))
+			}
+		}
+	}
+}
+
 // TestTheHeldReferencesStatementsReadEachRuleByItsKey reads the plan of every statement a held
 // read sends - the edge statement of each arm, both closure statements and each loader's (the block
 // loader's at batches below and above blockNodesKeptPlan) - under both plan cache modes, with
