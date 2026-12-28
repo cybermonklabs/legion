@@ -56,6 +56,11 @@ const (
 	handoverRollGateHold = pgmigrate.LockTimeout + time.Second
 	// handoverRollWriters is how many writers of the previous build run at once.
 	handoverRollWriters = 4
+	// handoverRollOldPatchApp is the application_name the previous build gives each issue
+	// write's transaction when built with testhooks, as both builds of this row are
+	// (d8e9c87e internal/dispatch/api/issue_patch.go:32, :319): a sampler that reads only
+	// handoverRollOldApp does not see the previous build's writes wait.
+	handoverRollOldPatchApp = "dispatch-issue-patch"
 )
 
 // The previous build serves every read and write while this build's migrate run adds the
@@ -179,11 +184,13 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	}
 	phase1.finish(t, "the migration and the first batch")
 	gateWrites, gateFailed, gateLongest := phase1.during(gated, committed)
-	t.Logf("from the migration's first wait on the gate to its commit, %s: the previous build sent %d writes, %d failed, the longest %s (the migration's lock_timeout %s, its held time %s)",
-		committed.Sub(gated).Round(time.Millisecond), gateWrites, gateFailed, gateLongest.Round(time.Millisecond), handoverRollMigrationLockTimeout, heldTrigger.Round(time.Millisecond))
-	if bound := handoverRollMigrationLockTimeout + heldTrigger + 500*time.Millisecond; heldTrigger == 0 || gateWrites == 0 || gateFailed != 0 || gateLongest > bound || retries == 0 {
-		t.Errorf("with the gate holding events %s: the watch saw the migration hold its lock %s; %d writes of the previous build, %d failed, the longest %s; the migration's attempts gave up %d times; want the hold seen, writes, none failed, none past %s (its lock_timeout, its held time and 500 ms of the write's own work), and at least one attempt given up",
-			opened.Sub(gated).Round(time.Millisecond), heldTrigger.Round(time.Millisecond), gateWrites, gateFailed, gateLongest.Round(time.Millisecond), retries, bound)
+	waitSamples, longestOnEvents := phase1.eventWaitsDuring(gated, committed.Add(time.Second))
+	t.Logf("from the migration's first wait on the gate to its commit, %s: the previous build sent %d writes, %d failed, the longest %s; in %d lock samples one of its connections waited for events, the longest %s (the migration's lock_timeout %s, its held time %s)",
+		committed.Sub(gated).Round(time.Millisecond), gateWrites, gateFailed, gateLongest.Round(time.Millisecond), waitSamples, longestOnEvents.Round(time.Millisecond),
+		handoverRollMigrationLockTimeout, heldTrigger.Round(time.Millisecond))
+	if bound := handoverRollMigrationLockTimeout + heldTrigger + 250*time.Millisecond; heldTrigger == 0 || gateWrites == 0 || gateFailed != 0 || waitSamples == 0 || longestOnEvents > bound || retries == 0 {
+		t.Errorf("with the gate holding events %s: the watch saw the migration hold its lock %s; %d writes of the previous build, %d failed; in %d samples one waited for events, the longest %s; the migration's attempts gave up %d times; want the hold seen, writes, none failed, a wait for events seen and none past %s (the migration's lock_timeout, its held time and 250 ms for the sampling), and at least one attempt given up",
+			opened.Sub(gated).Round(time.Millisecond), heldTrigger.Round(time.Millisecond), gateWrites, gateFailed, waitSamples, longestOnEvents.Round(time.Millisecond), retries, bound)
 	}
 
 	// The run dies in the middle of its second batch, which commits nothing.
@@ -240,7 +247,11 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	if got := handoverRollFacts(t, b, commented).handoverRollFactsOnly(); got != before.handoverRollFactsOnly() {
 		t.Errorf("%s holds %s after the fill; want %s, as before its comment", commented, got, before.handoverRollFactsOnly())
 	}
-	if wrong := migrateRead[[]string](t, b.database, handoverRollDisagreements); len(wrong) != 0 {
+	var wrong []string
+	if err := handoverRollConn(t, ctx, dsn).QueryRow(ctx, handoverRollDisagreements).Scan(&wrong); err != nil {
+		t.Fatalf("read the issues whose facts their history does not give: %v", err)
+	}
+	if len(wrong) != 0 {
 		t.Errorf("%d issues hold facts their history does not give, the first: %v", len(wrong), wrong[:min(len(wrong), 5)])
 	}
 
@@ -615,7 +626,8 @@ const handoverRollDisagreements = `
 		select issue_key,
 		       max(seq) filter (where type = 'issue.created' or status is distinct from previous_status) as status_seq,
 		       bool_or(carries) filter (where newness = 1) as carries_now,
-		       max(seq) filter (where carries and (type = 'issue.created' or not coalesce(previous_carries, false))) as label_seq
+		       max(seq) filter (where carries and (type = 'issue.created' or not coalesce(previous_carries, false))) as label_seq,
+		       (array_agg(kind order by seq desc) filter (where carries and (type = 'issue.created' or not coalesce(previous_carries, false))))[1] as label_kind
 		  from history group by issue_key
 	)
 	select coalesce(array_agg(i.key || ': ' || coalesce(f.status_seq::text, 'null') || '/' || coalesce(f.legion_label_seq::text, 'null') || '/' ||
@@ -625,8 +637,7 @@ const handoverRollDisagreements = `
 	  left join issue_handover_facts f on f.issue_key = i.key
 	 where f.status_seq is distinct from e.status_seq
 	    or f.legion_label_seq is distinct from case when e.carries_now then e.label_seq end
-	    or f.legion_label_by is distinct from case when e.carries_now then (
-	           select h.kind from history h where h.issue_key = i.key and h.seq = e.label_seq) end`
+	    or f.legion_label_by is distinct from case when e.carries_now then e.label_kind end`
 
 // handoverRollSeed writes issues issues in 20 projects, each with 10 to 10+spread events, skewed
 // toward few; at spread 880, production's density (the store test
@@ -691,6 +702,29 @@ type handoverRoll struct {
 	mu                              sync.Mutex
 	longestWait, longestBlocked     time.Duration
 	blocker                         string
+	eventWaits                      []handoverRollEventWait
+}
+
+// handoverRollEventWait is one sample of a connection of the previous build waiting for a lock on
+// events: when it was read and how long the connection had waited, from pg_locks.waitstart.
+type handoverRollEventWait struct {
+	at   time.Time
+	wait time.Duration
+}
+
+// eventWaitsDuring counts the samples from from to to in which a connection of the previous build
+// waited for a lock on events, and the longest such wait.
+func (r *handoverRoll) eventWaitsDuring(from, to time.Time) (samples int, longest time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, w := range r.eventWaits {
+		if w.at.Before(from) || w.at.After(to) {
+			continue
+		}
+		samples++
+		longest = max(longest, w.wait)
+	}
+	return samples, longest
 }
 
 func startHandoverRoll(t *testing.T, ctx context.Context, old *dispatchProcess, dsn, avoid string) *handoverRoll {
@@ -834,34 +868,39 @@ func (r *handoverRoll) target(ctx context.Context, conn *pgx.Conn) (string, stri
 }
 
 const handoverRollLocks = `
-	select extract(epoch from clock_timestamp() - a.query_start)::float8,
+	select extract(epoch from clock_timestamp() - coalesce((select min(l.waitstart) from pg_locks l where l.pid = a.pid and not l.granted), a.query_start))::float8,
 	       coalesce((select string_agg(coalesce(nullif(m.application_name, ''), m.backend_type) || ': ' ||
 	                        left(regexp_replace(m.query, '\s+', ' ', 'g'), 160), '; ')
-	                   from pg_stat_activity m where m.pid = any(pg_blocking_pids(a.pid)) and m.application_name <> $1), '')
+	                   from pg_stat_activity m where m.pid = any(pg_blocking_pids(a.pid)) and m.application_name not in ($1, $2)), ''),
+	       exists (select from pg_locks l where l.pid = a.pid and not l.granted and l.locktype = 'relation' and l.relation = 'events'::regclass)
 	  from pg_stat_activity a
-	 where a.datname = current_database() and a.application_name = $1 and a.wait_event_type = 'Lock'`
+	 where a.datname = current_database() and a.application_name in ($1, $2) and a.wait_event_type = 'Lock'`
 
 func (r *handoverRoll) sample(ctx context.Context, conn *pgx.Conn) {
 	defer r.done.Done()
 	for !r.stopped() {
 		r.samples.Add(1)
 		var present int
-		if err := conn.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and application_name = $1`,
-			handoverRollOldApp).Scan(&present); err == nil && present > 0 {
+		if err := conn.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and application_name in ($1, $2)`,
+			handoverRollOldApp, handoverRollOldPatchApp).Scan(&present); err == nil && present > 0 {
 			r.sawOld.Add(1)
 		}
-		rows, err := conn.Query(ctx, handoverRollLocks, handoverRollOldApp)
+		rows, err := conn.Query(ctx, handoverRollLocks, handoverRollOldApp, handoverRollOldPatchApp)
 		if err == nil {
 			blocked := false
 			for rows.Next() {
 				var seconds float64
 				var blocker string
-				if rows.Scan(&seconds, &blocker) != nil {
+				var onEvents bool
+				if rows.Scan(&seconds, &blocker, &onEvents) != nil {
 					continue
 				}
 				wait := time.Duration(seconds * float64(time.Second))
 				r.mu.Lock()
 				r.longestWait = max(r.longestWait, wait)
+				if onEvents {
+					r.eventWaits = append(r.eventWaits, handoverRollEventWait{at: time.Now(), wait: wait})
+				}
 				if blocker != "" && wait >= r.longestBlocked {
 					r.longestBlocked, r.blocker = wait, blocker
 				}
