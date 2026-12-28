@@ -106,7 +106,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
-- Request SQL runs through a separate pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction carrying its viewer settings (`internal/dispatch/store/viewer.go`), while background work, migrations and ordinary grant resolution use the owner-authorized system pool through `Deps.System`.
+- Request SQL runs through a separate pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction carrying its viewer settings (`internal/dispatch/store/viewer.go`), a read at a past time included, while background work, migrations and ordinary grant resolution use the owner-authorized system pool through `Deps.System`.
   The two pools divide the one size `DISPATCH_POOL_SIZE_SHARED`, and a process opens both whatever its roles are, so nothing in a `worker` can answer a reader from the owner's pool (`store/README.md`).
   Each transaction asks the database, after its viewer settings, for the name of the request role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`), so that a release which takes a right from `dispatch_app` or puts a policy on another table can have the servers of an earlier step work as the tables' owner while it rolls out; that release raises the step and replaces the function.
   A null name counts as `dispatch_app`, because `set_config('role', null, true)` gives back the role the login started with, and a request fails where the function is missing, fails or names a role the login cannot take.
@@ -127,8 +127,9 @@ The three share one module, which pins their dependency versions, and one image;
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
 - The reader of every answer of the API is the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
-  Code that can answer an error asks `requestViewer` (`internal/dispatch/api/graph_reader.go`), which resolves the viewer and fails where the context carries none.
-  Code that only shapes an answer asks `viewerFrom` (`sight.go`), which cannot fail.
+  `requestViewer` (`internal/dispatch/api/graph_reader.go`) resolves the viewer and fails where the context carries none.
+  `viewerFrom` (`sight.go`) cannot fail, and in a write it includes the hold on the project that the write's credential lists.
+  While some project is private, a live view is read for one credential, and an answer about Legion's state goes only to a subscriber whose viewer, checked after the read, is the one it was read for.
   `store.WithSystemWork` only chooses the pool and names no reader, since a run of the command bar carries it too.
   `viewerFrom` answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
   A write refuses a hidden target where it refuses a missing one, and in the same order for every reader, so neither the text nor the order of a refusal tells that something is hidden.

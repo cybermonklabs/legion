@@ -277,7 +277,7 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{
 		return
 	}
 	key, _ := json.Marshal(viewer)
-	spec.key += "\x00" + string(key)
+	spec.key += "\x00" + string(key) + access.CallerKey(reader)
 	spec.reader, spec.readerEpoch = &reader, epoch
 }
 
@@ -286,12 +286,8 @@ type legionSubCheck struct {
 	viewer model.Viewer
 }
 
-func (spec *deliveryLiveSpec) checksReaders() bool {
-	return spec.kind == legionBoardView || spec.kind == legionIssueView
-}
-
 func (view *deliveryView) legionSubsLocked() []legionSubCheck {
-	if !view.spec.checksReaders() {
+	if view.spec.classes().reads != viewReadsLegion {
 		return nil
 	}
 	checks := make([]legionSubCheck, 0, len(view.subs))
@@ -319,42 +315,34 @@ func (h *deliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 			continue
 		}
 		switch {
-		case view.spec.kind == legionIssueView:
-			if legionSpecFor(sub, check.viewer).key != view.spec.key {
-				h.moveLegionSubLocked(g, sub, check.viewer, now)
-			}
-		case !slices.Contains(check.viewer.Sees, view.spec.project):
+		case view.spec.kind == legionBoardView && !slices.Contains(check.viewer.Sees, view.spec.project):
 			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound.V1Name(), "project not found"))
 			h.dropLocked(sub.conn, sub.id)
-		case !seesAll(check.viewer.Sees, view.spec.visible):
+		case !view.spec.answers(sub.caller, check.viewer):
 			h.moveLegionSubLocked(g, sub, check.viewer, now)
 		}
 	}
 }
 
-func seesAll(sees, visible []string) bool {
-	for _, project := range visible {
-		if !slices.Contains(sees, project) {
-			return false
-		}
+func (spec deliveryLiveSpec) answers(caller model.Actor, viewer model.Viewer) bool {
+	if spec.reader == nil && access.SeesEveryRow(viewer) {
+		return true
 	}
-	return true
+	return spec.readAs(caller, viewer).key == spec.key
 }
 
-func legionSpecFor(sub *deliverySub, viewer model.Viewer) deliveryLiveSpec {
-	spec := sub.view.spec
+func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer) deliveryLiveSpec {
 	if spec.kind == legionBoardView {
 		spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
 		_ = spec.seenBy(viewer.Sees)
 	}
-	reader := sub.caller
-	reader.Viewer = &viewer
-	spec.forReader(reader, nil)
+	caller.Viewer = &viewer
+	spec.forReader(caller, nil)
 	return spec
 }
 
 func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
-	spec := legionSpecFor(sub, viewer)
+	spec := sub.view.spec.readAs(sub.caller, viewer)
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
 	if view == nil {

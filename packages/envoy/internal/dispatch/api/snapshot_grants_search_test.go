@@ -3,8 +3,11 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -29,14 +32,6 @@ func newSnapshotSearchRig(t *testing.T, hook *afterTheViewerRead, meaning bool) 
 	return rig, seen, taken
 }
 
-// A search holds the rows it reads to the grants of the transaction it reads them in
-// (snapshotViewerOf in runKeywordSearch and runMeaningSearch): the reader loses PRIV between the
-// sight gate's read of what it sees and the search's transaction, and PRIV's issue, filed and
-// indexed while PRIV was public, is not in the answer, while BRK's, which the reader still sees,
-// is, so the search ran its statements. The owner's same search answers PRIV's issue, the control
-// that it is a row the search would show, and reads what its caller sees twice: the gate's read
-// and its transaction's. Each version's search runs by keywords on a server with no embedder and by
-// meaning on one with an embedder, so both transactions beginSearchScan opens for a search are read.
 func TestASearchWhoseGrantsNeverSettleLeavesOneRecord(t *testing.T) {
 	t.Parallel()
 	hook := &afterTheViewerRead{}
@@ -53,15 +48,24 @@ func TestASearchWhoseGrantsNeverSettleLeavesOneRecord(t *testing.T) {
 		t.Fatalf("a search whose caller's grants change in every attempt: %d %s, want 500", response.Code, response.Body)
 	}
 	awaitQuietDatabase(t, rig.database, false)
-	var records int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from search_records`).Scan(&records); err != nil {
+	rows, _ := rig.database.Pool.Query(t.Context(), `select http_status from search_records`)
+	statuses, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
 		t.Fatal(err)
 	}
-	if records != 1 {
-		t.Errorf("the search left %d records, want one for its one answer", records)
+	if !slices.Equal(statuses, []int{http.StatusInternalServerError}) {
+		t.Errorf("the search left records of the answers %v, want one of its one answer, 500", statuses)
 	}
 }
 
+// A search holds the rows it reads to the grants of the transaction it reads them in
+// (snapshotViewerOf in runKeywordSearch and runMeaningSearch): the reader loses PRIV between the
+// sight gate's read of what it sees and the search's transaction, and PRIV's issue, filed and
+// indexed while PRIV was public, is not in the answer, while BRK's, which the reader still sees,
+// is, so the search ran its statements. The owner's same search answers PRIV's issue, the control
+// that it is a row the search would show, and reads what its caller sees twice: the gate's read
+// and its transaction's. Each version's search runs by keywords on a server with no embedder and by
+// meaning on one with an embedder, so both transactions beginSearchScan opens for a search are read.
 func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	query := "?" + url.Values{"q": {snapshotSearchWord}}.Encode()

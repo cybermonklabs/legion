@@ -216,7 +216,12 @@ func (r *Reader) Items(prefixes []mentions.Prefix) (map[int]string, error) {
 }
 
 func (r *Reader) resolveItem(key prefixKey) (string, error) {
-	found, err := readPrefixCandidates(r.ctx, r.q, r.writer, key.kind, key.scope, key.prefix, Viewer{Projects: *model.ServerViewer})
+	var found []Candidate
+	err := store.AsOwnerIn(r.ctx, r.q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		var err error
+		found, err = readPrefixCandidates(r.ctx, q, r.writer, key.kind, key.scope, key.prefix, Viewer{Projects: *model.ServerViewer})
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
