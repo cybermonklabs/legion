@@ -183,6 +183,9 @@ func TestAUseThatPlacesASessionWinsOverItsOldEntries(t *testing.T) {
 	placed := make(chan error, 1)
 	go func() {
 		placed <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local transaction_timeout = '1min'`); err != nil {
+				return err
+			}
 			_, err := placeSessionsIn(ctx, tx, []sessionPlace{{Session: "used"}}, sessionPageEntries)
 			return err
 		})
